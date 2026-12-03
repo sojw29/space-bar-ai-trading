@@ -5056,15 +5056,18 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    return {first,last,matchedOnly,count:last-first+1,content:preview.content.slice(preview.starts[first-1],preview.starts[last]??preview.content.length)};
   }
   const excerpts=[];
+  const pageNumbers=[];
   let index=0;
   for(let page=first-1;page<last;page++){
    const start=preview.starts[page];
    const end=preview.starts[page+1]??preview.content.length;
    while(index<preview.matches.length&&preview.matches[index][1]<=start)index++;
    if(index===preview.matches.length)break;
-   if(preview.matches[index][0]<end)excerpts.push("=== "+(page+1)+" 페이지 ===\n"+preview.pages[page]);
+   if(preview.matches[index][0]>=end)continue;
+   pageNumbers.push(page+1);
+   excerpts.push("=== "+(page+1)+" 페이지 ===\n"+preview.pages[page]);
   }
-  return {first,last,matchedOnly,count:excerpts.length,content:excerpts.join("\n\n")};
+  return {first,last,matchedOnly,count:excerpts.length,pageNumbers,content:excerpts.join("\n\n")};
  }
  function syncRecoveryPreviewSampleFileRange(preview,reset=false){
   const count=preview?.pages.length??0;
@@ -5087,7 +5090,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(range?.count){
     const omitted=range.last-range.first+1-range.count;
     recoveryPreviewSampleFileRangeInfo.textContent=range.count+" 페이지"+
-     (range.matchedOnly?" · "+omitted+" 페이지 제외":"")+" · "+new Blob([range.content]).size.toLocaleString("ko-KR")+"바이트";
+     (range.matchedOnly?" · 포함 "+range.pageNumbers.join(", ")+" · "+omitted+" 페이지 제외":"")+" · "+new Blob([range.content]).size.toLocaleString("ko-KR")+"바이트";
    }else{
     recoveryPreviewSampleFileRangeInfo.textContent=range
      ?"범위에 검색어가 있는 페이지가 없습니다."
