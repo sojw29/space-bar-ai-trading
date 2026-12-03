@@ -2448,6 +2448,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <label>끝 페이지 <input id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-end" type="number" min="1" step="1" inputmode="numeric" style="min-height:44px;width:6rem"></label>
              <label><input id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-matched" type="checkbox"> 검색어가 있는 페이지만</label>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-current" type="button" style="min-height:44px">현재 페이지로 범위 설정</button>
+             <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-all" type="button" style="min-height:44px">전체 페이지 범위</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-copy" type="button" style="min-height:44px" disabled>범위 복사</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-save" type="button" style="min-height:44px" disabled>범위 TXT 저장</button>
             </div>
@@ -3924,6 +3925,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const recoveryPreviewSampleFileRangeEnd=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-end");
  const recoveryPreviewSampleFileRangeMatched=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-matched");
  const recoveryPreviewSampleFileRangeCurrent=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-current");
+ const recoveryPreviewSampleFileRangeAll=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-all");
  const recoveryPreviewSampleFileRangeInfo=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-info");
  const recoveryPreviewSampleFileRangeCopy=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-copy");
  const recoveryPreviewSampleFileRangeSave=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-save");
@@ -5102,6 +5104,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  recoveryPreviewSampleFileRangeCurrent?.addEventListener("click",()=>{
   syncRecoveryPreviewSampleFileRange(pendingRecoveryPreview?.suggestionSample?.filePreview,true);
   recoveryPreviewSampleFileRangeEnd?.focus();
+ });
+ recoveryPreviewSampleFileRangeAll?.addEventListener("click",()=>{
+  const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
+  if(!preview||preview.pages.length<2||!recoveryPreviewSampleFileRangeStart||!recoveryPreviewSampleFileRangeEnd)return;
+  recoveryPreviewSampleFileRangeStart.value="1";
+  recoveryPreviewSampleFileRangeEnd.value=String(preview.pages.length);
+  syncRecoveryPreviewSampleFileRange(preview);
  });
  for(const [button,copy,rangeMode] of [
   [recoveryPreviewSampleFilePageCopy,true,false],[recoveryPreviewSampleFilePageSave,false,false],
