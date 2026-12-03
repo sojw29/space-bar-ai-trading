@@ -2453,6 +2453,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-save" type="button" style="min-height:44px" disabled>범위 TXT 저장</button>
             </div>
             <p id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-info" role="status"></p>
+            <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-edit-search" type="button" style="min-height:44px" hidden>파일 검색어 입력</button>
             <p id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-status" role="status"></p>
            </details>
            <div id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-match-context" hidden>
@@ -3930,6 +3931,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const recoveryPreviewSampleFileRangeCopy=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-copy");
  const recoveryPreviewSampleFileRangeSave=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-save");
  const recoveryPreviewSampleFileRangeStatus=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-status");
+ const recoveryPreviewSampleFileRangeEditSearch=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-edit-search");
  let recoveryPreviewSampleFileRangeRevision=0;
  let recoveryPreviewSampleFilePageRevision=0;
  const recoveryPreviewSampleFileCopyMatch=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-copy-match");
@@ -5086,6 +5088,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
   if(recoveryPreviewSampleFileRangeCopy)recoveryPreviewSampleFileRangeCopy.disabled=!range?.count;
   if(recoveryPreviewSampleFileRangeSave)recoveryPreviewSampleFileRangeSave.disabled=!range?.count;
+  const query=recoveryPreviewSampleFileSearch?.value.trim();
+  if(recoveryPreviewSampleFileRangeEditSearch){
+   recoveryPreviewSampleFileRangeEditSearch.hidden=!range?.matchedOnly||Boolean(query);
+  }
   if(recoveryPreviewSampleFileRangeInfo){
    if(range?.count){
     const omitted=range.last-range.first+1-range.count;
@@ -5093,7 +5099,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
      (range.matchedOnly?" · 포함 "+range.pageNumbers.join(", ")+" · "+omitted+" 페이지 제외":"")+" · "+new Blob([range.content]).size.toLocaleString("ko-KR")+"바이트";
    }else{
     recoveryPreviewSampleFileRangeInfo.textContent=range
-     ?(recoveryPreviewSampleFileSearch?.value.trim()
+     ?(query
       ?"범위에 검색어가 있는 페이지가 없습니다."
       :"파일 검색어를 입력하면 일치하는 페이지를 내보낼 수 있습니다.")
      :available?"1~"+count+" 사이에서 시작 페이지와 끝 페이지를 순서대로 입력하세요.":"";
@@ -5103,6 +5109,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  for(const input of [recoveryPreviewSampleFileRangeStart,recoveryPreviewSampleFileRangeEnd]){
   input?.addEventListener("input",()=>syncRecoveryPreviewSampleFileRange(pendingRecoveryPreview?.suggestionSample?.filePreview));
  }
+ recoveryPreviewSampleFileRangeEditSearch?.addEventListener("click",()=>{
+  recoveryPreviewSampleFileSearch?.focus();
+ });
  recoveryPreviewSampleFileRangeMatched?.addEventListener("change",()=>{
   syncRecoveryPreviewSampleFileRange(pendingRecoveryPreview?.suggestionSample?.filePreview);
  });
