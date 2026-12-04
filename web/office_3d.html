@@ -5085,6 +5085,15 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  function formatRecoveryPreviewSampleFilePageSpan({first,last}){
   return first===last?String(first):first+"~"+last;
  }
+ function formatRecoveryPreviewSampleFilePageList(pages){
+  const spans=[];
+  for(let index=0;index<pages.length;index++){
+   const first=pages[index];
+   while(pages[index+1]===pages[index]+1)index++;
+   spans.push(formatRecoveryPreviewSampleFilePageSpan({first,last:pages[index]}));
+  }
+  return spans.join(", ");
+ }
  function syncRecoveryPreviewSampleFileRange(preview,reset=false){
   const count=preview?.pages.length??0;
   const available=count>1;
@@ -5123,7 +5132,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(range?.count){
     const omitted=range.last-range.first+1-range.count;
     recoveryPreviewSampleFileRangeInfo.textContent=range.count+" 페이지"+
-     (range.matchedOnly?" · 포함 "+range.pageNumbers.join(", ")+" · "+omitted+" 페이지 제외":"")+" · "+new Blob([range.content]).size.toLocaleString("ko-KR")+"바이트";
+     (range.matchedOnly?" · 포함 "+formatRecoveryPreviewSampleFilePageList(range.pageNumbers)+" · "+omitted+" 페이지 제외":"")+" · "+new Blob([range.content]).size.toLocaleString("ko-KR")+"바이트";
    }else{
     recoveryPreviewSampleFileRangeInfo.textContent=range
      ?describeEmptyRecoveryPreviewSampleFileRange(query,preview.matches.length)
