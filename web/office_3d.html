@@ -5101,6 +5101,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const count=preview?.pages.length??0;
   const available=count>1;
   if(recoveryPreviewSampleFileRange)recoveryPreviewSampleFileRange.hidden=!available;
+  if(recoveryPreviewSampleFileRangeAll&&available){
+   recoveryPreviewSampleFileRangeAll.textContent="전체 페이지 범위 (1~"+count+"쪽)";
+  }
   for(const input of [recoveryPreviewSampleFileRangeStart,recoveryPreviewSampleFileRangeEnd]){
    if(!input)continue;
    input.max=String(count);
