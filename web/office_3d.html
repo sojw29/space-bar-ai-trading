@@ -5082,7 +5082,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  }
  function describeEmptyRecoveryPreviewSampleFileRange(query,matchCount){
   if(!query)return "파일 검색어를 입력하면 일치하는 페이지를 내보낼 수 있습니다.";
-  if(matchCount===0)return "파일 전체에서 검색어를 찾지 못했습니다.";
+  if(matchCount===0)return "파일 전체에서 검색어를 찾지 못했습니다. 선택한 범위를 그대로 내보내려면 ‘검색어가 있는 페이지만’을 해제하세요.";
   return "선택한 범위 밖에 일치하는 페이지가 있습니다. ‘전체 페이지 범위’로 확인할 수 있습니다.";
  }
  function formatRecoveryPreviewSampleFilePageSpan({first,last}){
