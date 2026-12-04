@@ -5184,7 +5184,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(!range||(rangeMode&&!range.count))return;
    const revision=rangeMode?++recoveryPreviewSampleFileRangeRevision:++recoveryPreviewSampleFilePageRevision;
    const status=rangeMode?recoveryPreviewSampleFileRangeStatus:recoveryPreviewSampleFilePageStatus;
-   if(status)status.textContent="";
+   if(status)status.textContent=copy?"클립보드에 복사하는 중…":"";
    const span=formatRecoveryPreviewSampleFilePageSpan(range);
    const label=range.matchedOnly
     ?"일치 페이지 "+range.count+"개 ("+formatRecoveryPreviewSampleFilePageList(range.pageNumbers)+") "
