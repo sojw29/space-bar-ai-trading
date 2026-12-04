@@ -4756,6 +4756,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(pages.length&&(!Number.isInteger(index)||index<0||index>=pages.length))return;
   if(preview.index!==index)preview.visibleContextCount=0;
   preview.index=index;
+  if(recoveryPreviewSampleFileRangeCurrent){
+   const currentPage=index+1;
+   recoveryPreviewSampleFileRangeCurrent.setAttribute("aria-pressed",String(
+    pages.length>1&&Number(recoveryPreviewSampleFileRangeStart?.value)===currentPage&&Number(recoveryPreviewSampleFileRangeEnd?.value)===currentPage
+   ));
+  }
   syncRecoveryPreviewSampleSavedPageNavigation(preview);
   recoveryPreviewSampleFileCopyRevision++;
   if(recoveryPreviewSampleFileCopyStatus)recoveryPreviewSampleFileCopyStatus.textContent="";
@@ -5110,6 +5116,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(reset)input.value=available?String((preview?.index??0)+1):"";
   }
   const range=getRecoveryPreviewSampleFileRange(preview);
+  const currentPage=(preview?.index??0)+1;
+  recoveryPreviewSampleFileRangeCurrent?.setAttribute("aria-pressed",String(range?.first===currentPage&&range.last===currentPage));
+  recoveryPreviewSampleFileRangeAll?.setAttribute("aria-pressed",String(range?.first===1&&range.last===count));
   const query=recoveryPreviewSampleFileSearch?.value.trim();
   const summary=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-heading");
   if(summary){
