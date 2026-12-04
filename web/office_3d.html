@@ -5048,11 +5048,17 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   selection.removeAllRanges();
   selection.addRange(range);
  }
+ function getRecoveryPreviewSampleFileRangeError(first,last,count){
+  if(!Number.isInteger(first)||first<1||first>count)return "시작 페이지에 1~"+count+" 사이의 정수를 입력하세요.";
+  if(!Number.isInteger(last)||last<1||last>count)return "끝 페이지에 1~"+count+" 사이의 정수를 입력하세요.";
+  if(last<first)return "끝 페이지는 시작 페이지("+first+") 이상이어야 합니다.";
+  return "";
+ }
  function getRecoveryPreviewSampleFileRange(preview){
   if(!preview||preview.pages.length<2)return null;
   const first=Number(recoveryPreviewSampleFileRangeStart?.value);
   const last=Number(recoveryPreviewSampleFileRangeEnd?.value);
-  if(!Number.isInteger(first)||!Number.isInteger(last)||first<1||last>preview.pages.length||first>last)return null;
+  if(getRecoveryPreviewSampleFileRangeError(first,last,preview.pages.length))return null;
   const matchedOnly=Boolean(recoveryPreviewSampleFileRangeMatched?.checked);
   if(!matchedOnly){
    return {first,last,matchedOnly,count:last-first+1,content:preview.content.slice(preview.starts[first-1],preview.starts[last]??preview.content.length)};
@@ -5103,7 +5109,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
      ?(query
       ?"범위에 검색어가 있는 페이지가 없습니다."
       :"파일 검색어를 입력하면 일치하는 페이지를 내보낼 수 있습니다.")
-     :available?"1~"+count+" 사이에서 시작 페이지와 끝 페이지를 순서대로 입력하세요.":"";
+     :available?getRecoveryPreviewSampleFileRangeError(
+      Number(recoveryPreviewSampleFileRangeStart?.value),Number(recoveryPreviewSampleFileRangeEnd?.value),count
+     ):"";
    }
   }
  }
