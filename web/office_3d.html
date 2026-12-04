@@ -5090,7 +5090,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(recoveryPreviewSampleFileRangeSave)recoveryPreviewSampleFileRangeSave.disabled=!range?.count;
   const query=recoveryPreviewSampleFileSearch?.value.trim();
   if(recoveryPreviewSampleFileRangeEditSearch){
-   recoveryPreviewSampleFileRangeEditSearch.hidden=!range?.matchedOnly||Boolean(query);
+   recoveryPreviewSampleFileRangeEditSearch.hidden=!range?.matchedOnly||range.count>0;
+   recoveryPreviewSampleFileRangeEditSearch.textContent=query?"파일 검색어 수정":"파일 검색어 입력";
   }
   if(recoveryPreviewSampleFileRangeInfo){
    if(range?.count){
