@@ -2442,7 +2442,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
             <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-page-status" role="status"></span>
            </div>
            <details id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range" hidden>
-            <summary>페이지 범위 내보내기</summary>
+            <summary id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-heading">페이지 범위 내보내기</summary>
             <div class="receipt-quick-presets">
              <label>시작 페이지 <input id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-start" type="number" aria-describedby="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-info" min="1" step="1" inputmode="numeric" style="min-height:44px;width:6rem"></label>
              <label>끝 페이지 <input id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-end" type="number" aria-describedby="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-info" min="1" step="1" inputmode="numeric" style="min-height:44px;width:6rem"></label>
@@ -5082,6 +5082,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(matchCount===0)return "파일 전체에서 검색어를 찾지 못했습니다.";
   return "선택한 범위 밖에 일치하는 페이지가 있습니다. ‘전체 페이지 범위’로 확인할 수 있습니다.";
  }
+ function formatRecoveryPreviewSampleFilePageSpan({first,last}){
+  return first===last?String(first):first+"~"+last;
+ }
  function syncRecoveryPreviewSampleFileRange(preview,reset=false){
   const count=preview?.pages.length??0;
   const available=count>1;
@@ -5092,6 +5095,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(reset)input.value=available?String((preview?.index??0)+1):"";
   }
   const range=getRecoveryPreviewSampleFileRange(preview);
+  const summary=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-heading");
+  if(summary){
+   const pageSpan=range&&formatRecoveryPreviewSampleFilePageSpan(range);
+   summary.textContent=range?"페이지 범위 내보내기 · "+pageSpan+"쪽":"페이지 범위 내보내기";
+  }
   recoveryPreviewSampleFileRangeRevision++;
   if(recoveryPreviewSampleFileRangeStatus)recoveryPreviewSampleFileRangeStatus.textContent="";
   const error=available&&!range?getRecoveryPreviewSampleFileRangeError(
@@ -5148,7 +5156,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const revision=rangeMode?++recoveryPreviewSampleFileRangeRevision:++recoveryPreviewSampleFilePageRevision;
    const status=rangeMode?recoveryPreviewSampleFileRangeStatus:recoveryPreviewSampleFilePageStatus;
    if(status)status.textContent="";
-   const span=range.first===range.last?String(range.first):range.first+"~"+range.last;
+   const span=formatRecoveryPreviewSampleFilePageSpan(range);
    const label=range.matchedOnly?span+" 범위의 일치 페이지 "+range.count+"개 ":span+" 페이지 ";
    let message;
    try{
