@@ -4775,6 +4775,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFilePageRevision++;
   if(recoveryPreviewSampleFilePageStatus)recoveryPreviewSampleFilePageStatus.textContent="";
   if(recoveryPreviewSampleFilePageActions)recoveryPreviewSampleFilePageActions.hidden=!pages.length;
+  if(pages.length){
+   if(recoveryPreviewSampleFilePageCopy)recoveryPreviewSampleFilePageCopy.textContent=(index+1)+"쪽 복사";
+   if(recoveryPreviewSampleFilePageSave)recoveryPreviewSampleFilePageSave.textContent=(index+1)+"쪽 TXT 저장";
+  }
   if(recoveryPreviewSampleFileRangeCurrent&&pages.length>1){
    recoveryPreviewSampleFileRangeCurrent.textContent="현재 "+(index+1)+"쪽으로 범위 설정";
   }
