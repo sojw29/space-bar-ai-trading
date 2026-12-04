@@ -5110,9 +5110,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  for(const input of [recoveryPreviewSampleFileRangeStart,recoveryPreviewSampleFileRangeEnd]){
   input?.addEventListener("input",()=>syncRecoveryPreviewSampleFileRange(pendingRecoveryPreview?.suggestionSample?.filePreview));
  }
- recoveryPreviewSampleFileRangeEditSearch?.addEventListener("click",()=>{
-  recoveryPreviewSampleFileSearch?.focus();
- });
+ recoveryPreviewSampleFileRangeEditSearch?.addEventListener("click",editRecoveryPreviewSampleFileQuery);
  recoveryPreviewSampleFileRangeMatched?.addEventListener("change",()=>{
   syncRecoveryPreviewSampleFileRange(pendingRecoveryPreview?.suggestionSample?.filePreview);
  });
@@ -5400,10 +5398,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    (applied?recoveryPreviewSampleFileRelaxUndo:recoveryPreviewSampleFileRelaxRedo)?.focus();
   });
  }
- recoveryPreviewSampleFileEditQuery?.addEventListener("click",()=>{
+ recoveryPreviewSampleFileEditQuery?.addEventListener("click",editRecoveryPreviewSampleFileQuery);
+ function editRecoveryPreviewSampleFileQuery(){
   recoveryPreviewSampleFileSearch?.focus();
   recoveryPreviewSampleFileSearch?.select?.();
- });
+ }
  function searchRecoveryPreviewSampleFile(keepMatch=false,keepRelaxHistory=false){
   const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
   if(!preview)return;
