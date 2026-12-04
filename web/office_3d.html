@@ -4778,6 +4778,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(pages.length){
    if(recoveryPreviewSampleFilePageCopy)recoveryPreviewSampleFilePageCopy.textContent=(index+1)+"쪽 복사";
    if(recoveryPreviewSampleFilePageSave)recoveryPreviewSampleFilePageSave.textContent=(index+1)+"쪽 TXT 저장";
+   if(recoveryPreviewSampleFilePageSelect)recoveryPreviewSampleFilePageSelect.textContent=(index+1)+"쪽 전체 선택";
   }
   if(recoveryPreviewSampleFileRangeCurrent&&pages.length>1){
    recoveryPreviewSampleFileRangeCurrent.textContent="현재 "+(index+1)+"쪽으로 범위 설정";
@@ -5202,7 +5203,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     }
     message=label+(copy?"복사 완료":"TXT 저장 요청");
    }catch(_){
-    message=label+(copy?(rangeMode?"복사 실패 · TXT로 저장할 수 있습니다.":"복사 실패 · 전체 선택으로 복사할 수 있습니다."):"TXT 저장 실패");
+    message=label+(copy?(rangeMode?"복사 실패 · TXT로 저장할 수 있습니다.":"복사 실패 · ‘"+span+"쪽 전체 선택’을 누른 뒤 직접 복사하세요."):"TXT 저장 실패");
    }
    const currentRevision=rangeMode?recoveryPreviewSampleFileRangeRevision:recoveryPreviewSampleFilePageRevision;
    if(status&&revision===currentRevision&&pendingRecoveryPreview?.suggestionSample?.filePreview===preview&&recoveryPreviewSampleFilePreview.open){
