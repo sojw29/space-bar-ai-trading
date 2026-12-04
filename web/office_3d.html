@@ -5171,7 +5171,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const status=rangeMode?recoveryPreviewSampleFileRangeStatus:recoveryPreviewSampleFilePageStatus;
    if(status)status.textContent="";
    const span=formatRecoveryPreviewSampleFilePageSpan(range);
-   const label=range.matchedOnly?span+" 범위의 일치 페이지 "+range.count+"개 ":span+" 페이지 ";
+   const label=range.matchedOnly
+    ?"일치 페이지 "+range.count+"개 ("+formatRecoveryPreviewSampleFilePageList(range.pageNumbers)+") "
+    :span+" 페이지 ";
    let message;
    try{
     if(copy)await navigator.clipboard.writeText(range.content);
