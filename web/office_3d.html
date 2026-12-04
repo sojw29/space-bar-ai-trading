@@ -4769,6 +4769,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFilePageRevision++;
   if(recoveryPreviewSampleFilePageStatus)recoveryPreviewSampleFilePageStatus.textContent="";
   if(recoveryPreviewSampleFilePageActions)recoveryPreviewSampleFilePageActions.hidden=!pages.length;
+  if(recoveryPreviewSampleFileRangeCurrent&&pages.length>1){
+   recoveryPreviewSampleFileRangeCurrent.textContent="현재 "+(index+1)+"쪽으로 범위 설정";
+  }
   if(recoveryPreviewSampleFilePosition){
    recoveryPreviewSampleFilePosition.textContent=pages.length
     ?"파일 페이지 "+(index+1)+" / "+pages.length+" · "+new Blob([pages[index]]).size.toLocaleString("ko-KR")+"바이트"
