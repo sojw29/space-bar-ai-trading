@@ -5095,12 +5095,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(reset)input.value=available?String((preview?.index??0)+1):"";
   }
   const range=getRecoveryPreviewSampleFileRange(preview);
+  const query=recoveryPreviewSampleFileSearch?.value.trim();
   const summary=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-range-heading");
   if(summary){
    summary.textContent="페이지 범위 내보내기";
    if(range){
     summary.textContent+=" · "+formatRecoveryPreviewSampleFilePageSpan(range)+"쪽";
-    if(range.matchedOnly)summary.textContent+=" · 일치 "+range.count+"쪽";
+    if(range.matchedOnly)summary.textContent+=query?" · 일치 "+range.count+"쪽":" · 검색어 입력 필요";
    }else if(available){
     summary.textContent+=" · 범위 확인 필요";
    }
@@ -5114,7 +5115,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFileRangeEnd?.setAttribute("aria-invalid",String(error?.field==="end"));
   if(recoveryPreviewSampleFileRangeCopy)recoveryPreviewSampleFileRangeCopy.disabled=!range?.count;
   if(recoveryPreviewSampleFileRangeSave)recoveryPreviewSampleFileRangeSave.disabled=!range?.count;
-  const query=recoveryPreviewSampleFileSearch?.value.trim();
   if(recoveryPreviewSampleFileRangeEditSearch){
    recoveryPreviewSampleFileRangeEditSearch.hidden=!range?.matchedOnly||range.count>0;
    recoveryPreviewSampleFileRangeEditSearch.textContent=query?"파일 검색어 수정":"파일 검색어 입력";
