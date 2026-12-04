@@ -5056,11 +5056,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  function selectRecoveryPreviewText(content){
   content?.focus();
   const selection=document.getSelection?.();
-  if(!content||!selection)return;
+  if(!content||!selection)return false;
   const range=document.createRange();
   range.selectNodeContents(content);
   selection.removeAllRanges();
   selection.addRange(range);
+  return true;
  }
  function getRecoveryPreviewSampleFileRangeError(first,last,count){
   if(!Number.isInteger(first)||first<1||first>count)return {field:"start",message:"시작 페이지에 1~"+count+" 사이의 정수를 입력하세요."};
@@ -5213,7 +5214,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  }
  recoveryPreviewSampleFilePageSelect?.addEventListener("click",()=>{
   const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
-  if(preview?.pages.length&&recoveryPreviewSampleFilePreview?.open)selectRecoveryPreviewText(recoveryPreviewSampleFileText);
+  if(!preview?.pages.length||!recoveryPreviewSampleFilePreview?.open)return;
+  recoveryPreviewSampleFilePageRevision++;
+  const selected=selectRecoveryPreviewText(recoveryPreviewSampleFileText);
+  if(recoveryPreviewSampleFilePageStatus){
+   recoveryPreviewSampleFilePageStatus.textContent=selected
+    ?(preview.index+1)+"쪽 전체 선택 완료 · 선택한 텍스트를 복사하세요."
+    :"텍스트를 선택할 수 없습니다. 현재 페이지를 TXT로 저장할 수 있습니다.";
+  }
  });
  function renderRecoveryPreviewSampleRecentQueries(state,focusRemoveIndex,focusPinEntry){
   const view=getRecoveryPreviewSampleRecentQueryView(state);
