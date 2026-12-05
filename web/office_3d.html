@@ -4956,9 +4956,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    }
   }
   if(recoveryPreviewSampleFileRecentExportPreviewInfo){
-   recoveryPreviewSampleFileRecentExportPreviewInfo.textContent=count
+   const scopeLabel=recoveryPreviewSampleFileRecentExportScope?.selectedOptions?.[0]?.textContent;
+   const summary=count
     ?count+"건 · "+new Blob([content]).size.toLocaleString("ko-KR")+"바이트 · "+recoveryPreviewSampleRecentExportFilename(view,format)
     :recoveryPreviewSampleRecentExportEmptyMessage(view);
+   recoveryPreviewSampleFileRecentExportPreviewInfo.textContent=scopeLabel?scopeLabel+" · "+summary:summary;
   }
  }
  recoveryPreviewSampleFileRecentExportPreview?.addEventListener("toggle",()=>{
@@ -7348,7 +7350,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   showReceiptQuickJumpStatus("");
  });
  receiptQuickPreviewJump?.addEventListener("change",()=>{
-  showReceiptQuickJumpStatus(receiptQuickPreviewJump.value?receiptQuickPreviewJump.selectedOptions[0]?.textContent:"");
+  showReceiptQuickJumpStatus(receiptQuickPreviewJump.value?receiptQuickPreviewJump.selectedOptions?.[0]?.textContent:"");
  });
  function updateReceiptQuickPreviewJump(choices,projected){
   if(!receiptQuickPreviewJump)return;
