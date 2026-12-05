@@ -5085,8 +5085,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!state||!recoveryPreviewSampleFileRecentExportPreview)return;
   state.recentFileQueryPreviewFormat="txt";
   recoveryPreviewSampleFileRecentExportPreview.open=true;
-  renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
-  recoveryPreviewSampleFileRecentExportPreviewSelect?.focus();
+  const view=getRecoveryPreviewSampleRecentExportView(state);
+  renderRecoveryPreviewSampleRecentExportPreview(state,view);
+  if(view.visibleQueries.length&&selectRecoveryPreviewText(recoveryPreviewSampleFileRecentExportPreviewText)){
+   if(recoveryPreviewSampleFileRecentExportStatus)recoveryPreviewSampleFileRecentExportStatus.textContent="미리보기 텍스트를 선택했습니다. 기기의 복사 메뉴를 사용하세요.";
+  }else{
+   recoveryPreviewSampleFileRecentExportPreviewSelect?.focus();
+  }
  });
  for(const [button,format] of recoveryPreviewSampleRecentExportButtons){
   button?.addEventListener("click",()=>{
