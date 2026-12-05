@@ -65,6 +65,7 @@ aside{display:grid;align-content:start;gap:14px}.panel{border:1px solid #314967;
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 #meeting-progress-stages:not([hidden]){display:flex}
 .receipt-quick-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:6px}
+.receipt-export-feedback{grid-column:1/-1;overflow-wrap:anywhere}
 .receipt-summary-hits:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-block:8px}
 .receipt-summary-hits>[role="status"],.receipt-summary-hits>label,.receipt-summary-hits>.receipt-summary-hit-source{grid-column:1/-1}
 .receipt-summary-hits>[role="status"]{grid-row:1;overflow-wrap:anywhere}
@@ -2396,7 +2397,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-csv" type="button" style="min-height:44px" disabled>CSV 저장</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-json" type="button" style="min-height:44px" disabled>JSON 저장</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-manual-copy" type="button" style="min-height:44px" hidden>수동 복사 미리보기 열기</button>
-             <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-status" role="status" style="overflow-wrap:anywhere"></span>
+             <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-status" class="receipt-export-feedback" role="status"></span>
             </div>
             <details id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview">
              <summary>검색 기록 내보내기 미리보기</summary>
@@ -2407,7 +2408,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-copy" type="button" style="min-height:44px" disabled>TXT 복사</button>
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-save" type="button" style="min-height:44px" disabled>TXT 저장</button>
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-select" type="button" style="min-height:44px" disabled>미리보기 내용 전체 선택</button>
-              <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-status" role="status" style="overflow-wrap:anywhere"></span>
+              <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-status" class="receipt-export-feedback" role="status"></span>
              </div>
              <pre id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-text" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto" tabindex="0" aria-label="검색 기록 내보내기 내용" hidden></pre>
             </details>
