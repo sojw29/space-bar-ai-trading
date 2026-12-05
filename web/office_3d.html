@@ -5015,7 +5015,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const view=getRecoveryPreviewSampleRecentExportView(state);
   if(!view.visibleQueries.length)return;
   const revision=++recoveryPreviewSampleFileRecentExportRevision;
-  if(status)status.textContent="";
+  if(status)status.textContent=copy?"검색 기록을 복사하는 중…":"";
   const label=copy?"검색 기록 복사":format.toUpperCase()+" 저장";
   let message;
   try{
