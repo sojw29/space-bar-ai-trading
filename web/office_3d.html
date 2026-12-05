@@ -5558,6 +5558,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  recoveryPreviewSampleFileSearch?.addEventListener("input",event=>{
   if(!event?.isComposing)searchRecoveryPreviewSampleFile();
  });
+ recoveryPreviewSampleFileSearch?.addEventListener("compositionend",()=>searchRecoveryPreviewSampleFile());
  for(const option of [recoveryPreviewSampleFileCase,recoveryPreviewSampleFileWord]){
   option?.addEventListener("change",()=>searchRecoveryPreviewSampleFile(true));
  }
