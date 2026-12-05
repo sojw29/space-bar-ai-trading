@@ -5083,6 +5083,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  recoveryPreviewSampleFileRecentExportManualCopy?.addEventListener("click",()=>{
   const state=pendingRecoveryPreview?.suggestionSample;
   if(!state||!recoveryPreviewSampleFileRecentExportPreview)return;
+  recoveryPreviewSampleFileRecentExportPreviewRevision++;
   state.recentFileQueryPreviewFormat="txt";
   recoveryPreviewSampleFileRecentExportPreview.open=true;
   const view=getRecoveryPreviewSampleRecentExportView(state);
