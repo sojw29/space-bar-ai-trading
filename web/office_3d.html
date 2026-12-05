@@ -4957,6 +4957,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
   if(recoveryPreviewSampleFileRecentExportPreviewSelect)recoveryPreviewSampleFileRecentExportPreviewSelect.disabled=!count;
   if(recoveryPreviewSampleFileRecentExportPreviewText){
+   recoveryPreviewSampleFileRecentExportPreviewText.setAttribute("aria-label","검색 기록 "+format.toUpperCase()+" 미리보기");
    recoveryPreviewSampleFileRecentExportPreviewText.hidden=!count;
    if(recoveryPreviewSampleFileRecentExportPreviewText.textContent!==content){
     recoveryPreviewSampleFileRecentExportPreviewText.textContent=content;
