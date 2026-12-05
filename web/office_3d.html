@@ -2401,6 +2401,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <summary>검색 기록 내보내기 미리보기</summary>
              <label>미리보기 형식 <select id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-format" style="min-height:44px"><option value="txt">복사할 텍스트</option><option value="csv">CSV</option><option value="json">JSON</option></select></label>
              <p id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-info" role="status" style="overflow-wrap:anywhere"></p>
+             <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-show-all" type="button" style="min-height:44px" hidden>전체 기록 미리보기</button>
              <div class="receipt-quick-presets">
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-copy" type="button" style="min-height:44px" disabled>TXT 복사</button>
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-save" type="button" style="min-height:44px" disabled>TXT 저장</button>
@@ -3901,6 +3902,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const recoveryPreviewSampleFileRecentExportCount=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-count");
  const recoveryPreviewSampleFileRecentExportPreview=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview");
  const recoveryPreviewSampleFileRecentExportFormat=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-format");
+ const recoveryPreviewSampleFileRecentExportPreviewShowAll=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-show-all");
  const recoveryPreviewSampleFileRecentExportPreviewInfo=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-info");
  const recoveryPreviewSampleFileRecentExportPreviewText=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-text");
  let recoveryPreviewSampleFileRecentExportRevision=0;
@@ -4936,6 +4938,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!recoveryPreviewSampleFileRecentExportPreview?.open)return;
   const format=state.recentFileQueryPreviewFormat??"txt";
   const count=view.visibleQueries.length;
+  if(recoveryPreviewSampleFileRecentExportPreviewShowAll){
+   recoveryPreviewSampleFileRecentExportPreviewShowAll.hidden=Boolean(count)||!view.queries.length||view.scope==="all";
+  }
   const content=count?formatRecoveryPreviewSampleRecentQueryExport(view,format):"";
   if(recoveryPreviewSampleFileRecentExportFormat)recoveryPreviewSampleFileRecentExportFormat.value=format;
   clearRecoveryPreviewSampleRecentExportPreviewStatus();
@@ -4978,6 +4983,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFileRecentExportPreviewRevision++;
   state.recentFileQueryPreviewFormat=recoveryPreviewSampleFileRecentExportFormat.value;
   renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
+ });
+ recoveryPreviewSampleFileRecentExportPreviewShowAll?.addEventListener("click",()=>{
+  const state=pendingRecoveryPreview?.suggestionSample;
+  if(!state||recoveryPreviewSampleFileRecentExportPreviewShowAll.hidden)return;
+  state.recentFileQueryExportScope="all";
+  syncRecoveryPreviewSampleRecentExport(state);
+  recoveryPreviewSampleFileRecentExportFormat?.focus();
  });
  recoveryPreviewSampleFileRecentExportScope?.addEventListener("change",()=>{
   const state=pendingRecoveryPreview?.suggestionSample;
