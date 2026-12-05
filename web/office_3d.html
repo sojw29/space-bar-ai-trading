@@ -2395,6 +2395,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-copy" type="button" style="min-height:44px" disabled>검색 기록 복사</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-csv" type="button" style="min-height:44px" disabled>CSV 저장</button>
              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-json" type="button" style="min-height:44px" disabled>JSON 저장</button>
+             <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-manual-copy" type="button" style="min-height:44px" hidden>수동 복사 미리보기 열기</button>
              <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-status" role="status" style="overflow-wrap:anywhere"></span>
             </div>
             <details id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview">
@@ -3897,6 +3898,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const recoveryPreviewSampleFileRecentCopy=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-copy");
  const recoveryPreviewSampleFileRecentCsv=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-csv");
  const recoveryPreviewSampleFileRecentJson=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-json");
+ const recoveryPreviewSampleFileRecentExportManualCopy=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-manual-copy");
  const recoveryPreviewSampleFileRecentExportStatus=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-status");
  const recoveryPreviewSampleFileRecentExportScope=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-scope");
  const recoveryPreviewSampleFileRecentExportCount=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-count");
@@ -4921,6 +4923,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFileRecentExportPreviewRevision++;
   if(recoveryPreviewSampleFileRecentExportScope)recoveryPreviewSampleFileRecentExportScope.value=view.scope;
   if(recoveryPreviewSampleFileRecentExportStatus)recoveryPreviewSampleFileRecentExportStatus.textContent="";
+  if(recoveryPreviewSampleFileRecentExportManualCopy)recoveryPreviewSampleFileRecentExportManualCopy.hidden=true;
   if(recoveryPreviewSampleFileRecentExportCount){
    recoveryPreviewSampleFileRecentExportCount.textContent=view.scope==="changed"&&!view.preview?.content
     ?"비교할 현재 파일이 없습니다."
@@ -5044,8 +5047,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const fromPreview=status===recoveryPreviewSampleFileRecentExportPreviewStatus;
   const revision=fromPreview?++recoveryPreviewSampleFileRecentExportPreviewRevision:++recoveryPreviewSampleFileRecentExportRevision;
   if(status)status.textContent=copy?"검색 기록을 복사하는 중…":"";
+  if(!fromPreview&&recoveryPreviewSampleFileRecentExportManualCopy)recoveryPreviewSampleFileRecentExportManualCopy.hidden=true;
   const label=copy?"검색 기록 "+format.toUpperCase()+" 복사":format.toUpperCase()+" 저장";
   let message;
+  let manualCopyNeeded=false;
   try{
    const content=formatRecoveryPreviewSampleRecentQueryExport(view,format);
    const count=view.visibleQueries.length+"건";
@@ -5060,6 +5065,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    }
   }catch(_){
    if(copy){
+    manualCopyNeeded=!fromPreview;
     message=fromPreview
      ?"자동 복사에 실패했습니다. ‘미리보기 내용 전체 선택’을 누른 뒤 직접 복사하세요."
      :"자동 복사에 실패했습니다. 내보내기 미리보기에서 ‘복사할 텍스트’를 선택한 뒤 내용을 전체 선택해 복사하세요.";
@@ -5070,8 +5076,17 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const currentRevision=fromPreview?recoveryPreviewSampleFileRecentExportPreviewRevision:recoveryPreviewSampleFileRecentExportRevision;
   if(status&&revision===currentRevision&&pendingRecoveryPreview?.suggestionSample===state){
    status.textContent=message;
+   if(manualCopyNeeded&&recoveryPreviewSampleFileRecentExportManualCopy)recoveryPreviewSampleFileRecentExportManualCopy.hidden=false;
   }
  }
+ recoveryPreviewSampleFileRecentExportManualCopy?.addEventListener("click",()=>{
+  const state=pendingRecoveryPreview?.suggestionSample;
+  if(!state||!recoveryPreviewSampleFileRecentExportPreview)return;
+  state.recentFileQueryPreviewFormat="txt";
+  recoveryPreviewSampleFileRecentExportPreview.open=true;
+  renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
+  recoveryPreviewSampleFileRecentExportPreviewSelect?.focus();
+ });
  for(const [button,format] of recoveryPreviewSampleRecentExportButtons){
   button?.addEventListener("click",()=>{
    if(!button.disabled)return deliverRecoveryPreviewSampleRecentExport(format,format==="txt",recoveryPreviewSampleFileRecentExportStatus);
