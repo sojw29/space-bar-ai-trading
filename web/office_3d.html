@@ -3904,6 +3904,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const recoveryPreviewSampleFileRecentExportPreviewInfo=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-info");
  const recoveryPreviewSampleFileRecentExportPreviewText=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-text");
  let recoveryPreviewSampleFileRecentExportRevision=0;
+ let recoveryPreviewSampleFileRecentExportPreviewRevision=0;
  const recoveryPreviewSampleFileRecentExportPreviewCopy=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-copy");
  const recoveryPreviewSampleFileRecentExportPreviewSave=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-save");
  const recoveryPreviewSampleFileRecentExportPreviewSelect=document.getElementById("ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-select");
@@ -4915,6 +4916,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  function syncRecoveryPreviewSampleRecentExport(state,visibleView){
   const view=getRecoveryPreviewSampleRecentExportView(state,visibleView);
   recoveryPreviewSampleFileRecentExportRevision++;
+  recoveryPreviewSampleFileRecentExportPreviewRevision++;
   if(recoveryPreviewSampleFileRecentExportScope)recoveryPreviewSampleFileRecentExportScope.value=view.scope;
   if(recoveryPreviewSampleFileRecentExportStatus)recoveryPreviewSampleFileRecentExportStatus.textContent="";
   if(recoveryPreviewSampleFileRecentExportCount){
@@ -4959,14 +4961,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(state&&recoveryPreviewSampleFileRecentExportPreview.open){
    renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
   }else{
-   recoveryPreviewSampleFileRecentExportRevision++;
+   recoveryPreviewSampleFileRecentExportPreviewRevision++;
    clearRecoveryPreviewSampleRecentExportPreviewStatus();
   }
  });
  recoveryPreviewSampleFileRecentExportFormat?.addEventListener("change",()=>{
   const state=pendingRecoveryPreview?.suggestionSample;
   if(!state)return;
-  recoveryPreviewSampleFileRecentExportRevision++;
+  recoveryPreviewSampleFileRecentExportPreviewRevision++;
   state.recentFileQueryPreviewFormat=recoveryPreviewSampleFileRecentExportFormat.value;
   renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
  });
@@ -5020,7 +5022,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!state)return;
   const view=getRecoveryPreviewSampleRecentExportView(state);
   if(!view.visibleQueries.length)return;
-  const revision=++recoveryPreviewSampleFileRecentExportRevision;
+  const fromPreview=status===recoveryPreviewSampleFileRecentExportPreviewStatus;
+  const revision=fromPreview?++recoveryPreviewSampleFileRecentExportPreviewRevision:++recoveryPreviewSampleFileRecentExportRevision;
   if(status)status.textContent=copy?"검색 기록을 복사하는 중…":"";
   const label=copy?"검색 기록 "+format.toUpperCase()+" 복사":format.toUpperCase()+" 저장";
   let message;
@@ -5033,11 +5036,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    }
    message=label+(copy?" 완료":" 요청")+" · "+view.visibleQueries.length+"건";
   }catch(_){
-   message=copy&&status===recoveryPreviewSampleFileRecentExportPreviewStatus
+   message=copy&&fromPreview
     ?"복사할 수 없습니다. 전체 선택으로 내용을 복사할 수 있습니다."
     :label+" 작업을 완료할 수 없습니다.";
   }
-  if(status&&revision===recoveryPreviewSampleFileRecentExportRevision&&pendingRecoveryPreview?.suggestionSample===state){
+  const currentRevision=fromPreview?recoveryPreviewSampleFileRecentExportPreviewRevision:recoveryPreviewSampleFileRecentExportRevision;
+  if(status&&revision===currentRevision&&pendingRecoveryPreview?.suggestionSample===state){
    status.textContent=message;
   }
  }
@@ -5057,7 +5061,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  recoveryPreviewSampleFileRecentExportPreviewSelect?.addEventListener("click",()=>{
   const content=recoveryPreviewSampleFileRecentExportPreviewText;
   if(!content||content.hidden||!recoveryPreviewSampleFileRecentExportPreview?.open)return;
-  recoveryPreviewSampleFileRecentExportRevision++;
+  recoveryPreviewSampleFileRecentExportPreviewRevision++;
   const selected=selectRecoveryPreviewText(content);
   if(recoveryPreviewSampleFileRecentExportPreviewStatus){
    recoveryPreviewSampleFileRecentExportPreviewStatus.textContent=selected
