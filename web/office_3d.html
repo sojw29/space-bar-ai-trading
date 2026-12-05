@@ -4930,6 +4930,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     :"내보낼 기록 "+view.visibleQueries.length+"건";
   }
   for(const [button] of recoveryPreviewSampleRecentExportButtons)if(button)button.disabled=!view.visibleQueries.length;
+  clearRecoveryPreviewSampleRecentExportPreviewStatus();
   renderRecoveryPreviewSampleRecentExportPreview(state,view);
  }
  function recoveryPreviewSampleRecentExportEmptyMessage(view){
@@ -4946,7 +4947,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
   const content=count?formatRecoveryPreviewSampleRecentQueryExport(view,format):"";
   if(recoveryPreviewSampleFileRecentExportFormat)recoveryPreviewSampleFileRecentExportFormat.value=format;
-  clearRecoveryPreviewSampleRecentExportPreviewStatus();
   if(recoveryPreviewSampleFileRecentExportPreviewCopy){
    recoveryPreviewSampleFileRecentExportPreviewCopy.textContent=format.toUpperCase()+" 복사";
    recoveryPreviewSampleFileRecentExportPreviewCopy.disabled=!count;
@@ -4986,6 +4986,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!state)return;
   recoveryPreviewSampleFileRecentExportPreviewRevision++;
   state.recentFileQueryPreviewFormat=recoveryPreviewSampleFileRecentExportFormat.value;
+  clearRecoveryPreviewSampleRecentExportPreviewStatus();
   renderRecoveryPreviewSampleRecentExportPreview(state,getRecoveryPreviewSampleRecentExportView(state));
  });
  recoveryPreviewSampleFileRecentExportPreviewShowAll?.addEventListener("click",()=>{
@@ -5085,11 +5086,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!state||!recoveryPreviewSampleFileRecentExportPreview)return;
   recoveryPreviewSampleFileRecentExportPreviewRevision++;
   state.recentFileQueryPreviewFormat="txt";
+  clearRecoveryPreviewSampleRecentExportPreviewStatus();
   recoveryPreviewSampleFileRecentExportPreview.open=true;
   const view=getRecoveryPreviewSampleRecentExportView(state);
   renderRecoveryPreviewSampleRecentExportPreview(state,view);
   if(view.visibleQueries.length&&selectRecoveryPreviewText(recoveryPreviewSampleFileRecentExportPreviewText)){
-   if(recoveryPreviewSampleFileRecentExportStatus)recoveryPreviewSampleFileRecentExportStatus.textContent="미리보기 텍스트를 선택했습니다. 기기의 복사 메뉴를 사용하세요.";
+   if(recoveryPreviewSampleFileRecentExportPreviewStatus)recoveryPreviewSampleFileRecentExportPreviewStatus.textContent="미리보기 텍스트를 선택했습니다. 기기의 복사 메뉴를 사용하세요.";
   }else{
    recoveryPreviewSampleFileRecentExportPreviewSelect?.focus();
   }
