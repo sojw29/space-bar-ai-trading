@@ -2402,8 +2402,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
              <label>미리보기 형식 <select id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-format" style="min-height:44px"><option value="txt">복사할 텍스트</option><option value="csv">CSV</option><option value="json">JSON</option></select></label>
              <p id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-info" role="status"></p>
              <div class="receipt-quick-presets">
-              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-copy" type="button" style="min-height:44px" disabled>이 형식으로 복사</button>
-              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-save" type="button" style="min-height:44px" disabled>이 형식으로 저장</button>
+              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-copy" type="button" style="min-height:44px" disabled>TXT 복사</button>
+              <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-save" type="button" style="min-height:44px" disabled>TXT 저장</button>
               <button id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-select" type="button" style="min-height:44px" disabled>미리보기 내용 전체 선택</button>
               <span id="ai-meeting-progress-receipt-preset-preview-source-changes-recovery-preview-sample-file-recent-export-preview-status" role="status"></span>
              </div>
@@ -4932,8 +4932,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const content=count?formatRecoveryPreviewSampleRecentQueryExport(view,format):"";
   if(recoveryPreviewSampleFileRecentExportFormat)recoveryPreviewSampleFileRecentExportFormat.value=format;
   clearRecoveryPreviewSampleRecentExportPreviewStatus();
-  if(recoveryPreviewSampleFileRecentExportPreviewCopy)recoveryPreviewSampleFileRecentExportPreviewCopy.disabled=!count;
-  if(recoveryPreviewSampleFileRecentExportPreviewSave)recoveryPreviewSampleFileRecentExportPreviewSave.disabled=!count;
+  if(recoveryPreviewSampleFileRecentExportPreviewCopy){
+   recoveryPreviewSampleFileRecentExportPreviewCopy.textContent=format.toUpperCase()+" 복사";
+   recoveryPreviewSampleFileRecentExportPreviewCopy.disabled=!count;
+  }
+  if(recoveryPreviewSampleFileRecentExportPreviewSave){
+   recoveryPreviewSampleFileRecentExportPreviewSave.textContent=format.toUpperCase()+" 저장";
+   recoveryPreviewSampleFileRecentExportPreviewSave.disabled=!count;
+  }
   if(recoveryPreviewSampleFileRecentExportPreviewSelect)recoveryPreviewSampleFileRecentExportPreviewSelect.disabled=!count;
   if(recoveryPreviewSampleFileRecentExportPreviewText){
    recoveryPreviewSampleFileRecentExportPreviewText.hidden=!count;
