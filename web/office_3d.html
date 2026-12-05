@@ -5573,15 +5573,17 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFileSearch?.focus();
  });
  recoveryPreviewSampleFileSearch?.addEventListener("keydown",event=>{
+  // Some mobile keyboards emit key code 229 when committing composed text.
+  if(event.isComposing||event.keyCode===229)return;
   const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
-  if(event.key==="Escape"&&!event.isComposing&&recoveryPreviewSampleFileSearch.value){
+  if(event.key==="Escape"&&recoveryPreviewSampleFileSearch.value){
    event.preventDefault();
    event.stopPropagation();
    recoveryPreviewSampleFileSearch.value="";
    searchRecoveryPreviewSampleFile();
    return;
   }
-  if(event.key!=="Enter"||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||!preview||recoveryPreviewSampleFileSearch.disabled)return;
+  if(event.key!=="Enter"||event.altKey||event.ctrlKey||event.metaKey||!preview||recoveryPreviewSampleFileSearch.disabled)return;
   event.preventDefault();
   if(preview.matches.length)moveRecoveryPreviewSampleFileMatch(preview.matchIndex+(event.shiftKey?-1:1));
   recordRecoveryPreviewSampleFileQuery();
