@@ -5555,10 +5555,21 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    moveRecoveryPreviewSampleFileMatch(nextIndex<0?preview.matches.length-1:nextIndex);
   }else showRecoveryPreviewSampleFilePage(preview.index);
  }
- recoveryPreviewSampleFileSearch?.addEventListener("input",event=>{
-  if(!event?.isComposing)searchRecoveryPreviewSampleFile();
+ let committedFileSearchValue=null;
+ recoveryPreviewSampleFileSearch?.addEventListener("compositionstart",()=>{
+  committedFileSearchValue=null;
  });
- recoveryPreviewSampleFileSearch?.addEventListener("compositionend",()=>searchRecoveryPreviewSampleFile());
+ recoveryPreviewSampleFileSearch?.addEventListener("input",event=>{
+  if(event?.isComposing)return;
+  const alreadySearched=event?.inputType==="insertCompositionText"&&
+   committedFileSearchValue===recoveryPreviewSampleFileSearch.value;
+  committedFileSearchValue=null;
+  if(!alreadySearched)searchRecoveryPreviewSampleFile();
+ });
+ recoveryPreviewSampleFileSearch?.addEventListener("compositionend",()=>{
+  committedFileSearchValue=recoveryPreviewSampleFileSearch.value;
+  searchRecoveryPreviewSampleFile();
+ });
  for(const option of [recoveryPreviewSampleFileCase,recoveryPreviewSampleFileWord]){
   option?.addEventListener("change",()=>searchRecoveryPreviewSampleFile(true));
  }
