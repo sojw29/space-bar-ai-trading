@@ -5029,12 +5029,16 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   let message;
   try{
    const content=formatRecoveryPreviewSampleRecentQueryExport(view,format);
-   if(copy)await navigator.clipboard.writeText(content);
-   else{
+   const count=view.visibleQueries.length+"건";
+   if(copy){
+    await navigator.clipboard.writeText(content);
+    message=label+" 완료 · "+count;
+   }else{
     const mime={txt:"text/plain;charset=utf-8",csv:"text/csv;charset=utf-8",json:"application/json"};
-    saveMeetingFile(content,recoveryPreviewSampleRecentExportFilename(view,format),mime[format]);
+    const filename=recoveryPreviewSampleRecentExportFilename(view,format);
+    saveMeetingFile(content,filename,mime[format]);
+    message=label+" 요청 · "+count+" · "+filename;
    }
-   message=label+(copy?" 완료":" 요청")+" · "+view.visibleQueries.length+"건";
   }catch(_){
    message=copy&&fromPreview
     ?"복사할 수 없습니다. 전체 선택으로 내용을 복사할 수 있습니다."
