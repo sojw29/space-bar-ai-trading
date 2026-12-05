@@ -4927,6 +4927,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   for(const [button] of recoveryPreviewSampleRecentExportButtons)if(button)button.disabled=!view.visibleQueries.length;
   renderRecoveryPreviewSampleRecentExportPreview(state,view);
  }
+ function recoveryPreviewSampleRecentExportEmptyMessage(view){
+  if(!view.queries.length)return "파일에서 검색하면 여기에 검색 기록이 표시됩니다.";
+  if(view.scope==="changed"&&!view.preview?.content)return "비교할 파일을 열거나 내보낼 기록을 전체 기록으로 바꾸세요.";
+  return "선택한 범위에 기록이 없습니다. 내보낼 기록을 전체 기록으로 바꿔 보세요.";
+ }
  function renderRecoveryPreviewSampleRecentExportPreview(state,view){
   if(!recoveryPreviewSampleFileRecentExportPreview?.open)return;
   const format=state.recentFileQueryPreviewFormat??"txt";
@@ -4953,7 +4958,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(recoveryPreviewSampleFileRecentExportPreviewInfo){
    recoveryPreviewSampleFileRecentExportPreviewInfo.textContent=count
     ?count+"건 · "+new Blob([content]).size.toLocaleString("ko-KR")+"바이트 · "+recoveryPreviewSampleRecentExportFilename(view,format)
-    :"미리 볼 검색 기록이 없습니다.";
+    :recoveryPreviewSampleRecentExportEmptyMessage(view);
   }
  }
  recoveryPreviewSampleFileRecentExportPreview?.addEventListener("toggle",()=>{
