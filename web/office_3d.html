@@ -5059,9 +5059,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     message=label+" 요청 · "+count+" · "+filename;
    }
   }catch(_){
-   message=copy&&fromPreview
-    ?"복사할 수 없습니다. 전체 선택으로 내용을 복사할 수 있습니다."
-    :label+" 작업을 완료할 수 없습니다.";
+   if(copy){
+    message=fromPreview
+     ?"자동 복사에 실패했습니다. ‘미리보기 내용 전체 선택’을 누른 뒤 직접 복사하세요."
+     :"자동 복사에 실패했습니다. 내보내기 미리보기에서 ‘복사할 텍스트’를 선택한 뒤 내용을 전체 선택해 복사하세요.";
+   }else{
+    message=label+" 작업을 완료할 수 없습니다.";
+   }
   }
   const currentRevision=fromPreview?recoveryPreviewSampleFileRecentExportPreviewRevision:recoveryPreviewSampleFileRecentExportRevision;
   if(status&&revision===currentRevision&&pendingRecoveryPreview?.suggestionSample===state){
