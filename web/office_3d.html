@@ -5575,7 +5575,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  });
  recoveryPreviewSampleFileSearch?.addEventListener("keydown",event=>{
   // Some mobile keyboards emit key code 229 when committing composed text.
-  if(event.isComposing||event.keyCode===229)return;
+  if(event.isComposing||event.keyCode===229){
+   if(event.key==="Escape")event.stopPropagation();
+   return;
+  }
   const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
   if(event.key==="Escape"&&recoveryPreviewSampleFileSearch.value){
    event.preventDefault();
