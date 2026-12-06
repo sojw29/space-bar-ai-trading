@@ -5638,11 +5638,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   recoveryPreviewSampleFileSearch.focus();
  });
  for(const [button,last] of [[recoveryPreviewSampleFileMatchFirst,false],[recoveryPreviewSampleFileMatchLast,true]]){
-  button?.addEventListener("click",()=>{
+  button?.addEventListener("click",event=>{
    const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
    if(!preview||button.disabled)return;
    moveRecoveryPreviewSampleFileMatch(last?preview.matches.length-1:0);
-   recoveryPreviewSampleFileMatchPicker?.focus();
+   if(event?.pointerType!=="touch")recoveryPreviewSampleFileMatchPicker?.focus();
   });
  }
  for(const [button,step] of [[recoveryPreviewSampleFileMatchPrev,-1],[recoveryPreviewSampleFileMatchNext,1]]){
