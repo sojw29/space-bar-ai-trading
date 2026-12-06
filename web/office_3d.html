@@ -5609,6 +5609,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const number=Number(recoveryPreviewSampleFileMatchPicker.value);
   if(!Number.isInteger(number)||number<1||number>preview.matches.length){
    recoveryPreviewSampleFileMatchPicker.value=String(preview.matchIndex+1);
+   if(recoveryPreviewSampleFileMatchPosition){
+    recoveryPreviewSampleFileMatchPosition.textContent="1~"+preview.matches.length+" 사이의 일치 번호를 입력하세요."+" · 현재 "+(preview.matchIndex+1)+" / "+preview.matches.length;
+   }
    return;
   }
   moveRecoveryPreviewSampleFileMatch(number-1);
