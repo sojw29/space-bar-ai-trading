@@ -5603,6 +5603,15 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(preview.matches.length)moveRecoveryPreviewSampleFileMatch(preview.matchIndex+(event.shiftKey?-1:1));
   recordRecoveryPreviewSampleFileQuery();
  });
+ recoveryPreviewSampleFileMatchPicker?.addEventListener("keydown",event=>{
+  const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
+  if(event.key!=="Escape"||event.isComposing||event.keyCode===229||!preview)return;
+  const currentNumber=String(preview.matchIndex+1);
+  if(recoveryPreviewSampleFileMatchPicker.value===currentNumber)return;
+  event.preventDefault();
+  event.stopPropagation();
+  recoveryPreviewSampleFileMatchPicker.value=currentNumber;
+ });
  recoveryPreviewSampleFileMatchPicker?.addEventListener("change",()=>{
   const preview=pendingRecoveryPreview?.suggestionSample?.filePreview;
   if(!preview||recoveryPreviewSampleFileMatchPicker.disabled)return;
