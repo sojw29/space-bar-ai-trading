@@ -5235,7 +5235,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(event.key!=="Enter"||event.isComposing||event.keyCode===229||
      event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
    event.preventDefault();
-   if(event.repeat)return;
+   if(event.repeat||input.getAttribute("aria-invalid")==="true")return;
    if(input===recoveryPreviewSampleFileRangeStart)recoveryPreviewSampleFileRangeEnd?.focus();
    else input.blur();
   });
