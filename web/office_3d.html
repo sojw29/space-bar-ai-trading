@@ -5596,10 +5596,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   syncRecoveryPreviewSampleFileMatchOptions(preview);
   syncRecoveryPreviewSampleMatchedPages(preview);
  });
- recoveryPreviewSampleFileResetOptions?.addEventListener("click",()=>{
+ recoveryPreviewSampleFileResetOptions?.addEventListener("click",event=>{
   for(const option of recoveryPreviewSampleFileOptions)option.checked=false;
   searchRecoveryPreviewSampleFile(true);
-  recoveryPreviewSampleFileSearch?.focus();
+  if(event?.pointerType!=="touch")recoveryPreviewSampleFileSearch?.focus();
  });
  recoveryPreviewSampleFileSearch?.addEventListener("keydown",event=>{
   // Some mobile keyboards emit key code 229 when committing composed text.
