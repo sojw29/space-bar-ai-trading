@@ -65,6 +65,7 @@ aside{display:grid;align-content:start;gap:14px}.panel{border:1px solid #314967;
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 #meeting-progress-stages:not([hidden]){display:flex}
 .receipt-quick-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:6px}
+.receipt-quick-presets input[aria-invalid="true"]{border:2px solid #ff9ca8}
 .receipt-export-feedback{grid-column:1/-1;overflow-wrap:anywhere}
 .receipt-summary-hits:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-block:8px}
 .receipt-summary-hits>[role="status"],.receipt-summary-hits>label,.receipt-summary-hits>.receipt-summary-hit-source{grid-column:1/-1}
