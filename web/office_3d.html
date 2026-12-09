@@ -2893,8 +2893,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 </select></div>
 <div style="margin-top:8px"><label for="ai-meeting-search">발언·우려 검색</label>
 <input id="ai-meeting-search" type="search" maxlength="120" autocomplete="off" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" placeholder="발언 번호 또는 검색어" enterkeyhint="search" style="box-sizing:border-box;max-width:100%;min-height:44px;font-size:16px;padding:7px;background:#152941;color:#e8f4ff;border:1px solid #547c9a;border-radius:6px"></div>
-<button id="ai-meeting-view-reset" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" style="margin-top:8px;padding:7px" disabled>필터·검색 초기화</button>
-<button id="ai-meeting-search-original" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;padding:7px" hidden>원문 보기</button>
+<button id="ai-meeting-view-reset" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" style="margin-top:8px;min-height:44px;padding:7px" disabled>필터·검색 초기화</button>
+<button id="ai-meeting-search-original" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" hidden>원문 보기</button>
 <p id="ai-meeting-agent-count" role="status" aria-live="polite"></p>
 <p class="notice">검색·선택에 초점이 있는 동안 정기 자동 조회를 잠시 멈춥니다. 수동 다시 확인과 기록 만료 검사는 계속 동작합니다.</p>
 </div>
