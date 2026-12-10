@@ -2625,19 +2625,19 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
        </div>
        <details id="ai-meeting-progress-receipt-preset-preview-list-more">
         <summary id="ai-meeting-progress-receipt-preset-preview-list-more-label" style="min-height:44px">목록 필터와 정렬 더 보기</summary>
-        <label>회의 <select id="ai-meeting-progress-receipt-preset-preview-list-side" style="min-height:44px">
+        <label>회의 <select id="ai-meeting-progress-receipt-preset-preview-list-side" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
          <option value="all">전체</option><option value="earlier">이전 회의</option><option value="later">이후 회의</option>
         </select></label>
-        <label>에이전트 <select id="ai-meeting-progress-receipt-preset-preview-list-agent" style="min-height:44px">
+        <label>에이전트 <select id="ai-meeting-progress-receipt-preset-preview-list-agent" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
          <option value="all">전체</option><option>ATLAS</option><option>QUANT</option><option>GUARDIAN</option><option>COMMANDER</option>
         </select></label>
-        <label>회의 단계 <select id="ai-meeting-progress-receipt-preset-preview-list-phase" style="min-height:44px">
+        <label>회의 단계 <select id="ai-meeting-progress-receipt-preset-preview-list-phase" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
          <option value="all">전체</option><option value="ANALYSIS">초기 분석</option><option value="PEER_REVIEW">상호 검토</option><option value="CONCLUSION">최종 결론</option>
         </select></label>
-        <label>발언 판정 <select id="ai-meeting-progress-receipt-preset-preview-list-verdict" style="min-height:44px">
+        <label>발언 판정 <select id="ai-meeting-progress-receipt-preset-preview-list-verdict" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
          <option value="all">전체</option><option value="OBSERVATION_ONLY">관측 요약</option><option value="REVIEW_NEEDED">추가 검토 필요</option><option value="INSUFFICIENT_DATA">자료 부족</option>
         </select></label>
-        <label>미리보기 목록 정렬 <select id="ai-meeting-progress-receipt-preset-preview-list-order" style="min-height:44px">
+        <label>미리보기 목록 정렬 <select id="ai-meeting-progress-receipt-preset-preview-list-order" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
          <option value="default">적용 후 순서</option><option value="later">이후 회의 먼저</option><option value="unreviewed">미검토 먼저</option>
          <option value="reviewed">검토 완료 먼저</option><option value="id">발언 번호순</option><option value="agent">에이전트 이름순</option>
          <option value="phase">최종 결론 먼저</option><option value="verdict">자료 부족 판정 먼저</option>
