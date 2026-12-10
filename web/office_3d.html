@@ -2672,8 +2672,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
       <label>적용 후 이동 <select id="ai-meeting-progress-receipt-preset-preview-jump" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></select></label>
       <button id="ai-meeting-progress-receipt-preset-preview-jump-clear" type="button" style="min-height:44px" hidden>이동 선택 해제</button>
       <p id="ai-meeting-progress-receipt-preset-preview-jump-status" role="status"></p>
-      <button id="ai-meeting-progress-receipt-preset-preview-apply" type="button" style="min-height:44px">조합 적용</button>
-      <button id="ai-meeting-progress-receipt-preset-preview-cancel" type="button" style="min-height:44px">미리보기 취소</button>
+      <div class="receipt-quick-presets">
+       <button id="ai-meeting-progress-receipt-preset-preview-apply" type="button" style="min-height:44px">조합 적용</button>
+       <button id="ai-meeting-progress-receipt-preset-preview-cancel" type="button" style="min-height:44px">미리보기 취소</button>
+      </div>
      </div>
      <button id="ai-meeting-progress-receipt-preset-undo" type="button" style="min-height:44px" disabled>직전 조합 되돌리기</button>
      <button id="ai-meeting-progress-receipt-preset-redo" type="button" style="min-height:44px" disabled>직전 조합 다시 적용</button>
