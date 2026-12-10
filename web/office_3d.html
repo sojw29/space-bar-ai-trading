@@ -2662,8 +2662,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
         <button id="ai-meeting-progress-receipt-preset-preview-list-reserve-current" type="button" style="min-height:44px" disabled>현재 결과를 적용 후 이동 대상으로 선택</button>
         <p id="ai-meeting-progress-receipt-preset-preview-list-position" role="status"></p>
        </div>
-       <button id="ai-meeting-progress-receipt-preset-preview-list-expand" type="button" style="min-height:44px" disabled>검색 결과 펼치기</button>
-       <button id="ai-meeting-progress-receipt-preset-preview-list-collapse" type="button" style="min-height:44px" disabled>검색 결과 접기</button>
+       <div class="receipt-quick-presets">
+        <button id="ai-meeting-progress-receipt-preset-preview-list-expand" type="button" style="min-height:44px" disabled>검색 결과 펼치기</button>
+        <button id="ai-meeting-progress-receipt-preset-preview-list-collapse" type="button" style="min-height:44px" disabled>검색 결과 접기</button>
+       </div>
        <button id="ai-meeting-progress-receipt-preset-preview-list-open-jump" type="button" style="min-height:44px" hidden>선택한 이동 발언 열기</button>
        <p id="ai-meeting-progress-receipt-preset-preview-list-hidden-jump" role="status" hidden>선택한 이동 발언이 현재 미리보기 목록 조건에 가려져 있습니다.</p>
        <button id="ai-meeting-progress-receipt-preset-preview-list-reveal-jump" type="button" style="min-height:44px" hidden>이동 발언 표시</button>
