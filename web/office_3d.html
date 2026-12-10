@@ -2625,6 +2625,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
         <button id="ai-meeting-progress-receipt-preset-preview-list-quick-unreviewed" type="button" aria-pressed="false" style="min-height:44px">미검토</button>
         <button id="ai-meeting-progress-receipt-preset-preview-list-quick-reviewed" type="button" aria-pressed="false" style="min-height:44px">검토 완료</button>
        </div>
+       <p id="ai-meeting-progress-receipt-preset-preview-list-count" role="status"></p>
        <details id="ai-meeting-progress-receipt-preset-preview-list-more">
         <summary id="ai-meeting-progress-receipt-preset-preview-list-more-label" style="min-height:44px">목록 필터와 정렬 더 보기</summary>
         <label>회의 <select id="ai-meeting-progress-receipt-preset-preview-list-side" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px">
@@ -2647,7 +2648,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
        </details>
        <div id="ai-meeting-progress-receipt-preset-preview-list-active" role="group" aria-label="적용 중인 미리보기 목록 조건" hidden></div>
        <button id="ai-meeting-progress-receipt-preset-preview-list-reset" type="button" style="min-height:44px" disabled>목록 조건 초기화</button>
-       <p id="ai-meeting-progress-receipt-preset-preview-list-count" role="status"></p>
        <button id="ai-meeting-progress-receipt-preset-preview-list-recovery-undo" type="button" style="min-height:44px" hidden>목록 조건 해제 되돌리기</button>
        <button id="ai-meeting-progress-receipt-preset-preview-list-recovery-redo" type="button" style="min-height:44px" hidden>목록 조건 다시 해제</button>
        <p id="ai-meeting-progress-receipt-preset-preview-list-recovery-status" role="status"></p>
