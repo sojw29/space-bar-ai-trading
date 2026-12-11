@@ -2182,7 +2182,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    <p id="ai-meeting-progress-match-count" role="status"></p>
    <ul id="ai-meeting-evidence-progress-statements"></ul>
   </details>
-  <button id="ai-meeting-progress-apply-visible" type="button" style="min-height:44px" hidden disabled>표시된 발언만 적용</button>
+  <button id="ai-meeting-progress-apply-visible" type="button" aria-describedby="ai-meeting-progress-match-count" style="min-height:44px" hidden disabled>표시된 발언만 적용</button>
   <button id="ai-meeting-evidence-progress-apply" type="button" style="min-height:44px" hidden disabled>검토 진행 적용</button>
   <button id="ai-meeting-evidence-progress-cancel" type="button" style="min-height:44px" hidden>불러오기 취소</button>
   <p id="ai-meeting-evidence-progress-file-status" role="status" style="overflow-wrap:anywhere"></p>
