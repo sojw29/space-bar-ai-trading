@@ -2189,7 +2189,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   <details id="ai-meeting-progress-receipt" hidden>
    <summary id="ai-meeting-progress-receipt-heading" style="min-height:44px">마지막 복원 내역</summary>
    <p id="ai-meeting-progress-receipt-summary" style="overflow-wrap:anywhere"></p>
-   <label>복원 발언 검색 <input id="ai-meeting-progress-receipt-search" type="search" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="40" placeholder="발언 번호, 에이전트 또는 요약" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
+   <label>복원 발언 검색 <input id="ai-meeting-progress-receipt-search" type="search" aria-describedby="ai-meeting-progress-receipt-count" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="40" placeholder="발언 번호, 에이전트 또는 요약" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
    <button id="ai-meeting-progress-receipt-clear-search" type="button" style="min-height:44px" disabled>검색어 지우기</button>
    <div role="group" aria-label="회의 범위 빠른 필터">
     <button id="ai-meeting-progress-receipt-quick-earlier" type="button" style="min-height:44px" aria-pressed="false">이전 회의만</button>
