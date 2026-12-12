@@ -9413,7 +9413,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    " · 판정 "+visible.filter(entry=>entry.verdictChanged).length+
    " · 요약 "+visible.filter(entry=>entry.summaryChanged).length+
    " · 우려 "+visible.filter(entry=>entry.concernsChanged).length:
-   contentView?"조건에 맞는 발언 변경 없음":"조건에 맞는 판정 변경 없음";
+   (contentView?"조건에 맞는 발언 변경 없음":"조건에 맞는 판정 변경 없음")+
+   (search?". 검색어를 바꾸거나 ‘발언 검색어 지우기’를 누르세요.":"");
   if(comparisonToggle){
    const kind=pickedOnly?"선택 발언":contentView?"발언 변경":"판정 변경";
    comparisonToggle.disabled=visible.length===0;
