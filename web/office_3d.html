@@ -2103,7 +2103,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   <button id="ai-meeting-pick-concern-type" type="button" style="min-height:44px" disabled>이 유형 모두 선택</button>
   <button id="ai-meeting-unpick-concern-type" type="button" style="min-height:44px" disabled>이 유형 선택 해제</button>
   <button id="ai-meeting-open-picked-concern" type="button" style="min-height:44px" disabled>첫 선택 우려 열기</button>
-  <label>최종 우려 검색 <input id="ai-meeting-concern-search" type="search" enterkeyhint="go" maxlength="120" placeholder="우려 문구 또는 발언 번호" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
+  <label>최종 우려 검색 <input id="ai-meeting-concern-search" type="search" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="ai-meeting-concern-match-count" enterkeyhint="go" maxlength="120" placeholder="우려 문구 또는 발언 번호" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
   <button id="ai-meeting-concern-clear-search" type="button" style="min-height:44px" disabled>검색어 지우기</button>
   <label>우려 유형 <select id="ai-meeting-concern-filter-type" style="display:block;width:100%;min-width:0;min-height:44px;font-size:16px">
    <option value="all">전체 유형</option><option value="added">새로 기록된 우려</option>
