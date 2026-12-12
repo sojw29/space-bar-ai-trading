@@ -451,6 +451,16 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    elements['ai-meeting-evidence-clear-search'].click();
    assert.equal(evidenceSearchInput.value,'');
    assert.equal(picker.disabled,false);
+   evidenceSearchInput.value='M07';evidenceSearchInput.input();
+   let evidenceEnterHandled=false;
+   const evidenceEnter={key:'Enter',preventDefault(){evidenceEnterHandled=true}};
+   evidenceSearchInput.keydown({...evidenceEnter,isComposing:true});
+   assert.equal(evidenceEnterHandled,false);
+   evidenceSearchInput.keydown(evidenceEnter);
+   assert.equal(evidenceEnterHandled,true);
+   assert.match(evidencePosition.textContent,/이후 \[M07\]/);
+   elements['ai-meeting-evidence-clear-search'].click();
+
    const reviewButton=addedIssue.children[1].children.at(-2);
    const undoReview=elements['ai-meeting-evidence-undo-review'];
    const redoReview=elements['ai-meeting-evidence-redo-review'];
