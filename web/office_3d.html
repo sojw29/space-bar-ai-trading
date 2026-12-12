@@ -9238,7 +9238,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const displayedReviewed=[...displayedKeys].filter(key=>reviewedEvidence.has(key)).length;
   if(visibleEvidenceProgress)visibleEvidenceProgress.textContent=displayedKeys.size?
    "표시된 근거 중 검토 완료 "+displayedReviewed+" / "+displayedKeys.size+"건 · 미검토 "+
-    (displayedKeys.size-displayedReviewed)+"건":"";
+    (displayedKeys.size-displayedReviewed)+"건":
+   evidenceFilters().search.trim()?"일치하는 근거 발언이 없습니다. 검색어를 바꾸거나 지워 보세요.":"";
   if(nextUnreviewedEvidence)nextUnreviewedEvidence.disabled=displayedReviewed===displayedKeys.size;
   if(markVisibleEvidence)markVisibleEvidence.disabled=displayedReviewed===displayedKeys.size;
   if(unmarkVisibleEvidence)unmarkVisibleEvidence.disabled=displayedReviewed===0;
