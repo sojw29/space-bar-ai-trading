@@ -10560,6 +10560,13 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  verdictFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  statementSearch?.addEventListener("input",()=>{if(canUseRecord())applyAgentView();});
+ statementSearch?.addEventListener("keydown",event=>{
+  if(event.key!=="Enter"||event.isComposing||!statementSearch.value.trim()||!canUseRecord())return;
+  const first=renderedStatements.find(entry=>!entry.node.hidden);
+  if(!first)return;
+  event.preventDefault();
+  openStatement(first.node);
+ });
  clearStatementSearch?.addEventListener("click",()=>{
   if(!canUseRecord()||!statementSearch||clearStatementSearch.disabled)return;
   statementSearch.value="";

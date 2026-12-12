@@ -151,6 +151,13 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
     assert.match(rows[1].textContent,/^원문 · \[M02\]/);
     assert.match(rows[3].textContent,/^인용 발언 · \[M04\]/);
    }
+   let statementEnterHandled=false;
+   const statementEnter={key:'Enter',preventDefault(){statementEnterHandled=true}};
+   search.keydown({...statementEnter,isComposing:true});
+   assert.equal(statementEnterHandled,false);
+   search.keydown(statementEnter);
+   assert.equal(statementEnterHandled,true);
+   assert.equal(rows[1].focused,true);
    const original=elements['ai-meeting-search-original'];
    assert.equal(original.hidden,false);
    const filter=elements['ai-meeting-agent-filter'];
