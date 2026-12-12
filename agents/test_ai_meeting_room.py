@@ -3512,6 +3512,14 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    summaryChanges.checked=true;summaryChanges.change();
    concernChanges.checked=true;concernChanges.change();
    searchChange.value='[M01]';searchChange.input();
+   let comparisonEnterHandled=false;
+   const comparisonEnter={key:'Enter',preventDefault(){comparisonEnterHandled=true}};
+   searchChange.keydown({...comparisonEnter,isComposing:true});
+   assert.equal(comparisonEnterHandled,false);
+   searchChange.keydown(comparisonEnter);
+   assert.equal(comparisonEnterHandled,true);
+   assert.equal(evidence.children.find(node=>!node.hidden).open,true);
+
    assert.match(count.textContent,/발언 변경 1 .*판정 0 · 요약 1 · 우려 0/);
    assert.equal(evidence.children[2].hidden,true);
    scope.value='SUMMARY';scope.change();

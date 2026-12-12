@@ -9492,6 +9492,16 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  comparisonAgent?.addEventListener("change",applyComparisonFilters);
  comparisonPhase?.addEventListener("change",applyComparisonFilters);
  comparisonSearch?.addEventListener("input",applyComparisonFilters);
+ comparisonSearch?.addEventListener("keydown",event=>{
+  if(event.key!=="Enter"||event.isComposing||!comparisonSearch.value.trim()||pickedOnlyControl?.checked)return;
+  if(!pairedArchives&&!canUseRecord())return;
+  const [first]=applyComparisonFilters();
+  if(!first)return;
+  event.preventDefault();
+  first.node.open=true;
+  first.node.children[0].focus?.({preventScroll:true});
+  first.node.scrollIntoView?.({block:"nearest"});
+ });
  clearComparisonSearch?.addEventListener("click",()=>{
   if(!comparisonSearch||clearComparisonSearch.disabled)return;
   comparisonSearch.value="";
