@@ -9267,6 +9267,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  }
  concernSearch?.addEventListener("input",updateConcernView);
  concernEvidenceSearch?.addEventListener("input",updateConcernView);
+ concernEvidenceSearch?.addEventListener("keydown",event=>{
+  if(event.key!=="Enter"||event.isComposing||!evidenceFilters().search.trim()||!displayedEvidenceCards().length)return;
+  event.preventDefault();
+  navigateEvidence("first");
+ });
  for(const control of [concernEvidenceSide,concernEvidenceAgent,concernEvidencePhase,concernEvidenceVerdict]){
   control?.addEventListener("change",updateConcernView);
  }
