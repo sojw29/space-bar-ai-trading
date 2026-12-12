@@ -164,6 +164,8 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    assert.equal(rows[1].hidden,false);
    assert.equal(rows[1].focused,true);
    assert.equal(search.value,'m02');
+   search.value='no_matching_transcript_text';search.input();
+   assert.match(elements['ai-meeting-agent-count'].textContent,/표시할 발언 없음.*검색어 지우기/);
    const clearSearch=elements['ai-meeting-clear-statement-search'];
    assert.equal(clearSearch.disabled,false);
    clearSearch.click();
