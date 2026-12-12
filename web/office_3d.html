@@ -9259,7 +9259,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const hiddenPicks=pickedFinalConcerns.size-visiblePicks;
   if(concernMatchCount)concernMatchCount.textContent=filtered?
    (count?"표시된 우려 "+count+" / "+total+"건":"조건에 맞는 최종 우려가 없습니다.")+
-   (hiddenPicks?" · 필터로 숨겨진 선택 "+hiddenPicks+"건":""):"";
+   (hiddenPicks?" · 필터로 숨겨진 선택 "+hiddenPicks+"건":"")+
+   (!count&&query?" · 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":""):"";
   if(concernClearSearch)concernClearSearch.disabled=!concernSearch?.value;
   if(concernResetView)concernResetView.disabled=!filtered&&!concernSearch?.value&&search_scope==="all"&&
    (concernEvidenceSide?.value||"both")==="both"&&(concernEvidenceAgent?.value||"all")==="all"&&

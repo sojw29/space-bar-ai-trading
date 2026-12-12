@@ -3202,7 +3202,7 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    assert.match(scopedText,/검색어 "\[M04\]"/);
    assert.match(scopedText,/선택 우려만 보기 꺼짐/);
    pickedConcernOnly.checked=true;pickedConcernOnly.change();
-   assert.match(concernMatches.textContent,/조건에 맞는 최종 우려가 없습니다/);
+   assert.match(concernMatches.textContent,/조건에 맞는 최종 우려가 없습니다.*검색어 지우기/);
    assert.equal(concernSources.hidden,true);
    concernScope.value='earlier';concernScope.change();
    const clearConcernSearch=elements['ai-meeting-concern-clear-search'];
