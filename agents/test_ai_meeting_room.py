@@ -3536,6 +3536,7 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    const quick=(type)=>elements['ai-meeting-comparison-quick-'+type];
    assert.equal(elements['ai-meeting-comparison-quick-filters'].hidden,false);
    searchChange.value='missing text';searchChange.input();
+   assert.match(elements['ai-meeting-comparison-change-count'].textContent,/발언 검색어 지우기/);
    sort.value='REVERSE';sort.change();
    for(const type of ['VERDICT','SUMMARY','CONCERNS','ANY_CHANGE']){
     assert.equal(quick(type).disabled,false);
