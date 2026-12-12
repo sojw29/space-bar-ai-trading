@@ -2901,6 +2901,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 </select></div>
 <div style="margin-top:8px"><label for="ai-meeting-search">발언·우려 검색</label>
 <input id="ai-meeting-search" type="search" maxlength="120" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" placeholder="발언 번호 또는 검색어" enterkeyhint="search" style="box-sizing:border-box;display:block;width:100%;min-height:44px;font-size:16px;padding:7px;background:#152941;color:#e8f4ff;border:1px solid #547c9a;border-radius:6px"></div>
+<button id="ai-meeting-clear-statement-search" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" disabled>검색어 지우기</button>
 <button id="ai-meeting-view-reset" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" style="margin-top:8px;min-height:44px;padding:7px" disabled>필터·검색 초기화</button>
 <button id="ai-meeting-search-original" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" hidden>원문 보기</button>
 <p id="ai-meeting-agent-count" role="status" aria-live="polite"></p>
@@ -10470,6 +10471,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const phaseFilter=document.getElementById("ai-meeting-phase-filter");
  const verdictFilter=document.getElementById("ai-meeting-verdict-filter");
  const statementSearch=document.getElementById("ai-meeting-search");
+ const clearStatementSearch=document.getElementById("ai-meeting-clear-statement-search");
  const searchOriginal=document.getElementById("ai-meeting-search-original");
  let searchedOriginal=null;
  const resetView=document.getElementById("ai-meeting-view-reset");
@@ -10480,6 +10482,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   searchedOriginal=null;
   if(searchOriginal)searchOriginal.hidden=true;
   if(resetView)resetView.disabled=true;
+  if(clearStatementSearch)clearStatementSearch.disabled=true;
   if(agentControls)agentControls.hidden=true;
   if(agentFilter){agentFilter.value="ALL";agentFilter.disabled=true;}
   if(phaseFilter){phaseFilter.value="ALL";phaseFilter.disabled=true;}
@@ -10498,6 +10501,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(verdictFilter)verdictFilter.value=verdict;
   const query=typeof statementSearch?.value==="string"?statementSearch.value.slice(0,120).trim().toLowerCase():"";
   if(resetView)resetView.disabled=renderedStatements.length===0||(agent==="ALL"&&phase==="ALL"&&verdict==="ALL"&&!(statementSearch?.value));
+  if(clearStatementSearch)clearStatementSearch.disabled=renderedStatements.length===0||!statementSearch?.value;
   const searchedId=/^(?:\[(m0[1-7])\]|(m0[1-7]))$/.exec(query);
   const id=searchedId?(searchedId[1]??searchedId[2]):null;
   searchedOriginal=id?renderedStatements.find(entry=>entry.id===id):null;
@@ -10545,6 +10549,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  verdictFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  statementSearch?.addEventListener("input",()=>{if(canUseRecord())applyAgentView();});
+ clearStatementSearch?.addEventListener("click",()=>{
+  if(!canUseRecord()||!statementSearch||clearStatementSearch.disabled)return;
+  statementSearch.value="";
+  applyAgentView();
+  statementSearch.focus?.({preventScroll:true});
+ });
  resetView?.addEventListener("click",()=>{
   if(!canUseRecord()||resetView.disabled||renderedStatements.length===0)return;
   if(agentFilter)agentFilter.value="ALL";
