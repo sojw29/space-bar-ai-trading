@@ -447,6 +447,7 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    assert.match(evidencePosition.textContent,/^1 \/ /);
    const evidenceSearchInput=elements['ai-meeting-concern-evidence-search'];
    evidenceSearchInput.value='no match';evidenceSearchInput.input();
+   assert.match(elements['ai-meeting-evidence-visible-progress'].textContent,/일치하는 근거 발언이 없습니다/);
    assert.equal(picker.disabled,true);
    elements['ai-meeting-evidence-clear-search'].click();
    assert.equal(evidenceSearchInput.value,'');
