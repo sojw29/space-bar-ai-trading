@@ -2131,7 +2131,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   <label>근거 발언 단계 <select id="ai-meeting-concern-evidence-phase" style="display:block;width:100%;min-width:0;min-height:44px;font-size:16px">
    <option value="all">전체</option><option value="ANALYSIS">초기 분석</option><option value="PEER_REVIEW">상호 검토</option><option value="CONCLUSION">최종 결론</option>
   </select></label>
-  <label>근거 발언 검색 <input id="ai-meeting-concern-evidence-search" type="search" maxlength="120" placeholder="발언 요약 또는 발언 번호" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
+  <label>근거 발언 검색 <input id="ai-meeting-concern-evidence-search" type="search" enterkeyhint="search" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="ai-meeting-evidence-visible-progress" maxlength="120" placeholder="발언 요약 또는 발언 번호" style="display:block;width:100%;box-sizing:border-box;min-height:44px;font-size:16px"></label>
   <button id="ai-meeting-evidence-clear-search" type="button" style="min-height:44px" disabled>근거 발언 검색어 지우기</button>
   <label>근거 발언 판정 <select id="ai-meeting-concern-evidence-verdict" style="display:block;width:100%;min-width:0;min-height:44px;font-size:16px">
    <option value="all">전체</option><option value="OBSERVATION_ONLY">관측 요약</option>
