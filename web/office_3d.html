@@ -11116,9 +11116,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
       const entry=renderedStatements[i];
       if(!entry)return;
       if(entry.node.hidden){
-       previousView=filters.map(filter=>filter.value);
-       evidenceButton=button;
-       restore.hidden=false;
+       if(!previousView){
+        previousView=filters.map(filter=>filter.value);
+        evidenceButton=button;
+        restore.hidden=false;
+       }
        revealStatement(entry);
       }
       openStatement(entry.node);
