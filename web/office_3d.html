@@ -10662,6 +10662,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
  }
  let linkedTrigger=null;
+ let selectedTimelineRow=null;
  function adjacentStatement(offset){
   if(!activeStatement)return null;
   const visible=renderedStatements.filter(entry=>!entry.node.hidden);
@@ -10682,21 +10683,23 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(target)openStatement(target);
   });
  }
- function showLinkedPanel(trigger){
+ function showLinkedPanel(trigger,fromTimeline=false){
   resetTimelineSelection();
   linkedTrigger=trigger;
   linked.hidden=false;
   if(closeLinked)closeLinked.hidden=false;
   if(returnComparison)returnComparison.hidden=!comparisonOrigin;
   updateLinkedNavigation();
-  if(timeline?.contains?.(trigger)){
+  if(fromTimeline){
+   selectedTimelineRow=trigger;
    trigger.setAttribute?.("aria-pressed","true");
    linked.focus?.({preventScroll:true});
    linked.scrollIntoView?.({block:"nearest"});
   }
  }
  function resetTimelineSelection(){
-  if(linkedTrigger&&timeline?.contains?.(linkedTrigger))linkedTrigger.setAttribute?.("aria-pressed","false");
+  selectedTimelineRow?.setAttribute?.("aria-pressed","false");
+  selectedTimelineRow=null;
  }
  function clearLinked(){
   resetTimelineSelection();
@@ -11004,7 +11007,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
       "\n검토 단계에서 새로 언급: "+format(added)+
       "\n검토 단계에서 재언급 없음: "+format(notRepeated)+
       "\n※ 문구가 정확히 일치하는 경우만 동일 우려로 분류합니다. 재언급이 없다고 해결된 것은 아닙니다.";
-     showLinkedPanel(line);
+     showLinkedPanel(line,true);
     };
     line.addEventListener?.("click",showDetails);
     line.addEventListener?.("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();showDetails();}});
@@ -11025,7 +11028,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     const final=d.transcript[6];
     linked.textContent="COMMANDER 최종 결론 · "+labels[d.final_verdict]+"\n"+final.summary+
      (final.concerns.length?"\n최종 우려: "+final.concerns.join(" / "):"");
-    showLinkedPanel(conclusion);
+    showLinkedPanel(conclusion,true);
    };
    conclusion.addEventListener?.("click",showConclusion);
    conclusion.addEventListener?.("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();showConclusion();}});
