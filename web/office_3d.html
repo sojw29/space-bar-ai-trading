@@ -10856,6 +10856,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    item.textContent="["+statementId+"] "+t.agent+" · "+(i<3?"분석":i<6?"상호 검토":"결론")+" · "+labels[t.verdict]+"\n"+
     t.summary+(t.concerns.length?"\n우려: "+t.concerns.join(" / "):"");
    item.style.whiteSpace="pre-wrap";
+   item.style.overflowWrap="anywhere";
    if(i>=3&&i<6){
     const initial=d.transcript[i-3];
     const initialId=refs?refs[i].references[0]:"M"+String(i-2).padStart(2,"0");
