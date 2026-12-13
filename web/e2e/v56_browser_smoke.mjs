@@ -201,7 +201,7 @@ async function smoke(){
   source_generated_at_utc:source,started_at_utc:started,generated_at_utc:finished,
   final_verdict:"OBSERVATION_ONLY",workflow_execution_id:executionId,
   transcript:names.map((agent,i)=>({agent,phase:phases[i],
-   summary:"Offline fixture stage "+(i+1)+(i===3?" [M01]":""),concerns:[],verdict:"OBSERVATION_ONLY"}))
+   summary:"Offline fixture stage "+(i+1)+(i===3?" [M01]"+"\nReview detail.".repeat(60):""),concerns:[],verdict:"OBSERVATION_ONLY"}))
  };
  // Identity is enforced by the real server, not a mocked transcript route.
  const storedTranscript={...transcript,version:"AI_MEETING_1"};
@@ -647,7 +647,8 @@ async function smoke(){
    await meetingPage.locator('#ai-meeting-rows [data-statement-id="M04"]').click();
    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
    const openedDetail=await timelineDetail.boundingBox();
-   assert.ok(openedDetail.y<viewport.height&&openedDetail.y+openedDetail.height>0);
+   assert.ok(openedDetail.height>viewport.height);
+   assert.ok(openedDetail.y>=-1&&openedDetail.y<100,"long detail must begin at the top of the viewport");
    await timelineDetail.getByRole("button",{name:"[M01] 초기 분석으로 이동",exact:true}).click();
    assert.match(await timelineDetail.textContent(),/^선택 발언 \[M01\]/);
    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);

@@ -10686,7 +10686,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  }
  function focusLinkedDetail(){
   linked.focus?.({preventScroll:true});
-  linked.scrollIntoView?.({block:"nearest"});
+  linked.scrollIntoView?.({block:"start"});
  }
  function showLinkedPanel(trigger,fromTimeline=false){
   resetTimelineSelection();
