@@ -10913,7 +10913,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     item.tabIndex=0;
     item.setAttribute?.("role","button");
     item.setAttribute?.("aria-label",statementHeading+" · 연결 기록 확인");
-    const showLinked=()=>{
+    const showLinked=event=>{
      if(!canUseRecord())return;
      selectStatement(item);
      const formatSource=id=>{
@@ -10958,9 +10958,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
       linked.append?.(actions);
      }
      showLinkedPanel(item);
+     if(event?.isTrusted)focusLinkedDetail();
     };
     item.addEventListener?.("click",showLinked);
-    item.addEventListener?.("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();showLinked();}});
+    item.addEventListener?.("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();showLinked(event);}});
    }
    item.style.padding="9px 12px";
    item.style.margin="7px 0";
