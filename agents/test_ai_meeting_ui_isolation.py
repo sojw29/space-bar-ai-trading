@@ -30,9 +30,11 @@ class MeetingPanelIsolationTests(unittest.TestCase):
 
     def test_selection_and_expiry_cleanup(self):
         meeting = ROOM.split("/* Completed model meeting snapshots only.", 1)[1]
-        self.assertIn('node.setAttribute?.("aria-pressed",active?"true":"false")', meeting)
-        self.assertIn("markSelected(line)", meeting)
-        self.assertIn("markSelected(conclusion)", meeting)
+        self.assertIn('trigger.setAttribute?.("aria-pressed","true")', meeting)
+        self.assertIn('selectedTimelineRow?.setAttribute?.("aria-pressed","false")', meeting)
+        self.assertIn("function clearLinked(){\n  resetTimelineSelection();", meeting)
+        self.assertIn("showLinkedPanel(line,true)", meeting)
+        self.assertIn("showLinkedPanel(conclusion,true)", meeting)
         self.assertGreaterEqual(meeting.count("clearLinked();clearTimeline();"), 2)
         self.assertIn("timeline.replaceChildren(...lines)", meeting)
 
