@@ -10550,7 +10550,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+phases[phase]+" · "+states[verdict]+searchStatus+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
  }
  function openStatement(node){
-  node.tabIndex=-1;
   node.focus?.({preventScroll:true});
   node.scrollIntoView?.({block:"nearest"});
   node.click?.();
