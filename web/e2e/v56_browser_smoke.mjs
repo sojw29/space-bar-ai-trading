@@ -263,13 +263,16 @@ async function smoke(){
   await identityPage.getByLabel("발언 단계",{exact:true}).selectOption("PEER_REVIEW");
   await identityPage.getByLabel("검토 상태",{exact:true}).selectOption("OBSERVATION_ONLY");
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("stage 4");
-  const editingPoll=await identityPage.evaluate(()=>{
+  const pollWhileFocused=id=>identityPage.evaluate(id=>{
    const original=window.fetch;let reads=0;
    window.fetch=(...args)=>{if(String(args[0]).endsWith("/api/v1/meeting/transcript"))reads++;return original(...args)};
-   try{window.__meetingTranscriptPoll();return {reads,focused:document.activeElement===document.getElementById("ai-meeting-search")};}
+   try{window.__meetingTranscriptPoll();return {reads,focused:document.activeElement===document.getElementById(id)};}
    finally{window.fetch=original;}
-  });
-  assert.deepEqual(editingPoll,{reads:0,focused:true});
+  },id);
+  assert.deepEqual(await pollWhileFocused("ai-meeting-search"),{reads:0,focused:true});
+  await identityPage.locator("#ai-meeting-timeline").getByRole("button").first().click();
+  assert.deepEqual(await pollWhileFocused("ai-meeting-linked"),{reads:0,focused:true});
+  await identityPage.locator("#ai-meeting-close-linked").click();
   await identityPage.locator("#ai-meeting-summary").focus();
   await Promise.all([
    identityPage.waitForResponse(response=>response.url().endsWith("/api/v1/meeting/transcript")&&response.status()===200),
