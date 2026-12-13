@@ -630,6 +630,13 @@ async function smoke(){
    assert.equal(await linkedStatement.evaluate(node=>node===document.activeElement),true);
    assert.equal(await linkedStatement.evaluate(node=>node.tabIndex),0);
    assert.match(await meetingPage.locator("#ai-meeting-linked").textContent(),/^선택 발언 \[M02\] QUANT/);
+   for(const [id,statement] of [["next","M03"],["prev","M02"]]){
+    await meetingPage.locator("#ai-meeting-"+id+"-linked").click();
+    assert.ok((await timelineDetail.textContent()).startsWith("선택 발언 ["+statement+"]"));
+    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
+    const box=await timelineDetail.boundingBox();
+    assert.ok(box.y<viewport.height&&box.y+box.height>0);
+   }
    await meetingPage.locator("#ai-meeting-return-comparison").click();
    assert.equal(await meetingPage.locator("#ai-meeting-linked").isVisible(),false);
    assert.equal(await change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true})
