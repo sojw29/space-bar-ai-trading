@@ -626,6 +626,9 @@ async function smoke(){
    const grid=change.locator("div").first();
    assert.equal(await grid.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true);
    await change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true}).click();
+   const linkedStatement=meetingPage.locator('#ai-meeting-rows [data-statement-id="M02"]');
+   assert.equal(await linkedStatement.evaluate(node=>node===document.activeElement),true);
+   assert.equal(await linkedStatement.evaluate(node=>node.tabIndex),0);
    assert.match(await meetingPage.locator("#ai-meeting-linked").textContent(),/^선택 발언 \[M02\] QUANT/);
    await meetingPage.locator("#ai-meeting-return-comparison").click();
    assert.equal(await meetingPage.locator("#ai-meeting-linked").isVisible(),false);
