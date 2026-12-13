@@ -10681,9 +10681,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const target=adjacentStatement(offset);
    if(!target)return;
    target.click?.();
-   linked.focus?.({preventScroll:true});
-   linked.scrollIntoView?.({block:"nearest"});
+   focusLinkedDetail();
   });
+ }
+ function focusLinkedDetail(){
+  linked.focus?.({preventScroll:true});
+  linked.scrollIntoView?.({block:"nearest"});
  }
  function showLinkedPanel(trigger,fromTimeline=false){
   resetTimelineSelection();
@@ -10695,8 +10698,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(fromTimeline){
    selectedTimelineRow=trigger;
    trigger.setAttribute?.("aria-pressed","true");
-   linked.focus?.({preventScroll:true});
-   linked.scrollIntoView?.({block:"nearest"});
+   focusLinkedDetail();
   }
  }
  function resetTimelineSelection(){
@@ -10948,7 +10950,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
         const entry=renderedStatements[Number(id.slice(1))-1];
         if(!entry)return;
         revealStatement(entry);
-        openStatement(entry.node);
+        entry.node.click?.();
+        focusLinkedDetail();
        };
        actions.append?.(button);
       }
