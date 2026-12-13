@@ -138,8 +138,19 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
   if(mode==='citations'){
    const buttons=elements['ai-meeting-decision'].children[0].children;
    assert.deepEqual(buttons.map(button=>button.textContent),['[M02] 발언 보기','[M05] 발언 보기','이전 발언 보기 복원']);
+   const search=elements['ai-meeting-search'];
+   search.value='M07';search.input();
+   const phase=elements['ai-meeting-phase-filter'];
+   phase.value='CONCLUSION';phase.change();
    buttons[1].onclick();
    assert.equal(elements['ai-meeting-rows'].children[4].focused,true);
+   phase.value='PEER_REVIEW';phase.change();
+   buttons[0].onclick();
+   assert.equal(elements['ai-meeting-rows'].children[1].focused,true);
+   buttons[2].onclick();
+   assert.equal(phase.value,'CONCLUSION');
+   assert.equal(search.value,'M07');
+   assert.equal(buttons[1].focused,true);
   }
   if(mode==='peer-citation'){
    const rows=elements['ai-meeting-rows'].children;
