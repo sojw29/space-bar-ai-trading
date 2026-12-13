@@ -11093,6 +11093,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     restore.type="button";
     restore.textContent="이전 발언 보기 복원";
     restore.style.margin="4px";
+    restore.style.minHeight="44px";
     restore.hidden=true;
     const filters=[agentFilter,phaseFilter,verdictFilter,statementSearch].filter(Boolean);
     let previousView=null;
