@@ -10679,7 +10679,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   button?.addEventListener("click",()=>{
    if(!canUseRecord())return;
    const target=adjacentStatement(offset);
-   if(target)openStatement(target);
+   if(!target)return;
+   target.click?.();
+   linked.focus?.({preventScroll:true});
+   linked.scrollIntoView?.({block:"nearest"});
   });
  }
  function showLinkedPanel(trigger,fromTimeline=false){
