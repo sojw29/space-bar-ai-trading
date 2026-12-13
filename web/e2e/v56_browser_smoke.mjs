@@ -585,7 +585,9 @@ async function smoke(){
     assert.equal(await timelineDetail.evaluate(el=>el===document.activeElement),true);
     const detailBox=await timelineDetail.boundingBox();
     assert.ok(detailBox.y<viewport.height&&detailBox.y+detailBox.height>0);
+    assert.equal(await button.getAttribute("aria-pressed"),"true");
     await timelineDetail.press("Escape");
+    assert.equal(await button.getAttribute("aria-pressed"),"false");
     assert.equal(await timelineDetail.isVisible(),false);
     assert.equal(await button.evaluate(el=>el===document.activeElement),true);
    }
