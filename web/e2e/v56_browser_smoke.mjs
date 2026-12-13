@@ -578,6 +578,9 @@ async function smoke(){
    assert.equal(await timelineButtons.count(),4);
    for(const button of await timelineButtons.all()){
     assert.ok((await button.boundingBox()).height>=44, "meeting timeline button must be at least 44px tall");
+    const label=await button.textContent();
+    assert.equal(await meetingPage.locator("#ai-meeting-timeline")
+     .getByRole("button",{name:label+" · 상세 보기",exact:true}).count(),1);
    }
    const timelineDetail=meetingPage.locator("#ai-meeting-linked");
    for(const button of [timelineButtons.first(),timelineButtons.last()]){
