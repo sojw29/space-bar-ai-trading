@@ -10870,7 +10870,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
       t.concerns.some(c=>typeof c!=="string"||!c.trim()||c.length>400))throw Error("회의 발언 검증 실패");
    const item=document.createElement("p");
    const statementId=refs?refs[i].id:"M"+String(i+1).padStart(2,"0");
-   item.textContent="["+statementId+"] "+t.agent+" · "+(i<3?"분석":i<6?"상호 검토":"결론")+" · "+labels[t.verdict]+"\n"+
+   const statementHeading="["+statementId+"] "+t.agent+" · "+(i<3?"분석":i<6?"상호 검토":"결론")+" · "+labels[t.verdict];
+   item.textContent=statementHeading+"\n"+
     t.summary+(t.concerns.length?"\n우려: "+t.concerns.join(" / "):"");
    item.style.whiteSpace="pre-wrap";
    item.style.overflowWrap="anywhere";
@@ -10907,7 +10908,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(linked){
     item.tabIndex=0;
     item.setAttribute?.("role","button");
-    item.setAttribute?.("aria-label","발언 "+statementId+" 연결 기록 확인");
+    item.setAttribute?.("aria-label",statementHeading+" · 연결 기록 확인");
     const showLinked=()=>{
      if(!canUseRecord())return;
      selectStatement(item);
