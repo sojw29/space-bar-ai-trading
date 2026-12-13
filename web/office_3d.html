@@ -10987,7 +10987,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     line.style.cursor="pointer";
     line.setAttribute?.("aria-pressed","false");
     line.setAttribute?.("role","button");
-    line.setAttribute?.("aria-label",initial.agent+" 초기 분석 및 상호 검토 상세 보기");
+    line.setAttribute?.("aria-label",line.textContent+" · 상세 보기");
     const showDetails=()=>{
      if(!canUseRecord()||!linked)return;
      selectStatement(null);
@@ -11021,7 +11021,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    conclusion.style.cursor="pointer";
    conclusion.setAttribute?.("aria-pressed","false");
    conclusion.setAttribute?.("role","button");
-   conclusion.setAttribute?.("aria-label","COMMANDER 최종 결론 상세 보기");
+   conclusion.setAttribute?.("aria-label",conclusion.textContent+" · 상세 보기");
    const showConclusion=()=>{
     if(!canUseRecord()||!linked)return;
     selectStatement(null);
