@@ -574,6 +574,11 @@ async function smoke(){
   assert.match(await meetingPage.locator("#ai-meeting-connection-label").textContent(),/검증된 완료 기록 · 오프라인 테스트 · AI 실행 아님/);
   assert.equal(transcriptCalls,1);
   if(viewport.width===390){
+   const timelineButtons=meetingPage.locator("#ai-meeting-timeline").getByRole("button");
+   assert.equal(await timelineButtons.count(),4);
+   for(const button of await timelineButtons.all()){
+    assert.ok((await button.boundingBox()).height>=44, "meeting timeline button must be at least 44px tall");
+   }
    await meetingPage.locator("#ai-meeting-comparison > summary").click();
    const pin=meetingPage.locator("#ai-meeting-pin-comparison");
    assert.ok((await pin.boundingBox()).height>=44);
