@@ -9575,6 +9575,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const initial=record.transcript[index];
    const card=document.createElement("p");
    card.style.whiteSpace="pre-wrap";
+   card.style.overflowWrap="anywhere";
    card.textContent=review.agent+"\n["+initial.id+"] "+labels[initial.verdict]+" · "+initial.summary+
     "\n["+review.id+"] "+labels[review.verdict]+" · "+review.summary;
    card.append(statementShortcut(initial,"초기 분석 보기"),statementShortcut(review,"상호 검토 보기"));
