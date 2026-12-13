@@ -9557,6 +9557,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const button=document.createElement("button");
   button.type="button";
   button.style.margin="4px";
+  button.style.minHeight="44px";
   button.textContent="["+statement.id+"] "+label;
   button.addEventListener("click",()=>{
    if(!canUseRecord())return;
