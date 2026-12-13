@@ -2879,8 +2879,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 <div id="ai-meeting-timeline" aria-label="회의 판단 타임라인" hidden></div>
 <p id="ai-meeting-verdict-counts" role="note" aria-label="전체 회의 검토 상태별 발언 수" style="padding:8px;background:#152941" hidden></p>
 <div id="ai-meeting-review-shortcuts" hidden>
-<button id="ai-meeting-export-text" type="button" style="padding:7px;margin:4px 0" disabled>전체 회의 TXT 저장</button>
-<button id="ai-meeting-export-json" type="button" style="padding:7px;margin:4px 0" disabled>전체 회의 JSON 저장</button>
+<button id="ai-meeting-export-text" type="button" style="min-height:44px;padding:7px;margin:4px 0" disabled>전체 회의 TXT 저장</button>
+<button id="ai-meeting-export-json" type="button" style="min-height:44px;padding:7px;margin:4px 0" disabled>전체 회의 JSON 저장</button>
 <p id="ai-meeting-export-status" role="status" aria-live="polite"></p>
 <button id="ai-meeting-show-conclusion" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-verdict-counts ai-meeting-agent-count" style="min-height:44px;padding:7px;margin:4px 0" disabled>COMMANDER 결론만 보기</button>
 <button id="ai-meeting-show-review" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-verdict-counts ai-meeting-agent-count" style="min-height:44px;padding:7px;margin:4px 0" disabled>추가 검토 발언 보기</button>
