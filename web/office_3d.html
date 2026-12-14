@@ -10528,7 +10528,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const searchedId=/^(?:\[(m0[1-7])\]|(m0[1-7]))$/.exec(query);
   const id=searchedId?(searchedId[1]??searchedId[2]):null;
   searchedOriginal=id?renderedStatements.find(entry=>entry.id===id):null;
-  if(searchOriginal)searchOriginal.hidden=!searchedOriginal;
+  if(searchOriginal){
+   searchOriginal.hidden=!searchedOriginal;
+   searchOriginal.textContent=searchedOriginal?"["+searchedOriginal.id.toUpperCase()+"] 원문 보기":"원문 보기";
+  }
   const term=id?"["+id+"]":query;
   let count=0,originalCount=0;
   for(const entry of renderedStatements){
