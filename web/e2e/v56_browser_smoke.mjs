@@ -679,7 +679,10 @@ async function smoke(){
    const comparisonShortcut=change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true});
    assert.equal(await comparisonShortcut.evaluate(node=>node===document.activeElement),true);
    await comparisonShortcut.click();
-   await meetingPage.locator("#ai-meeting-return-comparison").click();
+   const backToComparison=meetingPage.locator("#ai-meeting-return-comparison");
+   const backBox=await backToComparison.boundingBox();
+   assert.ok(backBox.y>=-1&&backBox.y+backBox.height<=viewport.height);
+   await backToComparison.click();
    assert.equal(await meetingPage.locator("#ai-meeting-linked").isVisible(),false);
    assert.equal(await change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true})
     .evaluate(node=>node===document.activeElement),true);
