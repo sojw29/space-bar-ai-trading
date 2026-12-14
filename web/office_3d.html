@@ -10522,10 +10522,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const states={ALL:"전체 검토 상태",OBSERVATION_ONLY:"관측 요약",REVIEW_NEEDED:"추가 검토 필요",INSUFFICIENT_DATA:"자료 부족"};
   const requestedVerdict=verdictFilter?.value,verdict=Object.hasOwn(states,requestedVerdict)?requestedVerdict:"ALL";
   if(verdictFilter)verdictFilter.value=verdict;
-  const query=typeof statementSearch?.value==="string"?statementSearch.value.slice(0,120).trim().toLowerCase():"";
+  const query=typeof statementSearch?.value==="string"?statementSearch.value.slice(0,120).normalize("NFKC").trim().toLowerCase():"";
   if(resetView)resetView.disabled=renderedStatements.length===0||(agent==="ALL"&&phase==="ALL"&&verdict==="ALL"&&!(statementSearch?.value));
   if(clearStatementSearch)clearStatementSearch.disabled=renderedStatements.length===0||!statementSearch?.value;
-  const searchedId=/^(?:\[m0?([1-7])\]|m0?([1-7]))$/.exec(query.normalize("NFKC").toLowerCase());
+  const searchedId=/^(?:\[m0?([1-7])\]|m0?([1-7]))$/.exec(query);
   const id=searchedId?"m0"+(searchedId[1]??searchedId[2]):null;
   searchedOriginal=id?renderedStatements.find(entry=>entry.id===id):null;
   if(searchOriginal){
@@ -11067,7 +11067,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   renderedStatements=output.map((node,i)=>{
    const {agent,phase,verdict,summary,concerns}=d.transcript[i];
    const id=refs?.[i].id??"M"+String(i+1).padStart(2,"0");
-   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:["["+id+"]",agent,summary,...concerns].join("\n").toLowerCase()};
+   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:["["+id+"]",agent,summary,...concerns].join("\n").normalize("NFKC").toLowerCase()};
   });
   if(agentControls)agentControls.hidden=false;
   if(agentFilter){agentFilter.value="ALL";agentFilter.disabled=false;}
