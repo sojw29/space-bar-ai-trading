@@ -243,6 +243,8 @@ async function smoke(){
   }
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("gUaRdIaN");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
+  await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("ＧＵＡＲＤＩＡＮ");
+  assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("STAGE 4");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("QUANT");
