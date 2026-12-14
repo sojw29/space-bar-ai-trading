@@ -10542,9 +10542,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
   const term=id?"["+id+"]":query;
   let count=0,originalCount=0;
+  let hasSearchMatch=false;
   for(const entry of renderedStatements){
+   const matchesSearch=entry.searchText.includes(term);
+   hasSearchMatch ||= matchesSearch;
    entry.node.hidden=(agent!=="ALL"&&entry.agent!==agent)||(phase!=="ALL"&&entry.phase!==phase)||
-    (verdict!=="ALL"&&entry.verdict!==verdict)||(term!==""&&!entry.searchText.includes(term));
+    (verdict!=="ALL"&&entry.verdict!==verdict)||!matchesSearch;
    const matchLabel=id&&!entry.node.hidden?(entry.id===id?"원문":"인용 발언"):"";
    const prefix=matchLabel?matchLabel+" · ":"";
    entry.node.textContent=prefix+entry.text;
@@ -10558,7 +10561,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   else updateLinkedNavigation();
   const searchStatus=id?" · 원문 "+originalCount+"개 · 인용 발언 "+(count-originalCount)+"개":query?" · 검색 적용":"";
   const emptyHint=count===0
-   ? (query?" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":" · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
+   ? (query&&!hasSearchMatch?" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":" · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
    : "";
   if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+phases[phase]+" · "+states[verdict]+searchStatus+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
  }
