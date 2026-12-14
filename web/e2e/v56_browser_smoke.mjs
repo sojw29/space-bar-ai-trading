@@ -604,7 +604,12 @@ async function smoke(){
    assert.equal(await searchDetail.evaluate(node=>node===document.activeElement),true);
    await searchDetail.press("Escape");
    assert.equal(await viewOriginal.evaluate(node=>node===document.activeElement),true);
-   await statementSearch.fill("");
+   const speechPhase=meetingPage.locator("#ai-meeting-phase-filter");
+   await speechPhase.selectOption("ANALYSIS");
+   await statementSearch.press("Escape");
+   assert.equal(await statementSearch.inputValue(),"");
+   assert.equal(await speechPhase.inputValue(),"ANALYSIS");
+   await speechPhase.selectOption("ALL");
    assert.equal(await statementRows.getByRole("button",{name:/^\[M01\]/}).count(),1);
    assert.equal(await statementRows.getByRole("button",{name:/^\[M04\]/}).count(),1);
    const timelineButtons=meetingPage.locator("#ai-meeting-timeline").getByRole("button");
