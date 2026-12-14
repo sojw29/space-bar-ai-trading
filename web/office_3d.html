@@ -10666,13 +10666,16 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!activeStatement)return null;
   const visible=renderedStatements.filter(entry=>!entry.node.hidden);
   const index=visible.findIndex(entry=>entry.node===activeStatement);
-  return index<0?null:visible[index+offset]?.node??null;
+  return index<0?null:visible[index+offset]??null;
  }
  function updateLinkedNavigation(){
   for(const [button,offset] of [[prevLinked,-1],[nextLinked,1]]){
    if(!button)continue;
    button.hidden=!activeStatement;
-   button.disabled=!adjacentStatement(offset);
+   const target=adjacentStatement(offset);
+   button.disabled=!target;
+   const label=offset<0?"이전 발언":"다음 발언";
+   button.textContent=target?label+" ["+target.id.toUpperCase()+"]":label;
   }
  }
  for(const [button,offset] of [[prevLinked,-1],[nextLinked,1]]){
@@ -10680,7 +10683,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(!canUseRecord())return;
    const target=adjacentStatement(offset);
    if(!target)return;
-   target.click?.();
+   target.node.click?.();
    focusLinkedDetail();
   });
  }

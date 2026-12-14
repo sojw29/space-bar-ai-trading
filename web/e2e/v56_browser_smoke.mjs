@@ -634,7 +634,9 @@ async function smoke(){
    assert.equal(await linkedStatement.evaluate(node=>node.tabIndex),0);
    assert.match(await meetingPage.locator("#ai-meeting-linked").textContent(),/^선택 발언 \[M02\] QUANT/);
    for(const [id,statement] of [["next","M03"],["prev","M02"]]){
-    await meetingPage.locator("#ai-meeting-"+id+"-linked").click();
+    const navigation=meetingPage.locator("#ai-meeting-"+id+"-linked");
+    assert.equal(await navigation.textContent(),(id==="prev"?"이전 발언":"다음 발언")+" ["+statement+"]");
+    await navigation.click();
     assert.ok((await timelineDetail.textContent()).startsWith("선택 발언 ["+statement+"]"));
     assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
     const box=await timelineDetail.boundingBox();
