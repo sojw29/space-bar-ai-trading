@@ -601,6 +601,7 @@ async function smoke(){
    assert.equal(await searchDetail.evaluate(node=>node===document.activeElement),true);
    await searchDetail.press("Escape");
    assert.equal(await searchDetail.isVisible(),false);
+   assert.equal(await statementSearch.evaluate(node=>node===document.activeElement),true);
    const viewOriginal=meetingPage.locator("#ai-meeting-search-original");
    assert.equal(await viewOriginal.textContent(),"[M01] 원문 보기");
    await viewOriginal.click();
