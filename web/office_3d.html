@@ -10571,7 +10571,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(!canUseRecord()||!searchedOriginal)return;
   revealStatement(searchedOriginal);
   searchedOriginal.node.click?.();
-  if(linked&&!linked.hidden)focusLinkedDetail();
+  if(linked&&!linked.hidden){
+   linkedTrigger=searchOriginal;
+   focusLinkedDetail();
+  }
  });
  agentFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
@@ -10723,7 +10726,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   updateLinkedNavigation();
  }
  function dismissLinked(){
-  const trigger=linkedTrigger;
+  const trigger=linkedTrigger?.hidden?activeStatement:linkedTrigger;
   clearLinked();
   trigger?.focus?.();
  }
