@@ -10570,7 +10570,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  searchOriginal?.addEventListener("click",()=>{
   if(!canUseRecord()||!searchedOriginal)return;
   revealStatement(searchedOriginal);
-  openStatement(searchedOriginal.node);
+  searchedOriginal.node.click?.();
+  if(linked&&!linked.hidden)focusLinkedDetail();
  });
  agentFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
