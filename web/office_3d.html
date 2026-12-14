@@ -9567,14 +9567,12 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const entry=renderedStatements[Number(statement.id.slice(1))-1];
    if(!entry)return;
    revealStatement(entry);
-   if(fromComparison){
-    comparisonOrigin=button;
-    entry.node.click?.();
-    if(linked&&!linked.hidden){
-     linkedTrigger=button;
-     focusLinkedDetail();
-    }
-   }else openStatement(entry.node);
+   if(fromComparison)comparisonOrigin=button;
+   entry.node.click?.();
+   if(linked&&!linked.hidden){
+    linkedTrigger=button;
+    focusLinkedDetail();
+   }
   });
   return button;
  }
@@ -10559,11 +10557,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    ? (query?" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":" · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
    : "";
   if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+phases[phase]+" · "+states[verdict]+searchStatus+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
- }
- function openStatement(node){
-  node.focus?.({preventScroll:true});
-  node.scrollIntoView?.({block:"nearest"});
-  node.click?.();
  }
  function revealStatement(entry){
   if(!entry.node.hidden)return;
