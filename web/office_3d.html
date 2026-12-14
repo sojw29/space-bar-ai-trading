@@ -10525,8 +10525,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const query=typeof statementSearch?.value==="string"?statementSearch.value.slice(0,120).trim().toLowerCase():"";
   if(resetView)resetView.disabled=renderedStatements.length===0||(agent==="ALL"&&phase==="ALL"&&verdict==="ALL"&&!(statementSearch?.value));
   if(clearStatementSearch)clearStatementSearch.disabled=renderedStatements.length===0||!statementSearch?.value;
-  const searchedId=/^(?:\[(m0[1-7])\]|(m0[1-7]))$/.exec(query);
-  const id=searchedId?(searchedId[1]??searchedId[2]):null;
+  const searchedId=/^(?:\[m0?([1-7])\]|m0?([1-7]))$/.exec(query);
+  const id=searchedId?"m0"+(searchedId[1]??searchedId[2]):null;
   searchedOriginal=id?renderedStatements.find(entry=>entry.id===id):null;
   if(searchOriginal){
    searchOriginal.hidden=!searchedOriginal;
