@@ -249,10 +249,12 @@ async function smoke(){
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("QUANT");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),0);
+  assert.match(await identityPage.locator("#ai-meeting-agent-count").textContent(),/검토 필터를 바꿔 보세요/);
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("ATLAS");
   await identityPage.getByLabel("발언 단계",{exact:true}).selectOption("PEER_REVIEW");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("a^$[literal]");
+  assert.match(await identityPage.locator("#ai-meeting-agent-count").textContent(),/검색어를 바꾸거나/);
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),0);
   await identityPage.getByRole("button",{name:"필터·검색 초기화",exact:true}).click();
   assert.equal(await identityPage.locator("#ai-meeting-agent-filter").inputValue(),"ALL");
