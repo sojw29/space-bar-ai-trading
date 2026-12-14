@@ -10581,7 +10581,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const first=renderedStatements.find(entry=>!entry.node.hidden);
   if(!first)return;
   event.preventDefault();
-  openStatement(first.node);
+  first.node.click?.();
+  if(linked&&!linked.hidden)focusLinkedDetail();
  });
  clearStatementSearch?.addEventListener("click",()=>{
   if(!canUseRecord()||!statementSearch||clearStatementSearch.disabled)return;
