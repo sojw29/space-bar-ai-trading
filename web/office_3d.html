@@ -2908,6 +2908,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 <div style="margin-top:8px"><label for="ai-meeting-search">발언·우려 검색</label>
 <input id="ai-meeting-search" type="search" maxlength="120" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" placeholder="발언 번호, 에이전트 이름, 키워드" enterkeyhint="search" style="box-sizing:border-box;display:block;width:100%;min-height:44px;font-size:16px;padding:7px;background:#152941;color:#e8f4ff;border:1px solid #547c9a;border-radius:6px"></div>
 <button id="ai-meeting-clear-statement-search" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" disabled>검색어 지우기</button>
+<button id="ai-meeting-clear-search-filters" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" hidden>검색어 유지하고 필터 해제</button>
 <button id="ai-meeting-view-reset" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" style="margin-top:8px;min-height:44px;padding:7px" disabled>필터·검색 초기화</button>
 <button id="ai-meeting-search-original" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" hidden>원문 보기</button>
 <p id="ai-meeting-agent-count" role="status" aria-live="polite"></p>
@@ -10502,6 +10503,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  const phaseFilter=document.getElementById("ai-meeting-phase-filter");
  const verdictFilter=document.getElementById("ai-meeting-verdict-filter");
  const statementSearch=document.getElementById("ai-meeting-search");
+ const clearSearchFilters=document.getElementById("ai-meeting-clear-search-filters");
  const clearStatementSearch=document.getElementById("ai-meeting-clear-statement-search");
  const searchOriginal=document.getElementById("ai-meeting-search-original");
  let searchedOriginal=null;
@@ -10557,6 +10559,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     if(entry.id===id)originalCount++;
    }
   }
+  if(clearSearchFilters)clearSearchFilters.hidden=!(query&&hasSearchMatch&&count===0);
   if(activeStatement?.hidden)clearLinked();
   else updateLinkedNavigation();
   const searchStatus=id?" · 원문 "+originalCount+"개 · 인용 발언 "+(count-originalCount)+"개":query?" · 검색 적용":"";
@@ -10612,6 +10615,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   statementSearch.value="";
   applyAgentView();
   statementSearch.focus?.({preventScroll:true});
+ });
+ clearSearchFilters?.addEventListener("click",()=>{
+  if(!canUseRecord()||clearSearchFilters.hidden)return;
+  for(const filter of [agentFilter,phaseFilter,verdictFilter]){
+   if(filter)filter.value="ALL";
+  }
+  applyAgentView();
+  agentFilter?.focus?.();
  });
  resetView?.addEventListener("click",()=>{
   if(!canUseRecord()||resetView.disabled||renderedStatements.length===0)return;
