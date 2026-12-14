@@ -10535,7 +10535,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    entry.node.hidden=(agent!=="ALL"&&entry.agent!==agent)||(phase!=="ALL"&&entry.phase!==phase)||
     (verdict!=="ALL"&&entry.verdict!==verdict)||(term!==""&&!entry.searchText.includes(term));
    const matchLabel=id&&!entry.node.hidden?(entry.id===id?"원문":"인용 발언"):"";
-   entry.node.textContent=matchLabel?matchLabel+" · "+entry.text:entry.text;
+   const prefix=matchLabel?matchLabel+" · ":"";
+   entry.node.textContent=prefix+entry.text;
+   if(linked)entry.node.setAttribute?.("aria-label",prefix+entry.text.split("\n",1)[0]+" · 연결 기록 확인");
    if(!entry.node.hidden){
     count++;
     if(entry.id===id)originalCount++;
@@ -10915,7 +10917,6 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(linked){
     item.tabIndex=0;
     item.setAttribute?.("role","button");
-    item.setAttribute?.("aria-label",statementHeading+" · 연결 기록 확인");
     const showLinked=event=>{
      if(!canUseRecord())return;
      selectStatement(item);

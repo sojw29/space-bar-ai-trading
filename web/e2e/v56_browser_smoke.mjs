@@ -586,6 +586,14 @@ async function smoke(){
      .getByRole("button",{name:heading+" · 연결 기록 확인",exact:true}).count(),1);
     assert.ok((await button.boundingBox()).height>=44, "meeting statement button must be at least 44px tall");
    }
+   const statementSearch=meetingPage.locator("#ai-meeting-search");
+   await statementSearch.fill("M01");
+   const statementRows=meetingPage.locator("#ai-meeting-rows");
+   assert.equal(await statementRows.getByRole("button",{name:/^원문 · \[M01\]/}).count(),1);
+   assert.equal(await statementRows.getByRole("button",{name:/^인용 발언 · \[M04\]/}).count(),1);
+   await statementSearch.fill("");
+   assert.equal(await statementRows.getByRole("button",{name:/^\[M01\]/}).count(),1);
+   assert.equal(await statementRows.getByRole("button",{name:/^\[M04\]/}).count(),1);
    const timelineButtons=meetingPage.locator("#ai-meeting-timeline").getByRole("button");
    assert.equal(await timelineButtons.count(),4);
    for(const button of await timelineButtons.all()){
