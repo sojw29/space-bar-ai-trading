@@ -2903,7 +2903,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 <option value="ALL">전체 검토 상태</option><option value="OBSERVATION_ONLY">관측 요약</option><option value="REVIEW_NEEDED">추가 검토 필요</option><option value="INSUFFICIENT_DATA">자료 부족</option>
 </select></div>
 <div style="margin-top:8px"><label for="ai-meeting-search">발언·우려 검색</label>
-<input id="ai-meeting-search" type="search" maxlength="120" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" placeholder="발언 번호 또는 검색어" enterkeyhint="search" style="box-sizing:border-box;display:block;width:100%;min-height:44px;font-size:16px;padding:7px;background:#152941;color:#e8f4ff;border:1px solid #547c9a;border-radius:6px"></div>
+<input id="ai-meeting-search" type="search" maxlength="120" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" placeholder="발언 번호, 에이전트 이름, 키워드" enterkeyhint="search" style="box-sizing:border-box;display:block;width:100%;min-height:44px;font-size:16px;padding:7px;background:#152941;color:#e8f4ff;border:1px solid #547c9a;border-radius:6px"></div>
 <button id="ai-meeting-clear-statement-search" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" disabled>검색어 지우기</button>
 <button id="ai-meeting-view-reset" type="button" aria-controls="ai-meeting-rows" aria-describedby="ai-meeting-agent-count" style="margin-top:8px;min-height:44px;padding:7px" disabled>필터·검색 초기화</button>
 <button id="ai-meeting-search-original" type="button" aria-controls="ai-meeting-rows" style="margin-top:8px;min-height:44px;padding:7px" hidden>원문 보기</button>
@@ -11067,7 +11067,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   renderedStatements=output.map((node,i)=>{
    const {agent,phase,verdict,summary,concerns}=d.transcript[i];
    const id=refs?.[i].id??"M"+String(i+1).padStart(2,"0");
-   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:["["+id+"]",summary,...concerns].join("\n").toLowerCase()};
+   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:["["+id+"]",agent,summary,...concerns].join("\n").toLowerCase()};
   });
   if(agentControls)agentControls.hidden=false;
   if(agentFilter){agentFilter.value="ALL";agentFilter.disabled=false;}
