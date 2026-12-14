@@ -10703,11 +10703,15 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(!canUseRecord())return;
    const target=adjacentStatement(offset);
    if(!target)return;
-   const origin=linkedTrigger;
-   target.node.click?.();
-   linkedTrigger=origin;
-   focusLinkedDetail();
+   navigateLinkedStatement(target);
   });
+ }
+ function navigateLinkedStatement(entry){
+  const origin=linkedTrigger;
+  revealStatement(entry);
+  entry.node.click?.();
+  linkedTrigger=origin;
+  focusLinkedDetail();
  }
  function focusLinkedDetail(){
   linked.focus?.({preventScroll:true});
@@ -10973,9 +10977,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
         if(!canUseRecord())return;
         const entry=renderedStatements[Number(id.slice(1))-1];
         if(!entry)return;
-        revealStatement(entry);
-        entry.node.click?.();
-        focusLinkedDetail();
+        navigateLinkedStatement(entry);
        };
        actions.append?.(button);
       }

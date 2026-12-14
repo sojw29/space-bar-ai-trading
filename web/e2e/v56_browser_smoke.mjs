@@ -687,6 +687,11 @@ async function smoke(){
    await timelineDetail.getByRole("button",{name:"[M01] 초기 분석으로 이동",exact:true}).click();
    assert.match(await timelineDetail.textContent(),/^선택 발언 \[M01\]/);
    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
+   await meetingPage.locator("#ai-meeting-close-linked").click();
+   const reviewRow=meetingPage.locator('#ai-meeting-rows [data-statement-id="M04"]');
+   assert.equal(await reviewRow.evaluate(node=>node===document.activeElement),true);
+   await reviewRow.click();
+   await timelineDetail.getByRole("button",{name:"[M01] 초기 분석으로 이동",exact:true}).click();
    await timelineDetail.getByRole("button",{name:"[M04] 상호 검토로 이동",exact:true}).click();
    assert.match(await timelineDetail.textContent(),/^선택 발언 \[M04\]/);
    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
