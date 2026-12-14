@@ -2874,6 +2874,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  <p id="ai-meeting-comparison-save-status" role="status"></p>
  <p id="ai-meeting-comparison-result" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
 </details>
+<button id="ai-meeting-close-linked-top" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>상세 닫기</button>
 <p id="ai-meeting-linked" role="note" tabindex="-1" style="white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#152941" hidden></p>
 <button id="ai-meeting-return-comparison" type="button" aria-controls="ai-meeting-comparison" style="min-height:44px;margin:4px 0" hidden>비교 근거로 돌아가기</button>
 <button id="ai-meeting-prev-linked" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>이전 발언</button>
@@ -10488,6 +10489,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  });
  const linked=document.getElementById("ai-meeting-linked");
  const closeLinked=document.getElementById("ai-meeting-close-linked");
+ const closeLinkedTop=document.getElementById("ai-meeting-close-linked-top");
  const prevLinked=document.getElementById("ai-meeting-prev-linked");
  const nextLinked=document.getElementById("ai-meeting-next-linked");
  const timeline=document.getElementById("ai-meeting-timeline");
@@ -10714,13 +10716,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  }
  function focusLinkedDetail(){
   linked.focus?.({preventScroll:true});
-  linked.scrollIntoView?.({block:"start"});
+  (closeLinkedTop??linked).scrollIntoView?.({block:"start"});
  }
  function showLinkedPanel(trigger,fromTimeline=false){
   resetTimelineSelection();
   linkedTrigger=trigger;
   linked.hidden=false;
   if(closeLinked)closeLinked.hidden=false;
+  if(closeLinkedTop)closeLinkedTop.hidden=false;
   if(returnComparison)returnComparison.hidden=!comparisonOrigin;
   updateLinkedNavigation();
   if(fromTimeline){
@@ -10741,6 +10744,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   if(returnComparison)returnComparison.hidden=true;
   if(linked){linked.textContent="";linked.hidden=true;}
   if(closeLinked)closeLinked.hidden=true;
+  if(closeLinkedTop)closeLinkedTop.hidden=true;
   updateLinkedNavigation();
  }
  function dismissLinked(){
@@ -10749,6 +10753,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   trigger?.focus?.();
  }
  closeLinked?.addEventListener("click",dismissLinked);
+ closeLinkedTop?.addEventListener("click",dismissLinked);
  returnComparison?.addEventListener("click",()=>{
   if(!canUseRecord()||!comparisonOrigin)return;
   const origin=comparisonOrigin;
@@ -10758,7 +10763,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  });
  document.addEventListener("keydown",event=>{
   if(event.key!=="Escape"||event.defaultPrevented||!linkedTrigger||linked?.hidden)return;
-  if(![linkedTrigger,closeLinked,prevLinked,nextLinked,returnComparison].includes(event.target)&&!linked?.contains?.(event.target))return;
+  if(![linkedTrigger,closeLinked,closeLinkedTop,prevLinked,nextLinked,returnComparison].includes(event.target)&&!linked?.contains?.(event.target))return;
   event.preventDefault();
   dismissLinked();
  });
@@ -11228,7 +11233,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  setInterval(()=>{
   const active=document.activeElement,editing=active&&[agentFilter,phaseFilter,verdictFilter,statementSearch].includes(active);
   const reviewing=active&&(comparison?.contains?.(active)||active===returnComparison||
-   (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,prevLinked,nextLinked].includes(active))));
+   (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,closeLinkedTop,prevLinked,nextLinked].includes(active))));
   if(!offline&&!document.hidden&&!loading&&!editing&&!reviewing)loadMeeting(true);
  },60000);
 })();

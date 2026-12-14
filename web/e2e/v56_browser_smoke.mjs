@@ -685,6 +685,13 @@ async function smoke(){
     .evaluate(node=>node===document.activeElement),true);
    await meetingPage.locator('#ai-meeting-rows [data-statement-id="M04"]').click();
    assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
+   const topClose=meetingPage.locator("#ai-meeting-close-linked-top");
+   const closeBox=await topClose.boundingBox();
+   assert.ok(closeBox.y>=-1&&closeBox.y+closeBox.height<=viewport.height);
+   await topClose.click();
+   assert.equal(await timelineDetail.isVisible(),false);
+   assert.equal(await topClose.isVisible(),false);
+   await meetingPage.locator('#ai-meeting-rows [data-statement-id="M04"]').click();
    const openedDetail=await timelineDetail.boundingBox();
    assert.ok(openedDetail.height>viewport.height);
    assert.ok(openedDetail.y>=-1&&openedDetail.y<100,"long detail must begin at the top of the viewport");
