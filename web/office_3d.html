@@ -10703,7 +10703,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(!canUseRecord())return;
    const target=adjacentStatement(offset);
    if(!target)return;
+   const origin=linkedTrigger;
    target.node.click?.();
+   linkedTrigger=origin;
    focusLinkedDetail();
   });
  }
