@@ -663,7 +663,7 @@ async function smoke(){
    assert.equal(await grid.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true);
    await change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true}).click();
    const linkedStatement=meetingPage.locator('#ai-meeting-rows [data-statement-id="M02"]');
-   assert.equal(await linkedStatement.evaluate(node=>node===document.activeElement),true);
+   assert.equal(await timelineDetail.evaluate(node=>node===document.activeElement),true);
    assert.equal(await linkedStatement.evaluate(node=>node.tabIndex),0);
    assert.match(await meetingPage.locator("#ai-meeting-linked").textContent(),/^선택 발언 \[M02\] QUANT/);
    for(const [id,statement] of [["next","M03"],["prev","M02"]]){
@@ -675,6 +675,10 @@ async function smoke(){
     const box=await timelineDetail.boundingBox();
     assert.ok(box.y<viewport.height&&box.y+box.height>0);
    }
+   await meetingPage.locator("#ai-meeting-close-linked").click();
+   const comparisonShortcut=change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true});
+   assert.equal(await comparisonShortcut.evaluate(node=>node===document.activeElement),true);
+   await comparisonShortcut.click();
    await meetingPage.locator("#ai-meeting-return-comparison").click();
    assert.equal(await meetingPage.locator("#ai-meeting-linked").isVisible(),false);
    assert.equal(await change.getByRole("button",{name:"[M02] 현재 회의에서 열기",exact:true})
