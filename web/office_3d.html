@@ -11160,7 +11160,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
        }
        revealStatement(entry);
       }
-      openStatement(entry.node);
+      entry.node.click?.();
+      if(linked&&!linked.hidden){
+       linkedTrigger=button;
+       focusLinkedDetail();
+      }
      };
      links.append?.(button);
     }
