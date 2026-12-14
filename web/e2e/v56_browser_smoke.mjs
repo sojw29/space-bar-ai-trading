@@ -241,6 +241,8 @@ async function smoke(){
    assert.equal(await identityPage.locator("#ai-meeting-decision").textContent(),fullMeetingDecision);
    if(count===0)assert.match(await identityPage.locator("#ai-meeting-agent-count").textContent(),/표시할 발언 없음/);
   }
+  await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("gUaRdIaN");
+  assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("STAGE 4");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("QUANT");
