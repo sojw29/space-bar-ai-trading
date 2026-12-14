@@ -9567,8 +9567,14 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    const entry=renderedStatements[Number(statement.id.slice(1))-1];
    if(!entry)return;
    revealStatement(entry);
-   if(fromComparison)comparisonOrigin=button;
-   openStatement(entry.node);
+   if(fromComparison){
+    comparisonOrigin=button;
+    entry.node.click?.();
+    if(linked&&!linked.hidden){
+     linkedTrigger=button;
+     focusLinkedDetail();
+    }
+   }else openStatement(entry.node);
   });
   return button;
  }
