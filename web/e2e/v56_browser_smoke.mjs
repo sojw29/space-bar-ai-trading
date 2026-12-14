@@ -691,6 +691,14 @@ async function smoke(){
    const topClose=meetingPage.locator("#ai-meeting-close-linked-top");
    const closeBox=await topClose.boundingBox();
    assert.ok(closeBox.y>=-1&&closeBox.y+closeBox.height<=viewport.height);
+   const nextAtTop=meetingPage.locator("#ai-meeting-next-linked-top");
+   assert.match(await nextAtTop.textContent(),/M05/);
+   const nextBox=await nextAtTop.boundingBox();
+   assert.ok(nextBox.y>=-1&&nextBox.y+nextBox.height<=viewport.height);
+   await nextAtTop.click();
+   assert.match(await timelineDetail.textContent(),/^선택 발언 \[M05\]/);
+   await meetingPage.locator("#ai-meeting-prev-linked-top").click();
+   assert.match(await timelineDetail.textContent(),/^선택 발언 \[M04\]/);
    await topClose.click();
    assert.equal(await timelineDetail.isVisible(),false);
    assert.equal(await topClose.isVisible(),false);
