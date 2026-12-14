@@ -2876,6 +2876,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
 </details>
 <button id="ai-meeting-close-linked-top" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>상세 닫기</button>
 <button id="ai-meeting-return-comparison" type="button" aria-controls="ai-meeting-comparison" style="min-height:44px;margin:4px 0" hidden>비교 근거로 돌아가기</button>
+<button id="ai-meeting-prev-linked-top" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>이전 발언</button>
+<button id="ai-meeting-next-linked-top" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>다음 발언</button>
 <p id="ai-meeting-linked" role="note" tabindex="-1" style="white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#152941" hidden></p>
 <button id="ai-meeting-prev-linked" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>이전 발언</button>
 <button id="ai-meeting-next-linked" type="button" aria-controls="ai-meeting-linked" style="min-height:44px;padding:7px;margin:4px 0" hidden>다음 발언</button>
@@ -10681,6 +10683,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    node.setAttribute?.("aria-current","true");
   }
  }
+ const linkedNavigation=[
+  [prevLinked,-1],[nextLinked,1],
+  [document.getElementById("ai-meeting-prev-linked-top"),-1],
+  [document.getElementById("ai-meeting-next-linked-top"),1]
+ ];
  let linkedTrigger=null;
  let selectedTimelineRow=null;
  function adjacentStatement(offset){
@@ -10690,7 +10697,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   return index<0?null:visible[index+offset]??null;
  }
  function updateLinkedNavigation(){
-  for(const [button,offset] of [[prevLinked,-1],[nextLinked,1]]){
+  for(const [button,offset] of linkedNavigation){
    if(!button)continue;
    button.hidden=!activeStatement;
    const target=adjacentStatement(offset);
@@ -10699,7 +10706,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    button.textContent=target?label+" ["+target.id.toUpperCase()+"]":label;
   }
  }
- for(const [button,offset] of [[prevLinked,-1],[nextLinked,1]]){
+ for(const [button,offset] of linkedNavigation){
   button?.addEventListener("click",()=>{
    if(!canUseRecord())return;
    const target=adjacentStatement(offset);
@@ -10763,7 +10770,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  });
  document.addEventListener("keydown",event=>{
   if(event.key!=="Escape"||event.defaultPrevented||!linkedTrigger||linked?.hidden)return;
-  if(![linkedTrigger,closeLinked,closeLinkedTop,prevLinked,nextLinked,returnComparison].includes(event.target)&&!linked?.contains?.(event.target))return;
+  if(![linkedTrigger,closeLinked,closeLinkedTop,returnComparison].includes(event.target)&&!linkedNavigation.some(([button])=>button===event.target)&&!linked?.contains?.(event.target))return;
   event.preventDefault();
   dismissLinked();
  });
@@ -11233,7 +11240,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  setInterval(()=>{
   const active=document.activeElement,editing=active&&[agentFilter,phaseFilter,verdictFilter,statementSearch].includes(active);
   const reviewing=active&&(comparison?.contains?.(active)||active===returnComparison||
-   (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,closeLinkedTop,prevLinked,nextLinked].includes(active))));
+   (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,closeLinkedTop].includes(active)||linkedNavigation.some(([button])=>button===active))));
   if(!offline&&!document.hidden&&!loading&&!editing&&!reviewing)loadMeeting(true);
  },60000);
 })();
