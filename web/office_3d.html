@@ -10607,10 +10607,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    return;
   }
   if(event.key!=="Enter"||!statementSearch.value.trim())return;
-  const first=renderedStatements.find(entry=>!entry.node.hidden);
-  if(!first)return;
+  const result=searchedOriginal&&!searchedOriginal.node.hidden
+   ?searchedOriginal:renderedStatements.find(entry=>!entry.node.hidden);
+  if(!result)return;
   event.preventDefault();
-  first.node.click?.();
+  result.node.click?.();
   if(linked&&!linked.hidden){
    linkedTrigger=statementSearch;
    focusLinkedDetail();

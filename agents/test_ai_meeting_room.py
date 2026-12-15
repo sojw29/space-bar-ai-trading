@@ -84,7 +84,10 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    data.transcript[6].summary='분석 [M02], 검토 [M05]';
    data.transcript[6].concerns=['중복 인용 [M02]'];
   }
-  if(mode==='peer-citation')data.transcript[3].summary='QUANT 분석 [M02] 인용';
+  if(mode==='peer-citation'){
+   data.transcript[0].summary+=' [M02]';
+   data.transcript[3].summary='QUANT 분석 [M02] 인용';
+  }
   if(mode==='meeting-comparison'){
    data.transcript[3].concerns=['표본 부족'];
    data.transcript[4].concerns=['표본 부족'];
@@ -161,8 +164,8 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    const search=elements['ai-meeting-search'];
    for(const query of ['[M02]','m02']){
     search.value=query;search.input();
-    assert.deepEqual(rows.flatMap((row,index)=>row.hidden?[]:[index]),[1,3]);
-    assert.match(elements['ai-meeting-agent-count'].textContent,/원문 1개 · 인용 발언 1개/);
+    assert.deepEqual(rows.flatMap((row,index)=>row.hidden?[]:[index]),[0,1,3]);
+    assert.match(elements['ai-meeting-agent-count'].textContent,/원문 1개 · 인용 발언 2개/);
     assert.match(rows[1].textContent,/^원문 · \[M02\]/);
     assert.match(rows[3].textContent,/^인용 발언 · \[M04\]/);
    }
@@ -172,6 +175,7 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    assert.equal(statementEnterHandled,false);
    search.keydown(statementEnter);
    assert.equal(statementEnterHandled,true);
+   assert.ok(elements['ai-meeting-linked'].textContent.startsWith('선택 발언 [M02]'));
    assert.equal(elements['ai-meeting-linked'].focused,true);
    assert.equal(elements['ai-meeting-linked'].scrolled,true);
    const original=elements['ai-meeting-search-original'];
