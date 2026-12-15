@@ -10563,7 +10563,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    }
   }
   if(clearSearchFilters){
-   clearSearchFilters.hidden=!(query&&searchMatchCount>0&&count===0);
+   clearSearchFilters.hidden=!(query&&searchMatchCount>count);
    if(!clearSearchFilters.hidden)clearSearchFilters.textContent="검색어 유지하고 필터 해제 ("+searchMatchCount+"개)";
   }
   if(activeStatement?.hidden)clearLinked();

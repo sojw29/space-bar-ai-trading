@@ -245,6 +245,11 @@ async function smoke(){
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("ＧＵＡＲＤＩＡＮ");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
+  await identityPage.getByLabel("발언 단계",{exact:true}).selectOption("ANALYSIS");
+  assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
+  await identityPage.getByRole("button",{name:"검색어 유지하고 필터 해제 (2개)",exact:true}).click();
+  assert.equal(await identityPage.locator("#ai-meeting-search").inputValue(),"ＧＵＡＲＤＩＡＮ");
+  assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("STAGE   4");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("QUANT");
