@@ -247,7 +247,10 @@ async function smoke(){
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언 단계",{exact:true}).selectOption("ANALYSIS");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
+  const searchStatus=identityPage.locator("#ai-meeting-agent-count");
+  assert.match(await searchStatus.textContent(),/필터로 숨겨진 검색 결과 1개/);
   await identityPage.getByRole("button",{name:"검색어 유지하고 필터 해제 (2개)",exact:true}).click();
+  assert.doesNotMatch(await searchStatus.textContent(),/필터로 숨겨진 검색 결과/);
   assert.equal(await identityPage.locator("#ai-meeting-search").inputValue(),"ＧＵＡＲＤＩＡＮ");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),2);
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("STAGE   4");
