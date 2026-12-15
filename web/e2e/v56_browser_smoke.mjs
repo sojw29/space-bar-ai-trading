@@ -250,7 +250,7 @@ async function smoke(){
   await identityPage.getByLabel("발언 보기",{exact:true}).selectOption("QUANT");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),0);
   assert.match(await identityPage.locator("#ai-meeting-agent-count").textContent(),/검토 필터를 바꿔 보세요/);
-  const clearSearchFilters=identityPage.getByRole("button",{name:"검색어 유지하고 필터 해제",exact:true});
+  const clearSearchFilters=identityPage.getByRole("button",{name:"검색어 유지하고 필터 해제 (1개)",exact:true});
   await clearSearchFilters.click();
   assert.equal(await identityPage.locator("#ai-meeting-search").inputValue(),"STAGE 4");
   assert.equal(await identityPage.locator("#ai-meeting-rows p:visible").count(),1);
