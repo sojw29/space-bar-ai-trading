@@ -10630,7 +10630,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(filter)filter.value="ALL";
   }
   applyAgentView();
-  agentFilter?.focus?.();
+  const firstMatch=renderedStatements.find(entry=>!entry.node.hidden);
+  firstMatch?.node.focus?.();
  });
  resetView?.addEventListener("click",()=>{
   if(!canUseRecord()||resetView.disabled||renderedStatements.length===0)return;
