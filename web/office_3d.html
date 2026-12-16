@@ -11118,7 +11118,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   renderedStatements=output.map((node,i)=>{
    const {agent,phase,verdict,summary,concerns}=d.transcript[i];
    const id=refs?.[i].id??"M"+String(i+1).padStart(2,"0");
-   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:[node.textContent.split("\n",1)[0],statementPhases[phase],summary,...concerns].map(normalizeStatementSearch).join("\n")};
+   const reviewReferences=phase==="PEER_REVIEW"?["["+(refs?.[i].references[0]??"M0"+(i-2))+"]"]:[];
+   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:[node.textContent.split("\n",1)[0],statementPhases[phase],summary,...concerns,...reviewReferences].map(normalizeStatementSearch).join("\n")};
   });
   if(agentControls)agentControls.hidden=false;
   if(agentFilter){agentFilter.value="ALL";agentFilter.disabled=false;}
