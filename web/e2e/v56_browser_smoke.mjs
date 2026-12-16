@@ -628,6 +628,8 @@ async function smoke(){
    await statementSearch.fill("최종 결론");
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M07\]/);
+   await statementSearch.fill("ATLAS 상호 검토");
+   assert.equal(await statementButtons.count(),1);
    await statementSearch.fill("상호 검토");
    assert.equal(await statementButtons.count(),3);
    const reviewHeading=(await statementButtons.first().textContent()).split("\n")[0];
