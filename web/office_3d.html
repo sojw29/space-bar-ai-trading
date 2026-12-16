@@ -10850,7 +10850,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   return validSince!==null&&validUntil!==null;
  }
  setInterval(expire,60000);
- document.addEventListener("visibilitychange",()=>{if(!document.hidden){expire();refreshMeetingUnlessReviewing();}});
+ document.addEventListener("visibilitychange",()=>{if(document.hidden)return;
+  expire();
+  if(validUntil===null){if(!loading)loadMeeting(true);}
+  else refreshMeetingUnlessReviewing();});
  // Safari can restore a frozen page without a visibility transition.
  if(typeof window!=="undefined")window.addEventListener("pageshow",event=>{if(event.persisted&&!document.hidden){expire();if(!loading)loadMeeting(true);}});
  // Recheck completed records when connectivity returns, without waiting for polling.
