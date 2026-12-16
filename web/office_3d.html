@@ -10850,7 +10850,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   return validSince!==null&&validUntil!==null;
  }
  setInterval(expire,60000);
- document.addEventListener("visibilitychange",()=>{if(!document.hidden){expire();if(!loading)loadMeeting(true);}});
+ document.addEventListener("visibilitychange",()=>{if(document.hidden)return;
+  expire();
+  if(validUntil===null){if(!loading)loadMeeting(true);}
+  else refreshMeetingUnlessReviewing();});
  // Safari can restore a frozen page without a visibility transition.
  if(typeof window!=="undefined")window.addEventListener("pageshow",event=>{if(event.persisted&&!document.hidden){expire();if(!loading)loadMeeting(true);}});
  // Recheck completed records when connectivity returns, without waiting for polling.
@@ -11272,7 +11275,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  await loadMeeting();
  // Poll completed research snapshots only; this never starts inference or orders.
  // Skip hidden tabs and overlapping requests; failed/stale responses fail closed.
- setInterval(()=>{
+ function refreshMeetingUnlessReviewing(){
   const active=document.activeElement;
   const editing=active&&[agentFilter,phaseFilter,verdictFilter,statementSearch,
    clearStatementSearch,clearSearchFilters,resetView,searchOriginal].includes(active);
@@ -11280,7 +11283,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    renderedStatements.some(entry=>entry.node===active)||
    (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,closeLinkedTop].includes(active)||linkedNavigation.some(([button])=>button===active))));
   if(!offline&&!document.hidden&&!loading&&!editing&&!reviewing)loadMeeting(true);
- },60000);
+ }
+ setInterval(refreshMeetingUnlessReviewing,60000);
 })();
 </script>
 <script>
