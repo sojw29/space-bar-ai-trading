@@ -10598,7 +10598,10 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  agentFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  verdictFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
- statementSearch?.addEventListener("input",()=>{if(canUseRecord())applyAgentView();});
+ statementSearch?.addEventListener("input",event=>{
+  if(!event?.isComposing&&canUseRecord())applyAgentView();
+ });
+ statementSearch?.addEventListener("compositionend",()=>{if(canUseRecord())applyAgentView();});
  statementSearch?.addEventListener("keydown",event=>{
   if(event.isComposing||!canUseRecord())return;
   if(event.key==="Escape"&&statementSearch.value){
