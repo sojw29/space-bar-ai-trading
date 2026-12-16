@@ -164,8 +164,8 @@ const input=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
    const search=elements['ai-meeting-search'];
    for(const query of ['[M02]','m02']){
     search.value=query;search.input();
-    assert.deepEqual(rows.flatMap((row,index)=>row.hidden?[]:[index]),[0,1,3]);
-    assert.match(elements['ai-meeting-agent-count'].textContent,/원문 1개 · 인용 발언 2개/);
+    assert.deepEqual(rows.flatMap((row,index)=>row.hidden?[]:[index]),[0,1,3,4]);
+    assert.match(elements['ai-meeting-agent-count'].textContent,/원문 1개 · 인용 발언 3개/);
     assert.match(rows[1].textContent,/^원문 · \[M02\]/);
     assert.match(rows[3].textContent,/^인용 발언 · \[M04\]/);
    }
