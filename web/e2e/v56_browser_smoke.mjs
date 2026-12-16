@@ -286,16 +286,17 @@ async function smoke(){
   await identityPage.getByLabel("발언 단계",{exact:true}).selectOption("PEER_REVIEW");
   await identityPage.getByLabel("검토 상태",{exact:true}).selectOption("OBSERVATION_ONLY");
   await identityPage.getByLabel("발언·우려 검색",{exact:true}).fill("stage 4");
-  const pollWhileFocused=(locator,foreground=false)=>locator.evaluate((node,foreground)=>{
+  const pollWhileFocused=(locator,eventName=null)=>locator.evaluate((node,eventName)=>{
    const original=window.fetch;let reads=0;
    window.fetch=(...args)=>{if(String(args[0]).endsWith("/api/v1/meeting/transcript"))reads++;return original(...args)};
    try{
-    if(foreground)document.dispatchEvent(new Event("visibilitychange"));
+    if(eventName==="visibilitychange")document.dispatchEvent(new Event(eventName));
+    else if(eventName==="pageshow")window.dispatchEvent(new PageTransitionEvent(eventName,{persisted:true}));
     else window.__meetingTranscriptPoll();
     return {reads,focused:document.activeElement===node};
    }
    finally{window.fetch=original;}
-  },foreground);
+  },eventName);
   assert.deepEqual(await pollWhileFocused(identityPage.locator("#ai-meeting-search")),{reads:0,focused:true});
   for(const id of ["ai-meeting-clear-statement-search","ai-meeting-view-reset"]){
    await identityPage.locator("#"+id).focus();
@@ -307,7 +308,8 @@ async function smoke(){
   const focusedTimelineEntry=identityPage.locator("#ai-meeting-timeline").getByRole("button").first();
   await focusedTimelineEntry.focus();
   assert.deepEqual(await pollWhileFocused(focusedTimelineEntry),{reads:0,focused:true});
-  assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,true),{reads:0,focused:true});
+  assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,"visibilitychange"),{reads:0,focused:true});
+  assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,"pageshow"),{reads:0,focused:true});
   await focusedTimelineEntry.click();
   assert.deepEqual(await pollWhileFocused(identityPage.locator("#ai-meeting-linked")),{reads:0,focused:true});
   await identityPage.locator("#ai-meeting-close-linked").click();
