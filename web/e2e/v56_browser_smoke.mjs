@@ -617,6 +617,11 @@ async function smoke(){
     assert.ok((await button.boundingBox()).height>=44, "meeting statement button must be at least 44px tall");
    }
    const statementSearch=meetingPage.locator("#ai-meeting-search");
+   await statementSearch.fill("초기 분석");
+   assert.equal(await statementButtons.count(),3);
+   await statementSearch.fill("최종 결론");
+   assert.equal(await statementButtons.count(),1);
+   assert.match(await statementButtons.first().textContent(),/^\[M07\]/);
    await statementSearch.fill("상호 검토");
    assert.equal(await statementButtons.count(),3);
    const reviewHeading=(await statementButtons.first().textContent()).split("\n")[0];

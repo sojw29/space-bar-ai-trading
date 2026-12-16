@@ -10526,11 +10526,11 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  function normalizeStatementSearch(text){
   return text.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();
  }
+ const statementPhases={ALL:"전체 단계",ANALYSIS:"초기 분석",PEER_REVIEW:"상호 검토",CONCLUSION:"최종 결론"};
  function applyAgentView(){
   const requested=agentFilter?.value,agent=["ATLAS","QUANT","GUARDIAN","COMMANDER"].includes(requested)?requested:"ALL";
   if(agentFilter)agentFilter.value=agent;
-  const phases={ALL:"전체 단계",ANALYSIS:"초기 분석",PEER_REVIEW:"상호 검토",CONCLUSION:"최종 결론"};
-  const requestedPhase=phaseFilter?.value,phase=Object.hasOwn(phases,requestedPhase)?requestedPhase:"ALL";
+  const requestedPhase=phaseFilter?.value,phase=Object.hasOwn(statementPhases,requestedPhase)?requestedPhase:"ALL";
   if(phaseFilter)phaseFilter.value=phase;
   const states={ALL:"전체 검토 상태",OBSERVATION_ONLY:"관측 요약",REVIEW_NEEDED:"추가 검토 필요",INSUFFICIENT_DATA:"자료 부족"};
   const requestedVerdict=verdictFilter?.value,verdict=Object.hasOwn(states,requestedVerdict)?requestedVerdict:"ALL";
@@ -10573,7 +10573,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    ? (query&&searchMatchCount===0?" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":" · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
    : "";
   const hiddenSearchMatches=query&&searchMatchCount>count?" · 필터로 숨겨진 검색 결과 "+(searchMatchCount-count)+"개":"";
-  if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+phases[phase]+" · "+states[verdict]+searchStatus+hiddenSearchMatches+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
+  if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+statementPhases[phase]+" · "+states[verdict]+searchStatus+hiddenSearchMatches+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
  }
  function revealStatement(entry){
   if(!entry.node.hidden)return;
@@ -11108,7 +11108,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   renderedStatements=output.map((node,i)=>{
    const {agent,phase,verdict,summary,concerns}=d.transcript[i];
    const id=refs?.[i].id??"M"+String(i+1).padStart(2,"0");
-   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:[node.textContent.split("\n",1)[0],summary,...concerns].map(normalizeStatementSearch).join("\n")};
+   return {node,agent,phase,verdict,id:id.toLowerCase(),text:node.textContent,searchText:[node.textContent.split("\n",1)[0],statementPhases[phase],summary,...concerns].map(normalizeStatementSearch).join("\n")};
   });
   if(agentControls)agentControls.hidden=false;
   if(agentFilter){agentFilter.value="ALL";agentFilter.disabled=false;}
