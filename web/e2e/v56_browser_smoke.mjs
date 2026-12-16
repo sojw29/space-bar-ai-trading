@@ -631,6 +631,9 @@ async function smoke(){
    await statementSearch.fill("M1 상호 검토");
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
+   await statementSearch.fill("［　Ｍ１　］ 상호 검토");
+   assert.equal(await statementButtons.count(),1);
+   assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
    await statementSearch.fill("ATLAS 상호 검토");
    assert.equal(await statementButtons.count(),1);
    await statementSearch.fill("상호 검토");

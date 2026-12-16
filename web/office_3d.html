@@ -10545,7 +10545,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    searchOriginal.hidden=!searchedOriginal;
    searchOriginal.textContent=searchedOriginal?"["+searchedOriginal.id.toUpperCase()+"] 원문 보기":"원문 보기";
   }
-  const terms=id?["["+id+"]"]:query.split(" ").map(term=>{
+  const terms=id?["["+id+"]"]:query.replace(/\[ *m0?([1-7]) *\]/g,"[m0$1]").split(" ").map(term=>{
    const number=/^m0?([1-7])$/.exec(term);
    return number?"[m0"+number[1]+"]":term;
   });
