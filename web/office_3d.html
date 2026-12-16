@@ -11282,7 +11282,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const active=document.activeElement;
   const editing=active&&[agentFilter,phaseFilter,verdictFilter,statementSearch,
    clearStatementSearch,clearSearchFilters,resetView,searchOriginal].includes(active);
-  const reviewing=active&&(comparison?.contains?.(active)||timeline?.contains?.(active)||active===returnComparison||
+  const reviewing=active&&(comparison?.contains?.(active)||timeline?.contains?.(active)||
+   reviewShortcuts?.contains?.(active)||active===returnComparison||
    renderedStatements.some(entry=>entry.node===active)||
    (!linked?.hidden&&(linked?.contains?.(active)||[linkedTrigger,closeLinked,closeLinkedTop].includes(active)||linkedNavigation.some(([button])=>button===active))));
   if(!offline&&!document.hidden&&!loading&&!editing&&!reviewing)loadMeeting(true);

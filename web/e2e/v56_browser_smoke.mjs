@@ -303,6 +303,9 @@ async function smoke(){
    await identityPage.locator("#"+id).focus();
    assert.deepEqual(await pollWhileFocused(identityPage.locator("#"+id)),{reads:0,focused:true});
   }
+  const conclusionShortcut=identityPage.locator("#ai-meeting-show-conclusion");
+  await conclusionShortcut.focus();
+  assert.deepEqual(await pollWhileFocused(conclusionShortcut),{reads:0,focused:true});
   const focusedStatement=identityPage.locator("#ai-meeting-rows p:visible").first();
   await focusedStatement.focus();
   assert.deepEqual(await pollWhileFocused(focusedStatement),{reads:0,focused:true});
