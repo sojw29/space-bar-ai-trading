@@ -10795,7 +10795,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   origin.scrollIntoView?.({block:"nearest"});
  });
  document.addEventListener("keydown",event=>{
-  if(event.key!=="Escape"||event.defaultPrevented||!linkedTrigger||linked?.hidden)return;
+  if(event.isComposing||event.key!=="Escape"||event.defaultPrevented||!linkedTrigger||linked?.hidden)return;
   if(![linkedTrigger,closeLinked,closeLinkedTop,returnComparison].includes(event.target)&&!linkedNavigation.some(([button])=>button===event.target)&&!linked?.contains?.(event.target))return;
   event.preventDefault();
   dismissLinked();

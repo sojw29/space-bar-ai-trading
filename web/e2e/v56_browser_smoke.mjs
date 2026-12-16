@@ -645,6 +645,8 @@ async function smoke(){
    assert.equal(await searchDetail.evaluate(node=>node===document.activeElement),true);
    await meetingPage.locator("#ai-meeting-next-linked").click();
    assert.match(await searchDetail.textContent(),/^선택 발언 \[M04\]/);
+   await searchDetail.dispatchEvent("keydown",{key:"Escape",isComposing:true});
+   assert.equal(await searchDetail.isVisible(),true);
    await searchDetail.press("Escape");
    assert.equal(await searchDetail.isVisible(),false);
    assert.equal(await statementSearch.evaluate(node=>node===document.activeElement),true);
