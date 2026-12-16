@@ -658,6 +658,13 @@ async function smoke(){
    await searchDetail.press("Escape");
    assert.equal(await viewOriginal.evaluate(node=>node===document.activeElement),true);
    const speechPhase=meetingPage.locator("#ai-meeting-phase-filter");
+   await speechPhase.selectOption("PEER_REVIEW");
+   assert.equal(await statementRows.getByRole("button",{name:/^원문/}).count(),0);
+   await statementSearch.press("Enter");
+   assert.match(await searchDetail.textContent(),/^선택 발언 \[M01\]/);
+   assert.equal(await statementSearch.inputValue(),"［　Ｍ１　］");
+   assert.equal(await speechPhase.inputValue(),"ALL");
+   await searchDetail.press("Escape");
    await speechPhase.selectOption("ANALYSIS");
    await statementSearch.press("Escape");
    assert.equal(await statementSearch.inputValue(),"");
