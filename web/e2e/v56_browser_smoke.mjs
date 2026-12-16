@@ -201,7 +201,7 @@ async function smoke(){
   source_generated_at_utc:source,started_at_utc:started,generated_at_utc:finished,
   final_verdict:"OBSERVATION_ONLY",workflow_execution_id:executionId,
   transcript:names.map((agent,i)=>({agent,phase:phases[i],
-   summary:"Offline fixture stage "+(i+1)+(i===3?"\nReview detail.".repeat(60):""),concerns:[],verdict:"OBSERVATION_ONLY"}))
+   summary:"Offline fixture stage "+(i+1)+(i===3?" [M01]"+"\nReview detail.".repeat(60):""),concerns:[],verdict:"OBSERVATION_ONLY"}))
  };
  // Identity is enforced by the real server, not a mocked transcript route.
  const storedTranscript={...transcript,version:"AI_MEETING_1"};
@@ -634,6 +634,9 @@ async function smoke(){
    await statementSearch.fill("［　Ｍ１　］ 상호 검토");
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
+   await statementSearch.fill("M2 상호 검토");
+   assert.equal(await statementButtons.count(),1);
+   assert.match(await statementButtons.first().textContent(),/^\[M05\]/);
    await statementSearch.fill("ATLAS 상호 검토");
    assert.equal(await statementButtons.count(),1);
    await statementSearch.fill("상호 검토");
