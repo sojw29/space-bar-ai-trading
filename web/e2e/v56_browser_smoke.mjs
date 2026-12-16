@@ -292,6 +292,7 @@ async function smoke(){
    try{
     if(eventName==="visibilitychange")document.dispatchEvent(new Event(eventName));
     else if(eventName==="pageshow")window.dispatchEvent(new PageTransitionEvent(eventName,{persisted:true}));
+    else if(eventName==="online")window.dispatchEvent(new Event(eventName));
     else window.__meetingTranscriptPoll();
     return {reads,focused:document.activeElement===node};
    }
@@ -310,6 +311,7 @@ async function smoke(){
   assert.deepEqual(await pollWhileFocused(focusedTimelineEntry),{reads:0,focused:true});
   assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,"visibilitychange"),{reads:0,focused:true});
   assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,"pageshow"),{reads:0,focused:true});
+  assert.deepEqual(await pollWhileFocused(focusedTimelineEntry,"online"),{reads:0,focused:true});
   await focusedTimelineEntry.click();
   assert.deepEqual(await pollWhileFocused(identityPage.locator("#ai-meeting-linked")),{reads:0,focused:true});
   await identityPage.locator("#ai-meeting-close-linked").click();
