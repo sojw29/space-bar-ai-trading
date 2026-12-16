@@ -10574,7 +10574,9 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   else updateLinkedNavigation();
   const searchStatus=id?" · 원문 "+originalCount+"개 · 인용 발언 "+(count-originalCount)+"개":query?" · 검색 결과 "+count+" / "+searchMatchCount+"개":"";
   const emptyHint=count===0
-   ? (query&&searchMatchCount===0?" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.":" · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
+   ? (query
+    ? (searchMatchCount?" · 표시할 발언 없음. ‘검색어 유지하고 필터 해제’를 눌러 검색 결과를 보세요.":" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.")
+    : " · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
    : "";
   const hiddenSearchMatches=query&&searchMatchCount>count?" · 필터로 숨겨진 검색 결과 "+(searchMatchCount-count)+"개":"";
   if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+statementPhases[phase]+" · "+states[verdict]+searchStatus+hiddenSearchMatches+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
