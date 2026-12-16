@@ -10579,7 +10579,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     : " · 표시할 발언 없음. 검토 필터를 바꿔 보세요.")
    : "";
   const hiddenSearchMatches=query&&searchMatchCount>count?" · 필터로 숨겨진 검색 결과 "+(searchMatchCount-count)+"개":"";
-  if(agentCount)agentCount.textContent=(agent==="ALL"?"전체 에이전트":agent)+" · "+statementPhases[phase]+" · "+states[verdict]+searchStatus+hiddenSearchMatches+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
+  const countText=(agent==="ALL"?"전체 에이전트":agent)+" · "+statementPhases[phase]+" · "+states[verdict]+searchStatus+hiddenSearchMatches+emptyHint+" · 발언 "+count+" / 전체 "+renderedStatements.length+"개 · 최종 요약과 타임라인은 전체 회의 기준";
+  if(agentCount&&agentCount.textContent!==countText)agentCount.textContent=countText;
  }
  function revealStatement(entry){
   if(!entry.node.hidden)return;
