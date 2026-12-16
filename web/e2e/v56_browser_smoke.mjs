@@ -618,6 +618,7 @@ async function smoke(){
    }
    const statementSearch=meetingPage.locator("#ai-meeting-search");
    await statementSearch.fill("［Ｍ１］");
+   await statementSearch.fill("［　Ｍ１　］");
    const statementRows=meetingPage.locator("#ai-meeting-rows");
    assert.equal(await statementRows.getByRole("button",{name:/^원문 · \[M01\]/}).count(),1);
    assert.equal(await statementRows.getByRole("button",{name:/^인용 발언 · \[M04\]/}).count(),1);
