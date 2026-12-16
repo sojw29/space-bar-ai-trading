@@ -10535,7 +10535,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const states={ALL:"전체 검토 상태",OBSERVATION_ONLY:"관측 요약",REVIEW_NEEDED:"추가 검토 필요",INSUFFICIENT_DATA:"자료 부족"};
   const requestedVerdict=verdictFilter?.value,verdict=Object.hasOwn(states,requestedVerdict)?requestedVerdict:"ALL";
   if(verdictFilter)verdictFilter.value=verdict;
-  const query=typeof statementSearch?.value==="string"?normalizeStatementSearch(statementSearch.value.slice(0,120)):"";
+  const query=typeof statementSearch?.value==="string"?normalizeStatementSearch(statementSearch.value.slice(0,120))
+   .replace(/^(?:원문|인용 발언) · (?=\[m0[1-7]\] )/,""):"";
   if(resetView)resetView.disabled=renderedStatements.length===0||(agent==="ALL"&&phase==="ALL"&&verdict==="ALL"&&!(statementSearch?.value));
   if(clearStatementSearch)clearStatementSearch.disabled=renderedStatements.length===0||!statementSearch?.value;
   const searchedId=/^(?:\[ *m0?([1-7]) *\]|m0?([1-7]))$/.exec(query);

@@ -642,6 +642,11 @@ async function smoke(){
    await statementSearch.fill(reviewHeading);
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
+   await statementSearch.fill("M1");
+   const quotedHeading=(await meetingPage.locator("#ai-meeting-rows").getByRole("button",{name:/^인용 발언 · \[M04\]/}).textContent()).split("\n")[0];
+   await statementSearch.fill(quotedHeading);
+   assert.equal(await statementButtons.count(),1);
+   assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
    await statementSearch.fill("［Ｍ１］");
    await statementSearch.fill("［　Ｍ１　］");
    const statementRows=meetingPage.locator("#ai-meeting-rows");
