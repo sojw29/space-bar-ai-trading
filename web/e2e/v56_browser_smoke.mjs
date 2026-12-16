@@ -300,7 +300,10 @@ async function smoke(){
   const focusedStatement=identityPage.locator("#ai-meeting-rows p:visible").first();
   await focusedStatement.focus();
   assert.deepEqual(await pollWhileFocused(focusedStatement),{reads:0,focused:true});
-  await identityPage.locator("#ai-meeting-timeline").getByRole("button").first().click();
+  const focusedTimelineEntry=identityPage.locator("#ai-meeting-timeline").getByRole("button").first();
+  await focusedTimelineEntry.focus();
+  assert.deepEqual(await pollWhileFocused(focusedTimelineEntry),{reads:0,focused:true});
+  await focusedTimelineEntry.click();
   assert.deepEqual(await pollWhileFocused(identityPage.locator("#ai-meeting-linked")),{reads:0,focused:true});
   await identityPage.locator("#ai-meeting-close-linked").click();
   await identityPage.locator("#ai-meeting-summary").focus();
