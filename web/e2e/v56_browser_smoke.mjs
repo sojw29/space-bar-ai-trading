@@ -299,7 +299,7 @@ async function smoke(){
    finally{window.fetch=original;}
   },eventName);
   assert.deepEqual(await pollWhileFocused(identityPage.locator("#ai-meeting-search")),{reads:0,focused:true});
-  for(const id of ["ai-meeting-clear-statement-search","ai-meeting-view-reset"]){
+  for(const id of ["ai-meeting-clear-statement-search","ai-meeting-view-reset","ai-meeting-export-text","ai-meeting-export-json"]){
    await identityPage.locator("#"+id).focus();
    assert.deepEqual(await pollWhileFocused(identityPage.locator("#"+id)),{reads:0,focused:true});
   }
