@@ -10599,7 +10599,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
  phaseFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  verdictFilter?.addEventListener("change",()=>{if(canUseRecord())applyAgentView();});
  statementSearch?.addEventListener("input",event=>{
-  if(!event.isComposing&&canUseRecord())applyAgentView();
+  if(!event?.isComposing&&canUseRecord())applyAgentView();
  });
  statementSearch?.addEventListener("compositionend",()=>{if(canUseRecord())applyAgentView();});
  statementSearch?.addEventListener("keydown",event=>{
