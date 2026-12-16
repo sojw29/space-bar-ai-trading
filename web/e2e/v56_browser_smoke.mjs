@@ -646,7 +646,7 @@ async function smoke(){
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
    await statementSearch.fill("M1");
-   const quotedHeading=(await meetingPage.locator("#ai-meeting-rows").getByRole("button",{name:/^인용 발언 · \[M04\]/}).textContent()).split("\n")[0];
+   const quotedHeading=(await meetingPage.locator("#ai-meeting-rows").getByRole("button",{name:/^관련 발언 · \[M04\]/}).textContent()).split("\n")[0];
    await statementSearch.fill(quotedHeading);
    assert.equal(await statementButtons.count(),1);
    assert.match(await statementButtons.first().textContent(),/^\[M04\]/);
@@ -654,7 +654,7 @@ async function smoke(){
    await statementSearch.fill("［　Ｍ１　］");
    const statementRows=meetingPage.locator("#ai-meeting-rows");
    assert.equal(await statementRows.getByRole("button",{name:/^원문 · \[M01\]/}).count(),1);
-   assert.equal(await statementRows.getByRole("button",{name:/^인용 발언 · \[M04\]/}).count(),1);
+   assert.equal(await statementRows.getByRole("button",{name:/^관련 발언 · \[M04\]/}).count(),1);
    await statementSearch.press("Enter");
    const searchDetail=meetingPage.locator("#ai-meeting-linked");
    assert.match(await searchDetail.textContent(),/^선택 발언 \[M01\]/);

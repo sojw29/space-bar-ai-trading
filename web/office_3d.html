@@ -10536,7 +10536,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   const requestedVerdict=verdictFilter?.value,verdict=Object.hasOwn(states,requestedVerdict)?requestedVerdict:"ALL";
   if(verdictFilter)verdictFilter.value=verdict;
   const query=typeof statementSearch?.value==="string"?normalizeStatementSearch(statementSearch.value.slice(0,120))
-   .replace(/^(?:원문|인용 발언) · (?=\[m0[1-7]\] )/,""):"";
+   .replace(/^(?:원문|관련 발언|인용 발언) · (?=\[m0[1-7]\] )/,""):"";
   if(resetView)resetView.disabled=renderedStatements.length===0||(agent==="ALL"&&phase==="ALL"&&verdict==="ALL"&&!(statementSearch?.value));
   if(clearStatementSearch)clearStatementSearch.disabled=renderedStatements.length===0||!statementSearch?.value;
   const searchedId=/^(?:\[ *m0?([1-7]) *\]|m0?([1-7]))$/.exec(query);
@@ -10557,7 +10557,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
    if(matchesSearch)searchMatchCount++;
    entry.node.hidden=(agent!=="ALL"&&entry.agent!==agent)||(phase!=="ALL"&&entry.phase!==phase)||
     (verdict!=="ALL"&&entry.verdict!==verdict)||!matchesSearch;
-   const matchLabel=id&&!entry.node.hidden?(entry.id===id?"원문":"인용 발언"):"";
+   const matchLabel=id&&!entry.node.hidden?(entry.id===id?"원문":"관련 발언"):"";
    const prefix=matchLabel?matchLabel+" · ":"";
    entry.node.textContent=prefix+entry.text;
    if(linked)entry.node.setAttribute?.("aria-label",prefix+entry.text.split("\n",1)[0]+" · 연결 기록 확인");
@@ -10572,7 +10572,7 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
   }
   if(activeStatement?.hidden)clearLinked();
   else updateLinkedNavigation();
-  const searchStatus=id?" · 원문 "+originalCount+"개 · 인용 발언 "+(count-originalCount)+"개":query?" · 검색 결과 "+count+" / "+searchMatchCount+"개":"";
+  const searchStatus=id?" · 원문 "+originalCount+"개 · 관련 발언 "+(count-originalCount)+"개":query?" · 검색 결과 "+count+" / "+searchMatchCount+"개":"";
   const emptyHint=count===0
    ? (query
     ? (searchMatchCount?" · 표시할 발언 없음. ‘검색어 유지하고 필터 해제’를 눌러 검색 결과를 보세요.":" · 표시할 발언 없음. 검색어를 바꾸거나 ‘검색어 지우기’를 누르세요.")
