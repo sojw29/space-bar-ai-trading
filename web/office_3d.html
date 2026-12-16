@@ -10559,7 +10559,8 @@ update();setInterval(()=>{if(!document.hidden)update()},30000);
     (verdict!=="ALL"&&entry.verdict!==verdict)||!matchesSearch;
    const matchLabel=id&&!entry.node.hidden?(entry.id===id?"원문":"관련 발언"):"";
    const prefix=matchLabel?matchLabel+" · ":"";
-   entry.node.textContent=prefix+entry.text;
+   const rowText=prefix+entry.text;
+   if(entry.node.textContent!==rowText)entry.node.textContent=rowText;
    if(linked)entry.node.setAttribute?.("aria-label",prefix+entry.text.split("\n",1)[0]+" · 연결 기록 확인");
    if(!entry.node.hidden){
     count++;
