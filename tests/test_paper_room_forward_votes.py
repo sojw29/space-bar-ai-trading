@@ -561,6 +561,60 @@ class ForwardVotesTests(unittest.TestCase):
                     self.read()
         self.assertEqual(self.read()["recorded"],1)
 
+    def test_new_forecast_during_reference_check_withholds_old_scores_until_retry(self):
+        from agents.paper_room_venues import cross_check
+        if __package__:
+            from .test_paper_room_venues import reference_market
+        else:
+            from test_paper_room_venues import reference_market
+
+        self.save()
+        self.poll(1)
+        peer = self.db.with_name("peer.sqlite")
+        log = peer.with_suffix(".jsonl")
+        event = observe(peer,provider="okx",market_fetch=lambda _:reference_market(1),
+                        clock=lambda:self.now,news_fetch=rss)
+        log.write_text(encode(event)+"\n")
+        prefix = _SessionPrefix({})
+        def view(prefix):
+            return snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal,
+                            prefix=prefix,reference=(peer,log))
+        def during_comparison(*args):
+            self.assertTrue(self.save())
+            return cross_check(*args)
+
+        with patch("agents.paper_room_monitor.cross_check",during_comparison):
+            report = view(prefix)
+        self.assertTrue(report["reconciled"])
+        self.assertEqual(report["readiness"]["venue_comparison"]["status"],"PAIRED")
+        self.assertEqual(report["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+        self.assertEqual(report["readiness"]["checks"]["execution"],"UNVERIFIED")
+        self.assertIsNone(report["readiness"]["delayed"])
+        self.assertIsNone(prefix.vote_head)
+        retry = _SessionPrefix(prefix.checkpoint())
+        self.assertEqual(view(retry)["monitor"]["forward_votes"]["recorded"],2)
+        self.assertEqual(retry.vote_head[0],2)
+
+    def test_late_wal_change_never_pins_new_forecast(self):
+        from agents.paper_room_checks import assess
+        self.save()
+        previous = _SessionPrefix({})
+        snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal,prefix=previous)
+        self.poll(1)
+        self.save()
+        current = _SessionPrefix(previous.checkpoint())
+        with closing(sqlite3.connect(self.journal)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+            def commit_after_score(*args):
+                result = assess(*args)
+                writer.execute("PRAGMA user_version=3")
+                return result
+            with patch("agents.paper_room_monitor.assess",commit_after_score):
+                report = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal,prefix=current)
+        self.assertEqual(report["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+        self.assertEqual(current.vote_head,previous.vote_head)
+        self.assertEqual(self.read()["recorded"],2)
+
     def test_replay_crossing_expiry_or_clock_rollback(self):
         self.save()
         def read_after(seconds):

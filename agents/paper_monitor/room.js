@@ -600,6 +600,10 @@ function hideRoom(message){
   const previous = active;
   active = null;
   previous?.abort();
+  clearRoom(message);
+}
+
+function clearRoom(message){
   $('content').hidden = true;
   bars = [];
   candleSources = [];
@@ -619,7 +623,14 @@ async function refresh(){
   if (!navigator.onLine) return hideRoom(offline);
   const request = new AbortController();
   active = request;
-  const timeout = setTimeout(()=>request.abort(),12000);
+  // Never leave the old book visible past the original timeout. A cold
+  // replay may still be computing, so keep one bounded request in flight.
+  const slow = setTimeout(()=>{
+    if (active===request) clearRoom('장부 검증이 길어져 이전 결과를 숨겼습니다. 검증 중…');
+  },12000);
+  const timeout = setTimeout(()=>{
+    if (active===request) hideRoom('장부 검증 시간이 초과됐습니다. 다음 갱신 때 다시 확인합니다.');
+  },60000);
   const started = performance.now(), wall = Date.now();
   try {
     const response = await fetch('/api/room',{cache:'no-store',redirect:'error',
@@ -653,6 +664,7 @@ async function refresh(){
     if (active===request) hideRoom(navigator.onLine ?
       '장부를 검증할 수 없습니다. 다음 갱신 때 다시 확인합니다.' : offline);
   } finally {
+    clearTimeout(slow);
     clearTimeout(timeout);
     if (active===request) active = null;
   }
