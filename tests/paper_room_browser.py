@@ -63,6 +63,9 @@ def run(path):
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
             assert page.locator("#delayed-books li").count()==4
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
+            page.click("#control-review summary")
+            assert page.locator("#control-outcomes li").count()==2
+            assert page.locator("#control-outcomes").inner_text().count("대조할 청산 거래가 없습니다")==2
             assert "청산 표본 부족" in page.locator("#checks").inner_text()
             assert "다음 채점" in page.locator("#forward-next").inner_text()
             assert not page.locator("#forward-outcome").inner_text()
@@ -160,6 +163,18 @@ def run(path):
             assert "최근 채점" in page.locator("#forward-outcome").inner_text()
             assert page.locator("#forward-scores").inner_text().count("학습 빈도 기준")==3
             assert page.locator("#forward-reference").is_visible()
+            for i in range(9,16):
+                poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
+                               news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
+                with log.open("a",encoding="utf-8") as stream:
+                    stream.write(encode(poll)+"\n")
+            clock[0] = NOW.timestamp()+15*300
+            page.click("#refresh")
+            page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
+            outcomes = page.locator("#control-outcomes").inner_text()
+            assert outcomes.count("수익 1건")==2
+            assert all(outcomes.count(agent)==2 for agent in ("ATLAS","ORBIT","ECHO"))
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
             journal.write_bytes(b"unverified")
             page.click("#refresh")
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
@@ -171,6 +186,7 @@ def run(path):
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#delayed").is_visible()
             assert not page.locator("#delayed-books").inner_text()
+            assert not page.locator("#control-outcomes").inner_text()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
             clock[0]+=600

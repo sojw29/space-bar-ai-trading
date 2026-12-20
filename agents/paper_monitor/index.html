@@ -108,6 +108,11 @@
       <p id="delayed-status"></p>
       <ul id="delayed-books"></ul>
       <p id="delayed-note"></p>
+      <details id="control-review">
+        <summary>모델이 보류한 거래의 규칙 장부 손익</summary>
+        <p>규칙 장부에서 청산된 모의 거래마다 진입 신호 당시의 투표를 한 번만 대조합니다. 비용을 뺀 손익이며, 이후 매매 경로가 달라질 수 있어 모델의 수익 개선액으로 해석할 수 없습니다.</p>
+        <ul id="control-outcomes"></ul>
+      </details>
       <small>두 방식 모두 예측을 저장한 뒤 처음 도래하는 시가로 진입을 계산합니다. 모델 검토는 진입만 보류할 수 있습니다. 청산은 모델 응답 없이도 진행됩니다.</small>
     </section>
     <section><h2>최근 모의 체결 및 거절 · 봉 마감 기준</h2><ul id="fills"></ul></section>

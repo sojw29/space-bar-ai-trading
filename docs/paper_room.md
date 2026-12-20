@@ -1151,3 +1151,46 @@ the operational checklist. Exit 2 means the screen is blocked.
 All six delayed rule scenarios lost money. The three daily model panels
 withheld all 234, 224 and 167 entry candidates respectively under both
 cost settings. The resulting flat equity cannot demonstrate an edge.
+
+### Match panel abstentions to delayed rule trades
+
+Each delayed scenario includes `control_outcomes`. The comparison uses
+the panel at the **rule entry signal** for each filled and fully closed
+rule position. The panel may have made a different decision by the
+time the price was available. A rejected entry contributes nothing.
+A rejected exit retains the original vote until a successful exit.
+An open position has no realized result yet.
+
+The three groups `confirmed`, `vetoed` and `gap` reconcile to the
+control's realized P&L and closed count. A missing market receipt
+anywhere from signal through exit places the whole trade in `gap`.
+A missing intermediate vote does not erase a valid entry review, but
+the separate completeness check still blocks the session. For vetoed
+positions only, `veto_reasons` groups trades by the panel's reason.
+`veto_votes` groups the same positions by each participant's vote and
+reason. Each trader sees the same outcomes, so never add their counts
+together. The private monitor shows these figures under the delayed books.
+
+Rerunning the historical comparison above produced the following rule
+results on positions the panel declined. Amounts are USDT after costs.
+The two cost cases reuse the same market history.
+
+| Data | Costs | Winners | Losers | Sum on winners | Sum on losers | Net |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| September | Base | 22 | 74 | 114.63 | −320.75 | −206.12 |
+| September | Double | 14 | 82 | 75.29 | −460.12 | −384.82 |
+| October | Base | 26 | 85 | 79.82 | −292.61 | −212.79 |
+| October | Double | 11 | 100 | 46.11 | −463.13 | −417.02 |
+| Development | Base | 29 | 52 | 169.51 | −265.43 | −95.92 |
+| Development | Double | 20 | 61 | 124.01 | −369.04 | −245.03 |
+
+All 288 closed positions per cost setting lacked confirmation. Neutral
+was the leading class for all three models on all 207 September and
+October entries. On the development file, ATLAS had 46 neutral and 35
+weak-margin votes. ORBIT had 34 neutral, 45 weak-margin and two SHORT
+votes. ECHO had 37 neutral and 44 weak-margin votes. No participant
+voted LONG at those entries. A veto can change subsequent entry
+opportunities and position sizes. Only the separate book comparison
+accounts for those differences. These historical totals do not establish
+selectivity, independent forward performance or a reason to relax the
+existing screen.
