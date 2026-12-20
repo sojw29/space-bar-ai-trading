@@ -313,6 +313,55 @@ PULSE alone reproduced the other verdict in both directions. The two
 original verdicts were SHORT and WAIT. A SHORT verdict cannot open a
 short position in this long-only paper book.
 
+### Compare two recorded model panels
+
+Add `--reference-panel JOURNAL TRAINING_CSV` to the venue check. Use the
+training history from each journal's own run. The refit policy applies
+to both models. Omit `--check` to open the loopback monitor.
+
+```sh
+python -m agents.paper_room_monitor ../primary.sqlite --check \
+  --poll-log ../primary.jsonl --training-btc ../primary.csv \
+  --vote-journal ../primary-votes.sqlite \
+  --reference ../other.sqlite ../other.jsonl \
+  --reference-panel ../other-votes.sqlite ../other.csv \
+  --daily-refit --isolate-traders
+```
+
+In this mode a successful comparison exports a full `sb1`
+`reference_checkpoint` in the CLI report. Keep it separately from the
+primary checkpoint. On restart add `--expect-checkpoint "$PIN"` and
+`--expect-reference-checkpoint "$PEER_PIN"`. A market-only `ref1` pin
+cannot verify a journal. The server retains the last verified vote
+prefix for each side, including through a failed read.
+
+Open **저장된 모델 판단 비교** or inspect
+`readiness.venue_comparison.recorded_panels`. Each journal is replayed
+against its own inputs. Only signals from shared direct observations
+in the rolling 24-hour window count. The monitor groups them by records
+on both sides, primary only, reference only or neither. It never fills
+missing forecasts. An unpaired market hides the comparison. Failed
+journal verification withholds model results and the new reference
+pin while leaving the market comparison available.
+
+* `different_decisions` counts differing model verdicts among signals
+  recorded on both sides. `different_votes` counts differing individual
+  ballots. A change in confidence alone affects neither count.
+* `probability_gaps` reports each trader's largest absolute probability
+  difference in percentage points across LONG, SHORT and WAIT, with the
+  signal time and number of pairs with probabilities. Equal maxima use
+  the earliest signal and then class order. A missing maximum means no
+  comparable probabilities.
+* Select a rule disagreement to see the original model votes, reasons,
+  probabilities and issue times for that signal. An absent journal entry
+  is identified separately from a WAIT vote.
+
+A frozen sample through 14:10 UTC on 2026-12-20 had 129 direct pairs.
+119 had both forecasts, seven had Bybit only and three had neither.
+All 119 model verdicts matched, though ORBIT's SHORT probability
+differed by up to 2.37 percentage points. This comparison measures
+agreement only. It has no effect on orders, risk checks or release gates.
+
 ### Compare the two paper portfolios
 
 Expand the venue comparison and read **모의 보유 비교**. The two

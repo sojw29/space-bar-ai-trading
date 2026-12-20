@@ -372,9 +372,9 @@ class VenueTests(unittest.TestCase):
                          {"status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False})
         self.assertEqual(self.comparison()["status"],"REFERENCE_FAILED")
 
-    def reader(self, pin=None):
+    def reader(self, pin=None, **options):
         httpd,token = server(self.primary[0],poll_log=self.primary[1],reference=self.ref,
-                             clock=lambda:self.now.timestamp(),reference_checkpoint=pin)
+                             clock=lambda:self.now.timestamp(),reference_checkpoint=pin,**options)
         thread = Thread(target=httpd.serve_forever,daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
@@ -390,6 +390,7 @@ class VenueTests(unittest.TestCase):
                 self.assertNotIn(b"_evidence",raw)
                 self.assertNotIn(b"_poll_timeline",raw)
                 self.assertNotIn(b"ref1.",raw)
+                self.assertNotIn(b"sb1.",raw)
                 self.assertNotIn(b"reference_checkpoint",raw)
                 result = json.loads(raw)
                 self.assertTrue(result["reconciled"])

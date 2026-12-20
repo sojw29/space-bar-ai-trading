@@ -1,5 +1,6 @@
 """Private, loopback-only view of an audited paper observer session."""
 import argparse
+import csv
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,8 +25,8 @@ from agents.paper_room_checkpoint import (
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_receipts import ReceiptIndex, reconcile, validate_session
-from agents.paper_room_forward_votes import settle_recording_window, summarize
-from agents.paper_room_venues import cross_check
+from agents.paper_room_forward_votes import settle_recording_window, summarize, verified_records
+from agents.paper_room_venues import cross_check, recorded_panels
 
 ASSETS = Path(__file__).with_name("paper_monitor")
 ROUTES = {
@@ -53,7 +54,9 @@ def _supervision_state(supervision, checkpoint):
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
              *, prefix=None, reference=None, reference_prefix=None, isolate_traders=False,
-             supervision=None):
+             supervision=None, reference_panel=None):
+    if reference_panel is not None and (reference is None or vote_journal is None):
+        raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
     if supervision is not None:
         if prefix is None:
@@ -70,7 +73,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
         advisory = MonitorDaily(advisory.seed)
     with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
         report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
-                           reference,reference_prefix,reads,isolate_traders,supervision)
+                           reference,reference_prefix,reads,isolate_traders,supervision,reference_panel)
         ensure_current()
     if prefix is not None and vote_journal is not None:
         votes = report["monitor"]["forward_votes"]
@@ -80,7 +83,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
 
 
 def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
-              reference, reference_prefix, reads, isolate_traders, supervision):
+              reference, reference_prefix, reads, isolate_traders, supervision, reference_panel):
     identity = None
     if supervision is not None:
         path,session = supervision
@@ -107,23 +110,40 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
     health = report.get("poll_health", {})
     if now < datetime.fromisoformat(health.get("last_poll_utc",report["latest_utc"])).timestamp():
         raise ValueError("CLOCK_ROLLBACK")
+    recorded = {} if reference_panel is not None else None
     if vote_journal is not None:
         try:
             if advisory is None:
                 raise ValueError("MODEL_UNAVAILABLE")
             check_votes = reads.enter_context(watch_inputs(vote_journal,changed="VOTE_INPUT_CHANGED"))
             votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc),
-                              prior_head=prefix.vote_head if prefix else None)
+                              prior_head=prefix.vote_head if prefix else None,records=recorded)
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             votes = {"status":"UNVERIFIED"}
         report["monitor"]["forward_votes"] = votes
+    panel_result = None
     if reference is not None:
+        peer = {} if reference_panel is not None else None
         try:
             check_peer = reads.enter_context(watch_inputs(*reference))
-            comparison = cross_check(report,reference,now,reference_prefix,news_window)
+            comparison = cross_check(report,reference,now,reference_prefix,news_window,peer)
         except (sqlite3.Error, ValueError, OSError):
             comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
+        if reference_panel is not None and comparison["status"]=="PAIRED" and votes["status"]=="VERIFIED":
+            journal,model = reference_panel
+            try:
+                check_panel = reads.enter_context(watch_inputs(journal,changed="REFERENCE_VOTES_CHANGED"))
+                if type(model) is DailyModels:
+                    model = MonitorDaily(model.seed)
+                if isolate_traders:
+                    model = isolated(model,peer["_evidence"][0])
+                _,peer_votes,head = verified_records(peer,journal,model,datetime.fromtimestamp(now,timezone.utc),
+                                                    reference_prefix.vote_head if reference_prefix else None)
+                panel_result = recorded_panels(comparison,report,recorded,peer,peer_votes)
+            except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
+                    ArithmeticError, AttributeError, OSError, RuntimeError):
+                panel_result = None
     cadence = None
     finished = None
     if identity is not None and votes["status"]=="VERIFIED":
@@ -182,6 +202,18 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
                 comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
         if report["stale"] and comparison["status"] != "UNVERIFIED":
             comparison = {"status":"PRIMARY_STALE","used_for_decisions":False,"orders_enabled":False}
+        if reference_panel is not None and comparison["status"]=="PAIRED":
+            if panel_result is not None and report["monitor"]["forward_votes"]["status"]=="VERIFIED":
+                try:
+                    check_panel()
+                except (sqlite3.Error,ValueError,OSError):
+                    panel_result = None
+            else:
+                panel_result = None
+            if panel_result is not None and reference_prefix is not None:
+                reference_prefix.vote_head = len(peer_votes),head
+            comparison["recorded_panels"] = panel_result or {
+                "status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False}
         report["readiness"]["venue_comparison"] = comparison
     return report
 
@@ -203,12 +235,12 @@ def _apply_supervision(report, cadence):
         readiness["evidence_screen"] = "BLOCKED"
 
 
-def _reference_state(reference, checkpoint):
+def _reference_state(reference, checkpoint, reference_panel=None):
     if checkpoint is None:
         return {}
     if reference is None:
         raise ValueError("REFERENCE_CHECKPOINT_REQUIRES_REFERENCE")
-    return parse_reference_checkpoint(checkpoint)
+    return parse_checkpoint(checkpoint) if reference_panel is not None else parse_reference_checkpoint(checkpoint)
 
 
 def _verified_reference(report):
@@ -221,14 +253,16 @@ def _verified_reference(report):
 
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
            checkpoint=None, reference=None, reference_checkpoint=None, isolate_traders=False,
-           supervision=None, supervision_checkpoint=None):
+           supervision=None, supervision_checkpoint=None, reference_panel=None):
+    if reference_panel is not None and (reference is None or vote_journal is None):
+        raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
     token = secrets.token_urlsafe(32)
     reading = Lock()
     if checkpoint is not None and vote_journal is None:
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
-    previous_reference = _reference_state(reference,reference_checkpoint)
+    previous_reference = _reference_state(reference,reference_checkpoint,reference_panel)
     previous_receipts = _supervision_state(supervision,supervision_checkpoint)
     last_verified_ms = None
 
@@ -270,7 +304,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 peer = _SessionPrefix(previous_reference)
                 report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
                                   prefix=prefix, reference=reference, reference_prefix=peer,
-                                  isolate_traders=isolate_traders,supervision=supervision)
+                                  isolate_traders=isolate_traders,supervision=supervision,reference_panel=reference_panel)
                 # Compare the actual snapshot clock, including when both reads
                 # are later than the latest observation. A newer bar has lower
                 # age but must not move the verified wall time backwards.
@@ -308,6 +342,8 @@ def main():
     parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
     parser.add_argument("--reference", nargs=2, type=Path, metavar=("DATABASE","POLL_LOG"),
                         help="Compare a different audited local BTC venue without substituting prices")
+    parser.add_argument("--reference-panel",nargs=2,type=Path,metavar=("JOURNAL","TRAINING_CSV"),
+                        help="Compare two independently recorded advisory journals on paired bars")
     parser.add_argument("--vote-journal", type=Path, help="Read-only prospective advisory journal")
     parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
                         help="Recompute a registered trial offline once at startup")
@@ -332,8 +368,10 @@ def main():
         parser.error("--expect-supervision-checkpoint requires --supervision and a matching session checkpoint")
     if args.reference and not args.poll_log:
         parser.error("--reference requires --poll-log")
+    if args.reference_panel and not (args.reference and args.vote_journal):
+        parser.error("--reference-panel requires --reference and --vote-journal")
     try:
-        peer_state = _reference_state(args.reference,args.expect_reference_checkpoint)
+        peer_state = _reference_state(args.reference,args.expect_reference_checkpoint,args.reference_panel)
     except ValueError:
         parser.error("--expect-reference-checkpoint requires --reference and a valid reference checkpoint")
     if args.expect_checkpoint is not None and not args.vote_journal:
@@ -344,7 +382,17 @@ def main():
         parser.error("--daily-refit requires --training-btc")
     if args.vote_journal and not (args.poll_log and args.training_btc):
         parser.error("--vote-journal requires --poll-log and --training-btc")
-    advisory = load_advisory(read_history(args.training_btc),args.daily_refit) if args.training_btc else None
+    try:
+        advisory = load_advisory(read_history(args.training_btc),args.daily_refit) if args.training_btc else None
+    except (csv.Error,ValueError,TypeError,ArithmeticError,OSError):
+        parser.error("Cannot load primary training history")
+    panel = None
+    if args.reference_panel:
+        journal,training = args.reference_panel
+        try:
+            panel = journal,load_advisory(read_history(training),args.daily_refit)
+        except (csv.Error,ValueError,TypeError,ArithmeticError,OSError):
+            parser.error("Cannot load reference training history")
     trial = None
     if args.trial:
         plan, digest, archive, archive_digest = args.trial
@@ -355,12 +403,16 @@ def main():
         peer = _SessionPrefix(peer_state)
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference,
-                          reference_prefix=peer,isolate_traders=args.isolate_traders,supervision=args.supervision)
+                          reference_prefix=peer,isolate_traders=args.isolate_traders,supervision=args.supervision,
+                          reference_panel=panel)
         state = prefix.checkpoint()
         if report["monitor"].get("forward_votes",{}).get("status") == "VERIFIED":
             report["readiness"]["checkpoint"] = encode_checkpoint(state)
         if _verified_reference(report):
-            report["readiness"]["reference_checkpoint"] = encode_reference_checkpoint(peer.checkpoint())
+            if panel is None:
+                report["readiness"]["reference_checkpoint"] = encode_reference_checkpoint(peer.checkpoint())
+            elif report["readiness"]["venue_comparison"].get("recorded_panels",{}).get("status")=="VERIFIED":
+                report["readiness"]["reference_checkpoint"] = encode_checkpoint(peer.checkpoint())
         if report["readiness"].get("supervision") is not None:
             report["readiness"]["supervision_checkpoint"] = encode_supervision_checkpoint(
                 prefix.receipts.checkpoint(),args.supervision[1])
@@ -370,7 +422,7 @@ def main():
                           vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
                           reference=args.reference,reference_checkpoint=args.expect_reference_checkpoint,
                           isolate_traders=args.isolate_traders,supervision=args.supervision,
-                          supervision_checkpoint=args.expect_supervision_checkpoint)
+                          supervision_checkpoint=args.expect_supervision_checkpoint,reference_panel=panel)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

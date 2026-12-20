@@ -20,6 +20,7 @@ from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_news_health import partial
 from test_paper_room_venues import reference_market
+from test_paper_room_paired_panels import reference_seed
 
 
 def run(path):
@@ -38,9 +39,13 @@ def run(path):
     initial = observe(peer,provider="okx",market_fetch=lambda _:reference_market(0),
                       news_fetch=rss,clock=lambda:NOW)
     peer_log.write_text(encode(initial)+"\n",encoding="utf-8")
+    peer_model = load_advisory(reference_seed(),False)
+    peer_journal = path.with_name("peer_votes.sqlite")
+    record(peer,peer_log,peer_journal,peer_model,clock=lambda:NOW)
     isolated = os.environ.get("PAPER_TEST_WORKERS")=="1"
     httpd,token = server(path,isolate_traders=isolated,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal,
-                         reference=(peer,peer_log),supervision=(checks,"primary"))
+                         reference=(peer,peer_log),supervision=(checks,"primary"),
+                         reference_panel=(peer_journal,peer_model))
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -104,6 +109,21 @@ def run(path):
             assert disagreement.locator(".vote-recount").all_text_contents()==[
                 "BYBIT → OKX · ORBIT","OKX → BYBIT · ORBIT"]
             assert not disagreement.locator("select").count()
+            panels = page.locator("#venue-panels")
+            assert panels.locator("dd").first.inner_text()=="1봉"
+            opinions = disagreement.locator(".paired-opinions")
+            assert "12:00:10 UTC 저장" in opinions.inner_text()
+            assert opinions.locator("dt").count()==2
+            assert opinions.inner_text().count("ATLAS")==2
+            assert "중립" in opinions.inner_text()
+            valid = peer_journal.read_bytes()
+            peer_journal.write_bytes(b"damaged")
+            page.click("#refresh")
+            panels.get_by_text("예측 기록 검증 실패",exact=False).wait_for()
+            assert not opinions.count() and positions.is_visible()
+            peer_journal.write_bytes(valid)
+            page.click("#refresh")
+            opinions.wait_for()
             disagreement.locator("button").click()
             assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
             assert page.locator("#candle-reset").is_enabled()
@@ -247,6 +267,7 @@ def run(path):
             assert "과거 기록" in page.locator("#checks").inner_text()
             assert not page.locator("#venue-check").is_visible()
             assert not positions.text_content()
+            assert not panels.text_content() and not panels.is_visible()
             assert not shared_news.text_content()
             assert "점검 보류" in status.inner_text()
             assert not counts.text_content() and not progress.is_visible()
@@ -337,7 +358,9 @@ def run(path):
             options.wait_for()
             assert options.locator("option").all_text_contents()==["최근 · 01-01 12:30 UTC","01-01 11:55 UTC"]
             assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","관망","상승"]
+            assert "예측 기록 없음" in opinions.inner_text() and not opinions.locator("dt").count()
             selected_bar = options.select_option(index=1)[0]
+            assert opinions.locator("dt").count()==2 and "12:00:10 UTC 저장" in opinions.inner_text()
             assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","상승","관망"]
             assert page.evaluate("document.documentElement.scrollWidth")<=320
             with page.expect_response("**/api/room"):
