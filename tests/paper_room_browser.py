@@ -51,6 +51,10 @@ def run(path):
             page.click("#cost-details summary")
             assert page.locator("#settlement dd").all_text_contents()==["0.000"]*6
             assert page.locator("#delayed-books .cash-flow").count()==4
+            page.click("#news-history summary")
+            assert "정상 출처 2곳" in page.locator("#news-dependence").inner_text()
+            assert page.locator("#source-counts dd").all_text_contents()==["0회","0회","1회","0회"]
+            assert "01-01 12:00 UTC" in page.locator("#news-change").inner_text()
             page.click("#btc-study summary")
             assert "누적 2건" in page.locator("#btc-count").inner_text()
             assert "5분 대기" in page.locator("#btc-windows").inner_text()
@@ -100,6 +104,7 @@ def run(path):
             assert page.locator("#polls").get_attribute("open") is not None
             assert "The Block · 예비" in page.locator("#news-retry").inner_text()
             assert "The Block" not in page.locator("#news").inner_text()
+            assert page.locator("#source-counts dd").all_text_contents()==["0회","0회","1회","0회"]
             clock[0] = NOW.timestamp()+300
             next_bar = observe(path,provider="bybit",market_fetch=lambda _:market(1),
                                news_fetch=partial,clock=lambda:NOW+timedelta(minutes=5))
@@ -123,6 +128,9 @@ def run(path):
             assert "예비 출처 사용" in page.locator("#checks").inner_text()
             assert "최신 봉 확인" in page.locator("#checks").inner_text()
             assert "신규 1건" in page.locator("#news-coverage").inner_text()
+            assert page.locator("#source-counts dd").all_text_contents()==["0회","0회","2회","0회"]
+            assert "01-01 12:05 UTC" in page.locator("#news-change").inner_text()
+            assert "01-01 12:00 UTC" in page.locator("#news-published").inner_text()
             assert "재관측" in page.locator("#news").inner_text()
             assert page.evaluate("document.documentElement.scrollWidth")<=320
             for i in range(2,8):

@@ -327,6 +327,18 @@ function showNews(news, summary, polls){
   if (summary.used_for_decisions!==false) throw Error();
   $('news-coverage').textContent = '기록 '+summary.latest_articles+'건 · 신규 '+summary.latest_new+
     '건 · 제목 변경 '+summary.latest_revised+'건';
+  const coverage = summary.coverage, healthy = coverage.latest_healthy_sources;
+  $('news-dependence').textContent = '마지막 관측 · '+(healthy.length===0?'정상 출처 없음':
+    healthy.length===1?outlet[healthy[0]]+' 한 곳만 정상':'정상 출처 '+healthy.length+'곳');
+  $('news-dependence').classList.toggle('warning',healthy.length<2);
+  metrics('source-counts',[
+    ['정상 없음',coverage.without_healthy+'회'],['한 곳 정상',coverage.one_healthy+'회'],
+    ['두 곳 이상 정상',coverage.multiple_healthy+'회'],['예비만 정상',coverage.backup_only+'회']
+  ]);
+  const lastChange = coverage.last_new_or_revised_utc;
+  const published = coverage.latest_publication_claim_utc;
+  $('news-change').textContent = '최근 신규 기사 또는 제목 변경 관측 · '+(lastChange?utc(Date.parse(lastChange)):'기록 없음');
+  $('news-published').textContent = '마지막 목록의 최신 발행 시각 · '+(published?utc(Date.parse(published))+' (매체 기준)':'기사 없음');
   $('sources').replaceChildren(...Object.entries(news.sources).map(([key,record])=>{
     const item = document.createElement('li');
     const stats = summary.sources[key];
