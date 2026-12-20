@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -13,7 +14,7 @@ from agents import paper_room_monitor as cli
 from agents.paper_room_checkpoint import parse_checkpoint, parse_reference_checkpoint
 from agents.paper_room_monitor import server, snapshot
 from agents.paper_room_observer import encode, observe
-from agents.paper_room_venues import _paired
+from agents.paper_room_venues import _indicator_evidence, _minimum_changes, _paired
 if __package__:
     from .test_paper_room_observer import NOW, market, rss
     from .test_paper_room_seed import okx
@@ -28,6 +29,62 @@ def reference_market(i):
         row[1:5] = [value*1.01 for value in row[1:5]]
         row[5] = 1100
     return okx(rows)
+
+
+class RuleRecountTests(unittest.TestCase):
+    def test_volume_is_required_on_entry_and_all_shortest_ties_survive(self):
+        all_up = dict(ATLAS="LONG",ORBIT="LONG",ECHO="LONG",PULSE="LONG",APEX=False)
+        flat = dict(ATLAS="WAIT",ORBIT="WAIT",ECHO="WAIT",PULSE="WAIT",APEX=False)
+        self.assertEqual(_minimum_changes(all_up,flat,"WAIT"),[["ORBIT"]])
+        self.assertEqual(_minimum_changes(flat,all_up,"LONG"),
+                         [["ATLAS","ORBIT","ECHO"],["ATLAS","ORBIT","PULSE"],["ORBIT","ECHO","PULSE"]])
+        # A bearish verdict needs no separate volume confirmation.
+        bearish = dict(ATLAS="SHORT",ORBIT="WAIT",ECHO="SHORT",PULSE="SHORT",APEX=False)
+        self.assertEqual(_minimum_changes(dict(bearish,APEX=True,PULSE="WAIT"),bearish,"SHORT"),
+                         [["PULSE","APEX"]])
+
+    def test_indicators_stop_at_selected_signal_and_exclude_current_breakout(self):
+        from agents.paper_room import LOOKBACK, replay
+        rows = [{"timestamp_ms":(i+1)*300000,"open":100.+i,"high":102.+i,"low":99.+i,
+                 "close":101.+i,"volume":2000.} for i in range(LOOKBACK+2)]
+        rows[33]["high"] = 999.
+        rows[54]["high"] = 888.
+        rows[55]["low"] = 1.
+        step = replay(rows,trace=True)["timeline"][0]
+        stamp = rows[54]["timestamp_ms"]
+        evidence = _indicator_evidence(stamp,rows,step,{"ATLAS","ORBIT","ECHO","PULSE","APEX"})
+        self.assertEqual(evidence["open"],154.)
+        self.assertEqual((evidence["low20"],evidence["high20"]),(133.,155.))
+        self.assertAlmostEqual(evidence["momentum_pct"],100*(155/150-1))
+        self.assertEqual((evidence["sma20"],evidence["sma50"]),(145.5,130.5))
+        self.assertGreater(evidence["volatility_pct"],0)
+        self.assertEqual(_indicator_evidence(stamp,rows,step,{"PULSE"}),
+                         {"momentum_pct":evidence["momentum_pct"]})
+        self.assertEqual(_indicator_evidence(stamp,rows[:55],step,{"ECHO"}),{"low20":133.,"high20":155.})
+
+    def test_all_distinct_verdict_pairs_match_independent_recount(self):
+        names = ("ATLAS","ORBIT","ECHO","PULSE","APEX")
+        states = list(product(*([("LONG","WAIT","SHORT")]*4),[False,True]))
+        def result(state):
+            if not state[-1]:
+                if state.count("SHORT")>=3 and "LONG" not in state:
+                    return "SHORT"
+                if state.count("LONG")>=3 and "SHORT" not in state and state[1]=="LONG":
+                    return "LONG"
+            return "WAIT"
+        for left in states:
+            for right in states:
+                goal = result(right)
+                if result(left)==goal:
+                    continue
+                winners = []
+                for trial in product(*(set(pair) for pair in zip(left,right,strict=True))):
+                    if result(trial)==goal:
+                        winners.append(tuple(names[i] for i in range(5) if trial[i]!=left[i]))
+                minimum = min(map(len,winners))
+                expected = [w for w in winners if len(w)==minimum]
+                got = _minimum_changes(dict(zip(names,left)),dict(zip(names,right)),goal)
+                self.assertCountEqual([tuple(g) for g in got],expected,(left,right))
 
 
 class VenueTests(unittest.TestCase):
@@ -223,6 +280,10 @@ class VenueTests(unittest.TestCase):
         first = self.comparison()
         detail = first["last_disagreement"]
         self.assertEqual(detail["bar_open_ms"],first["bar_open_ms"])
+        self.assertEqual(first["earlier_disagreements"],[])
+        self.assertEqual(detail["minimum_changes"],dict(to_reference=[["ORBIT"]],to_primary=[["ORBIT"]]))
+        self.assertAlmostEqual(detail["indicators"]["primary"]["open"],99.89)
+        self.assertAlmostEqual(detail["indicators"]["reference"]["open"],99.89*1.01)
         self.assertEqual(detail["primary"],dict(close=99.9,verdict="LONG",review="CONSENSUS",
                          long_votes=4,short_votes=0,risk_veto=False,volume_ratio=1.8182))
         self.assertEqual(detail["reference"],dict(close=99.9*1.01,verdict="WAIT",review="VOLUME_UNCONFIRMED",
@@ -262,6 +323,9 @@ class VenueTests(unittest.TestCase):
         detail = report["last_disagreement"]
         self.assertEqual(detail["bar_open_ms"],bars[first+1]["timestamp_ms"])
         self.assertEqual(detail["vote_differences"],[])
+        self.assertEqual(detail["minimum_changes"],dict(to_reference=[["APEX"]],to_primary=[["APEX"]]))
+        earlier, = report["earlier_disagreements"]
+        self.assertEqual(earlier,dict(detail,bar_open_ms=bars[first]["timestamp_ms"]))
         self.assertTrue(detail["reference"]["risk_veto"])
         self.assertFalse(detail["primary"]["risk_veto"])
 
@@ -481,5 +545,6 @@ class VenueTests(unittest.TestCase):
         self.assertEqual(report["max_absolute_bps"],0.)
         self.assertEqual(report["different_verdicts"],0)
         self.assertIsNone(report["last_disagreement"])
+        self.assertEqual(report["earlier_disagreements"],[])
         self.assertEqual(report["paper_positions"]["both_flat"],287)
         self.assertIsNone(report["paper_positions"]["last_intent_difference"])

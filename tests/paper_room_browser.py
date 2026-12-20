@@ -101,6 +101,9 @@ def run(path):
             assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","상승","관망"]
             assert disagreement.locator("tr").filter(has_text="거래량 비율").locator("td").all_text_contents()==["1.8182배","1.0000배"]
             assert "거래량 미확인" in disagreement.inner_text()
+            assert disagreement.locator(".vote-recount").all_text_contents()==[
+                "BYBIT → OKX · ORBIT","OKX → BYBIT · ORBIT"]
+            assert not disagreement.locator("select").count()
             disagreement.locator("button").click()
             assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
             assert page.locator("#candle-reset").is_enabled()
@@ -320,8 +323,33 @@ def run(path):
                 with log.open("a",encoding="utf-8") as stream:
                     stream.write(encode(poll)+"\n")
             clock[0] = NOW.timestamp()+7*300
+            # The reference observes the last candle directly after a gap.
+            # Its latest ORBIT vote is now LONG while the primary waits.
+            peer_market = reference_market(7)
+            peer_market["data"][1][6] = 2300
+            more = observe(peer,provider="okx",market_fetch=lambda _:peer_market,
+                           news_fetch=rss,clock=lambda:NOW+timedelta(minutes=35))
+            with peer_log.open("a",encoding="utf-8") as stream:
+                stream.write(encode(more)+"\n")
             page.click("#refresh")
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
+            options = disagreement.locator("select")
+            options.wait_for()
+            assert options.locator("option").all_text_contents()==["최근 · 01-01 12:30 UTC","01-01 11:55 UTC"]
+            assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","관망","상승"]
+            selected_bar = options.select_option(index=1)[0]
+            assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","상승","관망"]
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            with page.expect_response("**/api/room"):
+                page.click("#refresh")
+            page.locator("#venue-difference-select").wait_for()
+            assert options.input_value()==selected_bar
+            disagreement.locator("button").click()
+            assert "01-01 11:55 UTC" in page.locator("#candle-at").inner_text()
+            options.select_option(index=0)
+            disagreement.locator("button").click()
+            assert "01-01 12:30 UTC" in page.locator("#candle-at").inner_text()
+            page.click("#candle-reset")
             assert "브라이어" in page.locator("#model-history").inner_text()
             if isolated:
                 # A bad reply on an earlier unrecorded candle must not leave

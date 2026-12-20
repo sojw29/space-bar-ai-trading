@@ -246,26 +246,56 @@ independent corroboration, and differences alone cannot identify a
 faulty collector. No comparison changes the news coverage clock, the
 traders' votes or the release checks.
 
-### Inspect the latest rule disagreement
+### Inspect the rule disagreements in a paired day
 
-Expand the venue comparison under the price. When the latest verdicts
-agree, the summary still shows the count of earlier differences in the
-comparison window. The table identifies the most recent differing
-five-minute bar by its opening time in UTC. It shows both closes,
-reviewed verdicts, long and short vote counts, vetoes and volume ratios.
-Each ratio uses that venue's own preceding 20 completed bars. A missing
-ratio stays unavailable. Individual rows show only agents whose
-directional votes differed. An APEX volatility veto can change the
-verdict even when all directional votes match.
+Expand the venue comparison under the price. It initially follows the
+latest disagreement. With multiple disagreements, select an earlier
+UTC candle opening time to inspect that pair. The selection survives
+refresh while the candle remains in the comparison. The latest option
+follows new disagreements. A stale or unavailable comparison clears the
+table. The chart button selects the matching direct primary candle
+while it remains among the latest 48 bars.
 
-The API includes this comparison in
-`readiness.venue_comparison.last_disagreement` only for a paired view.
-It is null if no directly observed pair disagreed in the rolling window.
-The detail comes from the same two audited meetings as the count. It
-excludes the separate learned panel and carries no execution instruction.
-The chart button selects the direct primary candle while it remains
-among the latest 48 bars. Older details remain readable until they leave
-the comparison window. A stale or unavailable comparison clears the table.
+The paired API keeps the latest detail in
+`readiness.venue_comparison.last_disagreement` and earlier details in
+`earlier_disagreements`, oldest first. With no differences the values
+are null and an empty list. Together they cover at most 288 direct
+pairs. Gaps and backfilled observations do not count as direct pairs.
+Each side retains its own validated price history for indicators.
+
+For the selected candle, the table compares both closes, reviewed
+verdicts, vote counts, vetoes and volume ratios. Each ratio uses the
+venue's own preceding 20 bars and can be unavailable. Individual rows
+show only differing directional votes. The `indicators` object adds
+the evidence for those differences at the time of the signal.
+
+| Input | Compared evidence |
+| --- | --- |
+| ATLAS | 20- and 50-close averages including this candle |
+| ORBIT | Opening price alongside the close and volume ratio |
+| ECHO | Maximum high and minimum low over the preceding 20 candles |
+| PULSE | Percentage change from five closes earlier |
+| APEX | Recorded 20-return root mean square volatility as a percentage when vetoes differ |
+
+The original votes use unrounded inputs. Rounded figures in the table
+can coincide near a threshold. APEX can change a verdict with identical
+directional votes. QUANT always abstains in this rule book.
+
+#### Read the two directional recounts
+
+`minimum_changes.to_reference` starts with the primary meeting and
+substitutes selected reference votes or the APEX flag. The reverse
+recount uses `to_primary`. Each returns every smallest group that gives
+the other reviewed verdict, including ties. Within a group all listed
+inputs change together. Groups are alternatives. The recount uses the
+same consensus, veto and LONG volume confirmation checks as the rule
+audit. It never changes an actual ballot or veto, runs a learned model,
+replays a hypothetical order or identifies a cause in the market.
+
+For example, from four LONG votes to four abstentions with no veto,
+switching ORBIT alone removes volume confirmation. In reverse, matching
+the LONG verdict requires ORBIT plus any two other directional voters.
+The results can differ in each direction.
 
 In a later field check, 58 direct pairs through the 08:15 UTC candle
 on 2026-12-20 included one disagreement. On the 07:45 UTC candle
@@ -275,6 +305,13 @@ times its average on a rising candle and ORBIT voted long. The latter
 met the 1.3 volume threshold and brought the OKX count to three long
 votes. The Bybit rule book waited. The separately recorded learned
 reviews both waited. This comparison does not assess profitability.
+
+The 10:05 UTC candle on the same date showed a second case. ATLAS and
+ORBIT voted SHORT at both venues. The five-bar move was −0.3075% at
+Bybit and −0.2970% at OKX. Only the former was below −0.3%. Exchanging
+PULSE alone reproduced the other verdict in both directions. The two
+original verdicts were SHORT and WAIT. A SHORT verdict cannot open a
+short position in this long-only paper book.
 
 ### Compare the two paper portfolios
 

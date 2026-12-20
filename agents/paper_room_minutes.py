@@ -222,6 +222,24 @@ def verify_discussion(window, meeting, discussion, *, panel=None):
         raise ValueError("INVALID_PANEL_VERDICT")
 
 
+def rule_tally(votes, risk):
+    """Recount validated V26 directions and the separate veto, before model review."""
+    longs = sum(choice == "LONG" for choice in votes.values())
+    shorts = sum(choice == "SHORT" for choice in votes.values())
+    proposal = "WAIT"
+    if not risk and max(longs,shorts) >= 3 and min(longs,shorts) == 0:
+        proposal = "LONG" if longs else "SHORT"
+    verdict = proposal
+    reason = "CONSENSUS"
+    if risk:
+        reason = "VOLATILITY_VETO"
+    elif proposal == "WAIT":
+        reason = "NO_CONSENSUS"
+    elif proposal == "LONG" and votes["ORBIT"] != "LONG":
+        verdict, reason = "WAIT", "VOLUME_UNCONFIRMED"
+    return longs,shorts,proposal,verdict,reason
+
+
 def verify_rule_meeting(meeting, panel_window=None):
     """Recount V26 votes and validate the rule review before using its verdict."""
     analysis = meeting["analysis"]
@@ -235,24 +253,12 @@ def verify_rule_meeting(meeting, panel_window=None):
             or votes["QUANT"] != "WAIT" or votes["APEX"] != "WAIT"
             or type(risk) is not bool):
         raise ValueError("INVALID_RULE_VOTES")
-    longs = sum(choice == "LONG" for choice in votes.values())
-    shorts = sum(choice == "SHORT" for choice in votes.values())
-    proposal = "WAIT"
-    if not risk and max(longs,shorts) >= 3 and min(longs,shorts) == 0:
-        proposal = "LONG" if longs else "SHORT"
+    longs,shorts,proposal,verdict,reason = rule_tally(votes,risk)
     if (commander["decision"] != proposal
             or any(type(commander[k]) is not int or commander[k] != n for k,n in
                    (("long_votes",longs),("short_votes",shorts)))):
         raise ValueError("INVALID_RULE_CONSENSUS")
 
-    verdict = proposal
-    reason = "CONSENSUS"
-    if risk:
-        reason = "VOLATILITY_VETO"
-    elif proposal == "WAIT":
-        reason = "NO_CONSENSUS"
-    elif proposal == "LONG" and votes["ORBIT"] != "LONG":
-        verdict, reason = "WAIT", "VOLUME_UNCONFIRMED"
     if panel_window is not None and "local_panel" not in meeting:
         raise ValueError("MISSING_RULE_PANEL")
     if "local_panel" in meeting:
