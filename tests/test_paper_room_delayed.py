@@ -262,3 +262,76 @@ class DelayedTests(unittest.TestCase):
         del evidence[2][54]
         with self.assertRaisesRegex(ValueError,"INVALID_DELAYED_INPUT"):
             compare(evidence,votes,now)
+
+    def test_closed_attribution_uses_raw_prices_and_both_legs(self):
+        rows = candles(70)
+        for scenario,scale in (("base",1),("double_cost",2)):
+            for name in ("rules","reviewed"):
+                run = case(rows,name,scenario)
+                result = run["closed_attribution"]
+                self.assertEqual((result["closed"],result["with_gaps"]),(1,0))
+                trade = result["latest"]
+                parts = trade["parts"]
+                self.assertEqual(parts,result["totals"])
+                q = INITIAL_EQUITY*POLICY["allocation"]/rows[54]["close"]
+                self.assertEqual(trade["quantity"],q)
+                self.assertEqual(trade["entry_signal_ms"],rows[54]["timestamp_ms"])
+                self.assertEqual(trade["first_exit_signal_ms"],rows[67]["timestamp_ms"])
+                self.assertEqual(trade["exit_open_ms"],rows[69]["timestamp_ms"])
+                self.assertEqual(parts["retry_move"],0.)
+                self.assertAlmostEqual(parts["signal_move"],q*(rows[67]["close"]-rows[54]["close"]))
+                self.assertAlmostEqual(parts["entry_wait"],q*(rows[54]["close"]-rows[56]["open"]))
+                self.assertAlmostEqual(parts["exit_wait"],q*(rows[69]["open"]-rows[67]["close"]))
+                gross = q*(rows[69]["open"]+rows[56]["open"])
+                self.assertAlmostEqual(parts["spread"],gross*.0001*scale)
+                self.assertAlmostEqual(parts["slippage"],gross*.0003*scale)
+                self.assertAlmostEqual(parts["fees"],run["summary"]["total_fees"])
+                self.assertAlmostEqual(parts["net_pnl"],run["summary"]["realized_pnl"])
+
+    def test_exit_rejections_keep_first_signal_and_never_book_a_fee(self):
+        rows = candles(63)
+        rows[56].update(low=80.,close=80.,volume=0.)
+        rows[58].update(open=82.,low=82.,volume=0.)
+        rows[62].update(open=79.,low=79.)
+        before = case(rows[:-1])
+        self.assertEqual(before["summary"]["rejections"],2)
+        self.assertIsNone(before["closed_attribution"]["latest"])
+        self.assertEqual(before["closed_attribution"]["totals"]["fees"],0.)
+        run = case(rows)
+        trade = run["closed_attribution"]["latest"]
+        self.assertEqual(trade["exit_rejections"],2)
+        self.assertEqual(trade["first_exit_signal_ms"],rows[56]["timestamp_ms"])
+        self.assertEqual(trade["first_exit_open"],82.)
+        self.assertEqual(trade["exit_open"],79.)
+        self.assertAlmostEqual(trade["parts"]["exit_wait"],2*trade["quantity"])
+        self.assertAlmostEqual(trade["parts"]["retry_move"],-3*trade["quantity"])
+        self.assertEqual(trade["parts"]["fees"],run["settlement"]["fees"])
+
+    def test_new_entry_does_not_rewrite_closed_results(self):
+        rows = candles(90)
+        rows[72]["volume"] = 2000.
+        first = case(rows[:70])["closed_attribution"]
+        open_run = case(rows[:75])
+        self.assertNotEqual(open_run["summary"]["open_quantity"],first["latest"]["quantity"])
+        self.assertGreater(open_run["settlement"]["fees"],first["totals"]["fees"])
+        self.assertEqual(open_run["closed_attribution"],first)
+        final = case(rows)["closed_attribution"]
+        self.assertEqual(final["closed"],2)
+        for key,value in final["totals"].items():
+            self.assertAlmostEqual(value,first["totals"][key]+final["latest"]["parts"][key])
+
+    def test_gap_flags_cover_entry_wait_and_final_open_only_through_exit(self):
+        for gap in (55,56,57,69,70):
+            result = case(candles(71),gaps=(gap,))["closed_attribution"]
+            self.assertEqual(result["with_gaps"],int(gap<=69))
+            self.assertIs(result["latest"]["gap"],gap<=69)
+        rejected = candles(57)
+        rejected[56].update(open=400.,high=400.)
+        self.assertIsNone(case(rejected)["closed_attribution"]["latest"])
+
+    def test_missing_attribution_attempt_invalidates_ledger_comparison(self):
+        from agents.paper_room_outcomes import DelayedAttribution
+        with patch.object(DelayedAttribution,"attempt"):
+            for n in (57,70):
+                with self.assertRaisesRegex(ValueError,"DELAYED_ATTRIBUTION_MISMATCH"):
+                    case(candles(n))

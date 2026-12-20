@@ -1697,6 +1697,47 @@ reusing the same market observations.
 This single paired paper episode checks timing and accounting.
 It cannot establish an advantage from model review.
 
+### Explain closed delayed trades
+
+Expand **청산 손익 분석** in a delayed book to see the latest completed
+trade and, after multiple closes, the total for that book. The latest
+trade keeps its own quantity and prices even when the book opens another
+position. Chart buttons locate the entry and first exit signals while
+they remain in the 48-bar window.
+
+For each closed trade, multiply these price differences by its actual
+simulated BTC quantity to obtain the signed contributions in USDT.
+
+| Field in `closed_attribution` | Price difference |
+| --- | --- |
+| `signal_move` | First scheduled exit signal close minus entry signal close |
+| `entry_wait` | Entry signal close minus entry reference open |
+| `exit_wait` | First attempted exit open minus first exit signal close |
+| `retry_move` | Filled exit open minus first attempted exit open |
+
+The sum is gross P&L at the raw reference prices. Subtract the fees,
+spread and slippage on the two filled legs once to obtain realized P&L.
+The JSON reports positive costs and the display shows their negative
+contributions. A rejected sale retains the first attempt's reference
+price and incurs no fee. A later sale can improve or worsen the result.
+The signal closes are accounting benchmarks. Neither was necessarily
+available for a fill when the decision was received.
+
+An open entry contributes costs to the overall settlement. Its costs
+stay outside closed results until sale. Each replay verifies the sum of
+closed and open costs, remaining quantity, closed count and realized
+P&L. The totals include reconstructed trades. `with_gaps` counts closed
+trades missing any direct observation from entry signal through sale.
+The monitor flags these gaps and they continue to block review.
+
+For the 06:00 UTC rule signal above, independent decimal calculations
+gave the following base results. Rounding is for display only.
+
+| Venue | Signal move | Entry wait | Exit wait | Retry | Costs | Net USDT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bybit | −2.644326 | +0.004296 | +0.186886 | 0 | 1.897662 | −4.350806 |
+| OKX | −2.665704 | −0.025776 | +0.180434 | 0 | 1.897664 | −4.408710 |
+
 ### Historical delay sensitivity
 
 Run `python -m agents.paper_room_delayed ../btc.csv` for an offline
@@ -1717,6 +1758,21 @@ the operational checklist. Exit 2 means the screen is blocked.
 All six delayed rule scenarios lost money. The three daily model panels
 withheld all 234, 224 and 167 entry candidates respectively under both
 cost settings. The resulting flat equity cannot demonstrate an edge.
+
+The base delayed rule books closed 288 simulated positions across
+these replays. Each ended flat with no exit retries. Amounts below
+are USDT, rounded after aggregation.
+
+| Data | Signal move | Entry wait | Exit wait | Gross | Costs | Net |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| September | −29.86 | +5.68 | −1.33 | −25.50 | 180.62 | −206.12 |
+| October | −63.45 | +38.33 | +20.52 | −4.61 | 208.18 | −212.79 |
+| Development | +23.36 | +38.03 | −3.99 | +57.40 | 153.32 | −95.92 |
+
+September and October lost money before modeled costs. Only the
+development replay had positive gross P&L. These differences describe
+the executed sequence. Changing the timing or cost assumptions could
+also change entries, sizing and exit signals.
 
 ### Match panel abstentions to delayed rule trades
 

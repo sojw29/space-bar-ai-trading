@@ -65,3 +65,88 @@ class ControlOutcomes:
                                summary["realized_pnl"], rel_tol=1e-12, abs_tol=1e-8)):
             raise ValueError("CONTROL_OUTCOMES_MISMATCH")
         return {**self.groups, "veto_reasons": self.reasons, "veto_votes": self.voters}
+
+
+def _reconcile(actual, expected):
+    if not isclose(actual, expected, rel_tol=1e-12, abs_tol=1e-8):
+        raise ValueError("DELAYED_ATTRIBUTION_MISMATCH")
+
+
+def _net(parts):
+    return (parts["signal_move"] + parts["entry_wait"] + parts["exit_wait"] + parts["retry_move"]
+            - parts["fees"] - parts["spread"] - parts["slippage"])
+
+
+class DelayedAttribution:
+    """Decompose closed P&L using actual sizes and the first scheduled exit signal."""
+
+    def __init__(self, history, receipts):
+        self.history = history
+        self.receipts = receipts
+        self.entry = self.first_exit = self.latest = None
+        self.rejections = self.closed = self.with_gaps = 0
+        self.totals = {k:0. for k in ("signal_move","entry_wait","exit_wait","retry_move",
+                                     "fees","spread","slippage","net_pnl")}
+
+    def attempt(self, index, signal_ms, event):
+        signal = index-2
+        if (signal not in self.receipts or self.history[signal]["timestamp_ms"]!=signal_ms
+                or self.history[index]["timestamp_ms"]!=event["timestamp_ms"]):
+            raise ValueError("MISALIGNED_DELAYED_SIGNAL")
+        if event["intent"]["side"]=="BUY":
+            if self.entry is not None:
+                raise ValueError("UNMATCHED_DELAYED_ENTRY")
+            if event["status"]=="FILLED":
+                self.entry = signal,event["fill"]
+            return
+        if self.entry is None:
+            raise ValueError("UNMATCHED_DELAYED_EXIT")
+        if self.first_exit is None:
+            self.first_exit = signal
+        if event["status"]!="FILLED":
+            self.rejections += 1
+            return
+
+        start,buy = self.entry
+        sell = event["fill"]
+        qty = buy["quantity"]
+        if qty!=sell["quantity"]:
+            raise ValueError("UNMATCHED_DELAYED_SIZE")
+        entry_close = self.history[start]["close"]
+        exit_close = self.history[self.first_exit]["close"]
+        # A rejected attempt has an observable opening price but no fill or fee.
+        first_open = self.history[self.first_exit+2]["open"]
+        parts = {"signal_move":qty*(exit_close-entry_close),
+                 "entry_wait":qty*(entry_close-buy["reference_price"]),
+                 "exit_wait":qty*(first_open-exit_close),
+                 "retry_move":qty*(sell["reference_price"]-first_open),
+                 "fees":buy["fee"]+sell["fee"],
+                 "spread":buy["spread_cost"]+sell["spread_cost"],
+                 "slippage":buy["slippage_cost"]+sell["slippage_cost"],
+                 "net_pnl":event["realized_pnl"]}
+        _reconcile(_net(parts),parts["net_pnl"])
+        # These intervals never overlap. Check gaps even between signal and fill.
+        gap = any(i not in self.receipts for i in range(start,index+1))
+        self.latest = {"entry_signal_ms":self.history[start]["timestamp_ms"],
+                       "first_exit_signal_ms":self.history[self.first_exit]["timestamp_ms"],
+                       "exit_open_ms":event["timestamp_ms"], "exit_rejections":self.rejections,
+                       "quantity":qty, "entry_close":entry_close, "exit_close":exit_close,
+                       "entry_open":buy["reference_price"], "first_exit_open":first_open,
+                       "exit_open":sell["reference_price"], "gap":gap, "parts":parts}
+        self.closed += 1
+        self.with_gaps += int(gap)
+        for key,value in parts.items():
+            self.totals[key] += value
+        self.entry = self.first_exit = None
+        self.rejections = 0
+
+    def report(self, summary, costs):
+        if self.closed!=summary["closed_trades"]:
+            raise ValueError("DELAYED_ATTRIBUTION_MISMATCH")
+        _reconcile(_net(self.totals),summary["realized_pnl"])
+        _reconcile(self.totals["net_pnl"],summary["realized_pnl"])
+        pending = self.entry[1] if self.entry else {}
+        _reconcile(pending.get("quantity",0.),summary["open_quantity"])
+        for key,field in (("fees","fee"),("spread","spread_cost"),("slippage","slippage_cost")):
+            _reconcile(self.totals[key]+pending.get(field,0.),costs[key])
+        return {"closed":self.closed,"with_gaps":self.with_gaps,"totals":self.totals,"latest":self.latest}
