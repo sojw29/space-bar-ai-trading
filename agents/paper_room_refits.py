@@ -43,7 +43,9 @@ def _unpack(encoded, response):
         labels = [label(rows,i) for i in range(HISTORY-1,TRAIN_BARS-EXIT_OFFSET)
                   if FEATURES[name](rows[i-HISTORY+1:i+1]) is not None]
         size = len(CLASSES) if len(labels)>=500 and len(set(labels))>=2 else 0
-        if (data["name"] != name or data["trained_through_ms"] != rows[-1]["timestamp_ms"]
+        if (set(data)!={"name","trained_through_ms","observations","weights"}
+                or data["name"] != name or type(data["trained_through_ms"]) is not int
+                or data["trained_through_ms"] != rows[-1]["timestamp_ms"]
                 or type(count) is not int or count != len(labels)
                 or not isinstance(weights,list) or len(weights)!=size
                 or any(not isinstance(w,list) or len(w)!=4 or
@@ -54,13 +56,14 @@ def _unpack(encoded, response):
 
 
 def _batch(windows):
+    from agents.paper_room_poll_health import _unique_object
     # Adjacent fits share most candles. Keep pipe traffic small while
     # the main thread is fitting its own windows.
     payload = zlib.compress("\n".join(windows).encode(),level=1)
     child = subprocess.run([sys.executable,"-I","-B","-S","-c",_START,str(_ROOT)],
                            input=payload,stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL,env={},close_fds=True,timeout=25,check=True)
-    return {key:_unpack(key,json.loads(line))
+    return {key:_unpack(key,json.loads(line.decode("utf-8"),object_pairs_hook=_unique_object))
             for key,line in zip(windows,child.stdout.splitlines(),strict=True)}
 
 

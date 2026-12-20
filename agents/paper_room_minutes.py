@@ -1,10 +1,17 @@
 """Cross-check decisions from the recorded votes before using a paper discussion."""
-from math import exp, fsum, isclose, isfinite
+from math import copysign, exp, fsum, isclose, isfinite
 from types import MappingProxyType
 
 from agents.paper_room import LOOKBACK
-from agents.paper_room_advisors import CLASSES, FEATURES, HISTORY, TRAIN_BARS
+from agents.paper_room_advisors import CLASSES, FEATURES, HISTORY, TRAIN_BARS, _probabilities
 from agents.paper_room_daily import DAY_MS, _DailyReview
+
+
+def _same_number(value, expected):
+    # Equal Python numbers can encode different journal bytes (True, 1,
+    # 1.0, or opposite signs on zero). Only accept the original form.
+    return (type(value) is type(expected) and value == expected
+            and (value != 0 or copysign(1,value) == copysign(1,expected)))
 
 
 def _decision(vote, features):
@@ -16,7 +23,9 @@ def _decision(vote, features):
         if vote["features"] is not None or probabilities is not None:
             raise ValueError("UNSUPPORTED_MODEL_VOTE")
         return "WAIT", "MISSING_FEATURE"
-    if tuple(vote["features"]) != features:
+    supplied = vote["features"]
+    if (not isinstance(supplied,(tuple,list)) or len(supplied)!=len(features)
+            or any(not _same_number(a,b) for a,b in zip(supplied,features))):
         raise ValueError("MODEL_FEATURE_MISMATCH")
     if probabilities is None:
         return "WAIT", "INSUFFICIENT_TRAINING"
@@ -44,6 +53,7 @@ def _verify_model(vote, model, features):
     if (set(vote) != {"agent","features","probabilities","trained_through_ms",
                       "training_samples","decision","reason"}
             or model.name != vote["agent"] or model.observations != vote["training_samples"]
+            or type(vote["trained_through_ms"]) is not int
             or model.trained_through_ms != vote["trained_through_ms"]):
         raise ValueError("MODEL_IDENTITY_MISMATCH")
     reported = vote["probabilities"]
@@ -59,9 +69,23 @@ def _verify_model(vote, model, features):
     scores = [exp(z-peak) for z in logits]
     total = fsum(scores)
     expected = {key:score/total for key,score in zip(CLASSES,scores,strict=True)}
-    if (any(not isclose(reported[key],p,abs_tol=1e-12,rel_tol=0) for key,p in expected.items())
+    # Independently check the math above, and require exact replay with
+    # the original summation order before the journal commits these values.
+    replay = _probabilities(model.weights,x)
+    if (any(not _same_number(reported[key],p) for key,p in zip(CLASSES,replay,strict=True))
+            or any(not isclose(reported[key],p,abs_tol=1e-12,rel_tol=0) for key,p in expected.items())
             or _decision(dict(vote,probabilities=expected),features) != (vote["decision"],vote["reason"])):
         raise ValueError("MODEL_PROBABILITY_MISMATCH")
+
+
+def verify_prediction(vote, features, model=None):
+    """Check one ballot before it can support a meeting or batch."""
+    choice, reason = _decision(vote,features)
+    if model is not None:
+        _verify_model(vote,model,features)
+    if choice != vote["decision"] or reason != vote["reason"]:
+        raise ValueError("MODEL_VOTE_MISMATCH")
+    return choice
 
 
 def _panel_at(panel, window):
@@ -121,7 +145,10 @@ def diagnose_traders(panel, window):
         else:
             model = matches[0]
             if getattr(model,"failure",None) in ("TIMEOUT","UNAVAILABLE","INVALID"):
-                statuses.append({"agent":name,"status":model.failure})
+                item = {"agent":name,"status":model.failure,"scope":"BATCH"}
+                if model.failure=="INVALID" and model.invalid_signal_ms is not None:
+                    item["invalid_signal_ms"] = model.invalid_signal_ms
+                statuses.append(item)
                 continue
             try:
                 vote = _invoke(model.predict,rows)
@@ -129,11 +156,8 @@ def diagnose_traders(panel, window):
                 statuses.append({"agent":name,"status":"UNAVAILABLE"})
                 continue
             try:
-                features = extract(rows)
-                decision, reason = _decision(vote,features)
-                _verify_model(vote,model,features)
-                if (model.trained_through_ms >= rows[-1]["timestamp_ms"]
-                        or vote["decision"] != decision or vote["reason"] != reason):
+                verify_prediction(vote,extract(rows),model)
+                if model.trained_through_ms >= rows[-1]["timestamp_ms"]:
                     raise ValueError("MODEL_VOTE_MISMATCH")
                 status = "CHECKED" if vote["probabilities"] is not None else "NO_EVIDENCE"
             except (ValueError, ArithmeticError, IndexError, KeyError, AttributeError):
@@ -168,11 +192,8 @@ def verify_discussion(window, meeting, discussion, *, panel=None):
     for i,vote in enumerate(votes):
         name = vote["agent"]
         features = FEATURES[name](window)
-        choice, reason = _decision(vote,features)
-        if panel is not None:
-            _verify_model(vote,fitted.models[i],features)
-        if (choice != vote["decision"] or reason != vote["reason"]
-                or vote["trained_through_ms"] != cutoff):
+        choice = verify_prediction(vote,features,fitted.models[i] if panel is not None else None)
+        if type(vote["trained_through_ms"]) is not int or vote["trained_through_ms"] != cutoff:
             raise ValueError("MODEL_VOTE_MISMATCH")
         positions[choice].append(name)
         incomplete |= vote["probabilities"] is None

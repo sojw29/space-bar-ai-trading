@@ -1,5 +1,6 @@
 """Optional browser check. Run from the repository root with PYTHONPATH=.:tests."""
 from datetime import timedelta
+import json
 from pathlib import Path
 import os
 import tempfile
@@ -205,7 +206,7 @@ def run(path):
             run_batch = workers._run
             def timed_out(models,*args):
                 if models[0].name=="ORBIT":
-                    return {}, "TIMEOUT"
+                    return {}, "TIMEOUT", None
                 return run_batch(models,*args)
             fault = (patch.object(workers,"_run",timed_out) if isolated else
                      patch.object(Advisor,"predict",outage))
@@ -322,6 +323,34 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
             assert "브라이어" in page.locator("#model-history").inner_text()
+            if isolated:
+                # A bad reply on an earlier unrecorded candle must not leave
+                # the latest meeting visible or trust the child's timestamp.
+                launch = workers.subprocess.run
+                def bad_stamp(command,**options):
+                    result = launch(command,**options)
+                    if json.loads(options["input"])["models"][0]["name"]=="ECHO":
+                        rows = json.loads(result.stdout)
+                        rows[2][0] = 1
+                        result.stdout = workers._encode(rows)
+                    return result
+                with patch.object(workers.subprocess,"run",bad_stamp):
+                    page.click("#refresh")
+                    page.locator("#panel-status").get_by_text("전체 응답",exact=False).wait_for()
+                    failed_row = page.locator("#panel-votes li").last
+                    assert "ECHO" in failed_row.inner_text()
+                    assert "01-01 12:05 UTC" in failed_row.inner_text()
+                    assert not page.locator("#minutes").is_visible()
+                    assert not page.locator("#forecast-timing").is_visible()
+                    assert not page.locator("#forward-scores li").count()
+                    assert page.evaluate("document.documentElement.scrollWidth")<=320
+                    failed_row.locator("button").click()
+                    assert "01-01 12:05 UTC" in page.locator("#candle-at").inner_text()
+                    page.click("#candle-reset")
+                page.click("#refresh")
+                page.get_by_text("채점 구간 1개",exact=False).wait_for()
+                assert not page.locator("#panel-votes button").count()
+                assert page.locator("#minutes").is_visible()
             assert selector.input_value()==""
             selected = selector.select_option(index=1)[0]
             assert "보유 중" in page.locator("#delayed-books").inner_text()

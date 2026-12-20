@@ -1,4 +1,5 @@
 """Optional local prediction workers. One process per trader per verified input batch."""
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 import json
@@ -9,6 +10,7 @@ from types import MappingProxyType
 
 from agents.paper_room_advisors import Advisor, FEATURES, HISTORY
 from agents.paper_room_daily import DAY_MS, DailyModels
+from agents.paper_room_minutes import verify_prediction
 
 
 TIMEOUT_SECONDS = 5
@@ -41,6 +43,7 @@ def _worker():
 class _WorkerPrediction(Advisor):
     predictions: dict
     failure: str | None
+    invalid_signal_ms: int | None
 
     def predict(self, window):
         if self.failure:
@@ -58,30 +61,45 @@ def _run(models, bars, daily):
                                input=_encode(data),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                env={},close_fds=True,timeout=TIMEOUT_SECONDS,check=True)
     except subprocess.TimeoutExpired:
-        return {}, "TIMEOUT"
+        return {}, "TIMEOUT", None
     except (OSError,subprocess.CalledProcessError):
-        return {}, "UNAVAILABLE"
+        return {}, "UNAVAILABLE", None
+    invalid_signal = None
     try:
+        from agents.paper_room_poll_health import _unique_object
         predictions = {}
-        replies = json.loads(child.stdout)
-        if not isinstance(replies,list):
+        replies = json.loads(child.stdout.decode("utf-8"),object_pairs_hook=_unique_object)
+        if not isinstance(replies,list) or len(replies)!=len(bars)-HISTORY+1:
             raise ValueError("INVALID_TRADER_BATCH")
-        for bar,(stamp,vote) in zip(bars[HISTORY-1:],replies,strict=True):
-            if (type(stamp) is not int or stamp != bar["timestamp_ms"]
-                    or vote["agent"] != models[0].name):
+        # Match the latest strictly earlier fit by cutoff, independently of
+        # the child's day arithmetic. Check even unrecorded and backfilled
+        # slots before making any part of this worker's response available.
+        cutoffs = [model.trained_through_ms for model in models]
+        rows = tuple(MappingProxyType(bar) for bar in bars)
+        extract = FEATURES[models[0].name]
+        for i,reply in enumerate(replies,HISTORY-1):
+            # Attribute a fault only to the expected position in the audited
+            # series. Never display an identifier supplied by a failed child.
+            invalid_signal = rows[i]["timestamp_ms"]
+            stamp,vote = reply
+            if type(stamp) is not int or stamp != invalid_signal or vote["agent"] != models[0].name:
                 raise ValueError("TRADER_REPLY_MISMATCH")
             if vote["features"] is not None:
                 if not isinstance(vote["features"],list):
                     raise ValueError("INVALID_TRADER_FEATURES")
                 vote["features"] = tuple(vote["features"])
+            fit = bisect_left(cutoffs,stamp)-1
+            if fit<0 or (daily and stamp-cutoffs[fit]>DAY_MS):
+                raise ValueError("INVALID_TRADER_CUTOFF")
+            verify_prediction(vote,extract(rows[i-HISTORY+1:i+1]),models[fit])
             predictions[stamp] = vote
-        return predictions,None
-    except (ValueError,TypeError,KeyError,RecursionError):
-        return {}, "INVALID"
+        return predictions,None,None
+    except (ValueError,TypeError,KeyError,RecursionError,ArithmeticError):
+        return {}, "INVALID", invalid_signal
 
 
 def isolated(advisory, history):
-    """Return a request-local panel. Keep fitting and all vote checks in the parent."""
+    """Return a request-local panel. Recheck every worker ballot in the parent."""
     daily = isinstance(advisory,DailyModels)
     bound = advisory.bind(history) if daily else advisory
     panels = bound.panels if daily else (bound.panel,)
@@ -103,8 +121,9 @@ def isolated(advisory, history):
         raise ValueError("TRADER_WORKERS_UNAVAILABLE") from None
     ready = []
     for panel in panels:
-        traders = tuple(_WorkerPrediction(**vars(model),predictions=results,failure=failure)
-                        for model,(results,failure) in zip(panel.models,batches,strict=True))
+        traders = tuple(_WorkerPrediction(**vars(model),predictions=results,failure=failure,
+                                          invalid_signal_ms=invalid)
+                        for model,(results,failure,invalid) in zip(panel.models,batches,strict=True))
         ready.append(replace(panel,models=traders))
     if daily:
         return replace(bound,panels=tuple(ready))

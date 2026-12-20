@@ -1,5 +1,6 @@
 from copy import deepcopy
 from itertools import product
+from math import nextafter
 import unittest
 
 from agents.paper_room_minutes import verify_discussion
@@ -71,6 +72,24 @@ class MinutesTests(unittest.TestCase):
             bad["votes"][0].update(change)
             with self.assertRaises(ValueError):
                 verify_discussion(self.window,meeting(),bad)
+
+    def test_equal_python_values_and_nearby_probabilities_cannot_change_journal_bytes(self):
+        panel = forced_panel(0,1,0)
+        for field in ("numeric_flag","signed_zero","cutoff","probability"):
+            row = deepcopy(self.split)
+            vote = row["votes"][2]
+            if field=="cutoff":
+                vote["trained_through_ms"] = float(vote["trained_through_ms"])
+            elif field=="probability":
+                p = vote["probabilities"]
+                p["LONG"] = nextafter(p["LONG"],0.)
+            else:
+                flags = list(vote["features"])
+                self.assertEqual(flags[-1],0.)
+                flags[-1] = False if field=="numeric_flag" else -0.
+                vote["features"] = flags
+            with self.subTest(field=field),self.assertRaisesRegex(ValueError,"MODEL_"):
+                verify_discussion(self.window,meeting(),row,panel=panel)
 
     def test_fitted_identity_and_distribution_checks_survive_consistent_labels(self):
         panel = forced_panel(0,0,2)

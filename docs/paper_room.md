@@ -1489,9 +1489,9 @@ votes and cross-reviews, with no generated dialogue or external inference.
 ### Isolate a failed local trader
 
 If the optional review fails with a loaded panel, the monitor checks
-ATLAS, ORBIT and ECHO separately on the latest candle. It shows only
-trader names and diagnostic states. An unavailable panel can prevent
-these checks entirely. The probes cannot issue votes, supply a majority,
+ATLAS, ORBIT and ECHO individually. A failed worker batch may point to
+an earlier candle. The remaining probes use the latest candle. An
+unavailable panel can prevent these checks entirely. The probes cannot issue votes, supply a majority,
 append forecasts or change paper positions. A successful recheck on the
 latest candle cannot validate a previously disputed forecast.
 
@@ -1528,9 +1528,33 @@ The prediction phase starts three local Python processes concurrently. Each
 receives its own models and the audited BTC candle series via stdin.
 For each signal the worker selects the fit available at that time and
 passes a read-only 55-bar window ending on the signal to the predictor.
-The parent checks the outputs against the corresponding fit, coordinates
-peer review and reuses the batch for that request's journal replay.
-An expired fixed fit can still verify its original records.
+Before accepting any part of a trader's response the parent checks the
+entire batch, including signals with no journal entry and candles restored
+after a gap. Checking a prediction on a recovered candle creates no
+observation, vote record or score. The parent matches each signal to the
+most recent training cutoff strictly before its open. A signal exactly on
+the next cutoff still belongs to the earlier fit. A fixed model can
+continue to verify its original records after expiry.
+
+Each local response must be UTF-8 JSON with unique object keys, including
+nested probability and coefficient records. Refit replies must use the
+original model fields and integer cutoffs. Each prediction must match
+the expected trader, timestamp, inputs, training count, probabilities,
+decision and explanation. The parent checks both the independent softmax
+calculation and the exact values produced by the original arithmetic.
+The independent tolerance alone can admit tiny changes that break the
+next journal replay. Numeric type and the sign of zero also matter when
+encoding the journal. These checks also apply to inline meetings with a
+fitted model. Only verified predictions reach peer review in isolated
+mode. Each recorded discussion is checked again during journal replay.
+
+A failed isolated trader has diagnostic scope `BATCH`. If the response
+has the expected length and a particular row fails, `invalid_signal_ms`
+identifies the expected candle from the audited input. The UI links it
+to the chart when visible. A missing row, unreadable response, duplicate
+key or timeout cannot reliably identify one candle. These failures carry
+no candle link. Other traders still have their own latest-candle checks.
+The report contains no raw worker output or exception text.
 
 A timeout kills and reaps that child. A missing or corrupt result blocks
 a new vote and leaves the observer book independent. The monitor hides
