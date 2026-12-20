@@ -1,20 +1,35 @@
 """Opt-in daily CPU refits for an existing observer, independent of the rule book."""
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 import json
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
-from agents.paper_room_advisors import Advisory, HISTORY, TRAIN_BARS, train
+from agents.paper_room_advisors import Advisory, CLASSES, EXIT_OFFSET, HISTORY, TRAIN_BARS, label, train
 
 DAY_MS = 86_400_000
 DAY_BARS = DAY_MS // INTERVAL_MS
+
+
+def _frequency(rows):
+    """Same delayed six-bar move as the prospective journal, inside training."""
+    training = rows[-TRAIN_BARS:]
+    counts = Counter(label(training,i+1)
+                     for i in range(HISTORY-1, TRAIN_BARS-EXIT_OFFSET-1))
+    return tuple(counts[k]/counts.total() for k in CLASSES)
+
+
+@dataclass(frozen=True)
+class _FixedReview(Advisory):
+    references: dict
 
 
 @lru_cache(maxsize=36)
 def _fit_window(encoded):
     # The full input is the key. A changed candle must not reuse a fit for
     # the same time, even after restoring a different local database.
-    return train(json.loads(encoded))
+    rows = json.loads(encoded)
+    return train(rows), _frequency(rows)
 
 
 @dataclass(frozen=True)
@@ -37,18 +52,20 @@ class DailyModels:
         combined = seed + history[offset+1:]
         # A signal exactly 24h from cutoff still belongs to the original panel.
         last = (len(combined) - TRAIN_BARS - 1) // DAY_BARS
-        panels = [_fit_window(self.seed)]
+        fits = [_fit_window(self.seed)]
         for day in range(1,last+1):
             start = day * DAY_BARS
             window = combined[start:start+TRAIN_BARS]
-            panels.append(_fit_window(json.dumps(window,sort_keys=True,allow_nan=False)))
-        return _DailyReview(cutoff, tuple(panels))
+            fits.append(_fit_window(json.dumps(window,sort_keys=True,allow_nan=False)))
+        return _DailyReview(cutoff, tuple(panel for panel,_ in fits),
+                            {panel.training_sha256: freq for panel,freq in fits})
 
 
 @dataclass(frozen=True)
 class _DailyReview:
     cutoff: int
     panels: tuple
+    references: dict
 
     @property
     def active(self):
@@ -76,4 +93,7 @@ class _DailyReview:
 
 
 def load_advisory(rows, daily):
-    return (DailyModels if daily else Advisory).from_history(rows)
+    if daily:
+        return DailyModels.from_history(rows)
+    fixed = Advisory.from_history(rows)
+    return _FixedReview(fixed.panel, fixed.tail, {fixed.panel.training_sha256: _frequency(rows)})

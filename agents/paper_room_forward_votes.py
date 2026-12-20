@@ -120,6 +120,25 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
     return True
 
 
+def _window(history, i, record):
+    issued, discussion = record
+    stamp = history[i]["timestamp_ms"]
+    return {"signal_ms":stamp, "recorded_utc":issued.isoformat(),
+            "start_ms":stamp+2*INTERVAL_MS, "end_ms":stamp+(1+EXIT_OFFSET)*INTERVAL_MS,
+            "available_after_ms":stamp+(2+EXIT_OFFSET)*INTERVAL_MS,
+            "training_sha256":discussion["training_sha256"]}
+
+
+def _scores(stats):
+    count = stats["scored"]
+    paired = count and stats["paired"] == count
+    return {"scored":count, "directional":stats["directional"],
+            "correct_direction":stats["correct_direction"],
+            "brier":stats["loss"]/count if count else None,
+            "frequency_brier":stats["frequency_loss"]/count if paired else None,
+            "frequency_minus_model":(stats["frequency_loss"]-stats["loss"])/count if paired else None}
+
+
 def summarize(report, journal, advisory, now, *, prior_head=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
     history, _, receipts = report["_evidence"]
@@ -141,6 +160,9 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
     limit = min(len(history)-1,(cutoff-history[0]["timestamp_ms"])//INTERVAL_MS)
     outcomes = Counter()
     totals = {name: Counter() for name in FEATURES}
+    references = getattr(advisory,"references",None)
+    last_outcome = next_outcome = None
+    classes = Counter()
     # Anchor once at the first record. Missing records cannot shift the scoring grid.
     for i in range(first,limit+1,EXIT_OFFSET):
         if i not in votes:
@@ -154,12 +176,24 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
         end = i+1+EXIT_OFFSET
         if end >= len(history):
             outcomes["pending"] += 1
+            if next_outcome is None:
+                next_outcome = _window(history,i,votes[i])
             continue
         if not all(j in receipts for j in range(i,end+1)):
             outcomes["gap"] += 1
             continue
         target = label(history,i+1)
         outcomes["matured"] += 1
+        classes[target] += 1
+        last_outcome = _window(history,i,votes[i])
+        last_outcome.update(target=target, observed_utc=receipts[end][0].isoformat(),
+                            move_pct=100*(history[end]["open"]/history[i+2]["open"]-1),
+                            decisions={v["agent"]:v["decision"] for v in votes[i][1]["votes"]})
+        if references is not None:
+            # Select the seed in force when the opinion was recorded. A
+            # later refit may include the outcome and cannot serve as a control.
+            reference = references[last_outcome["training_sha256"]]
+            frequency_loss = sum((p-int(k == target))**2 for k,p in zip(CLASSES,reference,strict=True))
         if votes[i][1]["training_sha256"] == active.training_sha256:
             outcomes["active_matured"] += 1
         for vote in votes[i][1]["votes"]:
@@ -168,17 +202,20 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
                 continue
             stats = totals[vote["agent"]]
             stats["scored"] += 1
+            if references is not None:
+                stats["paired"] += 1
+                stats["frequency_loss"] += frequency_loss
             stats["loss"] += sum((probabilities[k]-int(k==target))**2 for k in CLASSES)
             if vote["decision"] != "WAIT":
                 stats["directional"] += 1
                 stats["correct_direction"] += int(vote["decision"] == target)
-    agents = {name:{"scored":s["scored"],"directional":s["directional"],
-                    "correct_direction":s["correct_direction"],
-                    "brier":s["loss"]/s["scored"] if s["scored"] else None}
-              for name,s in totals.items()}
+    agents = {name:_scores(stats) for name,stats in totals.items()}
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "head_sha256":head, "training_sha256":active.training_sha256,
             "daily_fits":len(advisory.panels) if daily else None,
+            "last_outcome":last_outcome, "next_outcome":next_outcome,
+            "class_counts":{k:classes[k] for k in CLASSES},
+            "reference":"TRAINING_DELAYED_FREQUENCY" if references is not None else None,
             "active_records":active_records, "active_matured":outcomes["active_matured"],
             "latest_bar_open_ms":history[last]["timestamp_ms"], "expired":limit<len(history)-1,
             "awaiting_record":outcomes["awaiting_record"],

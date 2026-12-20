@@ -7,11 +7,10 @@ from threading import Thread
 
 from playwright.sync_api import sync_playwright
 
-from agents.ohlcv_indicators_v225 import completed_bars
-from agents.paper_room_advisors import Advisory
+from agents.paper_room_daily import load_advisory
 from agents.paper_room_monitor import server
 from agents.paper_room_forward_votes import record
-from test_paper_room_advisors import forced_panel
+from test_paper_room_daily import seed_data
 from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_news_health import partial
@@ -23,8 +22,7 @@ def run(path):
                     news_fetch=rss,clock=lambda:NOW)
     log = path.with_suffix(".jsonl")
     log.write_text(encode(first)+"\n",encoding="utf-8")
-    tail = tuple(completed_bars("BTCUSDT",lambda _:market(),now=NOW)[-56:-1])
-    advisory = Advisory(forced_panel(2,2,2), tail)
+    advisory = load_advisory(seed_data(),False)
     journal = path.with_name("votes.sqlite")
     record(path,log,journal,advisory,clock=lambda:NOW)
     httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal)
@@ -52,6 +50,8 @@ def run(path):
             assert "BTC · ETF" in page.locator("#news").inner_text()
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            assert "다음 채점" in page.locator("#forward-next").inner_text()
+            assert not page.locator("#forward-outcome").inner_text()
             page.click("#panel-review summary")
             assert page.locator("#model-history li").count()==3
             assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
@@ -121,10 +121,15 @@ def run(path):
             page.click("#refresh")
             page.locator("#forward-scores").get_by_text("브라이어",exact=False).first.wait_for()
             assert page.evaluate("document.documentElement.scrollWidth")<=320
+            assert "최근 채점" in page.locator("#forward-outcome").inner_text()
+            assert page.locator("#forward-scores").inner_text().count("학습 빈도 기준")==3
+            assert page.locator("#forward-reference").is_visible()
             journal.write_bytes(b"unverified")
             page.click("#refresh")
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
             assert page.locator("#forward-scores li").count()==0
+            assert not page.locator("#forward-outcome").inner_text()
+            assert not page.locator("#forward-reference").is_visible()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
             clock[0]+=600
