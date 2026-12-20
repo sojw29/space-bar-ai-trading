@@ -179,6 +179,11 @@ class DailyTests(unittest.TestCase):
             self.assertAlmostEqual(current["agents"][name]["frequency_brier"],new_loss)
             self.assertAlmostEqual(agent["frequency_brier"],(old_loss+new_loss)/2)
             self.assertAlmostEqual(agent["frequency_minus_model"],agent["frequency_brier"]-agent["brier"])
+            gains = [fit["agents"][name]["frequency_minus_model"] for fit in (previous,current)]
+            self.assertEqual(previous["agents"][name]["omission_ranges"],[])
+            self.assertEqual(current["agents"][name]["omission_ranges"],[])
+            self.assertEqual(agent["omission_ranges"],[dict(omitted=1,retained=1,
+                             min_improvement=min(gains),max_improvement=max(gains))])
         self.assertFalse(report["orders_enabled"])
         self.assertEqual(snapshot(db,clock=now.timestamp)["summary"],report["summary"])
         self.assertFalse(report["poll_health"]["uninterrupted_day"])
