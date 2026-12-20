@@ -1254,3 +1254,66 @@ each daily reference from its preceding 2,016 bars. Using the identity
 `1 − 2p(actual) + sum(p²)`, it matched all 63 model and frequency score
 pairs within 1e−12. All pre-existing historical result fields matched
 the prior implementation.
+
+### Matched training labels for delayed paper forecasts
+
+Run `python -m agents.paper_room_alignment history.csv` offline. This
+exploratory experiment follows the timing analysis above and leaves
+the observer, recorder and registered trial unchanged. It evaluates
+one candidate, the panel trained on delayed labels.
+
+- Every 288 signals, train both arms on the preceding 2,016 completed
+  candles. Use the same signals at indices 54 through 2,007, identical
+  features and matching feature exclusions per trader. Both arms
+  withhold the final eight signals. This deliberately removes the
+  immediate trainer's extra eligible example.
+- The matched control labels the move from open i+1 to open i+7. The
+  candidate labels open i+2 to open i+8. Both forecast the delayed
+  move on the same seven grids. Keep the 0.19% band, softmax objective,
+  optimizer settings, vote thresholds, peer review and risk limits.
+  Compare the shared optimizer with the frozen implementation in tests.
+- Count training label changes separately for each overlapping fit.
+  Bind each arm to a separate model identifier and the same delayed
+  training frequencies. Compute model differences only on fully paired
+  grids. Positive differences favor the aligned candidate.
+- Before running the comparison on the previously inspected histories,
+  fix the screen. Require all three traders to beat both the matched
+  control and the training frequencies by more than 1e−12 in mean Brier
+  loss at every offset. Require the aligned panel to pass the existing
+  delayed paper execution screen under both costs. A missing comparison
+  blocks the screen. Exit 2 indicates a block. Exit 0 permits review only.
+
+The two arms share the same hypothetical receipt times and trading
+opportunities in the rule control. A change to the training labels can
+alter votes, so their reviewed positions may diverge. Neither arm can
+write a forecast or authorize a trade. These histories were already
+inspected. No result can qualify as independent release evidence.
+
+#### Matched experiment results
+
+Commit `67127ce` fixed the comparison before the first evaluation on
+these three inputs. The label-change column gives the range per daily
+fit out of 1,954 shared signal indices. Each trader column gives two
+counts out of seven starts. The first counts improvements over the
+matched immediate-label model. The second counts improvements over the
+training frequency.
+
+| History | Daily fits | Changed labels | ATLAS | ORBIT | ECHO | Entry candidates withheld by each panel, per cost case |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| September | 21 | 339–501 | 1 / 3 | 4 / 4 | 3 / 1 | 234 of 234 |
+| October | 24 | 318–415 | 0 / 1 | 3 / 1 | 3 / 1 | 224 of 224 |
+| Development | 14 | 563–647 | 3 / 7 | 2 / 6 | 4 / 7 | 167 of 167 |
+
+Across the 63 dependent trader, history and offset comparisons, 23
+favored alignment over the matched control, 31 favored alignment over
+frequency, and only 13 favored it over both. All three screens were
+blocked. Both reviewed books stayed flat at both cost levels. Changing
+the target alone did not resolve inactivity. Retain the existing field
+models. No threshold adjustments follow from this experiment.
+
+A separate calculation from open prices reproduced training label
+changes, the reference losses and all paired differences. The two
+rule controls matched under each cost assumption. Tests compared the
+two experimental fits with the frozen optimizer using independent
+target calculations, including a feature exclusion and a last-open
+change that affects only the delayed label.

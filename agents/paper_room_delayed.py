@@ -152,18 +152,25 @@ def compare(evidence,votes,now):
 
 def historical(rows):
     """Counterfactual delay sensitivity only. Never write to an observer or a journal."""
-    from datetime import datetime, timedelta, timezone
-    from hashlib import sha256
-    import json
     from agents.historical_ohlcv_quality_v244 import validate_candles
-    from agents.paper_room import replay
     from agents.paper_room_advisors import TRAIN_BARS
     from agents.paper_room_daily import DailyModels
-    from agents.paper_room_scoring import timing_sensitivity
 
     validate_candles(rows,min_bars=TRAIN_BARS+1)
     sample = rows[TRAIN_BARS-LOOKBACK+1:]
     panels = DailyModels.from_history(rows[:TRAIN_BARS]).bind(sample)
+    return _historical_replay(rows, sample, panels)
+
+
+def _historical_replay(rows, sample, panels):
+    """Shared offline schedule for the original and matched-label experiments."""
+    from datetime import datetime, timedelta, timezone
+    from hashlib import sha256
+    import json
+    from agents.paper_room import replay
+    from agents.paper_room_minutes import verify_discussion
+    from agents.paper_room_scoring import timing_sensitivity
+
     baseline = replay(sample,trace=True)
     steps = baseline["timeline"]
     receipts, votes = {}, {}
@@ -172,8 +179,10 @@ def historical(rows):
         receipts[i] = (close+timedelta(seconds=15),None)
         issued = close+timedelta(seconds=60)
         meeting = step["meeting"]
-        votes[i] = (issued,panels.discuss(sample[i-LOOKBACK+1:i+1],meeting["verdict"],
-                                         meeting["analysis"]["commander"]["risk_veto"]))
+        window = sample[i-LOOKBACK+1:i+1]
+        discussion = panels.discuss(window,meeting["verdict"],meeting["analysis"]["commander"]["risk_veto"])
+        verify_discussion(window,meeting,discussion)
+        votes[i] = (issued,discussion)
     delayed = compare((sample,steps,receipts),votes,issued)
     return {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,
             "input_sha256":sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest(),
