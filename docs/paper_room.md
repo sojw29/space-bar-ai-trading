@@ -2593,3 +2593,74 @@ inputs. It reproduced the directional counts and both Brier scores
 within 1e−12 on all 63 comparisons. The original rule books matched
 between arms. Standalone delayed replays reproduced the complete
 original control reports on all three histories.
+
+### Does stopping after 24 updates explain the panel's abstentions?
+
+Run `python -m agents.paper_room_convergence history.csv` offline. Test
+whether ending optimization early suppresses directional probabilities
+or hurts delayed forecast quality. The sole candidate continues training
+from each original fit on exactly the same examples. Keep the raw inputs,
+immediate training labels, 2,016-bar rolling windows, daily refits,
+regularization, voting rules and all execution assumptions fixed.
+
+The objective is mean three-class cross entropy plus half the original
+shrinkage coefficient times the sum of squared slopes. Intercepts have
+no penalty. Use inverse BFGS starting from the identity, with Armijo
+backtracking from step size one, halving at most 23 times per update.
+Require the largest absolute gradient component to be at most 1e−7
+within 100 additional updates. Record initial and final objective values,
+gradient maxima, update counts and training class counts per trader.
+Without a class there is no finite optimal intercept for that class.
+An unavailable control, absent class, failed line search or unfinished
+fit leaves the candidate weights empty and blocks the screen.
+
+The comparison uses the same seven delayed scoring offsets and paired
+execution replay as the earlier experiments. Require every trader on
+every offset to beat both the frozen control and delayed training
+frequencies by more than 1e−12 in mean Brier loss, with complete pairs.
+The candidate must also pass the existing delayed execution screen at
+base and doubled cost. These rules apply even when the training loss
+falls or directional votes increase. No offset, optimizer setting or
+vote threshold is selected from the results.
+
+Exit 2 means blocked. Exit 0 permits further review only. The three
+histories have already been examined and the offsets share observations.
+This experiment supplies no independent release evidence. It has no
+collector, journal or order interface. The registered trial and field
+models remain unchanged.
+
+#### Convergence results on the same inspected histories
+
+The protocol and implementation were fixed in `f218eb8` before this run.
+The first two columns of counts show the original panel followed by the
+refined panel. Parentheses count correct directions. A win means lower
+Brier loss by more than the specified margin. Each history contributes
+21 comparisons from three traders and seven offsets.
+
+| History | Daily fits excluding LONG consensus | Directional votes (correct) | Wins vs original | Wins vs frequency | Wins vs both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 21 → 10 | 0 (0) → 0 (0) | 17 | 12 | 10 |
+| October | 24 → 17 | 0 (0) → 2 (2) | 18 | 15 | 12 |
+| Development | 14 → 10 | 8 (2) → 18 (7) | 0 | 6 | 0 |
+
+All 177 trader fits converged after 20 to 40 additional updates.
+Training loss fell in every fit. Across 50,757 scored individual votes,
+only 20 were directional after refinement. The candidate beat both
+benchmarks in 22 of 63 comparisons and lost to the original on every
+development comparison. Both panels vetoed all 234, 224 and 167 delayed
+entry candidates respectively at each cost level. Neither panel closed
+a trade. All three screens returned `BLOCKED`.
+
+Early stopping affects the fitted probabilities. Continuing to convergence
+alone did not establish an executable advantage. Retain the frozen models.
+
+A separate local calculation started from zero with SciPy L-BFGS-B,
+reusing the feature extractors and reconstructing targets from opens.
+The largest absolute discrepancies were below 8e−13 for training loss
+and 3.2e−8 for delayed Brier loss. All directional counts, correct counts
+and benchmark comparisons agreed. SciPy is not a runtime dependency.
+
+Recomputing the objective and gradient maximum at the returned weights
+agreed within 4e−15 on all 177 fits. Standalone delayed replay reproduced
+the original reports. Both arms had identical rule books. The breakdown
+of vetoes by trader changed for ECHO and ORBIT on the development set.
