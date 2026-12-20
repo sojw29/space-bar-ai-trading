@@ -7,8 +7,7 @@ from pathlib import Path
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room_news_health import source_states
 from agents.paper_room_observer import FAILURE_CODES, encode
-
-MAX_LINE = 2 * 1024 * 1024
+from agents.paper_room_outbox import MAX_LINE
 
 
 def _unique_object(fields):

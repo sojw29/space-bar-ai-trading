@@ -395,11 +395,33 @@ still modify the files. Do not run two writers. File identity, size and
 modification time are checked between attempts. These checks do not
 authenticate history or protect against an untrusted local operator.
 
-SQLite commit and log append are separate operations. If a disk error
-or interruption leaves a committed observation without its log entry,
-preserve both files and investigate. A new resume refuses to invent a
-matching record. Tests cover this failure, competing writers, path
-replacement, unexpected append, clock rollback, retry and restart.
+### Interrupted append recovery
+
+For attempts made by this version of the resume command, the observer
+stores one pending JSONL line in the same SQLite transaction as the
+observation. Failed fetches have their own transaction with a sanitized
+failure code. The pending row binds the line to the previous byte count
+and SHA-256 hashes before and after append. The command checks the
+committed line, appends it, calls fsync, then clears the row. While a
+row is pending, an audit requires the exact completed log, even if the
+pending line is only a failed attempt. A direct observer cannot advance
+the book until resume has acknowledged the row.
+
+After an interruption, rerun resume with the same files and venue. It
+checks the original bytes and any partial line against the pending row,
+builds a temporary candidate in a private directory beside the log, and
+runs the full audit, venue, capacity and clock checks before appending
+only missing bytes. Allow free space for one copy of the log.
+The summary field `restored_bytes` is null when no row was pending,
+zero when the line was already complete, or the number of bytes added.
+Restored attempts count toward `prior_attempts`, separate from new polls.
+Tests include an abrupt subprocess exit after writing just 31 bytes.
+
+This cannot recover attempts lost before a commit or missing lines from
+older versions or stdout collectors. On any conflict preserve both files
+and investigate. Tests cover process interruption on a local filesystem.
+Power loss, damaged storage and hostile modification are outside that
+evidence.
 
 ### Field handover check
 
