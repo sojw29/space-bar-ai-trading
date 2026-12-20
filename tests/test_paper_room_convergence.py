@@ -59,6 +59,21 @@ class ConvergenceTests(unittest.TestCase):
             self.assertFalse(fit.weights)
             self.assertEqual(info["status"],"NOT_CONVERGED")
 
+    def test_rare_classes_and_exhausted_line_search(self):
+        x = (1.,0.,0.,0.)
+        samples = [(x,0),(x,1)]+[(x,2)]*1953
+        control = frozen.Advisor("ECHO",((0.,)*4,)*3,len(samples),1)
+        fit,info = study._refine(control,samples)
+        self.assertEqual(info["status"],"CONVERGED")
+        for p,n in zip(frozen._probabilities(fit.weights,x),(1,1,1953),strict=True):
+            self.assertAlmostEqual(p,n/len(samples),delta=1e-7)
+        # A constant objective with an inconsistent gradient must fail closed.
+        with patch.object(study,"_loss_gradient",return_value=(1.,[1.]*12)) as loss:
+            fit,info = study._refine(control,samples)
+        self.assertEqual(loss.call_count,1+24)
+        self.assertFalse(fit.weights)
+        self.assertEqual(info["status"],"NOT_CONVERGED")
+
     def test_exact_control_rollover_and_exclusion_of_future_rows(self):
         rows = history(frozen.TRAIN_BARS+DAY_BARS+16)
         rows[103]["volume"] = 0.
