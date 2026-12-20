@@ -1,5 +1,6 @@
 from datetime import timedelta
 import json
+from math import nextafter
 from pathlib import Path
 import subprocess
 import sys
@@ -131,6 +132,65 @@ class LocalWorkerTests(unittest.TestCase):
             report = snapshot(self.book,clock=self.now.timestamp,advisory=self.daily,isolate_traders=True)
         self.assertNotIn("_evidence",report)
         self.assertEqual(report["monitor"]["advisory"]["diagnostics"][0]["status"],"INVALID")
+
+    def test_reject_entire_response_before_using_any_single_vote(self):
+        self.save(self.daily)
+        self.poll(2)  # Slot 1 is backfilled.
+        self.poll(3)  # Slot 2 had a direct observation but no forecast.
+        original = [path.read_bytes() for path in self.paths]
+        expected = self.view(self.daily,False)
+        stamps = [c["timestamp_ms"] for c in expected["monitor"]["candles"][-4:]]
+        run = subprocess.run
+
+        def corrupt(command,**options):
+            child = run(command,**options)
+            if json.loads(options["input"])["models"][0]["name"]!="ECHO":
+                return child
+            rows = json.loads(child.stdout)
+            last = rows[-1][1]
+            if fault in ("decision","LONG"):
+                key = ('"'+fault+'":').encode()
+                child.stdout = child.stdout.replace(key,key+b'"PRIVATE",'+key,1)
+                return child
+            if fault=="earlier":
+                rows[2][1]["training_samples"] -= 1
+            elif fault=="backfill":
+                rows[1][1]["decision"] = "PRIVATE"
+            elif fault=="stamp":
+                rows[0][0] = 1
+            elif fault=="flag":
+                last["features"][-1] = bool(last["features"][-1])
+            elif fault=="cutoff":
+                last["trained_through_ms"] = float(last["trained_through_ms"])
+            elif fault=="precision":
+                probs = last["probabilities"]
+                probs["LONG"] = nextafter(probs["LONG"],1.)
+            elif fault=="missing":
+                rows.pop()
+            child.stdout = workers._encode(rows)
+            return child
+
+        for fault,index in (("decision",None),("LONG",None),("earlier",2),("backfill",1),("stamp",0),
+                            ("flag",3),("cutoff",3),("precision",3),("missing",None)):
+            with self.subTest(fault=fault), patch.object(subprocess,"run",side_effect=corrupt):
+                with self.assertRaisesRegex(ValueError,"INVALID_MODEL_REVIEW"):
+                    self.save(self.daily)
+                view = self.view(self.daily)
+                item = {"agent":"ECHO","status":"INVALID","scope":"BATCH"}
+                if index is not None:
+                    item["invalid_signal_ms"] = stamps[index]
+                monitor = view["monitor"]
+                self.assertEqual(monitor["advisory"]["diagnostics"][-1],item)
+                self.assertEqual(monitor["forward_votes"],{"status":"UNVERIFIED"})
+                self.assertNotIn("discussion",monitor["advisory"])
+                self.assertNotIn("PRIVATE",encode(view))
+                self.assertEqual(view["summary"],expected["summary"])
+                self.assertIsNone(view["readiness"]["forecast_timing"])
+                self.assertFalse(view["orders_enabled"])
+                self.assertEqual(original,[path.read_bytes() for path in self.paths])
+        self.assertEqual(encode(self.view(self.daily)),encode(expected))
+        self.assertTrue(self.save(self.daily))
+        self.assertEqual(inspect(*self.paths,self.daily,clock=lambda:self.now)["recorded"],2)
 
     def test_bad_daily_seed_does_not_disable_book_or_reuse_prior_fit(self):
         self.save(self.daily)

@@ -59,7 +59,9 @@ class MonitorRefitTests(unittest.TestCase):
 
     def test_truncated_reordered_and_failed_batches_use_complete_serial_results(self):
         records = [json.dumps(asdict(panel)).encode() for panel in self.expected.panels[1::2]]
+        duplicate = records[0].replace(b'"observations":',b'"observations":42,"observations":',1)
         for fault in (OSError(),subprocess.TimeoutExpired("helper",25),b"{}",records[0],
+                      duplicate+b"\n"+records[1],
                       b"\n".join(reversed(records)),b"\n".join(records+[records[0]])):
             self.cache.clear()
             with self.subTest(fault=type(fault)),patch.object(subprocess,"run") as run:
@@ -74,7 +76,9 @@ class MonitorRefitTests(unittest.TestCase):
     def test_reject_inconsistent_trader_metadata_and_lost_coefficients(self):
         response = json.dumps(asdict(self.expected.panels[1]))
         for change in ({"weights":[]},{"weights":[[0.]*4]*2},{"weights":[[float("nan")]*4]*3},
-                       {"name":"ECHO"},{"observations":500},{"trained_through_ms":0}):
+                       {"name":"ECHO"},{"observations":500},{"trained_through_ms":0},
+                       {"trained_through_ms":float(self.expected.panels[1].models[0].trained_through_ms)},
+                       {"extra":True}):
             row = json.loads(response)
             row["models"][0].update(change)
             with self.assertRaisesRegex(ValueError,"INVALID_FITTED_MODEL"):

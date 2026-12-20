@@ -724,11 +724,17 @@ function showAdvisory(advisory){
   if (!advisory) return;
   if (advisory.status!=='OBSERVATION_ONLY' || advisory.used_for_book!==false){
     if (advisory.status==='MODEL_UNAVAILABLE' && advisory.used_for_book===false && advisory.diagnostics){
-      $('panel-status').textContent = '회의 결과 검증 실패 · 최신 봉 개별 점검만 표시합니다.';
+      const batchFailed = advisory.diagnostics.some(d=>d.scope==='BATCH');
+      $('panel-status').textContent = batchFailed ?
+        '회의 보류 · 오류가 난 트레이더의 전체 응답을 제외했습니다. 나머지는 최신 봉 개별 점검 결과입니다.' :
+        '회의 결과 검증 실패 · 최신 봉 개별 점검만 표시합니다.';
       for(const d of advisory.diagnostics){
         const item = document.createElement('li');
         item.append(node('b',d.agent),node('span',traderFocus[d.agent]),
           node('strong',traderChecks[d.status] || '확인 불가',d.status==='CHECKED'?'up':'warning'));
+        if (d.scope==='BATCH' && d.status==='INVALID' && Number.isSafeInteger(d.invalid_signal_ms)){
+          receiptBar(item,'첫 오류 확인 대상 봉',d.invalid_signal_ms);
+        }
         $('panel-votes').append(item);
       }
       return;
