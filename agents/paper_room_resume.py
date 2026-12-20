@@ -7,14 +7,13 @@ import os
 from pathlib import Path
 import time
 
-from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
+from agents.historical_ohlcv_quality_v244 import MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room_audit import audit
 from agents.paper_room_checkpoint import SessionPrefix, encode_reference_checkpoint, parse_reference_checkpoint
-from agents.paper_room_observer import encode, file_identity, monitor, observe, utc_now, writer_lock
+from agents.paper_room_observer import POLL_OFFSET, encode, file_identity, monitor, observe, utc_now, writer_lock
 from agents.paper_room_outbox import acknowledge, append_synced, connect, prefix_digest, restore_locked, stage, verify_staged
-
-PERIOD = INTERVAL_MS // 1000
+from agents.paper_room_timing import wait_for_slot
 
 
 @dataclass(frozen=True)
@@ -95,16 +94,13 @@ def resume(database, poll_log, *, provider, polls, retry_once=False,
                          observer_checkpoint=observer_checkpoint) as session:
         fd,expected = session.fd,session.identities
         health = session.report["poll_health"]
-        last,now = session.last,session.now
+        last = session.last
         digest = prefix_digest(log)
         if digest.digest()!=session.state["polls"][1]:
             raise RuntimeError("SESSION_HISTORY_CHANGED")
         # Avoid a duplicate after restarting during a completed poll's slot.
         # A late restart can still capture the currently eligible candle.
-        slot = max(last.timestamp()//PERIOD+1,now.timestamp()//PERIOD)
-        due = slot*PERIOD + 15
-        if now.timestamp()<due:
-            sleep(due-now.timestamp())
+        due = wait_for_slot(last,POLL_OFFSET,clock,sleep,not_before=session.now)
 
         def stage_poll(db,item):
             stage(db,expected[1][2],digest,(encode(item)+"\n").encode("utf-8"))
@@ -113,7 +109,7 @@ def resume(database, poll_log, *, provider, polls, retry_once=False,
             if (file_identity(book),file_identity(log)) != expected:
                 raise RuntimeError("SESSION_FILE_CHANGED")
             current = clock()
-            if current.tzinfo is None or current < last or current.timestamp() < due:
+            if current.tzinfo is None or current < last or current < due:
                 raise RuntimeError("CLOCK_ROLLBACK")
             return collect(path,provider=provider,clock=clock,stage_poll=stage_poll)
 

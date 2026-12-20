@@ -1,7 +1,39 @@
-"""Elapsed times within a closed candle's five-minute paper recording window."""
+"""Scheduling and elapsed times within five-minute paper recording windows."""
 from datetime import datetime, timedelta, timezone
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+
+
+_EPOCH = datetime(1970,1,1,tzinfo=timezone.utc)
+_INTERVAL = timedelta(milliseconds=INTERVAL_MS)
+
+
+def slot_ms(when):
+    """UTC opening timestamp of the slot containing this aware datetime."""
+    if when.tzinfo is None:
+        raise ValueError("NAIVE_SLOT_TIME")
+    return ((when-_EPOCH)//_INTERVAL)*INTERVAL_MS
+
+
+def wait_for_slot(previous, offset_seconds, clock, sleep, *, not_before=None):
+    """Wait for the earliest still available slot after the last attempt."""
+    earliest = slot_ms(previous)+INTERVAL_MS
+    now = clock()
+    if now.tzinfo is None or now < previous or (not_before is not None and now < not_before):
+        raise RuntimeError("CLOCK_ROLLBACK")
+    # A suspended process can wake in a later slot before its target offset.
+    # Allow one realignment, never a burst of reads for elapsed slots.
+    for attempt in range(3):
+        target = max(earliest,slot_ms(now))
+        due = _EPOCH+timedelta(milliseconds=target,seconds=offset_seconds)
+        if now >= due:
+            return now
+        if attempt == 2:
+            raise RuntimeError("UNSTABLE_SLOT_CLOCK")
+        sleep((due-now).total_seconds())
+        now = clock()
+        if now.tzinfo is None or now < due:
+            raise RuntimeError("CLOCK_ROLLBACK")
 
 
 class WindowTiming:
