@@ -359,3 +359,27 @@ Day ranges include the first date and exclude the last date, in UTC.
 | --- | --- | --- | --- |
 | [Historical](paper_room_trials/historical-2026-09.json) | 2026-09-01 | 2026-09-08 to 2026-09-29 | `cc407211636903f1d17b76cba4d8f665db74d50d0bd5af6dc6a173f1067903ff` |
 | [Future window](paper_room_trials/forward-2026-12.json) | 2026-12-14 | 2026-12-21 to 2027-01-11 | `23168ffeb2e3b6cca69d45663ce45849b11729ac0ef4d96f484912113e924798` |
+
+### September historical result
+
+The plan and evaluator were pushed in `07cb6d4` before the September
+capture on 2026-12-20 at 03:30:51 UTC. Archive SHA-256
+`4bba0244e67324e7dec5d5754a1451403a1e4d02a8bd40cefd79f3ff3721d843`.
+Parsed walk-forward input SHA-256
+`7018a76de16d7af33669510971d38b3d23075ce43ddac8ececd6ef0e838db940`.
+Two offline runs on the same capture produced byte-identical reports
+with SHA-256 `6dd84fa594b4202c4b46f411d585140befafe666a3231bd8cb6e6965dcae618a`.
+
+| Test week starting UTC | Rules trades | Rules base | Rules double cost | Passive base | Reviewed trades |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sep 8 | 33 | −0.854% | −1.507% | −0.128% | 0 |
+| Sep 15 | 38 | −0.272% | −0.955% | +1.057% | 0 |
+| Sep 22 | 31 | −1.133% | −1.725% | −0.348% | 0 |
+
+**Blocked.** Every baseline window lost money and trailed passive exposure
+under both cost assumptions. Each model scored 287 non-overlapping
+forecasts per week. ORBIT alone beat the class-frequency benchmark in
+week one, all three did in week two, and none did in week three. None
+issued a directional vote on the scored windows. The candidate stayed
+flat and failed the sample and return requirements. These prices have now
+been inspected. The registered future window remains unevaluated.
