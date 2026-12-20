@@ -2224,3 +2224,34 @@ upper bound cannot demonstrate better forecasts. These data were
 already inspected, and the seven grids reuse market observations.
 The experiment never writes to the observer or changes the registered
 trial, field models or trading permissions.
+
+#### Feature scaling results
+
+Commit `4ac034f` fixed the method and screen before running the three
+inspected histories. The exclusion column counts daily fits where the
+upper bounds ruled out two LONG votes. The next column counts individual
+directional predictions across all seven grids, with correct predictions
+in parentheses. The last three columns count lower Brier loss in the 21
+trader-by-offset comparisons per history.
+
+| History | LONG excluded, original → scaled | Scaled directional (correct) | Beat original | Beat frequency | Beat both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 21 → 6 | 1 (0) | 8 | 9 | 6 |
+| October | 24 → 3 | 14 (7) | 11 | 5 | 4 |
+| Development | 14 → 10 | 13 (4) | 5 | 18 | 5 |
+
+All three comparisons were blocked. Across 50,757 individual scored
+forecasts, the original panel issued eight directional votes and the
+scaled panel issued 28. Only 15 of 63 dependent comparisons favored
+scaling against both benchmarks. Both panels withheld every delayed
+entry candidate (234, 224 and 167 respectively) in each cost scenario.
+The looser bounds did not translate into a single reviewed purchase.
+Retain the original field models. Neither panel has demonstrated
+profitable execution.
+
+A separate check used population deviations computed with Python's
+statistics module and the frozen optimizer on directly transformed
+inputs. It reproduced the directional counts and both Brier scores
+within 1e−12 on all 63 comparisons. The original rule books matched
+between arms. Standalone delayed replays reproduced the complete
+original control reports on all three histories.
