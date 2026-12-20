@@ -18,6 +18,7 @@ from agents.paper_room_checks import assess
 from agents.paper_room_checkpoint import (
     SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint,
     encode_reference_checkpoint, parse_reference_checkpoint,
+    encode_supervision_checkpoint, parse_supervision_checkpoint,
 )
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
@@ -39,6 +40,14 @@ def _validate_supervision(supervision, journal):
             raise ValueError("SUPERVISION_REQUIRES_JOURNAL")
         _,session = supervision
         validate_session(session)
+
+
+def _supervision_state(supervision, checkpoint):
+    if checkpoint is None:
+        return {}
+    if supervision is None:
+        raise ValueError("CHECKPOINT_REQUIRES_SUPERVISION")
+    return parse_supervision_checkpoint(checkpoint,supervision[1])
 
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
@@ -198,7 +207,7 @@ def _verified_reference(report):
 
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
            checkpoint=None, reference=None, reference_checkpoint=None, isolate_traders=False,
-           supervision=None):
+           supervision=None, supervision_checkpoint=None):
     _validate_supervision(supervision,vote_journal)
     token = secrets.token_urlsafe(32)
     reading = Lock()
@@ -206,7 +215,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
     previous_reference = _reference_state(reference,reference_checkpoint)
-    previous_receipts = {}
+    previous_receipts = _supervision_state(supervision,supervision_checkpoint)
     last_verified_ms = None
 
     class Handler(BaseHTTPRequestHandler):
@@ -296,11 +305,17 @@ def main():
                         help="Check the other venue against a saved observation and poll history")
     parser.add_argument("--supervision",nargs=2,metavar=("LOG","SESSION"),
                         help="Verify a private five-minute supervision log for the selected session")
+    parser.add_argument("--expect-supervision-checkpoint",
+                        help="Require the selected session and a previously verified supervision log prefix")
     args = parser.parse_args()
     try:
         _validate_supervision(args.supervision,args.vote_journal)
     except ValueError:
         parser.error("--supervision requires --vote-journal and a valid session label")
+    try:
+        receipt_state = _supervision_state(args.supervision,args.expect_supervision_checkpoint)
+    except ValueError:
+        parser.error("--expect-supervision-checkpoint requires --supervision and a matching session checkpoint")
     if args.reference and not args.poll_log:
         parser.error("--reference requires --poll-log")
     try:
@@ -322,7 +337,7 @@ def main():
         trial = score(Path(plan),digest,Path(archive),archive_digest)
     if args.check:
         previous = parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {}
-        prefix = ReceiptIndex(previous) if args.supervision else _SessionPrefix(previous)
+        prefix = ReceiptIndex(previous,receipt_state) if args.supervision else _SessionPrefix(previous)
         peer = _SessionPrefix(peer_state)
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference,
@@ -332,12 +347,16 @@ def main():
             report["readiness"]["checkpoint"] = encode_checkpoint(state)
         if _verified_reference(report):
             report["readiness"]["reference_checkpoint"] = encode_reference_checkpoint(peer.checkpoint())
+        if report["readiness"].get("supervision") is not None:
+            report["readiness"]["supervision_checkpoint"] = encode_supervision_checkpoint(
+                prefix.receipts.checkpoint(),args.supervision[1])
         print(encode(report["readiness"]))
         return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
                           reference=args.reference,reference_checkpoint=args.expect_reference_checkpoint,
-                          isolate_traders=args.isolate_traders,supervision=args.supervision)
+                          isolate_traders=args.isolate_traders,supervision=args.supervision,
+                          supervision_checkpoint=args.expect_supervision_checkpoint)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

@@ -69,3 +69,18 @@ def parse_reference_checkpoint(value):
     if not (int(o) <= MAX_BARS and int(o) <= int(p) <= MAX_BARS*4):
         raise ValueError("INVALID_REFERENCE_CHECKPOINT")
     return {"observations":(int(o),bytes.fromhex(od)),"polls":(int(p),bytes.fromhex(pd))}
+
+
+def encode_supervision_checkpoint(state, session):
+    """Bind a selected session to the exact bytes of a shared receipt log."""
+    count,digest = state["supervision"]
+    return ".".join(("sup1",sha256(session.encode()).hexdigest(),str(count),digest.hex()))
+
+
+def parse_supervision_checkpoint(value, session):
+    if not isinstance(value,str) or not re.fullmatch(r"sup1\.[0-9a-f]{64}\.[1-9][0-9]{0,4}\.[0-9a-f]{64}",value):
+        raise ValueError("INVALID_SUPERVISION_CHECKPOINT")
+    _,label,count,digest = value.split(".")
+    if label!=sha256(session.encode()).hexdigest() or int(count)>MAX_BARS*4:
+        raise ValueError("INVALID_SUPERVISION_CHECKPOINT")
+    return {"supervision":(int(count),bytes.fromhex(digest))}
