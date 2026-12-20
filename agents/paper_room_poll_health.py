@@ -35,12 +35,22 @@ def _polls(path, prefix):
             raise ValueError("TOO_MANY_POLLS")
 
 
+def _utc(stamp):
+    return stamp.astimezone(timezone.utc).isoformat() if stamp else None
+
+
+def _coverage(start, bars, seconds, interruption):
+    return {"start_utc":_utc(start), "bars":bars, "elapsed_seconds":seconds,
+            "last_interruption":interruption}
+
+
 def reconcile_polls(path, digests, *, prefix=None, timeline=None):
     """One insertion per database row. Retries refer to the same immutable snapshot."""
     remaining = iter(digests)
     current = previous = last_failure = streak_start = None
     attempts = failed = retries = degraded = 0
     news_start = None
+    market_break = news_break = None
     streak_bars = news_bars = 0
     last_code = None
     codes = {}
@@ -65,6 +75,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
             codes[last_code] = codes.get(last_code, 0) + 1
             states = streak_start = news_start = None
             streak_bars = news_bars = 0
+            market_break = news_break = {"poll_utc":_utc(now),"reason":"MARKET_FAILURE"}
             continue
 
         row = poll.get("snapshot")
@@ -83,6 +94,8 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
         if poll["inserted"]:
             if poll["poll_utc"] != row["observed_at_utc"] or poll["news_status"] != row["news"]["sources"]:
                 raise ValueError("POLL_OBSERVATION_MISMATCH")
+            if row["backfilled_bars"]:
+                market_break = news_break = {"poll_utc":_utc(now),"reason":"BACKFILL"}
             if row["backfilled_bars"] or streak_start is None:
                 streak_start = now
                 streak_bars = news_bars = 0
@@ -93,6 +106,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
         # carrying articles can begin or extend a run of covered bars.
         if "OK" not in states.values():
             news_start, news_bars = None, 0
+            news_break = {"poll_utc":_utc(now),"reason":"NO_USABLE_FEED"}
         elif poll["inserted"]:
             if news_start is None:
                 news_start = now
@@ -105,12 +119,15 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
     news_seconds = int((previous-news_start).total_seconds()) if news_start else 0
     day_bars = 86400000 // INTERVAL_MS + 1
     return {
+        "coverage_runs":{"as_of_utc":_utc(previous),"required_bars":day_bars,
+                         "market":_coverage(streak_start,streak_bars,seconds,market_break),
+                         "news":_coverage(news_start,news_bars,news_seconds,news_break)},
         "uninterrupted_bars": streak_bars,
         "news_covered_bars": news_bars, "news_covered_seconds": news_seconds,
         "news_covered_day": news_seconds >= 86400 and news_bars >= day_bars,
         "attempts": attempts, "failures": failed, "duplicates": retries,
-        "last_poll_utc": previous.astimezone(timezone.utc).isoformat(),
-        "last_failure_utc": last_failure.astimezone(timezone.utc).isoformat() if last_failure else None,
+        "last_poll_utc": _utc(previous),
+        "last_failure_utc": _utc(last_failure),
         "last_failure_code": last_code, "failures_by_code": codes,
         "market_status": "FAILED" if states is None else "OK",
         "latest_news_status": states, "degraded_news_polls": degraded,

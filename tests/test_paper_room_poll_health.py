@@ -74,6 +74,50 @@ class PollHealthTests(unittest.TestCase):
         self.assertEqual(data["poll_health"]["uninterrupted_seconds"],300)
         self.assertEqual(data["poll_health"]["market_status"],"OK")
         self.assertFalse(data["poll_health"]["uninterrupted_day"])
+        runs = data["poll_health"]["coverage_runs"]
+        for key in ("market","news"):
+            self.assertEqual(runs[key]["last_interruption"],{
+                "reason":"BACKFILL","poll_utc":(NOW+timedelta(minutes=15)).isoformat()})
+            self.assertEqual(runs[key]["bars"],2)
+
+    def test_one_failed_attempt_and_same_slot_insert_restart_both_clocks(self):
+        lost = failure(NOW+timedelta(minutes=5))
+        self.write(self.first,lost)
+        partial = self.health()["coverage_runs"]
+        self.assertEqual(partial["required_bars"],289)
+        self.assertEqual(partial["as_of_utc"],lost["poll_utc"])
+        for key in ("market","news"):
+            self.assertEqual(partial[key],dict(bars=0,start_utc=None,elapsed_seconds=0,
+                             last_interruption=dict(reason="MARKET_FAILURE",poll_utc=lost["poll_utc"])))
+        retry = self.poll(1,11)
+        next_bar = self.poll(2)
+        self.write(self.first,lost,retry,next_bar)
+        report = snapshot(self.db,clock=(NOW+timedelta(minutes=10)).timestamp,poll_log=self.log)
+        runs = report["readiness"]["coverage_runs"]
+        self.assertEqual(runs,report["poll_health"]["coverage_runs"])
+        self.assertEqual(runs["as_of_utc"],next_bar["poll_utc"])
+        for key in ("market","news"):
+            self.assertEqual(runs[key],dict(bars=2,start_utc=retry["poll_utc"],elapsed_seconds=289,
+                             last_interruption=partial[key]["last_interruption"]))
+        self.assertNotIn("OSError",encode(runs))
+
+    def test_news_interruption_survives_healthy_duplicate_until_new_bar(self):
+        def unavailable(source):
+            raise OSError("offline")
+        lost = self.poll(0,1,unavailable)
+        retry = self.poll(0,2)
+        self.write(self.first,lost,retry)
+        runs = self.health()["coverage_runs"]
+        self.assertIsNone(runs["news"]["start_utc"])
+        self.assertEqual(runs["news"]["last_interruption"],
+                         dict(reason="NO_USABLE_FEED",poll_utc=lost["poll_utc"]))
+        new = self.poll(1)
+        self.write(self.first,lost,retry,new)
+        updated = self.health()["coverage_runs"]
+        self.assertEqual(updated["market"],dict(start_utc=self.first["poll_utc"],bars=2,
+                         elapsed_seconds=300,last_interruption=None))
+        self.assertEqual(updated["news"],dict(start_utc=new["poll_utc"],bars=1,
+                         elapsed_seconds=0,last_interruption=runs["news"]["last_interruption"]))
 
     def test_reject_substitution_truncation_missing_or_extra_insertion(self):
         second = self.poll(1)

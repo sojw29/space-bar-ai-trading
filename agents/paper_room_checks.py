@@ -300,6 +300,7 @@ def assess(report, trial=None):
     return {"version":"PAPER_SESSION_CHECKS_2","checks":checks,
             "trial":trial_summary, "observations":report["observations"], "backfilled":report["backfilled"],
             "failures":health["failures"] if health else None,
+            "coverage_runs":health["coverage_runs"] if health else None,
             "news_coverage":report["news_health"]["coverage"],
             "last_failure_code":health["last_failure_code"] if health else None,
             "forecast_counts":({k:votes[k] for k in ("recorded","matured","missing","gap","pending")}
