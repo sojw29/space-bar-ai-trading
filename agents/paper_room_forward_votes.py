@@ -13,11 +13,11 @@ import time
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, read_history
 from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, label
-from agents.paper_room_audit import audit
+from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_delayed import compare
-from agents.paper_room_observer import encode, file_identity, utc_now
+from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_minutes import minutes, verify_discussion
 
 MAX_AGE_MS = DAY_MS
@@ -96,18 +96,7 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None)
     if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
         raise ValueError("JOURNAL_PATH_COLLISION")
     book, log = Path(database), Path(poll_log)
-    identities = file_identity(book), file_identity(log)
-    uri = book.resolve().as_uri()+"?mode=ro"
-    # Keep this connection outside a transaction. Public data collection
-    # must remain free to commit during model inference and journal replay.
-    with closing(sqlite3.connect(uri,uri=True,timeout=0)) as observer:
-        version = observer.execute("PRAGMA data_version").fetchone()
-
-        def ensure_current():
-            if (observer.execute("PRAGMA data_version").fetchone() != version
-                    or (file_identity(book),file_identity(log)) != identities):
-                raise ValueError("FORECAST_INPUT_CHANGED")
-
+    with watch_inputs(book,log,changed="FORECAST_INPUT_CHANGED") as ensure_current:
         return _record(book,log,journal,advisory,clock,prefix,ensure_current)
 
 
@@ -187,6 +176,15 @@ def _scores(stats):
 
 def summarize(report, journal, advisory, now, *, prior_head=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
+    if not Path(journal).exists():
+        raise sqlite3.OperationalError("MISSING_VOTE_JOURNAL")
+    with watch_inputs(journal,changed="VOTE_INPUT_CHANGED") as ensure_current:
+        result = _summarize(report,journal,advisory,now,prior_head)
+        ensure_current()
+        return result
+
+
+def _summarize(report, journal, advisory, now, prior_head):
     history, _, receipts = report["_evidence"]
     daily = isinstance(advisory, DailyModels)
     if daily:
@@ -274,8 +272,10 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
 
 def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=None):
     prefix = SessionPrefix(parse_checkpoint(checkpoint) if checkpoint is not None else {})
-    report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
-    result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head)
+    with watch_inputs(database,poll_log) as ensure_current:
+        report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
+        result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head)
+        ensure_current()
     prefix.vote_head = result["recorded"],result["head_sha256"]
     result["checkpoint"] = encode_checkpoint(prefix.checkpoint())
     return result

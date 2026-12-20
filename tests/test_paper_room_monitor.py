@@ -186,3 +186,37 @@ class MonitorTests(unittest.TestCase):
         self.path.write_bytes(original)
         self.now+=50
         self.assertTrue(json.loads(self.request()[2])["stale"])
+
+    def test_outage_appended_during_snapshot_returns_empty_error_then_stale(self):
+        from agents.paper_room_checks import assess
+        log = self.path.with_suffix(".jsonl")
+        log.write_text(encode(self.first)+"\n")
+        self.start_monitor(log)
+        self.now += 2
+        self.assertEqual(self.request()[0],200)
+        def fail_during_read(*args):
+            with log.open("a") as stream:
+                stream.write(encode({"poll_utc":(NOW+timedelta(seconds=1)).isoformat(),
+                                     "error":"NETWORK_TIMEOUT","orders_enabled":False,
+                                     "strategy_approved":False})+"\n")
+            return assess(*args)
+        with patch("agents.paper_room_monitor.assess",fail_during_read):
+            code,_,body = self.request()
+            self.assertEqual((code,body),(503,b""))
+        retry = json.loads(self.request()[2])
+        self.assertEqual(retry["readiness"]["checks"]["market"],"STALE")
+        self.assertTrue(retry["stale"])
+
+    def test_observer_wal_change_without_poll_log_rejects_result(self):
+        from contextlib import closing
+        import sqlite3
+        from agents.paper_room_checks import assess
+        with closing(sqlite3.connect(self.path,timeout=0)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+            def change(*args):
+                writer.execute("PRAGMA user_version=1")
+                return assess(*args)
+            with patch("agents.paper_room_monitor.assess",change):
+                code,_,body = self.request()
+                self.assertEqual((code,body),(503,b""))
+            self.assertEqual(self.request()[0],200)
