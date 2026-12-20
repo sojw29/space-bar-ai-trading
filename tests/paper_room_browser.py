@@ -7,7 +7,10 @@ from threading import Thread
 
 from playwright.sync_api import sync_playwright
 
+from agents.ohlcv_indicators_v225 import completed_bars
+from agents.paper_room_advisors import Advisory
 from agents.paper_room_monitor import server
+from test_paper_room_advisors import forced_panel
 from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_news_health import partial
@@ -19,7 +22,9 @@ def run(path):
                     news_fetch=rss,clock=lambda:NOW)
     log = path.with_suffix(".jsonl")
     log.write_text(encode(first)+"\n",encoding="utf-8")
-    httpd,token = server(path,clock=lambda:clock[0],poll_log=log)
+    tail = tuple(completed_bars("BTCUSDT",lambda _:market(),now=NOW)[-56:-1])
+    advisory = Advisory(forced_panel(2,2,2), tail)
+    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory)
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -42,6 +47,10 @@ def run(path):
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
             assert "BTC · ETF" in page.locator("#news").inner_text()
+            page.click("#panel-review summary")
+            assert page.locator("#model-history li").count()==3
+            assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
+            assert "채점 대기" in page.locator("#model-history").inner_text()
             page.click("#polls summary")
             page.get_by_text("최근 수집 성공",exact=False).wait_for()
             for width in (1280,390,320):
@@ -79,6 +88,17 @@ def run(path):
             assert "24시간 초과" in page.locator("#sources").inner_text()
             assert "신규 1건" in page.locator("#news-coverage").inner_text()
             assert "재관측" in page.locator("#news").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            for i in range(2,8):
+                poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
+                               news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
+                with log.open("a",encoding="utf-8") as stream:
+                    stream.write(encode(poll)+"\n")
+            clock[0] = NOW.timestamp()+7*300
+            page.click("#refresh")
+            page.get_by_text("채점 구간 1개",exact=False).wait_for()
+            assert "브라이어" in page.locator("#model-history").inner_text()
+            assert page.locator("#panel-review").get_attribute("open") is not None
             assert page.evaluate("document.documentElement.scrollWidth")<=320
             clock[0]+=600
             page.click("#refresh")

@@ -74,14 +74,45 @@ function chart(){
 }
 new ResizeObserver(chart).observe($('chart'));
 
+function showReview(history){
+  $('panel-review').hidden = true;
+  $('model-history').replaceChildren();
+  $('panel-coverage').textContent = $('panel-outcomes').textContent = '';
+  if (!history || history.used_for_book!==false || history.retrospective!==true) return;
+  const approved = history.entry_reviews.CONFIRMED || 0;
+  $('panel-coverage').textContent = '관측 '+history.decisions+'회 · 규칙 진입 후보 '+history.entry_intents+
+    '건 중 모델 동의 '+approved+'건 · 채점 구간 '+history.windows+'개 · 누락 제외 '+history.skipped_windows+'개';
+  for(const [name,stats] of Object.entries(history.agents)){
+    const item = document.createElement('li');
+    const votes = stats.votes, reasons = stats.entry_reasons;
+    const maxLong = stats.max_entry_long_probability;
+    const score = stats.brier===null?'채점 대기':'브라이어 '+fmt(stats.brier,4)+' · '+stats.scored+'구간';
+    item.append(node('b',name),node('span','상승 '+(votes.LONG||0)+' · 하락 '+(votes.SHORT||0)+' · 관망 '+(votes.WAIT||0)),
+      node('small',score));
+    if(history.entry_intents){
+      item.append(node('small','진입 후보 중 중립 우세 '+(reasons.NEUTRAL_CLASS||0)+
+        '건 · 확률 기준 미달 '+(reasons.WEAK_MARGIN||0)+'건 · 최고 상승 확률 '+
+        (maxLong===null?'산출 불가':fmt(100*maxLong,1)+'%')));
+    }
+    $('model-history').append(item);
+  }
+  const closed = history.rule_outcomes.unconfirmed;
+  $('panel-outcomes').textContent = '모델이 동의하지 않은 규칙 거래 중 청산 '+closed.closed+
+    '건 · 이익 '+closed.wins+'건 · 손실 '+closed.losses+'건 · 기록 공백으로 분류 제외 '+history.rule_outcomes.gap.closed+'건';
+  $('panel-review').hidden = false;
+}
+
 function showAdvisory(advisory){
   $('advisory').hidden = !advisory;
   $('panel-votes').replaceChildren();
+  showReview(null);
   if (!advisory) return;
   if (advisory.status!=='OBSERVATION_ONLY' || advisory.used_for_book!==false){
-    $('panel-status').textContent = advisory.status==='EXPIRED'?'학습 기준 시각이 24시간을 지났습니다.':'학습 기록과 관측 기록의 연결을 확인할 수 없습니다.';
+    $('panel-status').textContent = advisory.status==='MODEL_UNAVAILABLE'?'모델을 검증할 수 없어 의견을 숨겼습니다.':
+      advisory.status==='EXPIRED'?'학습 기준 시각이 24시간을 지났습니다.':'학습 기록과 관측 기록의 연결을 확인할 수 없습니다.';
     return;
   }
+  showReview(advisory.history);
   const panel = advisory.discussion;
   const note = {RISK_VETO:'변동성 거부권 행사',INCOMPLETE_EVIDENCE:'입력 또는 학습 자료 부족',
     DISAGREEMENT:'모델 간 반대 의견',NO_CONFIRMATION:'같은 방향 두 표 또는 원안 합의 부족',CONFIRMED:'원안과 두 모델 이상 일치'};

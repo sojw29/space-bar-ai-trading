@@ -13,6 +13,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_news_health import NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
+from agents.paper_room_review import review_window
 
 
 def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
@@ -30,6 +31,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
             raise ValueError("STORED_TIMESTAMP_MISMATCH")
         rebuilt = replay(history,trace=True)
         digests = []
+        observed_steps = set()
         headlines = NewsHistory()
         prior_count = count = backfilled = degraded = 0
         previous_time = None
@@ -70,6 +72,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
                     or encode(row["latest"]) != encode(rebuilt["timeline"][n-LOOKBACK])
                     or encode(row["summary"]) != encode(rebuilt["summaries"][n-LOOKBACK])):
                 raise ValueError("REPLAY_DIVERGENCE")
+            observed_steps.add(n-LOOKBACK)
             backfilled += missed
             degraded += int(row["news"]["degraded"])
             count += 1
@@ -98,7 +101,15 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
             "model_inference_performed": False,
         }
         if advisory is not None:
-            result["monitor"]["advisory"] = advisory.review(history, rebuilt["latest"]["meeting"])
+            # Optional inference runs after reconciliation, outside the book.
+            try:
+                opinion = advisory.review(history, rebuilt["latest"]["meeting"])
+                if opinion["status"] == "OBSERVATION_ONLY":
+                    opinion["history"] = review_window(history, rebuilt["timeline"], advisory.panel,
+                                                       observed=observed_steps)
+            except (ValueError, ArithmeticError, TypeError, IndexError, KeyError):
+                opinion = {"status": "MODEL_UNAVAILABLE", "used_for_book": False}
+            result["monitor"]["advisory"] = opinion
     return result
 
 

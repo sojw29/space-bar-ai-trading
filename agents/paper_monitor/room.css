@@ -67,3 +67,9 @@ header span{font-size:12px}
  #panel-votes li span,#panel-votes li small{grid-column:1/-1;font-size:12px}
  #panel-votes strong{grid-column:2;grid-row:1}
 }
+#panel-review{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+#panel-review summary{cursor:pointer;font-weight:600;font-size:14px}
+#panel-review p{margin:10px 0;word-break:keep-all}
+#model-history li{flex-wrap:wrap;gap:6px 14px}
+#model-history li small:last-child:nth-child(4){flex-basis:100%}
+#model-history li span{min-width:160px}

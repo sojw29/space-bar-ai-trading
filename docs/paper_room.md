@@ -400,3 +400,49 @@ week one, all three did in week two, and none did in week three. None
 issued a directional vote on the scored windows. The candidate stayed
 flat and failed the sample and return requirements. These prices have now
 been inspected. The registered future window remains unevaluated.
+
+## Explain the panel's abstentions
+
+Run `python -m agents.paper_room_review path/to/btc.csv` with the same V244
+input as the walk-forward study. This offline analysis reproduces the
+existing training digests, base-cost rule summaries, forecast counts and
+Brier scores before reporting the reasons for model votes. It does not
+change either registered plan. The CLI exit status indicates whether the
+analysis ran. Check `walk_forward_screen` separately for the study result.
+
+- `entry_intents` counts actual BUY intents in the base-cost rule book
+  after position, cooldown and risk checks. The last intent may still be
+  pending and a subsequent fill may be rejected.
+- `reviewed_book_vetoes` counts model abstentions in the separate reviewed
+  simulation. Its position can differ from the rule book. A long signal
+  during a rule position can trigger another abstention in a flat book.
+- `rule_outcomes` groups the rule book's realized P&L by whether the panel
+  agreed at the original entry decision. Rejected, pending and open entries
+  do not contribute to closed results. These groups describe the original
+  trades. Their sums cannot predict how a different policy would perform.
+
+| Inspected window | Rule intents | Reviewed book vetoes | Model confirmations | Closed rule wins / losses | Highest estimated LONG probability at entry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September trial | 102 | 234 | 0 | 25 / 77 | 28.54% |
+| October study | 113 | 224 | 0 | 23 / 90 | 20.73% |
+| 5,999-bar development study | 88 | 167 | 0 | 21 / 66 | 34.32% |
+
+Each study uses its own training week and three windows. September and
+October had a neutral top class for every model at every rule entry.
+On the development study, ORBIT issued five SHORT votes at entry intents.
+One intent in that study did not yield a closed round trip. None of these
+results supports threshold changes or a claim that the models selectively
+avoid losing trades.
+
+With `--training-btc`, expand the monitor's model history to see a
+retrospective reconstruction using the supplied panel. A missing participant
+disables the advisory display while the separately verified book remains
+available. Every vote uses candles available through its own decision.
+The score compares probabilities with the observed class over a 30-minute
+interval from the next open to the seventh open. The first scoring window
+starts at the first logged decision. The window advances by seven bars.
+Only completed windows count. Missing forecast inputs have no score.
+Backfilled decisions are excluded, any scoring window touching a missing
+observation is skipped and trades spanning missing observations are grouped
+separately. The display is not an archive of forecasts actually made in
+real time. The ledger never consumes these opinions.
