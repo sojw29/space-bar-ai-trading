@@ -249,6 +249,7 @@ def run(path):
             assert "보유 중" in page.locator("#delayed-books").inner_text()
             protection = page.locator("#delayed-books .protection")
             assert protection.count()==2
+            assert not page.locator(".pnl-breakdown").count()
             receipts.first.locator("summary").click()
             assert "가격 수신 01-01 12:10:10 UTC" in receipts.first.inner_text()
             assert "시가 100.09 USDT · 직접 관측" in receipts.first.inner_text()
@@ -316,6 +317,17 @@ def run(path):
             assert page.locator("#candle-reset").is_enabled()
             assert "01-01 13:10 UTC" in page.locator("#candle-at").inner_text()
             assert "모의 청산 완료 · 최대 보유 기간" in page.locator("#delayed-books .exit-detail").first.inner_text()
+            details = page.locator("#delayed-books .pnl-breakdown")
+            assert details.count()==2
+            details.first.locator("summary").click()
+            assert "청산 손익 분석 · 1건" in details.first.inner_text()
+            assert "청산 수량" in details.first.inner_text()
+            assert "첫 청산 신호 봉 01-01 13:00 UTC" in details.first.inner_text()
+            values = [float(text) for text in details.first.locator("dd").all_text_contents()]
+            assert len(values)==8 and abs(sum(values[:-1])-values[-1])<.0005
+            assert all(value<0 for value in values[4:7])
+            details.first.locator("button").last.click()
+            assert "01-01 13:00 UTC" in page.locator("#candle-at").inner_text()
             outcomes = page.locator("#control-outcomes").inner_text()
             assert outcomes.count("수익 1건")==2
             assert all(outcomes.count(agent)==2 for agent in ("ATLAS","ORBIT","ECHO"))

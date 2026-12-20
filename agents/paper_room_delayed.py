@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK, Intent, _Book
 from agents.paper_room_checks import Settlement
-from agents.paper_room_outcomes import ControlOutcomes
+from agents.paper_room_outcomes import ControlOutcomes, DelayedAttribution
 from agents.paper_room_research import MIN_TRADES, _failures
 
 
@@ -25,6 +25,7 @@ def _simulate(evidence, votes, *, reviewed, stress):
     history, steps, receipts = evidence
     book = _Book(stress)
     ledger = Settlement(stress)
+    attribution = DelayedAttribution(history,receipts)
     outcomes = None if reviewed else ControlOutcomes(receipts, votes)
     scheduled = last_execution = recovery = None
     candidates = vetoes = missed = recovered_prices = 0
@@ -53,9 +54,8 @@ def _simulate(evidence, votes, *, reviewed, stress):
             if event["intent"] != vars(execution_slot):
                 raise ValueError("DELAYED_EXECUTION_MISMATCH")
             ledger.execute(event,vars(due.intent),bar["open"])
+            attribution.attempt(i,due.signal_ms,event)
             if outcomes and event["status"] == "FILLED":
-                if history[i-2]["timestamp_ms"] != due.signal_ms:
-                    raise ValueError("MISALIGNED_CONTROL_SIGNAL")
                 outcomes.fill(i, i-2, event)
             if i not in receipts:
                 recovered_prices += 1
@@ -111,7 +111,10 @@ def _simulate(evidence, votes, *, reviewed, stress):
         failures.append("PENDING_ACTION")
     if step["guard"] and "RISK_HALT" not in failures:
         failures.append("ACTIVE_GUARD")
-    run = {"protection":ledger.protection(), "summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
+    costs = ledger.costs()
+    run = {"protection":ledger.protection(), "summary":summary,"settlement":costs,
+            "closed_attribution":attribution.report(summary,costs),
+            "guard":step["guard"], "candidates":candidates,
             "model_vetoes":vetoes, "unrecorded_candidates":missed,
             "reconstructed_attempts":recovered_prices, "last_execution":last_execution,
             "pending":scheduled.describe() if scheduled else None, "failures":failures}
