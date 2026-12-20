@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const fmt = (v,d=2) => v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const utc = (ms,seconds=false) => new Date(ms).toISOString().slice(5,seconds?19:16).replace('T',' ')+' UTC';
+const elapsedTime = seconds => Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
 const directions = {LONG:'상승',SHORT:'하락',WAIT:'관망'};
 const reasons = {
   OBSERVATION_GAP:'관측 누락 후 보호 청산',
@@ -851,7 +852,7 @@ function showSupervision(state,detail){
   const signal = Math.floor(Date.parse(detail.last_verified_utc)/300000)*300000-300000;
   showTiming('check-timing',detail.check_timing,detail.verified,signal);
   const seconds = detail.elapsed_seconds;
-  const duration = Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
+  const duration = elapsedTime(seconds);
   const last = detail.last_verified_utc ? utc(Date.parse(detail.last_verified_utc),true) : '없음';
   status.textContent = labels[state] || '상태 미확인';
   status.classList.toggle('complete',state==='DAY_RECORDED');
@@ -927,7 +928,7 @@ function showCoverage(health){
   for (const [key,label] of [['market','시세'],['news','뉴스']]){
     const run = runs[key], seconds = run.elapsed_seconds;
     const part = node('div','');
-    const elapsed = Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
+    const elapsed = elapsedTime(seconds);
     part.append(node('b',label+' 연속 관측 · '+run.bars+'봉 / 최소 '+runs.required_bars+'봉'));
     if (run.start_utc){
       part.append(node('small','시작 '+utc(Date.parse(run.start_utc),true)),
@@ -1045,6 +1046,15 @@ function showNews(news, summary, polls){
     const stats = summary.sources[key];
     item.append(node('b',outlet[key]),node('small','정상 '+stats.ok+' / '+stats.observations+'회'),
       node('span',sources[record.status],record.status==='OK'?'up':'warning'));
+    const run = coverage.source_runs?.[key];
+    if (run){
+      const count = run.articles+'건';
+      const list = run.observations===1 ? count+' · 연속 비교 대기' :
+        count+' · '+run.observations+'회 연속 동일 ('+elapsedTime(run.elapsed_seconds)+')';
+      const edits = run.claim_changes ? ' · 발행 시각 변경 '+run.claim_changes+'회' : '';
+      item.append(node('small',list,'source-run'),
+        node('small','관측 당시 최신 기사 발행 후 '+elapsedTime(run.newest_claim_age_seconds)+edits,'source-age'));
+    }
     return item;
   }));
   // A same-bar retry can report a different feed state without replacing headlines.

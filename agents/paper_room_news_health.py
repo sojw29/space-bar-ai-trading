@@ -1,9 +1,10 @@
 """Check headline evidence from committed observations, with no feed or market calls."""
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import re
 
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.news_taxonomy_v128 import classify_article
 from agents.paper_room_news import BACKUP, FEEDS, MAX_AGE, PRIMARY
 
@@ -46,6 +47,35 @@ class NewsHistory:
         self.healthy = []
         self.last_change = None
         self.newest_claim = None
+        self._close = None
+        self._observed = None
+        self._lists = {}
+        self._runs = {}
+
+    def _track_lists(self, listings, close, observed):
+        """Only consecutive, complete source snapshots can extend the same list."""
+        consecutive = self._close is not None and close-self._close==timedelta(milliseconds=INTERVAL_MS)
+        runs = {}
+        for key in self.healthy:
+            entries = listings[key]
+            start, count, edits = observed, 1, 0
+            if consecutive and key in self._lists and entries.keys()==self._lists[key].keys():
+                start, count, edits = self._runs[key]
+                count += 1
+                edits += int(entries!=self._lists[key])
+            runs[key] = start, count, edits
+        self._close = close
+        self._lists = {key:listings[key] for key in self.healthy}
+        self._runs = runs
+        self._observed = observed
+
+    def _source_runs(self):
+        return {key:{"articles":len(self._lists[key]),"observations":count,
+                     "start_utc":start.astimezone(timezone.utc).isoformat(),
+                     "elapsed_seconds":int((self._observed-start).total_seconds()),
+                     "claim_changes":edits,
+                     "newest_claim_age_seconds":int((self._observed-max(self._lists[key].values())).total_seconds())}
+                for key,(start,count,edits) in self._runs.items()}
 
     def append(self, news, earliest, observed):
         states = source_states(news["sources"])
@@ -56,6 +86,7 @@ class NewsHistory:
             raise ValueError("INVALID_NEWS_EVIDENCE")
         self.latest = []
         ids = set()
+        listings = {key:{} for key in states}
         categories, counts = Counter(), Counter()
         for article in news["articles"]:
             source, uid, title = article["source"], article["article_id"], article["title"]
@@ -77,6 +108,7 @@ class NewsHistory:
             counts[source] += 1
 
             signature = sha256(title.encode()).digest()
+            listings[source][uid,signature] = published
             first = changed = article["observed_at_utc"]
             state = "NEW"
             if uid in self.seen:
@@ -108,6 +140,7 @@ class NewsHistory:
         # Count committed snapshots once. A duplicate poll may report new
         # availability, but it cannot replace or refresh this article set.
         self.healthy = sorted(key for key,status in states.items() if status=="OK")
+        self._track_lists(listings,earliest,observed)
         self.coverage[len(self.healthy)] += 1
         self.coverage["backup_only"] += int(self.healthy == [BACKUP])
         changes = [datetime.fromisoformat(a["observed_at_utc"]) for a in self.latest
@@ -129,6 +162,7 @@ class NewsHistory:
                              "multiple_healthy":sum(self.coverage[n] for n in range(2,len(FEEDS)+1)),
                              "backup_only":self.coverage["backup_only"],
                              "latest_healthy_sources":self.healthy,
+                             "source_runs":self._source_runs(),
                              "last_new_or_revised_utc":self.last_change,
                              "latest_publication_claim_utc":self.newest_claim},
                 "latest_articles": len(self.latest),
@@ -197,7 +231,6 @@ class BitcoinWindows:
             self.groups = self.groups[-3:]
 
     def report(self, bars, direct):
-        from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
         from agents.news_market_event_study_v129 import HORIZONS_MIN
 
         groups = []

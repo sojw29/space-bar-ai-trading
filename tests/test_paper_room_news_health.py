@@ -46,6 +46,68 @@ class NewsHealthTests(unittest.TestCase):
     def report(self):
         return audit(self.db, poll_log=self.log, with_monitor=True)
 
+    def runs(self):
+        return self.report()["news_health"]["coverage"]["source_runs"]
+
+    def test_same_list_ignores_order_and_claim_edits_and_tracks_actual_elapsed_time(self):
+        def feed(source, flip=False):
+            raw = rss(source, published=NOW+timedelta(seconds=45 if flip else 0))
+            other = rss(source,title="Second",published=NOW+timedelta(seconds=45 if flip else 0))
+            other = other.replace(b"/article?",b"/other?")
+            if flip:
+                raw,other = other,raw
+            return raw.split(b"</channel>")[0]+other.split(b"<channel>")[1]
+        self.poll(0,feed)
+        first = self.runs()
+        self.assertEqual(first["coindesk"],dict(articles=2,observations=1,
+                         start_utc=NOW.isoformat(),elapsed_seconds=0,claim_changes=0,
+                         newest_claim_age_seconds=0))
+        self.poll(1,lambda name:feed(name,True))
+        self.poll(2,lambda name:feed(name,True))
+        runs = self.runs()
+        self.assertEqual(runs["coindesk"],dict(first["coindesk"],observations=3,
+                         elapsed_seconds=600,claim_changes=1,newest_claim_age_seconds=555))
+        self.assertEqual(runs["cointelegraph"],runs["coindesk"])
+        self.assertNotIn("Bitcoin",encode(runs))
+        self.assertNotIn("article_id",encode(runs))
+        self.poll(3,rss)
+        self.assertEqual(self.runs()["coindesk"]["observations"],1)
+
+    def test_one_url_replaced_and_irregular_receipts(self):
+        self.poll(0,rss)
+        later = NOW+timedelta(minutes=5,seconds=7)
+        event = observe(self.db,provider="bybit",market_fetch=lambda _:market(1),
+                        news_fetch=lambda name:rss(name).replace(b"/article?",b"/another?")
+                        if name=="coindesk" else rss(name),clock=lambda:later)
+        with self.log.open("a",encoding="utf-8") as stream:
+            stream.write(encode(event)+"\n")
+        runs = self.runs()
+        self.assertEqual(runs["coindesk"]["observations"],1)
+        self.assertEqual(runs["cointelegraph"]["elapsed_seconds"],307)
+        self.assertEqual(runs["coindesk"]["newest_claim_age_seconds"],307)
+
+    def test_changed_title_gap_partial_and_skipped_backup_restart_independently(self):
+        self.poll(0)
+        self.poll(1, lambda name: backup("New title") if name=="theblock" else partial(name))
+        runs = self.runs()
+        self.assertEqual(set(runs),{"coindesk","theblock"})
+        self.assertEqual(runs["coindesk"]["observations"],2)
+        self.assertEqual(runs["theblock"]["observations"],1)
+        self.poll(2,rss)
+        self.assertNotIn("theblock",self.runs())
+        self.poll(3,lambda name:backup("New title") if name=="theblock" else
+                  (rss(count=101) if name=="coindesk" else rss(name)))
+        runs = self.runs()
+        self.assertNotIn("coindesk",runs)
+        self.assertEqual(runs["cointelegraph"]["observations"],2)
+        self.assertEqual(runs["theblock"]["observations"],1)
+        self.poll(4,rss)
+        self.assertEqual(self.runs()["coindesk"]["observations"],1)
+        self.poll(6,rss)
+        self.assertEqual(self.runs()["cointelegraph"]["observations"],1)
+        self.poll(7,lambda _:b"bad")
+        self.assertEqual(self.runs(),{})
+
     def test_healthy_primaries_skip_backup_and_partial_feed_triggers_it(self):
         calls = []
         def healthy(source):
