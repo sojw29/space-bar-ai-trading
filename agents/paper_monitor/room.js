@@ -289,15 +289,45 @@ function showForward(votes,latestMs){
 
 function showVoteLimits(fit,label){
   const box = $('fit-limits');
-  const {upper_bp:bounds,excluded_consensus:excluded} = fit.vote_limits;
+  const joint = fit.joint_vote_limits;
+  const excluded = (joint || fit.vote_limits).excluded_consensus;
   const blocked = excluded.map(side=>directions[side]).join('·');
   box.replaceChildren(node('small',label+' · '+utc(fit.trained_through_ms)+' 학습 종료'));
   if (blocked) box.append(node('strong',blocked+' 합의 불가','warning'));
-  box.append(node('small','방향 합의에는 확률 50% 이상인 표가 2개 필요합니다. 아래는 입력 범위와 가중치로 계산한 상한입니다. 상한이 50% 이상이어도 실제 투표는 달라질 수 있습니다.'));
-  const percent = value=>value===null?'산출 불가':fmt(value/100,2)+'%';
-  for (const [name,limits] of Object.entries(bounds)){
-    box.append(node('small',name+' · 상승 상한 '+percent(limits.LONG)+' · 하락 상한 '+percent(limits.SHORT)));
+  if (!joint){
+    const percent = value=>value===null?'산출 불가':fmt(value/100)+'%';
+    box.append(node('small','이전 버전의 확률 상한입니다. 2순위와의 격차는 확인하지 않았습니다.'));
+    for (const [name,limits] of Object.entries(fit.vote_limits.upper_bp)){
+      box.append(node('small',name+' · 상승 상한 '+percent(limits.LONG)+' · 하락 상한 '+percent(limits.SHORT)));
+    }
+    return;
   }
+  if (joint.used_for_book!==false || joint.used_for_screen!==false) throw Error();
+  box.append(node('small','한 방향에 두 표가 필요합니다. 각 표는 확률 50%와 다른 후보 중 최고 확률 대비 격차 10%p를 모두 충족해야 합니다.'));
+  const table = document.createElement('table');
+  table.setAttribute('aria-label','방향별 모델 투표 상한');
+  table.createTHead().insertRow().append(node('th','모델'),node('th','상승'),node('th','하락'));
+  const body = table.createTBody();
+  const counts = {LONG:0,SHORT:0};
+  for (const name of ['ATLAS','ORBIT','ECHO']){
+    const row = body.insertRow();
+    row.append(node('th',name));
+    for (const side of Object.keys(counts)){
+      const bound = joint.bounds[name][side];
+      const cell = row.insertCell();
+      if (bound===null){
+        cell.textContent = '산출 불가';
+        continue;
+      }
+      const {probability_bp:p,lead_bp:lead} = bound;
+      if (![p,lead].every(n=>Number.isSafeInteger(n) && n>=0 && n<=10000) || lead>p) throw Error();
+      if (p<5000 || lead<1000) counts[side]++;
+      cell.append(node('span','확률 '+fmt(p/100)+'%',p<5000?'warning':''),
+        node('span','격차 '+fmt(lead/100)+'%p',lead<1000?'warning':''));
+    }
+  }
+  if (Object.keys(counts).filter(side=>counts[side]>=2).join()!==excluded.join()) throw Error();
+  box.append(table,node('small','표의 값은 입력 범위와 모델 가중치로 구한 상한입니다. 기준에 못 미치는 상한은 노란색입니다. 상한이 높아도 투표 가능성을 보장하지 않습니다.'));
 }
 
 function showProfiles(agents){
