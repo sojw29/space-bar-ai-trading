@@ -100,8 +100,11 @@ header span{font-size:12px}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
-#forecast-profile{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
-#forecast-profile summary{font-weight:600;cursor:pointer}
+#forecast-profile,#contributions{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
+#forecast-profile summary,#contributions summary{font-weight:600;cursor:pointer}
+#contribution-report{display:grid;gap:8px;padding:12px;margin:10px 0;background:#0c1523;border-radius:8px}
+#contribution-report>div{border-top:1px solid var(--line);padding-top:8px}
+#contribution-report small{display:block;margin-top:4px}
 #forecast-profile p{margin-top:8px}
 #profile-traders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:10px 0}
 #profile-traders>div{padding:10px;background:#0c1523;border-radius:8px}

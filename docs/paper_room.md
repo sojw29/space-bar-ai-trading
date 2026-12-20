@@ -2027,6 +2027,51 @@ journal verification clears the displayed minutes and scores. The
 separately audited rule ledger remains visible. This UI shows structured
 votes and cross-reviews, with no generated dialogue or external inference.
 
+### Explain abstentions and compare trader contributions
+
+In the monitor, expand **저장한 회의 결과와 트레이더별 기여도** under
+**사전 기록한 예측**. The fit selector switches between the full journal
+and one training period. The same `contributions` object is available
+in the verified forecast inspection report and its `fit_scores` entries.
+
+* `decisions` counts each recorded meeting once. Confirmations retain
+  their direction. Risk veto, incomplete evidence and disagreement retain
+  their priority. Only the remaining unconfirmed meetings are split by
+  the audited rule proposal. `NO_PROPOSAL` means the rule chose WAIT.
+  `TOO_FEW_SUPPORTERS` means fewer than two traders backed the proposed
+  direction. The latter count includes both zero and one supporter.
+* `ballots` counts each trader's directional votes and individual reasons
+  for waiting. Missing count keys mean zero. Each trader's counts sum
+  to `recorded`, including meetings without a mature outcome.
+* `scored` is the number of mature delayed outcomes with all three
+  probability vectors. A WAIT ballot can still supply probabilities.
+  `incomplete` counts other mature outcomes. The scoring grid and its
+  gap checks apply across refits. Pending outcomes contribute no loss.
+
+For each complete window, average the three probability vectors and
+sum the squared differences from the observed three-class indicator.
+`mean_probability_brier` averages this loss over windows with equal
+weight per observation. `frequency_brier` uses training frequencies
+from the fit that issued each forecast on exactly those windows, when
+available. For each trader, `without_minus_all` averages the Brier loss
+of the remaining pair's mean forecast minus the loss of the full mean.
+A positive difference indicates lower error with that trader included.
+An empty comparison yields null scores. This calculation never retrains
+models, changes votes, updates the paper book or affects screening.
+
+Offline cross-check of BTCUSDT five-minute journals through the
+2026-12-20 16:00 UTC poll, with differences rounded to six decimals
+
+| Venue | Recorded | No proposal | Too few supporters | Scored | ATLAS | ORBIT | ECHO |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bybit | 147 | 137 | 10 | 20 | -0.000034 | -0.001208 | +0.001369 |
+| OKX | 140 | 130 | 10 | 19 | -0.000089 | -0.001214 | +0.001508 |
+
+All 861 ballots were abstentions in this snapshot. The 20 directional
+proposals received zero supporting votes. These short, overlapping
+venue histories and complete-case comparisons cannot establish model
+superiority, profitability or release readiness.
+
 ### Isolate a failed local trader
 
 If the optional review fails with a loaded panel, the monitor checks

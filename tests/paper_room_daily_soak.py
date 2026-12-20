@@ -64,6 +64,18 @@ def run(folder):
             assert votes["daily_fits"] == (1 if i<288 else 2)
             fits = votes["fit_scores"]
             assert len(fits)==votes["daily_fits"]
+            pooled = votes["contributions"]
+            pieces = [fit["contributions"] for fit in fits]
+            for scope in [votes,*fits]:
+                panel = scope["contributions"]
+                assert sum(panel["decisions"].values())==scope["recorded"]
+                assert all(sum(row.values())==scope["recorded"] for row in panel["ballots"].values())
+                assert panel["scored"]+panel["incomplete"]==scope["matured"]
+            assert sum(p["scored"] for p in pieces)==pooled["scored"]
+            if pooled["scored"]:
+                for name in pooled["without_minus_all"]:
+                    diff = sum(p["scored"]*p["without_minus_all"][name] for p in pieces if p["scored"])
+                    assert abs(diff/pooled["scored"]-pooled["without_minus_all"][name])<1e-12
             assert fits[-1]["matured"]==votes["active_matured"]
             assert fits[0]["recorded"]==288
             assert fits[0]["matured"]=={287:40,288:41,301:42,302:42}[i]

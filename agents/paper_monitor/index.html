@@ -150,6 +150,11 @@
         <div id="fit-limits"></div>
       </div>
       <ul id="forward-scores"></ul>
+      <details id="contributions" hidden>
+        <summary>저장한 회의 결과와 트레이더별 기여도</summary>
+        <div id="contribution-report"></div>
+        <small>세 모델이 모두 확률을 남긴 채점 구간에서만 비교합니다. 기여도는 해당 트레이더를 뺀 두 모델의 평균 확률로 계산한 브라이어 점수에서 세 모델의 평균 확률로 계산한 점수를 뺀 값입니다. 양수면 포함했을 때 오차가 줄었습니다. 매매 판단과 운용 심사에는 쓰지 않습니다.</small>
+      </details>
       <details id="forecast-profile" hidden>
         <summary>평균 확률과 시점별 예측 비교</summary>
         <p>트레이더별로 확률을 낸 구간만 비교합니다. 중립은 가격 변동 범위이며 관망은 투표 결과입니다.</p>

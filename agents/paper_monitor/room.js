@@ -232,6 +232,7 @@ function showForward(votes,latestMs){
   $('forward-outcome').textContent = $('forward-next').textContent = '';
   $('forward-reference').hidden = true;
   showProfiles(null);
+  showContributions(null);
   if (!votes) return;
   const valid = votes.status==='VERIFIED' && votes.orders_enabled===false && votes.used_for_book===false;
   $('forward-status').classList.toggle('warning',!valid || votes.expired);
@@ -334,8 +335,52 @@ function showProfiles(agents){
   $('forecast-profile').hidden = !box.childElementCount;
 }
 
+function showContributions(scope){
+  const box = $('contribution-report'), data = scope?.contributions;
+  box.replaceChildren();
+  $('contributions').hidden = true;
+  if (!data) return;
+  const {decisions,ballots,scored,incomplete,mean_probability_brier:loss,
+    frequency_brier:frequency,without_minus_all:gains} = data;
+  if (data.used_for_book!==false || data.used_for_screen!==false ||
+      scored+incomplete!==scope.matured || Object.keys(ballots).length!==3) throw Error();
+  const counts = (rows,labels)=>{
+    const parts = [];
+    let total = 0;
+    for (const [key,label] of Object.entries(labels)){
+      const n = rows[key]??0;
+      if (!Number.isSafeInteger(n) || n<0) throw Error();
+      if (n) parts.push(label+' '+n+'회');
+      total += n;
+    }
+    if (total!==scope.recorded) throw Error();
+    return parts.join(' · ');
+  };
+  const outcomes = {LONG:'상승 확인',SHORT:'하락 확인',RISK_VETO:panelReason.RISK_VETO,
+    INCOMPLETE_EVIDENCE:panelReason.INCOMPLETE_EVIDENCE,DISAGREEMENT:panelReason.DISAGREEMENT,
+    NO_PROPOSAL:'규칙 원안 관망',TOO_FEW_SUPPORTERS:'원안 지지 2표 미만'};
+  box.append(node('strong','저장 회의 '+scope.recorded+'회'),
+    node('p',counts(decisions,outcomes) || '저장된 회의 없음'));
+  const skipped = incomplete ? ' · 확률 누락으로 제외 '+incomplete+'개' : '';
+  box.append(node('strong','공통 채점 '+scored+'개'+skipped));
+  if (scored){
+    if (!Number.isFinite(loss)) throw Error();
+    const baseline = frequency===null ? '' : ' · 학습 빈도 기준 '+fmt(frequency,6);
+    box.append(node('p','세 모델 평균 확률의 브라이어 점수 '+fmt(loss,6)+baseline));
+  }
+  for (const [name,row] of Object.entries(ballots)){
+    const card = node('div','');
+    const tally = counts(row,{LONG:'상승',SHORT:'하락',...voteBasis});
+    const gain = scored ? signedAmount(gains[name],6) : '비교 대기';
+    card.append(node('b',name+' · 기여도 '+gain),node('small',tally));
+    box.append(card);
+  }
+  $('contributions').hidden = false;
+}
+
 function showScores(scope){
   showProfiles(scope.agents);
+  showContributions(scope);
   const classes = scope.class_counts;
   $('fit-counts').hidden = Boolean(scope.fit_scores);
   $('fit-counts').textContent = '저장 '+scope.recorded+'회 · 결과 확정 '+scope.matured+'개 · 결과 대기 '+
@@ -1515,6 +1560,7 @@ function clearRoom(message){
   showVenueCheck(null);
   showDelayTrial(null);
   showProfiles(null);
+  showContributions(null);
   showSupervision(null);
   showTiming('forecast-timing',null);
   bars = [];
