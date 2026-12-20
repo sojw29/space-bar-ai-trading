@@ -218,6 +218,7 @@ function recordingLabel(parent,label){
 
 function showForward(votes,latestMs){
   showGainBounds(null);
+  showSignalSkill(null);
   showMinutes(null);
   showTiming('forecast-timing',null);
   $('forward').hidden = !votes;
@@ -244,6 +245,7 @@ function showForward(votes,latestMs){
   }
   showMinutes(votes.last_meeting,latestMs);
   showGainBounds(votes);
+  showSignalSkill(votes.signal_skill);
   showTiming('forecast-timing',votes.forecast_timing,votes.recorded,votes.latest_bar_open_ms);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
     (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 결과 확정 '+votes.active_matured+'개':'')+
@@ -367,6 +369,48 @@ function showProfiles(agents){
     box.append(card);
   }
   $('forecast-profile').hidden = !box.childElementCount;
+}
+
+function showSignalSkill(data){
+  const box = $('signal-report');
+  box.replaceChildren();
+  $('signal-skill').hidden = true;
+  if (data==null) return;
+  if (data.span_bars!==9 || data.used_for_book!==false || data.used_for_screen!==false) throw Error();
+  const reasons = {indirect:'간접 관측',overlap:'구간 중복',unrecorded:'저장 기록 없음',
+    pending:'결과 대기',gap:'시세 누락',incomplete:'확률 누락',no_reference:'기준 없음'};
+  const validLoss = v=>Number.isFinite(v) && v>=0 && v<=1;
+  for (const side of ['LONG','SHORT']){
+    const {proposals,scored,hits,excluded,scores} = data.sides[side];
+    const omitted = Object.keys(reasons).map(k=>excluded[k]);
+    if (![proposals,scored,hits,...omitted].every(n=>Number.isSafeInteger(n) && n>=0) ||
+        proposals!==omitted.reduce((sum,n)=>sum+n,scored) || hits>scored ||
+        (scored===0)!==(scores===null)) throw Error();
+    const card = node('div','');
+    card.append(node('b',directions[side]+' 원안 '+proposals+'건 · 채점 '+scored+'건'+
+      (scored?' · 적중 '+hits+'건':'')));
+    const summary = Object.keys(reasons).filter(k=>excluded[k]).map(k=>reasons[k]+' '+excluded[k]+'건');
+    if (summary.length) card.append(node('small',summary.join(' · ')));
+    if (scored){
+      const {frequency_brier:freq,prior_brier:prior,forecasts} = scores;
+      if (![freq,prior].every(validLoss)) throw Error();
+      const table = node('table','');
+      table.setAttribute('aria-label',directions[side]+' 원안의 브라이어 점수 개선폭');
+      const header = table.createTHead().insertRow();
+      for (const text of ['개선폭','학습 빈도 대비','이전 적중률 대비']) header.append(node('th',text));
+      const body = table.createTBody();
+      for (const name of ['ATLAS','ORBIT','ECHO','mean']){
+        const {brier,frequency_minus_model:a,prior_minus_model:b} = forecasts[name];
+        if (!validLoss(brier) || ![a,b].every(Number.isFinite) ||
+            Math.abs(freq-brier-a)>1e-12 || Math.abs(prior-brier-b)>1e-12) throw Error();
+        const row = body.insertRow();
+        row.append(node('th',name==='mean'?'평균 확률':name),node('td',signedAmount(a,6)),node('td',signedAmount(b,6)));
+      }
+      card.append(table);
+    }
+    box.append(card);
+  }
+  $('signal-skill').hidden = false;
 }
 
 function showGainBounds(votes){
@@ -1702,6 +1746,7 @@ function hideRoom(message){
 function clearRoom(message){
   showRecoveryCapacity(null);
   showGainBounds(null);
+  showSignalSkill(null);
   if (clockPoint && !$('content').hidden){
     const now = performance.now(), wall = Date.now();
     rememberClock(estimateClock(now,wall),now,wall);

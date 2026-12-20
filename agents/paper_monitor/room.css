@@ -105,10 +105,13 @@ header span{font-size:12px}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
-#proposal,#forecast-profile,#contributions,#gain-uncertainty{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
-#proposal summary,#forecast-profile summary,#contributions summary,#gain-uncertainty summary{font-weight:600;cursor:pointer}
-#proposal small,#gain-uncertainty small{display:block;margin-top:6px}
-#gain-bounds>div{margin:8px 0;padding:10px;background:#0c1523;border-radius:8px}
+#proposal,#forecast-profile,#contributions,#signal-skill,#gain-uncertainty{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
+#proposal summary,#forecast-profile summary,#contributions summary,#signal-skill summary,#gain-uncertainty summary{font-weight:600;cursor:pointer}
+#proposal small,#signal-skill small,#gain-uncertainty small{display:block;margin-top:6px}
+#signal-report>div,#gain-bounds>div{margin:8px 0;padding:10px;background:#0c1523;border-radius:8px}
+#signal-report table{width:100%;max-width:520px;margin-top:8px;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:clamp(11px,3.5vw,13px)}
+#signal-report :is(th,td){border-top:1px solid var(--line);text-align:right;padding:4px 0}
+#signal-report th:first-child{text-align:left}
 #contribution-report{display:grid;gap:8px;padding:12px;margin:10px 0;background:#0c1523;border-radius:8px}
 #contribution-report>div{border-top:1px solid var(--line);padding-top:8px}
 #contribution-report small{display:block;margin-top:4px}

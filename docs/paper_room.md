@@ -3871,3 +3871,91 @@ The maximum absolute discrepancy across outcomes, predictions and mean
 squared errors was below 3e−13. Replaying four truncated inputs per
 history, including both sides of the first refit, reproduced all earlier
 fits and estimates. Unfinished targets remained unavailable.
+
+### Do the traders add information when V26 proposes a direction?
+
+This exploratory comparison concerns the existing traders, including
+their probabilities when they abstain. The historical files and some
+journal entries have already been inspected for other experiments. Fix
+the following protocol before computing this comparison. Do not use
+it for threshold selection, trade decisions or release approval.
+
+- Start at the first stored meeting and stop at the last eligible
+  forecast bar, including gaps in recording. Count each audited LONG
+  or SHORT separately. Exclude reconstructed signal bars without a
+  direct receipt. Take the first directly observed direction and skip
+  the next eight bars across both sides, including across daily refits.
+  Reserve the span before checking for a forecast or outcome. A missing
+  vote, missing future receipt or incomplete model cannot free the slot.
+- For a proposal at i, require direct receipts throughout i through i+8.
+  Use the existing delayed label on opens i+2 and i+8. Score 1 if the
+  move exceeds 0.19% in the proposed direction, otherwise 0. A neutral
+  move and a reversal both count as misses. SHORT describes a decline,
+  with no simulation of a short position.
+- Compare each trader's probability of the proposed class and their
+  arithmetic mean on identical complete triples. Use binary Brier loss
+  (p − outcome)². The first comparator is the delayed training frequency
+  for that class from the fit at issuance. The second is the running
+  rate for earlier scored proposals on the same side, with one
+  pseudo-observation at the current training frequency. For h prior
+  hits in n such proposals it predicts (h + frequency) / (n + 1).
+  The first comparator and second coincide on the first case per side.
+  The next selection can occur only at i+9 or later, after the prior
+  outcome was observable. Keep the running counts across refits.
+- Report mean losses and comparator minus forecast separately for
+  LONG and SHORT. A positive difference indicates smaller sample loss.
+  Report missing data and empty groups explicitly. These descriptive
+  results share market conditions and training data. They do not carry
+  the uncertainty guarantees of the separate fixed-grid analysis.
+
+#### Reproduction and interpretation
+
+Run `python -m agents.paper_room_signal_skill history.csv` on each of
+the three histories above. The first 2,016 bars seed the unchanged
+daily models. Assume complete hypothetical records starting on the
+next bar. For recorded forecasts use the existing journal inspection
+command or open **규칙 원안별 예측 성적 · 전체 기간** in the private
+monitor. The journal result covers all fits from the first record,
+regardless of the fit selector. A fixed panel supplied without its
+training distribution cannot produce paired scores.
+
+In `signal_skill.sides` the scored count plus all exclusions equals
+the proposal count on each side. Classification follows this order.
+
+1. Exclude indirect bars, then proposals overlapping an earlier selection.
+2. Reserve the full span. Count an absent record as `unrecorded`, even
+   if the current recording window is still open. This is a snapshot
+   count and does not indicate a missed deadline.
+3. Count a pending outcome before checking for receipt gaps. Once
+   mature, exclude any gap, incomplete probability triple or missing
+   reference, in that order. No exclusion changes the prior hit rate.
+
+The following table gives the improvement over training frequency for
+each model and for their mean probability. The final column compares
+the same mean probability against the running same-side rate. Hits
+measure the price outcome of V26 proposals, including those on which
+all three traders abstained.
+
+| History | Side | Hits / scored | ATLAS | ORBIT | ECHO | Mean | Mean vs prior |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| September | LONG | 22 / 114 | +0.000105 | +0.000161 | +0.000590 | +0.000757 | +0.003932 |
+| September | SHORT | 20 / 115 | +0.000308 | −0.000107 | +0.001512 | +0.000709 | +0.009169 |
+| October | LONG | 17 / 117 | −0.000034 | −0.001703 | −0.000734 | −0.000603 | +0.002049 |
+| October | SHORT | 21 / 134 | +0.000043 | −0.000150 | −0.001285 | −0.000360 | +0.001330 |
+| Development | LONG | 28 / 91 | −0.000274 | −0.001540 | +0.000287 | −0.000427 | +0.010383 |
+| Development | SHORT | 28 / 88 | +0.002261 | +0.002621 | +0.002344 | +0.002528 | +0.008678 |
+
+Of 1,331 proposals, 671 overlapped a selected span and one final
+development SHORT was pending. Across the 659 scored cases the
+mean probability beat the running rate in all six groups but beat
+training frequency in only three. No trader improved on training
+frequency in every group. The running rate can be especially noisy
+early in a sample. These results offer no consistent advantage over
+the training baseline and leave the existing voting policy unchanged.
+
+A separate replay of the full histories selected proposals from the
+rule timeline, fitted the models at each applicable daily cutoff and
+recomputed both references, binary losses and gains using decimal
+arithmetic on the open prices and forecast probabilities. All proposal,
+scored and hit counts matched. The largest absolute loss or gain
+difference was below 5 × 10⁻¹⁷.

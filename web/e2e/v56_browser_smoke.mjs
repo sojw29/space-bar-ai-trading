@@ -523,8 +523,15 @@ async function smoke(){
   await identityPage.evaluate(()=>{window.dispatchEvent(new Event("online"));window.dispatchEvent(new Event("online"));});
   const recoveredProgress=identityPage.waitForResponse(response=>response.url().endsWith("/api/v1/meeting/workflow-status")&&response.status()===200);
   releaseProgress();await recoveredProgress;
-  await identityPage.locator('#meeting-progress-status[data-state="COMPLETED"]').waitFor();
-  assert.equal(await identityPage.locator("#meeting-progress-open-record").isEnabled(),true);
+  // A five-second poll clears the button while loading. Sample it in the
+  // same browser task as completion so a new poll cannot split the checks.
+  const recoveredRecord=await (await identityPage.waitForFunction(()=>{
+   const status=document.getElementById("meeting-progress-status");
+   if(status.dataset.state!=="COMPLETED"||!status.getClientRects().length)return false;
+   const button=document.getElementById("meeting-progress-open-record");
+   return {enabled:button.matches(":enabled"),id:button.dataset.executionId};
+  },null,{timeout:12000})).jsonValue();
+  assert.deepEqual(recoveredRecord,{enabled:true,id:executionId});
   for(const [code,message] of [[403,/접근 설정/],[429,/조회 요청이 많습니다/],[502,/응답 지연/],[503,/상태 파일/]]){
    await identityPage.route("**/api/v1/meeting/workflow-status",route=>route.fulfill({status:code,contentType:"text/plain",body:"private-server-detail"}));
    await identityPage.locator("#meeting-progress-refresh").click();
