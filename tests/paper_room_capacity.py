@@ -91,6 +91,15 @@ def run():
             votes = result["monitor"]["forward_votes"]
             assert votes["status"] == "VERIFIED" and votes["recorded"] == COUNT
             assert votes["gap"] == votes["missing"] == 0
+            fits = votes["fit_scores"]
+            assert len(fits) == votes["daily_fits"] == 35
+            assert sum(fit["recorded"] for fit in fits)==COUNT
+            assert sum(fit["matured"] for fit in fits)==votes["matured"]==1420
+            assert fits[-1]["matured"]==21
+            # The final training window has one class. A mature label
+            # without a prediction must never borrow an earlier score.
+            assert all(row["scored"]==0 and row["brier"] is None and row["frequency_brier"] is None
+                       for row in fits[-1]["agents"].values())
             assert result["bars"] == MAX_BARS and result["observations"] == COUNT
             assert not result["orders_enabled"] and result["readiness"]["evidence_screen"] == "BLOCKED"
             assert previous is None or raw == previous

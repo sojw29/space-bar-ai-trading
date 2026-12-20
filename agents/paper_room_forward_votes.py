@@ -176,6 +176,29 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
         return result
 
 
+class _FitScores:
+    """Partition the fixed journal grid by signal fit, including empty periods."""
+
+    def __init__(self, panel, cutoff, references):
+        self.digest = panel.training_sha256
+        self.cutoff = cutoff
+        self.counts = Counter()
+        self.classes = Counter()
+        self.scores = PairedScores(references)
+
+    def mature(self, discussion, target):
+        if discussion["training_sha256"] != self.digest:
+            raise ValueError("FORECAST_FIT_MISMATCH")
+        self.counts["matured"] += 1
+        self.classes[target] += 1
+        self.scores.add(discussion,target)
+
+    def report(self):
+        return {"training_sha256":self.digest, "trained_through_ms":self.cutoff,
+                **{k:self.counts[k] for k in ("recorded","matured","pending","gap","missing","awaiting_record")},
+                "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report()}
+
+
 def _summarize(report, journal, advisory, now, prior_head):
     history, _, receipts = report["_evidence"]
     daily = isinstance(advisory, (DailyModels,_DailyReview))
@@ -189,54 +212,62 @@ def _summarize(report, journal, advisory, now, prior_head):
     if not votes:
         raise ValueError("EMPTY_VOTE_JOURNAL")
     first, last = min(votes), max(votes)
-    active = advisory.active if daily else advisory.panel
-    cutoff = (advisory.cutoff + len(advisory.panels)*DAY_MS if daily
-              else advisory.tail[-1]["timestamp_ms"]+MAX_AGE_MS)
-    active_records = sum(v[1]["training_sha256"] == active.training_sha256 for v in votes.values())
+    panels = advisory.panels if daily else (advisory.panel,)
+    start = advisory.cutoff if daily else advisory.tail[-1]["timestamp_ms"]
+    cutoff = start + len(panels)*DAY_MS
     limit = min(len(history)-1,(cutoff-history[0]["timestamp_ms"])//INTERVAL_MS)
-    outcomes = Counter()
     references = getattr(advisory,"references",None)
     scores = PairedScores(references)
+    fits = {panel.training_sha256:_FitScores(panel,start+day*DAY_MS,references)
+            for day,panel in enumerate(panels)}
+    if len(fits) != len(panels):
+        raise ValueError("DUPLICATE_FORECAST_FIT")
+    for _,discussion in votes.values():
+        fits[discussion["training_sha256"]].counts["recorded"] += 1
     last_outcome = next_outcome = None
-    classes = Counter()
     # Anchor once at the first record. Missing records cannot shift the scoring grid.
     for i in range(first,limit+1,EXIT_OFFSET):
+        open_ms = history[i]["timestamp_ms"]
+        panel = advisory.panel_for(open_ms) if daily else advisory.panel
+        fit = fits[panel.training_sha256]
         if i not in votes:
-            open_ms = history[i]["timestamp_ms"]
             if i == len(history)-1 and now.timestamp()*1000 < open_ms + 2*INTERVAL_MS:
-                outcomes["awaiting_record"] += 1
+                fit.counts["awaiting_record"] += 1
             else:
-                outcomes["missing"] += 1
+                fit.counts["missing"] += 1
             continue
         # The next open i+1 already passed at issuance. Start at i+2.
         end = i+1+EXIT_OFFSET
         if end >= len(history):
-            outcomes["pending"] += 1
+            fit.counts["pending"] += 1
             if next_outcome is None:
                 next_outcome = _window(history,i,votes[i])
             continue
         if not all(j in receipts for j in range(i,end+1)):
-            outcomes["gap"] += 1
+            fit.counts["gap"] += 1
             continue
         target = label(history,i+1)
-        outcomes["matured"] += 1
-        classes[target] += 1
+        fit.mature(votes[i][1],target)
         last_outcome = _window(history,i,votes[i])
         last_outcome.update(target=target, observed_utc=receipts[end][0].isoformat(),
                             move_pct=100*(history[end]["open"]/history[i+2]["open"]-1),
                             decisions={v["agent"]:v["decision"] for v in votes[i][1]["votes"]})
-        if votes[i][1]["training_sha256"] == active.training_sha256:
-            outcomes["active_matured"] += 1
         scores.add(votes[i][1],target)
+    # Keep pooled scores weighted by individual forecasts. Never average
+    # daily means or restart the seven-bar schedule at a fit boundary.
+    outcomes = sum((fit.counts for fit in fits.values()),Counter())
+    classes = sum((fit.classes for fit in fits.values()),Counter())
+    active = fits[panels[-1].training_sha256]
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
-            "head_sha256":head, "training_sha256":active.training_sha256,
+            "head_sha256":head, "training_sha256":active.digest,
+            "fit_scores":[fit.report() for fit in fits.values()],
             "daily_fits":len(advisory.panels) if daily else None,
             "delayed":compare(report["_evidence"],votes,now),
             "last_outcome":last_outcome, "next_outcome":next_outcome,
             "class_counts":{k:classes[k] for k in CLASSES},
             "reference":"TRAINING_DELAYED_FREQUENCY" if references is not None else None,
-            "active_records":active_records, "active_matured":outcomes["active_matured"],
+            "active_records":active.counts["recorded"], "active_matured":active.counts["matured"],
             "latest_bar_open_ms":history[last]["timestamp_ms"], "expired":limit<len(history)-1,
             "awaiting_record":outcomes["awaiting_record"],
             "matured":outcomes["matured"], "pending":outcomes["pending"], "gap":outcomes["gap"],

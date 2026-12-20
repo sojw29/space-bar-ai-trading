@@ -1149,6 +1149,33 @@ has a stored prediction and a mature score, prior scores alone cannot
 satisfy the recording check. Refits neither reset the paper book nor
 change the registered weekly strategy evaluation.
 
+### Check forecasts by the model in force at issuance
+
+In **사전 기록한 예측**, use **트레이더 성적** to compare the pooled period
+with an individual fit. Each option identifies the last training candle
+by its UTC open. Refresh retains the selection by training digest, even
+when a new fit appears. The meeting, last outcome and next scheduled
+outcome above the selector continue to describe the full journal.
+Unverified journals clear both the selector and the scores.
+
+The monitor and journal inspector return `fit_scores` in chronological
+order. Fixed models have one entry. Each entry reports all recorded
+forecasts, while outcomes, gaps, pending results and missed forecasts
+refer to the original seven-bar grid. A missing slot belongs to the
+model that would have scored that signal. A result that matures after
+a rollover belongs to the older model if it made the forecast. Periods
+before the first vote have no scheduled scores. A newly fitted model
+may have zero records.
+
+**결과 확정** counts eligible realized labels. Individual score counts
+also require a probability estimate. **채점 불가** identifies a fit with
+realized labels but no estimates. **채점 대기** means no eligible label
+has matured. A positive displayed improvement means lower Brier loss
+than the delayed training frequencies on the same scored examples.
+Pooled scores weight individual examples equally across refits. Training
+windows overlap, so the fit breakdown supplies no independent performance
+trials. It cannot choose a model, change a vote or release a strategy.
+
 ### Accelerated boundary test
 
 Run `PYTHONPATH=.:tests python tests/paper_room_daily_soak.py` for a local
@@ -1175,6 +1202,17 @@ A separate 320 px Chromium run hid the previous view at the 12-second
 threshold and displayed a byte-identical verified result at 16.51 seconds
 over loopback in a single request. Timings depend on the host and feed
 contents. A physical mobile connection still needs separate testing.
+
+With the 35 fit summaries included, the synthetic report grew to 55,563
+bytes. In a repeat run cold and warm reads took 17.37 and 7.46 seconds
+and agreed byte for byte. Removing only `fit_scores` reproduced the
+earlier report. The 1,420 eligible windows included 21 in the last fit.
+That fit's training sample had one class, so all three models lacked
+estimates and all three scores were unavailable. A separate calculation
+using the stored probability vectors and original candle opens reproduced
+all 105 trader and fit combinations, including the unavailable results.
+The largest absolute difference among the 84 numeric model and baseline
+losses was below 2e-15.
 
 ## Compare stored probabilities with historical class frequencies
 

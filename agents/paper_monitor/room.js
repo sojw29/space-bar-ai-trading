@@ -176,6 +176,12 @@ function showForward(votes,latestMs){
   showMinutes(null);
   $('forward').hidden = !votes;
   $('forward-counts').replaceChildren();
+  const select = $('fit-select');
+  const previous = select.value;
+  select.onchange = null;
+  select.replaceChildren();
+  $('fit-scope').hidden = true;
+  $('fit-counts').textContent = $('fit-targets').textContent = '';
   $('forward-scores').replaceChildren();
   $('forward-outcome').textContent = $('forward-next').textContent = '';
   $('forward-reference').hidden = true;
@@ -188,10 +194,10 @@ function showForward(votes,latestMs){
   }
   showMinutes(votes.last_meeting,latestMs);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
-    (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 채점 '+votes.active_matured+'개':'')+
+    (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 결과 확정 '+votes.active_matured+'개':'')+
     (votes.expired?' · 모델 유효기간 만료':votes.awaiting_record?' · 다음 기록 대기':'');
   metrics('forward-counts',[
-    ['저장한 예측',votes.recorded+'회'], ['평가 완료',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
+    ['저장한 예측',votes.recorded+'회'], ['결과 확정',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
     ['시세 누락',votes.gap+'개'], ['예측 미기록',votes.missing+'개']
   ]);
   const result = votes.last_outcome;
@@ -203,15 +209,42 @@ function showForward(votes,latestMs){
   const next = votes.next_outcome;
   if (next) $('forward-next').textContent = '다음 채점은 '+utc(next.available_after_ms)+' 이후 확정 봉 수집 시 가능합니다.';
   $('forward-reference').hidden = votes.reference!=='TRAINING_DELAYED_FREQUENCY';
-  for(const [name,stats] of Object.entries(votes.agents)){
+  // Keep a selected fit pinned to the actual training history on refresh.
+  // The meeting and next outcome above always describe the full journal.
+  const fits = new Map(votes.fit_scores.map(fit=>[fit.training_sha256,fit]));
+  if (!fits.has(votes.training_sha256) || fits.size!==votes.fit_scores.length) throw Error();
+  select.add(new Option('전체 기간',''));
+  for (const [id,fit] of [...fits].reverse()){
+    const label = id!==votes.training_sha256?'이전':votes.expired?'만료':'현재';
+    select.add(new Option(label+' · '+utc(fit.trained_through_ms),id));
+  }
+  select.value = fits.has(previous) ? previous : '';
+  const renderScores = ()=>showScores(fits.get(select.value) || votes);
+  select.onchange = renderScores;
+  renderScores();
+  $('fit-scope').hidden = false;
+}
+
+function showScores(scope){
+  const classes = scope.class_counts;
+  $('fit-counts').hidden = Boolean(scope.fit_scores);
+  $('fit-counts').textContent = '저장 '+scope.recorded+'회 · 결과 확정 '+scope.matured+'개 · 결과 대기 '+
+    scope.pending+'개 · 시세 누락 '+scope.gap+'개 · 예측 미기록 '+scope.missing+'개 · 저장 대기 '+scope.awaiting_record+'개';
+  $('fit-targets').textContent = '실제 결과 · 상승 '+classes.LONG+'개 · 하락 '+classes.SHORT+'개 · 중립 '+classes.WAIT+'개';
+  $('forward-scores').replaceChildren();
+  for(const [name,stats] of Object.entries(scope.agents)){
     const item = document.createElement('li');
+    const empty = scope.matured ? '채점 불가' : '채점 대기';
     item.append(node('b',name),
-      node('span',stats.brier===null?'채점 대기':'브라이어 '+fmt(stats.brier,4)+' · '+stats.scored+'개'),
+      node('span',stats.brier===null?empty:'브라이어 '+fmt(stats.brier,4)+' · '+stats.scored+'개'),
       node('small',stats.directional?'방향 적중 '+stats.correct_direction+' / '+stats.directional:'방향 의견 없음'));
     if (Number.isFinite(stats.frequency_brier)){
-      item.append(node('small','학습 빈도 기준 '+fmt(stats.frequency_brier,4)));
+      const delta = stats.frequency_minus_model;
+      const change = Math.abs(delta)<.00005 ? '0.0000' : (delta>0?'+':'')+fmt(delta,4);
+      item.append(node('small','학습 빈도 기준 '+fmt(stats.frequency_brier,4)+' · 개선폭 '+change));
     }
-    if (result) item.append(node('small','최근 채점 당시 의견 · '+directions[result.decisions[name]]));
+    if (stats.scored<scope.matured) item.append(node('small','확률 미산출 '+(scope.matured-stats.scored)+'개','warning'));
+    if (scope.last_outcome) item.append(node('small','최근 채점 당시 의견 · '+directions[scope.last_outcome.decisions[name]]));
     $('forward-scores').append(item);
   }
 }

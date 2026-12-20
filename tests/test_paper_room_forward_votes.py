@@ -104,6 +104,10 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual(report["agents"]["ECHO"]["directional"],0)
         self.assertIsNone(report["agents"]["ATLAS"]["frequency_brier"])
         self.assertIsNone(report["reference"])
+        fit, = report["fit_scores"]
+        self.assertEqual(fit["training_sha256"],report["training_sha256"])
+        for key in ("agents","matured","recorded","class_counts","pending"):
+            self.assertEqual(fit[key],report[key])
         self.assertEqual(report["last_outcome"]["decisions"],{"ATLAS":"LONG","ORBIT":"SHORT","ECHO":"WAIT"})
         self.assertFalse(report["used_for_book"])
         self.assertFalse(report["orders_enabled"])
@@ -119,6 +123,9 @@ class ForwardVotesTests(unittest.TestCase):
         self.save()
         report = self.read()
         self.assertEqual((report["gap"],report["missing"],report["matured"]),(1,1,0))
+        fit, = report["fit_scores"]
+        self.assertEqual((fit["gap"],fit["missing"],fit["matured"]),(1,1,0))
+        self.assertIsNone(fit["agents"]["ATLAS"]["brier"])
         self.assertEqual(report["recorded"],2)
         self.assertEqual(report["agents"]["ATLAS"]["scored"],0)
         self.assertIsNone(report["last_outcome"])
@@ -194,6 +201,7 @@ class ForwardVotesTests(unittest.TestCase):
             self.poll(i)
         status = self.read()
         self.assertEqual(status["awaiting_record"],1)
+        self.assertEqual(status["fit_scores"][0]["awaiting_record"],1)
         self.assertEqual(status["missing"],0)
         self.now += timedelta(minutes=5)
         self.assertEqual(self.read()["missing"],1)
