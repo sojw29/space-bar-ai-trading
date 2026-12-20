@@ -129,9 +129,9 @@ function chart(){
   $('candle-origin').classList.toggle('warning',source.kind==='BACKFILLED');
   metrics('candle-values',[['시가',fmt(b.open)],['고가',fmt(b.high)],['저가',fmt(b.low)],['종가',fmt(b.close)]]);
 }
-function selectCandle(i){
+function selectCandle(i,pin=false){
   if (!bars.length) return;
-  selectedStamp=i===bars.length-1 ? null : bars[i].timestamp_ms;
+  selectedStamp=!pin && i===bars.length-1 ? null : bars[i].timestamp_ms;
   $('candle-range').value=String(i);
   chart();
 }
@@ -263,7 +263,70 @@ function showProtection(item,run){
     pending?'exit-detail warning':'exit-detail'));
 }
 
+function receiptBar(box, label, stamp){
+  const index = bars.findIndex(bar=>bar.timestamp_ms===stamp);
+  const time = node('div','','receipt-bar');
+  time.append(node('small',label+' '+utc(stamp)));
+  if (index>=0){
+    const jump = node('button','차트');
+    jump.type = 'button';
+    jump.setAttribute('aria-label',label+' '+utc(stamp)+' 차트에서 보기');
+    jump.onclick = ()=>{
+      selectCandle(index,true);
+      $('candle-range').focus();
+      $('chart').scrollIntoView({block:'center'});
+    };
+    time.append(jump);
+  }
+  box.append(time);
+  return index;
+}
+
+function showReceipt(item,event,pending,book,expanded){
+  if (!event) return;
+  const {signal_ms:signal,evidence_ms:recorded,open_ms:opening,quantity,side} = event;
+  const entry = side==='BUY';
+  const interval = 300000;
+  const result = {FILLED:'모의 체결',CAPACITY_REJECTED:'거래량 한도 거절',EXPOSURE_REJECTED:'노출 한도 거절'};
+  if (![signal,recorded,opening].every(Number.isSafeInteger) || opening!==signal+2*interval ||
+      recorded<signal+interval || recorded>=opening || (!entry && side!=='SELL') ||
+      !Number.isFinite(quantity) || quantity<=0 ||
+      pending!==(opening>bars.at(-1).timestamp_ms) ||
+      (pending ? Object.hasOwn(event,'status') || Object.hasOwn(event,'price') :
+        !Object.hasOwn(result,event.status) || typeof event.backfilled!=='boolean' ||
+        (event.status!=='FILLED' && event.price!==null))) throw Error();
+  const box = node('details','','fill-receipt');
+  box.dataset.key = book+'-'+signal;
+  box.open = expanded.has(box.dataset.key);
+  const title = (entry?'진입':'청산')+' 근거 · ';
+  const state = pending ? utc(opening+interval)+' 이후' : result[event.status];
+  box.append(node('summary',title+state));
+  const signalIndex = receiptBar(box,'신호 봉 시작',signal);
+  if (signalIndex>=0 && candleSources[signalIndex].kind!=='DIRECT') throw Error();
+  box.append(node('small',(entry?'예측 저장 ':'청산 근거 수신 ')+utc(recorded,true)));
+  const index = receiptBar(box,'기준 시가',opening);
+  box.append(node('small','모의 수량 '+fmt(quantity,8)+' BTC'));
+  if (pending){
+    box.append(node('small','기준 봉 마감 후 시가를 수집해야 체결 여부를 확인할 수 있습니다.','warning'));
+  } else {
+    if (index>=0){
+      const source = candleSources[index];
+      if (source.kind!==(event.backfilled?'BACKFILLED':'DIRECT')) throw Error();
+      box.append(node('small','시가 '+fmt(bars[index].open)+' USDT · '+originLabels[source.kind]),
+        node('small','가격 수신 '+utc(Date.parse(source.received_utc),true)));
+    } else {
+      box.append(node('small',(event.backfilled?'누락 후 복구':'직접 관측')+' · 최근 48봉 범위 밖'));
+    }
+    if (event.status==='FILLED'){
+      if (!Number.isFinite(event.price) || event.price<=0) throw Error();
+      box.append(node('small','모의 체결가 '+fmt(event.price,4)+' USDT'));
+    }
+  }
+  item.append(box);
+}
+
 function showDelayed(data){
+  const expanded = new Set([...$('delayed-books').querySelectorAll('details[open]')].map(d=>d.dataset.key));
   $('delayed').hidden = true;
   $('delayed-books').replaceChildren();
   $('control-outcomes').replaceChildren();
@@ -288,6 +351,9 @@ function showDelayed(data){
       item.append(node('small','총비용 '+fmt(costs.total,3)+' · 실현 '+fmt(costs.realized,3)+
         ' · 미실현 '+fmt(costs.unrealized,3)+' USDT','cash-flow'));
       showProtection(item,run);
+      const book = scenario+'-'+key;
+      showReceipt(item,run.pending,true,book,expanded);
+      showReceipt(item,run.last_execution,false,book,expanded);
       if (run.guard || s.rejections || run.reconstructed_attempts){
         item.append(node('small',(run.guard?checkValues[run.guard]+' · ':'')+
           '거절 '+s.rejections+'회 · 복구 시가 사용 '+run.reconstructed_attempts+'회','warning'));
