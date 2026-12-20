@@ -1,0 +1,48 @@
+{
+  "additional_source_sha256": {
+    "paper_room_audit": "f186f2e4bd358f0d538be294977d4e862536c74cdf71225c58265ccb39128aa0",
+    "paper_room_checks": "09253ac20838fa3178e1e7737050034ac1d8c41c0928a31845722ff3ee51a01b",
+    "paper_room_daily": "10bff1799571742693c322395693ae547803ed99ff14e359329cc510e56f6834",
+    "paper_room_delay_trial": "8057db44ff66fd444fda0c0633210ed0a7a1de1ddeae99d9be7d2f6f982f3ef0",
+    "paper_room_delayed": "576ed1c0ab95f42def0f0848c24067bfe487393cb0e70107e025599221d6a533",
+    "paper_room_minutes": "b085e82f24af3601349779dc182d542a3b433721506cd5752c61d69310f1e896",
+    "paper_room_outcomes": "102ebb1ad59c58d0bc23be72ff968841cab47f83a904081459d570dbacaf8862",
+    "paper_room_rule_evidence": "52a23d95d0ce30c51d48d9512c6303a5ee810f72c87e140038cd136edfe78187",
+    "paper_room_scoring": "e966c8487059757fdd8f8093bc91d559ef38caf4680f6b8f771e99f514db4e9e"
+  },
+  "assumed_observation_seconds_after_close": 15,
+  "assumed_vote_seconds_after_close": 60,
+  "candidate": "reviewed",
+  "fill_offset_bars": 2,
+  "independent_oos_verified": false,
+  "live_trading_approved": false,
+  "minimum_brier_improvement_exclusive": 1e-12,
+  "minimum_continuous_trades": 100,
+  "minimum_total_trades": 100,
+  "minimum_weekly_trades": 30,
+  "orders_enabled": false,
+  "paper_only": true,
+  "plan_sha256": "cc407211636903f1d17b76cba4d8f665db74d50d0bd5af6dc6a173f1067903ff",
+  "refit_bars": 288,
+  "registered_ms": 1797778982451,
+  "require_all_traders_all_offsets": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "require_continuous_and_weekly_screens": true,
+  "require_original_screen": true,
+  "require_positive_excess_over_delayed_passive": true,
+  "scenarios": [
+    "base",
+    "double_cost"
+  ],
+  "strategy_approved": false,
+  "timing": "HISTORICAL",
+  "validated_edge": false,
+  "version": "PAPER_DELAY_TRIAL_1"
+}

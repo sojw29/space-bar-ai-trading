@@ -183,6 +183,8 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         except (sqlite3.Error, ValueError, OSError):
             report["monitor"]["forward_votes"] = {"status":"UNVERIFIED"}
             report["readiness"] = assess(report,trial)
+    if trial and trial.get("version")=="PAPER_DELAY_RESULT_1":
+        report["readiness"]["trial"]["delay"] = _delay_summary(trial,report["source"])
     if supervision is not None:
         # A receipt can only attest to the same verified vote history.
         if report["monitor"]["forward_votes"]["status"]!="VERIFIED":
@@ -216,6 +218,34 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
                 "status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False}
         report["readiness"]["venue_comparison"] = comparison
     return report
+
+
+def _delay_summary(result,source):
+    # The strategy check consumes the combined screen. Retain the parent
+    # separately and never present a different venue's returns as local.
+    if (result["paper_only"] is not True or any(result[k] is not False for k in (
+            "orders_enabled","live_trading_approved","strategy_approved","unattended_approved",
+            "observed_forecasts","validated_edge","independent_oos_verified"))
+            or (result["screen"]=="REVIEW_REQUIRED" and (
+                result["failures"] or result["original_screen"]!="REVIEW_REQUIRED"
+                or result["timing"]!="FUTURE_TEST_WINDOW"))):
+        raise ValueError("UNSAFE_DELAY_TRIAL")
+    summary = {key:result[key] for key in ("supplement_sha256","original_screen","failures")}
+    periods = summary["periods"] = []
+    if result["source"]==source:
+        for period in result["weeks"]+[result["continuous"]]:
+            cases = {}
+            for key in ("base","double_cost"):
+                row = period["scenarios"][key]
+                cases[key] = {"passive_pct":row["passive"]["return_pct"],
+                              "rules_pct":row["rules"]["return_pct"],
+                              "reviewed_pct":row["reviewed"]["return_pct"],
+                              "closed":row["reviewed"]["closed_trades"]}
+            periods.append({"first_ms":period["test_first_ms"],"last_ms":period["test_last_ms"],
+                            "failed_offsets":{name:len(stats["failed_offsets"])
+                                              for name,stats in period["forecasts"].items()},
+                            "scenarios":cases,"failures":period["failures"]})
+    return summary
 
 
 def _apply_supervision(report, cadence):
@@ -347,6 +377,8 @@ def main():
     parser.add_argument("--vote-journal", type=Path, help="Read-only prospective advisory journal")
     parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
                         help="Recompute a registered trial offline once at startup")
+    parser.add_argument("--delay-supplement",nargs=2,metavar=("SUPPLEMENT","SUPPLEMENT_SHA"),
+                        help="Include the paired daily delay study on the same --trial capture")
     parser.add_argument("--check", action="store_true", help="Print session evidence and exit without serving")
     parser.add_argument("--isolate-traders",action="store_true",help="Run each local trader prediction batch in a separate process")
     parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
@@ -394,9 +426,19 @@ def main():
         except (csv.Error,ValueError,TypeError,ArithmeticError,OSError):
             parser.error("Cannot load reference training history")
     trial = None
+    if args.delay_supplement and not args.trial:
+        parser.error("--delay-supplement requires --trial")
     if args.trial:
         plan, digest, archive, archive_digest = args.trial
-        trial = score(Path(plan),digest,Path(archive),archive_digest)
+        if args.delay_supplement:
+            from agents.paper_room_delay_trial import score as delay_score
+            extra,extra_digest = args.delay_supplement
+            try:
+                trial = delay_score(Path(plan),digest,Path(extra),extra_digest,Path(archive),archive_digest)
+            except (ValueError,KeyError,TypeError,IndexError,OSError,ArithmeticError,RecursionError):
+                parser.error("Cannot verify the completed trial and its delay supplement")
+        else:
+            trial = score(Path(plan),digest,Path(archive),archive_digest)
     if args.check:
         previous = parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {}
         prefix = ReceiptIndex(previous,receipt_state) if args.supervision else _SessionPrefix(previous)

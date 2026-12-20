@@ -863,9 +863,46 @@ function showSupervision(state,detail){
     '회 · 미확인 '+detail.unsuccessful+'회';
 }
 
+function showDelayTrial(trial){
+  const section = $('delay-trial'), box = $('trial-periods');
+  section.hidden = true;
+  box.replaceChildren();
+  $('delay-trial-status').textContent = '';
+  const delay = trial?.delay;
+  if (!delay?.periods.length) return;
+  if (delay.periods.length!==4) throw Error();
+  const timing = trial.timing==='HISTORICAL'?'과거 자료 재현':'사전 등록 구간';
+  $('delay-trial-status').textContent = timing+' · 기존 실험 '+checkValues[delay.original_screen]+
+    ' · 종합 '+checkValues[trial.screen];
+  for (const [index,period] of delay.periods.entries()){
+    const card = node('div','');
+    const name = index===3?'3주 연속':(index+1)+'주차';
+    const dates = utc(period.first_ms).slice(0,5)+' ~ '+utc(period.last_ms).slice(0,5);
+    const verdict = period.failures.length?'미통과':'추가 검토';
+    card.append(node('strong',name+' · '+dates+' · '+verdict));
+    const table = node('table','');
+    table.setAttribute('aria-label',name+' 모의 수익률과 모델 청산 건수');
+    const head = table.createTHead().insertRow();
+    for (const title of ['비용','규칙','검토 후','보유','청산']) head.append(node('th',title));
+    const body = table.createTBody();
+    const pct = value=>value===null?'불가':signedAmount(value,2)+'%';
+    for (const [key,label] of [['base','기본'],['double_cost','2배']]){
+      const s = period.scenarios[key];
+      const row = body.insertRow();
+      row.append(node('th',label),node('td',pct(s.rules_pct)),node('td',pct(s.reviewed_pct)),
+        node('td',pct(s.passive_pct)),node('td',s.closed+'건'));
+    }
+    const missed = Object.entries(period.failed_offsets).map(([agent,n])=>agent+' '+n+'/7').join(' · ');
+    card.append(table,node('small','학습 빈도 기준을 넘지 못한 채점 시작점 · '+missed));
+    box.append(card);
+  }
+  section.hidden = false;
+}
+
 function showChecks(report){
   if (report.unattended_approved!==false || report.orders_enabled!==false || report.strategy_approved!==false) throw Error();
   showSupervision(report.checks.supervision,report.supervision);
+  showDelayTrial(report.trial);
   const entries = Object.entries(checkLabels);
   metrics('checks',entries.map(([key,label])=>[label,checkValues[report.checks[key]]||'상태 미확인']));
   entries.forEach(([key],i)=>{
@@ -1459,6 +1496,7 @@ function clearRoom(message){
   }
   $('content').hidden = true;
   showVenueCheck(null);
+  showDelayTrial(null);
   showProfiles(null);
   showSupervision(null);
   showTiming('forecast-timing',null);

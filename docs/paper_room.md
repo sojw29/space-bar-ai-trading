@@ -1502,6 +1502,101 @@ issued a directional vote on the scored windows. The candidate stayed
 flat and failed the sample and return requirements. These prices have now
 been inspected. The registered future window remains unevaluated.
 
+### Registered daily refits and delayed execution
+
+The parent study refits weekly and uses the open immediately following
+the signal candle. A real observer receives that candle after this open.
+The optional delay supplement checks the same captured series under
+the daily refit schedule and the delayed simulator. Both protocols
+evaluate the same candidate. These are paired checks on one sample.
+
+Commit `22671b2` fixed both supplements on 2026-12-20 UTC before the
+forward test and before running the supplemental September replay.
+The supplements reference the original plan digests above and pin nine
+additional source files. Keep the registration commit available for
+replay if code later changes. The score command checks both protocols,
+the capture digest and the decoded candle series against the parent's
+result. It has no download path. A new supplement to a future plan
+must be registered before the first test candle.
+
+| Supplement | SHA-256 |
+| --- | --- |
+| [September historical](paper_room_trials/delayed/historical-2026-09.json) | `5116f67e9b018ea917e81bdebeae6abdd167817d31f3ae80b54d2b70c390e66d` |
+| [December forward](paper_room_trials/delayed/forward-2026-12.json) | `06d0ca7dc6ca913e10e1b12286c6fdd36b63e23de194d95faee7f703b105bb1a` |
+
+For the forward study, wait for 2027-01-11 00:00 UTC and use the exact
+archive and digest retained by the parent capture procedure. The
+following commands assume the parent archive path is in `ARCHIVE`
+and its independently saved digest is in `ARCHIVE_SHA`.
+
+```sh
+PLAN=docs/paper_room_trials/forward-2026-12.json
+PLAN_SHA=23168ffeb2e3b6cca69d45663ce45849b11729ac0ef4d96f484912113e924798
+EXTRA=docs/paper_room_trials/delayed/forward-2026-12.json
+EXTRA_SHA=06d0ca7dc6ca913e10e1b12286c6fdd36b63e23de194d95faee7f703b105bb1a
+python -m agents.paper_room_delay_trial score "$PLAN" "$PLAN_SHA" \
+  "$EXTRA" "$EXTRA_SHA" "$ARCHIVE" "$ARCHIVE_SHA"
+python -m agents.paper_room_monitor ../bybit.sqlite --check \
+  --trial "$PLAN" "$PLAN_SHA" "$ARCHIVE" "$ARCHIVE_SHA" \
+  --delay-supplement "$EXTRA" "$EXTRA_SHA"
+```
+
+Omit `--check` for the local monitor. Open **등록 전략 · 일별 재학습과
+체결 지연 검증**. The monitor recomputes the study once at startup,
+reports the original screen separately and uses the combined screen
+for the strategy check. A different venue hides the period tables and
+fails that check. Without the supplement, `--trial` retains the original
+weekly study. Neither command approves operation. The study CLI exits
+2 for a blocked report or invalid inputs. Only a completed evaluation
+prints a JSON report. Exit 0 still requires review.
+
+#### Conditions fixed before the forward window
+
+- Begin flat in each of three weekly simulations and in a separate
+  continuous 21-day simulation. Each daily fit uses the preceding
+  2,016 bars. Require the 21 fit digests in both paths to match and
+  the first fit each week to match the parent study.
+- Assume market receipts 15 seconds and votes 60 seconds after close.
+  A decision on candle i uses the open at i+2. No terminal liquidation
+  is added to the active books. Apply the full delayed execution check
+  in each period under standard and doubled costs, including improvement
+  over the rule control and at least 30 closed trades per book per week.
+  Require 100 reviewed closes across weeks and 100 in the continuous
+  run for each cost scenario. Never combine these sample counts.
+- The passive control sizes 10% of starting equity at the first
+  signal close, buys at the third candle's open and sells at the last
+  open. Capacity uses the volumes two candles before each fill.
+  A rejected purchase or sale, an unsettled candidate or nonpositive
+  excess return blocks that comparison.
+- Require each trader's Brier score to beat its own training frequency
+  by more than 1e−12 on all seven starting offsets in every period.
+  Use complete scored windows only, from open i+2 to open i+8.
+  A missing forecast for any eligible window fails its offset.
+  The offsets overlap and do not supply seven independent trials.
+- Historical timing or a blocked parent study always blocks the
+  combined screen. Hypothetical receipt times cannot establish
+  actual feed reliability or exchange fills.
+
+#### September delay replay
+
+Same capture and input digests as the parent. Delay report SHA-256
+`ecf0bcb68e14c5789166eeebdc73581b487957174c83de3d63129bb539cfd1a7`.
+Each return pair gives standard and doubled costs. The last column
+counts starting offsets that failed the forecasting requirement.
+
+| Period UTC | Rule closes | Rules | Passive | Reviewed closes | Failed offsets ATLAS / ORBIT / ECHO |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sep 8–14 | 31 | −0.662% / −1.245% | −0.128% / −0.147% | 0 | 5 / 3 / 3 |
+| Sep 15–21 | 36 | −0.359% / −1.038% | +1.047% / +1.027% | 0 | 2 / 1 / 2 |
+| Sep 22–28 | 29 | −1.053% / −1.615% | −0.339% / −0.358% | 0 | 7 / 7 / 7 |
+| Continuous | 96 | −2.061% / −3.848% | +0.553% / +0.534% | 0 | 4 / 3 / 6 |
+
+**Blocked.** All reviewed books stayed flat. The third week's rule
+control also missed the sample minimum. Recomputing the eight passive
+returns from CSV prices with decimal arithmetic matched within 1e−12.
+A separate calculation of all 84 loss differences from daily model
+outputs and training labels matched within 3e−15.
+
 ## Explain the panel's abstentions
 
 Run `python -m agents.paper_room_review path/to/btc.csv` with the same V244

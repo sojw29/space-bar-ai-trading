@@ -251,3 +251,9 @@ header span{font-size:12px}
 .paired-opinions dt{font-weight:600;color:#dfe9f8}
 .paired-opinions small{display:block;margin-top:4px;line-height:1.45}
 #venue-panels .gap-summary{font-variant-numeric:tabular-nums}
+
+#delay-trial-status{margin-top:8px}
+#delay-trial #trial-periods{grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:10px}
+#trial-periods>div{min-width:0;padding:8px;background:#0c1523;border-radius:8px}
+#trial-periods table{margin:6px 0;white-space:nowrap;font-size:clamp(11px,3.3vw,13px)}
+#trial-periods tr:last-child td{color:inherit;font-weight:400}
