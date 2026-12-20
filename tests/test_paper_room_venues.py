@@ -40,10 +40,10 @@ class VenueTests(unittest.TestCase):
         self.poll(0)
         self.poll(0,peer=True)
 
-    def poll(self,i,*,peer=False):
+    def poll(self,i,*,peer=False,news=rss):
         db,log = self.ref if peer else self.primary
         self.now = NOW + timedelta(minutes=5*i)
-        event = observe(db,provider="okx" if peer else "bybit",clock=lambda:self.now,news_fetch=rss,
+        event = observe(db,provider="okx" if peer else "bybit",clock=lambda:self.now,news_fetch=news,
                         market_fetch=lambda _:reference_market(i) if peer else market(i))
         with log.open("a") as handle:
             handle.write(encode(event)+"\n")
@@ -71,14 +71,92 @@ class VenueTests(unittest.TestCase):
         self.poll(1)
         unmatched = self.comparison()
         self.assertEqual(unmatched["status"],"DIFFERENT_BARS")
+        self.assertNotIn("news_overlap",unmatched)
         self.assertNotIn("difference_bps",unmatched)
         self.poll(2)
         self.poll(2,peer=True)
         paired = self.comparison()
         self.assertEqual((paired["paired_bars"],paired["excluded_bars"]),(2,1))
+        self.assertEqual(paired["news_overlap"]["matching_lists"],2)
         self.now += timedelta(minutes=5)
         self.assertEqual(self.comparison()["status"],"PRIMARY_STALE")
         self.assertNotIn("reference_close",self.comparison())
+        self.assertNotIn("news_overlap",self.comparison())
+
+    def test_compare_committed_headlines_without_order_or_publication_claim(self):
+        def changed_time(source):
+            offset = 30 if source=="coindesk" else 10
+            return rss(source,published=NOW-timedelta(seconds=offset))
+        self.poll(1)
+        self.poll(1,peer=True,news=changed_time)
+        result = self.comparison()["news_overlap"]
+        self.assertEqual(result["matching_lists"],2)
+        self.assertEqual(result["different_lists"],0)
+        self.assertIsNone(result["last_difference_ms"])
+        self.assertEqual(result["latest"]["matching_btc"],2)
+        self.poll(2)
+        self.poll(2,peer=True,news=lambda s:rss(s,title="Private reference title") if s=="coindesk" else rss(s))
+        check = self.comparison()
+        data = check["news_overlap"]
+        self.assertNotIn("Private reference title",encode(check))
+        self.assertNotIn("article_id",encode(check))
+        self.assertEqual(data["last_difference_ms"],check["bar_open_ms"])
+        self.assertEqual((data["matching_lists"],data["different_lists"],data["different_btc_lists"]),(2,1,1))
+        self.assertEqual(data["different_healthy_sources"],0)
+        self.assertEqual(data["latest"],dict(matching=1,different_titles=1,primary_only=0,reference_only=0,
+                                              primary_btc=2,reference_btc=1,matching_btc=1))
+        self.poll(3)
+        self.poll(3,peer=True)
+        later = self.comparison()["news_overlap"]
+        self.assertEqual(later["last_difference_ms"],check["bar_open_ms"])
+        self.assertEqual(later["latest"]["matching"],2)
+
+    def test_sole_backup_empty_and_asymmetric_coverage(self):
+        def backup(source):
+            if source!="theblock":
+                raise OSError("offline")
+            return rss(source,title="Market update").replace(b"theblock.com",b"theblock.co")
+        def empty(source):
+            return rss(source,count=0)
+        for i,feed in ((1,backup),(2,empty)):
+            self.poll(i,news=feed)
+            self.poll(i,peer=True,news=feed)
+        result = self.comparison()["news_overlap"]
+        self.assertEqual(result["both_empty"],1)
+        self.assertEqual(result["matching_lists"],2)
+        self.assertEqual(result["different_lists"],0)
+        self.assertEqual(result["both_backup_only"],1)
+        self.assertEqual(result["both_covered"],2)
+        self.poll(3,news=backup)
+        self.poll(3,peer=True)
+        report = self.comparison()["news_overlap"]
+        self.assertEqual(report["both_covered"],3)
+        self.assertEqual(report["different_healthy_sources"],1)
+        self.assertEqual(report["different_lists"],1)
+        self.assertEqual(report["latest"]["primary_only"],1)
+        self.assertEqual(report["latest"]["reference_only"],2)
+        reverse = snapshot(self.ref[0],self.now.timestamp,poll_log=self.ref[1],reference=self.primary)
+        other = reverse["readiness"]["venue_comparison"]["news_overlap"]
+        for key in ("only","btc"):
+            self.assertEqual(other["latest"]["primary_"+key],report["latest"]["reference_"+key])
+            self.assertEqual(other["latest"]["reference_"+key],report["latest"]["primary_"+key])
+        # A same-slot retry can change poll health, never the committed lists.
+        self.poll(3,news=empty)
+        self.assertEqual(self.comparison()["news_overlap"],report)
+
+    def test_non_btc_difference_and_partial_stories_do_not_imply_coverage(self):
+        def partial(source):
+            if source!="coindesk":
+                raise OSError("offline")
+            return rss(source,title="Market update").replace(b"</channel>",b"<item/></channel>")
+        self.poll(1,news=partial)
+        self.poll(1,peer=True,news=lambda source:rss(source,count=0))
+        report = self.comparison()["news_overlap"]
+        self.assertEqual(report["both_covered"],1)
+        self.assertEqual(report["different_healthy_sources"],0)
+        self.assertEqual(report["different_lists"],1)
+        self.assertEqual(report["different_btc_lists"],0)
+        self.assertEqual(report["latest"]["primary_only"],1)
 
     def test_last_disagreement_belongs_to_its_original_meeting_in_both_directions(self):
         first = self.comparison()
@@ -327,9 +405,15 @@ class VenueTests(unittest.TestCase):
         del direct[first+17]
         other_steps = steps.copy()
         other_steps[0] = other_steps[17] = {"meeting":{"verdict":"SHORT"}}
+        sample = (frozenset({"coindesk"}),{1:"title"},set())
+        left = {bar["timestamp_ms"]:sample for bar in bars[first+2:]}
+        right = dict(left)
+        del right[bars[first+17]["timestamp_ms"]]
         report = _paired({"source":"primary","_evidence":(bars,steps,receipts)},
                          {"source":"other","_evidence":(peer,other_steps,direct),
-                          "poll_health":{"last_poll_utc":NOW.isoformat(),"market_status":"OK"}},NOW.timestamp())
+                          "poll_health":{"last_poll_utc":NOW.isoformat(),"market_status":"OK"}},
+                         NOW.timestamp(),(left,right))
+        self.assertEqual(report["news_overlap"]["matching_lists"],287)
         self.assertEqual(report["paired_bars"],287)
         self.assertEqual(report["excluded_bars"],1)
         self.assertEqual(report["max_absolute_bps"],0.)

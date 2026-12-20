@@ -40,7 +40,8 @@ def watch_inputs(database, poll_log=None, *, changed="SESSION_INPUT_CHANGED"):
         yield ensure_current
 
 
-def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None):
+def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None,
+          news_window=None):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -98,6 +99,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
                 raise ValueError("INVALID_OBSERVATION_TIME")
             close = datetime.fromtimestamp((stamp + INTERVAL_MS)/1000, timezone.utc)
             headlines.append(row["news"], close, observed)
+            if news_window is not None and stored[-1][0]-stamp < 86_400_000:
+                news_window[stamp] = headlines.comparison_sample()
             if windows is not None:
                 # One receipt can include warm-up history or recover several
                 # missing bars. Only its final close was observed directly.

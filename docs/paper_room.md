@@ -205,6 +205,47 @@ difference was 1.5079 bp. A separate decimal calculation using the
 stored bars and direct observation timestamps reproduced both directions.
 The sample does not establish long-term feed reliability or profitability.
 
+### Compare what the two collectors received
+
+Expand the venue comparison and look for **뉴스 수집 비교**. The
+`news_overlap` section uses the same directly observed pairs as the
+price comparison. It excludes backfilled bars and retains at most
+288 slots. A retry can change the live poll status while the comparison
+still uses the article list and source states committed for that bar.
+
+- `both_covered` counts pairs where each collector had at least one
+  source marked OK. The two sources can differ. `both_backup_only`
+  counts pairs where the backup was the sole OK source on both sides.
+  `different_healthy_sources` compares sets of OK sources.
+- `matching_lists`, `different_lists` and `both_empty` partition the
+  paired bars. Two empty lists do not count as a match. Valid titles
+  from a partial feed count toward list comparisons even if the
+  source did not qualify as OK.
+- Match the source, canonical article ID and stored title. Ignore item
+  order, publication claims and the collectors' individual receipt
+  times within the slot. `different_btc_lists` repeats the comparison
+  for titles with an explicit BTC mention. `last_difference_ms` is the
+  open timestamp of the last bar with different lists, or null.
+- For the latest pair, a shared ID with different titles counts once
+  under `different_titles`. IDs found on only one side count under
+  `primary_only` or `reference_only`. Matching BTC titles are a subset
+  of matching articles. The comparison sends counts and the last
+  difference timestamp. The reference titles and IDs stay local.
+
+Through the 09:20 UTC opening candle on 2026-12-20, 71 direct pairs
+had 43 matching lists, 28 different lists and no jointly empty lists.
+Both collectors had at least one OK source on 69 pairs. On five of
+those pairs both relied solely on the same backup. At the final
+pair, two articles matched, each side had three additional articles,
+and the Bybit and OKX collectors saw zero and two BTC titles respectively.
+Reading both poll logs and both SQLite histories independently reproduced
+the counts in either direction.
+
+Both observers request the same public feeds. Overlap cannot establish
+independent corroboration, and differences alone cannot identify a
+faulty collector. No comparison changes the news coverage clock, the
+traders' votes or the release checks.
+
 ### Inspect the latest rule disagreement
 
 Expand the venue comparison under the price. When the latest verdicts

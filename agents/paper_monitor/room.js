@@ -741,9 +741,45 @@ function showDisagreement(c,primary,peer){
   box.hidden = false;
 }
 
+function showVenueNews(c,primary,peer){
+  const overlap = c.news_overlap;
+  if (!overlap) return;
+  const box = $('venue-news'), latest = overlap.latest;
+  if (overlap.matching_lists+overlap.different_lists+overlap.both_empty!==c.paired_bars ||
+      overlap.both_backup_only>overlap.both_covered || overlap.both_covered>c.paired_bars) throw Error();
+  const heading = node('div','','bar');
+  heading.append(node('strong','뉴스 수집 비교'),node('small','공통 관측 '+c.paired_bars+'봉'));
+  const grid = node('dl','');
+  for (const [label,count] of [
+    ['양쪽 모두 정상 출처 확보',overlap.both_covered],
+    ['양쪽 모두 예비 출처만 정상',overlap.both_backup_only],
+    ['정상 출처 구성 차이',overlap.different_healthy_sources],
+    ['BTC 기사 목록 차이',overlap.different_btc_lists],
+    ['기사 목록 일치',overlap.matching_lists],
+    ['기사 목록 차이',overlap.different_lists]
+  ]){
+    const cell = node('div','');
+    cell.append(node('dt',label),node('dd',count+'봉'));
+    grid.append(cell);
+  }
+  box.append(heading,grid);
+  if (overlap.both_empty) box.append(node('p','양쪽 모두 기사 없음 '+overlap.both_empty+'봉','warning'));
+  if (overlap.last_difference_ms!==null){
+    box.append(node('p','최근 목록 차이 · '+utc(overlap.last_difference_ms)+' 시작 봉','warning'));
+  }
+  box.append(node('p','최신 봉 · 주소와 제목 일치 '+latest.matching+'건 · 같은 주소의 제목 차이 '+latest.different_titles+'건'),
+    node('p',primary+'에만 '+latest.primary_only+'건 · '+peer+'에만 '+latest.reference_only+'건'),
+    node('p','BTC 언급 · '+primary+' '+latest.primary_btc+'건 · '+peer+' '+latest.reference_btc+
+      '건 · 일치 '+latest.matching_btc+'건'),
+    node('p','두 수집기는 같은 뉴스 출처를 사용합니다. 일치한 기사는 한 건으로 봅니다.'));
+  box.hidden = false;
+}
+
 function showVenueCheck(comparison,stamp,source){
   $('venue-check').hidden = !comparison;
   $('venue-metrics').replaceChildren();
+  $('venue-news').hidden = true;
+  $('venue-news').replaceChildren();
   $('venue-disagreement').hidden = true;
   $('venue-disagreement').replaceChildren();
   $('venue-note').textContent = $('venue-status').textContent = '';
@@ -771,7 +807,9 @@ function showVenueCheck(comparison,stamp,source){
     ['판단 불일치',c.different_verdicts+'봉'],
     ['최대 종가 차이',fmt(c.max_absolute_bps,2)+' bp']
   ]);
-  showDisagreement(c,source.split('_')[0],peer);
+  const primary = source.split('_')[0];
+  showVenueNews(c,primary,peer);
+  showDisagreement(c,primary,peer);
   $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';
 }
 

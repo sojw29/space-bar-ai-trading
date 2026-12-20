@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 
+from agents.paper_room_audit import audit
 from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_forward_votes import record
 from agents.paper_room_monitor import snapshot
@@ -76,6 +77,14 @@ def run(folder):
             assert not report["orders_enabled"] and not status["unattended_approved"]
             print(i, votes["recorded"], votes["matured"], votes["active_matured"], status["outstanding"],flush=True)
     assert status["outstanding"] == ["execution","strategy"]
+    # The paired-news comparison only needs the last day. Its private
+    # fingerprints must remain outside the serializable audit report.
+    window = {}
+    summary = audit(db,poll_log=log,news_window=window)
+    assert len(window)==DAY_BARS
+    assert max(window)==report["monitor"]["latest"]["bar_open_ms"]
+    assert max(window)-min(window)==(DAY_BARS-1)*300000
+    assert summary==audit(db,poll_log=log)
     assert status["checks"]["execution"] == "LOW_SAMPLE"
     later = (now+timedelta(days=7)).timestamp
     stale = check(*inputs,archive,session="fixture",clock=later)

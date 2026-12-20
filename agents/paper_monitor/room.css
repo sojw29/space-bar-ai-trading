@@ -154,7 +154,13 @@ header span{font-size:12px}
 #venue-status.warning{color:var(--gold)}
 #venue-note{margin-top:8px}
 #venue-metrics dd{font-size:14px;overflow-wrap:anywhere}
-#venue-disagreement{background:#0c1523;border-radius:9px;padding:12px;margin-top:10px;overflow-wrap:anywhere}
+#venue-disagreement,#venue-news{background:#0c1523;border-radius:9px;padding:12px;margin-top:10px;overflow-wrap:anywhere}
+#venue-news strong{font-size:14px}
+#venue-news .warning{color:var(--gold)}
+#venue-news p{margin-top:6px}
+#venue-news dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}
+#venue-news dl>div{display:block;padding:6px 0}
+#venue-news dd{text-align:left;font-size:14px;font-weight:600}
 #venue-disagreement .bar strong{font-size:14px;color:var(--gold)}
 #venue-disagreement table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;margin:8px 0}
 #venue-disagreement th,#venue-disagreement td{text-align:right;padding:6px 0 6px 5px;border-bottom:1px solid var(--line)}

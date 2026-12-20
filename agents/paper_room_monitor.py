@@ -86,8 +86,9 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
             identity = file_identity(log)
         except (OSError,ValueError):
             pass
+    news_window = {} if reference is not None else None
     report = audit(database, with_monitor=True, advisory=None if isolate_traders else advisory,
-                   poll_log=poll_log, prefix=prefix,
+                   poll_log=poll_log, prefix=prefix, news_window=news_window,
                    with_evidence=isolate_traders or vote_journal is not None or reference is not None)
     if isolate_traders:
         history, steps, receipts = report["_evidence"]
@@ -117,7 +118,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
     if reference is not None:
         try:
             check_peer = reads.enter_context(watch_inputs(*reference))
-            comparison = cross_check(report,reference,now,reference_prefix)
+            comparison = cross_check(report,reference,now,reference_prefix,news_window)
         except (sqlite3.Error, ValueError, OSError):
             comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
     cadence = None
