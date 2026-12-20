@@ -115,13 +115,16 @@ def reconcile(index, journal, votes, log, session, source, clock, *, log_sha256=
     """Verify receipts against an audited book and a watched forecast journal."""
     if votes["status"]!="VERIFIED":
         raise ValueError("UNVERIFIED_VOTE_JOURNAL")
-    index.checkpoint()
-    index.finish(journal,(votes["recorded"],votes["head_sha256"]))
+    # The live monitor publishes its new vote head only after all file
+    # watches pass. Compare against this replay without advancing that pin.
+    complete = index.checkpoint()
+    complete["votes"] = votes["recorded"],votes["head_sha256"]
+    index.finish(journal,complete["votes"])
     rows = _receipts(log,session,log_sha256,prefix)
-    return _cadence(rows,index,source,clock,log_sha256 is not None)
+    return _cadence(rows,index,source,clock,complete,log_sha256 is not None)
 
 
-def _cadence(rows, index, source, clock, terminal=False):
+def _cadence(rows, index, source, clock, complete, terminal=False):
     first = last = previous = None
     timing = WindowTiming("close_to_issue_us","issue_to_check_us")
     total = verified = missing = streak = 0
@@ -156,10 +159,11 @@ def _cadence(rows, index, source, clock, terminal=False):
     now = clock()
     if checked.timestamp()>now:
         raise ValueError("INVALID_SUPERVISION_CLOCK")
+    # A later retry can leave the verified cadence intact while changing
+    # the exact inputs an operator would archive. Use one test for both.
+    tail_verified = current and parse_checkpoint(row["checkpoint"])==complete
     if terminal:
-        # Require the last row for this session to bind the complete replay.
-        # Even a successful same-slot retry after this receipt changes the tail.
-        if not current or parse_checkpoint(row["checkpoint"])!=index.checkpoint():
+        if not tail_verified:
             raise ValueError("UNVERIFIED_SUPERVISION_TAIL")
         age = 0
     else:
@@ -178,4 +182,4 @@ def _cadence(rows, index, source, clock, terminal=False):
             "check_timing":timing.report(),
             "missing_slots":missing,"consecutive_checks":streak,"elapsed_seconds":seconds,
             "last_verified_utc":last.isoformat() if last else None,"current_slot_verified":current,
-            "supervised_day":day}
+            "supervised_day":day,"tail_verified":tail_verified}

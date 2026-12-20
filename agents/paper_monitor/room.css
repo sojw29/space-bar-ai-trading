@@ -137,6 +137,7 @@ header span{font-size:12px}
 #supervision-status{color:var(--gold);font-weight:600}
 #supervision-status.complete{color:var(--mint)}
 #supervision-progress{display:block;width:100%;height:6px;margin:10px 0 8px;accent-color:var(--mint)}
+#supervision-progress.pending{accent-color:var(--gold)}
 #supervision-progress[hidden]{display:none}
 #supervision-counts{color:inherit}
 #supervision-note{margin-top:3px}

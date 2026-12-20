@@ -276,6 +276,8 @@ def _apply_supervision(report, cadence):
         status = "STALE"
     elif not cadence["current_slot_verified"]:
         status = "AWAITING_CHECK" if cadence["consecutive_checks"] else "INTERRUPTED"
+    elif not cadence["tail_verified"]:
+        status = "TAIL_CHANGED"
     else:
         status = "DAY_RECORDED" if cadence["supervised_day"] else "IN_PROGRESS"
     readiness["checks"]["supervision"] = status

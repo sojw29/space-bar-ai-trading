@@ -47,6 +47,20 @@ def run(folder):
                                  (NOW+timedelta(seconds=1)).isoformat(),1))
                 partial = check(*inputs,short,session="fixture",clock=now.timestamp)
                 assert partial["elapsed_seconds"] == 86399 and partial["outstanding"] == ["cadence"]
+                # A successful same-slot retry after the final check is
+                # still missing from its prefix, even with a full day.
+                late = now+timedelta(seconds=1)
+                more = folder/"extra.jsonl"
+                retry = dict(event,inserted=False,poll_utc=late.isoformat())
+                more.write_bytes(log.read_bytes()+(encode(retry)+"\n").encode())
+                pending = check(db,more,journal,model,archive,session="fixture",clock=late.timestamp)
+                assert pending["coverage"]=="INCOMPLETE" and pending["outstanding"]==["tail"]
+                assert pending["current_slot_verified"] and not pending["tail_verified"]
+                assert pending["consecutive_checks"]==289 and pending["elapsed_seconds"]==86400
+                changed = snapshot(db,clock=late.timestamp,advisory=model,poll_log=more,
+                                   vote_journal=journal,supervision=(archive,"fixture"))["readiness"]
+                assert changed["checks"]["supervision"]=="TAIL_CHANGED"
+                assert "supervision" in changed["outstanding"] and changed["evidence_screen"]=="BLOCKED"
             watched = snapshot(db,clock=now.timestamp,advisory=model,poll_log=log,vote_journal=journal,
                                supervision=(archive,"fixture"))["readiness"]
             assert watched["checks"]["supervision"] == ("DAY_RECORDED" if i>=288 else "IN_PROGRESS")

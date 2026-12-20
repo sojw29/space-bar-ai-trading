@@ -85,6 +85,8 @@ def _review(database, poll_log, journal, advisory, log, session, checkpoint, clo
         requirements = {"cadence":cadence["supervised_day"],
                         "market":health["uninterrupted_day"],"news":health["news_covered_day"]}
         if log_sha256 is None:
+            if cadence["current_slot_verified"]:
+                requirements["tail"] = cadence["tail_verified"]
             requirements["current"] = not report["stale"] and elapsed<INTERVAL_MS
         requirements["journal"] = not votes["expired"] and votes["latest_bar_open_ms"]==stamp
         evidence_ok()
@@ -96,7 +98,7 @@ def _review(database, poll_log, journal, advisory, log, session, checkpoint, clo
         return {**cadence,**result,"coverage":"INCOMPLETE" if outstanding else "DAY_RECORDED"}
     # Only expose evidence recomputed from the frozen ledger. Do not present
     # a historical check as current data, even if replayed in the same slot.
-    del cadence["current_slot_verified"],cadence["supervised_day"]
+    del cadence["current_slot_verified"],cadence["supervised_day"],cadence["tail_verified"]
     return {**result,"scope":"HISTORICAL_ONLY","live_trading_approved":False,
             "archive_coverage":"INCOMPLETE" if outstanding else "DAY_RECORDED",
             "at_close":{**cadence,"decision_id":report["monitor"]["decision_id"],

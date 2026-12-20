@@ -352,6 +352,13 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("모의 진입 대기",exact=True).wait_for()
             assert page.locator("#polls").get_attribute("open") is not None
+            assert status.inner_text()=="점검 후 수집 기록 변경"
+            assert status.inner_text() in progress.get_attribute("aria-valuetext")
+            assert progress.evaluate("el=>getComputedStyle(el).accentColor") == status.evaluate(
+                "el=>getComputedStyle(el).color")
+            assert "다음 봉 점검" in page.locator("#supervision-note").inner_text()
+            assert progress.is_visible() and "연속 1회" in counts.inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
             assert "같은 봉 복구 1건" in failures.inner_text()
             assert "1.000초 후 기존 봉 재확인" in failures.inner_text()
             assert stored.all_text_contents()[:4]==["9,945개","39,997줄","9,945회","9,945회"]
@@ -373,6 +380,9 @@ def run(path):
             assert not positions.is_visible() and not positions.text_content()
             assert not shared_news.is_visible() and not shared_news.text_content()
             assert status.inner_text()=="이번 봉 점검 대기"
+            assert "점검 후 수집 기록 변경" not in progress.get_attribute("aria-valuetext")
+            assert not progress.evaluate("el=>el.classList.contains('pending')")
+            assert "다음 봉 점검" not in page.locator("#supervision-note").inner_text()
             assert runs.inner_text().count("시작 01-01 12:05:10 UTC")==2
             assert runs.inner_text().count("1봉 / 최소 289봉")==2
             assert runs.inner_text().count("최근 중단 요인")==2
