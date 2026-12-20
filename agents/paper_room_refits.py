@@ -11,13 +11,18 @@ import sys
 from threading import Lock
 import zlib
 
+from agents.historical_ohlcv_quality_v244 import MAX_BARS
 from agents.paper_room_advisors import (Advisor, CLASSES, EXIT_OFFSET, FEATURES, HISTORY,
                                       Panel, TRAIN_BARS, label, train)
-from agents.paper_room_daily import DailyModels, _fit_window, _frequency
+from agents.paper_room_daily import DAY_BARS, DailyModels, _fit_window, _frequency
 
 _START = ("import sys; sys.path.insert(0,sys.argv[1]); "
           "from agents.paper_room_refits import _worker; _worker()")
 _ROOT = Path(__file__).resolve().parents[1]
+# Each venue can start a fit on the first signal and every DAY_BARS
+# thereafter. A paired refresh must retain both complete sets. Continue
+# to key by every input byte so an overlap or correction cannot alias.
+_CACHE_LIMIT = 2 * (1 + (MAX_BARS - 1) // DAY_BARS)
 _CACHE = OrderedDict()
 _LOCK = Lock()
 
@@ -96,6 +101,6 @@ class MonitorDaily(DailyModels):
             for key in windows:
                 _CACHE[key] = found[key]
                 _CACHE.move_to_end(key)
-            while len(_CACHE)>36:
+            while len(_CACHE)>_CACHE_LIMIT:
                 _CACHE.popitem(last=False)
         return [found[key] for key in windows]

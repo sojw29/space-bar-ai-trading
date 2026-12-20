@@ -1,4 +1,5 @@
 """Optional local read benchmark. Synthetic data lives only in a temporary folder."""
+import argparse
 from contextlib import closing
 from datetime import timedelta
 from hashlib import sha256
@@ -13,6 +14,7 @@ from agents.paper_room import LOOKBACK, replay
 from agents.paper_room_daily import DailyModels, _fit_window
 from agents.paper_room_forward_votes import _opinion, _payload
 from agents.paper_room_monitor import snapshot
+from agents import paper_room_refits as refits
 from agents.paper_room_refits import _CACHE
 from agents.paper_room_news import collect_news
 from agents.paper_room_observer import encode, observe
@@ -22,16 +24,21 @@ from test_paper_room_observer import END, NOW, market, rss
 COUNT = MAX_BARS - LOOKBACK + 1
 
 
-def build_fixture(book, log, journal, advisory, seed):
+def build_fixture(book, log, journal, advisory, seed, *, peer=False):
     # Use the real first receipt and replay once. Calling the observer and
     # recorder 9,946 times would benchmark repeated writes instead of reads.
-    first = observe(book,provider="bybit",market_fetch=lambda _:market(),
+    if peer:
+        from test_paper_room_venues import reference_market
+    first = observe(book,provider="okx" if peer else "bybit",
+                    market_fetch=lambda _:reference_market(0) if peer else market(),
                     news_fetch=rss,clock=lambda:NOW)["snapshot"]
+    scale = 1.01 if peer else 1.
     rows = seed[-(LOOKBACK-1):]
     for i in range(COUNT):
         price = 100 + (i-1)*.1
-        rows.append(dict(timestamp_ms=END+(i-1)*INTERVAL_MS,open=price-.01,high=price+.02,
-                         low=price-.02,close=price,volume=1100. if i else 2000.))
+        rows.append(dict(timestamp_ms=END+(i-1)*INTERVAL_MS,open=(price-.01)*scale,
+                         high=(price+.02)*scale,low=(price-.02)*scale,close=price*scale,
+                         volume=1100. if i or peer else 2000.))
     trace = replay(rows,trace=True)
     receipts = {}
     digest = sha256(b"[")
@@ -117,5 +124,47 @@ def run():
                   len(raw),"bytes",round(elapsed,3),"seconds",flush=True)
 
 
+def paired():
+    from test_paper_room_paired_panels import reference_seed
+
+    with tempfile.TemporaryDirectory() as folder:
+        def build(name,seed,peer):
+            paths = [Path(folder)/(name+suffix) for suffix in (".db",".jsonl","-votes.db")]
+            model = DailyModels.from_history(seed)
+            now = build_fixture(*paths,model,seed,peer=peer)
+            return paths,model,now
+
+        primary,model,now = build("main",seed_data(),False)
+        reference,other,then = build("other",reference_seed(),True)
+        assert now==then
+        _fit_window.cache_clear()
+        _CACHE.clear()
+        baseline = None
+        for label in ("cold","warm"):
+            with patch.object(refits,"_train_missing",wraps=refits._train_missing) as fit:
+                start = perf_counter()
+                result = snapshot(primary[0],clock=now.timestamp,poll_log=primary[1],advisory=model,
+                                  vote_journal=primary[2],reference=reference[:2],
+                                  reference_panel=(reference[2],other))
+                raw = encode(result).encode()
+                elapsed = perf_counter()-start
+                missed = sum(len(call.args[0]) for call in fit.call_args_list)
+            comparison = result["readiness"]["venue_comparison"]
+            assert comparison["recorded_panels"]["paired"]==comparison["paired_bars"]==288
+            assert not result["orders_enabled"] and not comparison["recorded_panels"]["used_for_decisions"]
+            print("paired",label,COUNT,"records each",missed,"misses",len(raw),"bytes",
+                  round(elapsed,3),"seconds",flush=True)
+            if baseline is None:
+                assert missed==70
+                baseline = raw
+            else:
+                assert missed==0 and raw==baseline
+
+
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paired",action="store_true",help="Verify two full books and both model caches")
+    if parser.parse_args().paired:
+        paired()
+    else:
+        run()
