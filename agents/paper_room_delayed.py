@@ -184,7 +184,7 @@ def _historical_replay(rows, sample, panels):
     import json
     from agents.paper_room import replay
     from agents.paper_room_minutes import checked_discussion
-    from agents.paper_room_scoring import timing_sensitivity
+    from agents.paper_room_scoring import timing_sensitivity, vote_limits
 
     baseline = replay(sample,trace=True)
     steps = baseline["timeline"]
@@ -201,6 +201,9 @@ def _historical_replay(rows, sample, panels):
     return {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,
             "input_sha256":sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest(),
             "daily_fits":len(panels.panels), "delayed":delayed,
+            "fit_limits":[{"training_sha256":panel.training_sha256,
+                           "trained_through_ms":panel.models[0].trained_through_ms,
+                           "vote_limits":vote_limits(panel)} for panel in panels.panels],
             "timing_sensitivity":timing_sensitivity(sample,votes,panels.references),
             "immediate_rules":{"base":baseline["summary"],
                                "double_cost":replay(sample,stress=True)["summary"]},

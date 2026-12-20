@@ -188,6 +188,7 @@ function showForward(votes,latestMs){
   select.replaceChildren();
   $('fit-scope').hidden = true;
   $('fit-counts').textContent = $('fit-targets').textContent = '';
+  $('fit-limits').replaceChildren();
   $('forward-scores').replaceChildren();
   $('forward-outcome').textContent = $('forward-next').textContent = '';
   $('forward-reference').hidden = true;
@@ -229,10 +230,28 @@ function showForward(votes,latestMs){
     select.add(new Option(label+' · '+utc(fit.trained_through_ms),id));
   }
   select.value = fits.has(previous) ? previous : '';
-  const renderScores = ()=>showScores(fits.get(select.value) || votes);
+  const renderScores = ()=>{
+    const chosen = fits.get(select.value);
+    showScores(chosen || votes);
+    showVoteLimits(chosen || fits.get(votes.training_sha256),
+      chosen?'선택한 모델':votes.expired?'마지막 만료 모델':'현재 모델');
+  };
   select.onchange = renderScores;
   renderScores();
   $('fit-scope').hidden = false;
+}
+
+function showVoteLimits(fit,label){
+  const box = $('fit-limits');
+  const {upper_bp:bounds,excluded_consensus:excluded} = fit.vote_limits;
+  const blocked = excluded.map(side=>directions[side]).join('·');
+  box.replaceChildren(node('small',label+' · '+utc(fit.trained_through_ms)+' 학습 종료'));
+  if (blocked) box.append(node('strong',blocked+' 합의 불가','warning'));
+  box.append(node('small','방향 합의에는 확률 50% 이상인 표가 2개 필요합니다. 아래는 입력 범위와 가중치로 계산한 상한입니다. 상한이 50% 이상이어도 실제 투표는 달라질 수 있습니다.'));
+  const percent = value=>value===null?'산출 불가':fmt(value/100,2)+'%';
+  for (const [name,limits] of Object.entries(bounds)){
+    box.append(node('small',name+' · 상승 상한 '+percent(limits.LONG)+' · 하락 상한 '+percent(limits.SHORT)));
+  }
 }
 
 function showScores(scope){

@@ -10,6 +10,7 @@ from agents.paper_room_daily import DailyModels, DAY_BARS, load_advisory
 from agents.paper_room_forward_votes import inspect, record
 from agents.paper_room_monitor import snapshot
 from agents.paper_room_observer import observe, encode
+from agents.paper_room_scoring import vote_limits
 
 if __package__:
     from .test_paper_room_advisors import history
@@ -173,6 +174,9 @@ class DailyTests(unittest.TestCase):
         self.assertNotAlmostEqual(old_loss,new_loss)
         previous,current = votes["fit_scores"]
         self.assertEqual(previous,settled)
+        self.assertEqual(previous["vote_limits"],vote_limits(active.panels[0]))
+        self.assertEqual(current["vote_limits"],vote_limits(active.panels[1]))
+        self.assertNotEqual(previous["vote_limits"],current["vote_limits"])
         self.assertEqual((current["recorded"],current["matured"],current["pending"]),(9,1,1))
         for name,agent in votes["agents"].items():
             self.assertAlmostEqual(previous["agents"][name]["frequency_brier"],old_loss)
