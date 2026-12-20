@@ -76,6 +76,15 @@ def run(path):
             page.click("#venue-status")
             assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
             assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
+            positions = page.locator("#venue-positions")
+            assert positions.locator("dd").all_text_contents()==[
+                "미보유 · 진입 대기","미보유","0봉","1봉","0봉","0봉","1봉","0봉"]
+            assert "BYBIT · 상승 · 미보유 · 진입 대기" in positions.inner_text()
+            assert "OKX · 관망 · 미보유" in positions.inner_text()
+            assert "거래량 확인 조건을 충족하지 못했습니다." in positions.inner_text()
+            positions.locator("button").click()
+            assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
+            page.click("#candle-reset")
             shared_news = page.locator("#venue-news")
             assert shared_news.is_visible()
             assert "주소와 제목 일치 2건" in shared_news.inner_text()
@@ -217,6 +226,7 @@ def run(path):
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
             assert "과거 기록" in page.locator("#checks").inner_text()
             assert not page.locator("#venue-check").is_visible()
+            assert not positions.text_content()
             assert not shared_news.text_content()
             assert "점검 보류" in status.inner_text()
             assert not counts.text_content() and not progress.is_visible()
@@ -249,6 +259,7 @@ def run(path):
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
+            assert not positions.is_visible() and not positions.text_content()
             assert not shared_news.is_visible() and not shared_news.text_content()
             assert status.inner_text()=="이번 봉 점검 대기"
             assert runs.inner_text().count("시작 01-01 12:05:10 UTC")==2

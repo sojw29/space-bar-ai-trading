@@ -13,11 +13,12 @@ DAY = 86_400_000
 
 def _observations(report):
     bars, steps, receipts = report["_evidence"]
-    return {bars[i]["timestamp_ms"]:(bars[i]["close"],steps[i-LOOKBACK+1]["meeting"])
+    return {bars[i]["timestamp_ms"]:(bars[i]["close"],steps[i-LOOKBACK+1])
             for i in receipts}
 
 
-def _rule_summary(price, meeting):
+def _rule_summary(price, step):
+    meeting = step["meeting"]
     analysis = meeting["analysis"]
     commander = analysis["commander"]
     return {"close":price, "verdict":meeting["verdict"], "review":meeting["review"],
@@ -29,7 +30,7 @@ def _disagreement(stamp, main, ref):
     # Both replays already checked the complete six-person meeting. Match by
     # voter identity and expose only the decisions that differ at this bar.
     def votes(observation):
-        _, meeting = observation
+        meeting = observation[1]["meeting"]
         return {v["agent"]:v["decision"] for v in meeting["analysis"]["agents"]}
 
     left, right = votes(main), votes(ref)
@@ -37,6 +38,34 @@ def _disagreement(stamp, main, ref):
             "primary":_rule_summary(*main), "reference":_rule_summary(*ref),
             "vote_differences":[{"agent":name, "primary":vote, "reference":right[name]}
                                 for name,vote in left.items() if vote!=right[name]]}
+
+
+def _book_state(step):
+    # The quantity includes this bar's simulated fill. The next intent
+    # may be rejected or retried and cannot affect that quantity yet.
+    intent = step["next_intent"]
+    return {"holding":step["quantity"] > 0, "next_side":intent["side"] if intent else None,
+            "verdict":step["meeting"]["verdict"], "reason":step["reason"]}
+
+
+def _compare_books(stamps, main, ref):
+    counts = {"both_flat":0, "both_long":0, "primary_only":0, "reference_only":0}
+    different = same_verdict = 0
+    last = None
+    for stamp in stamps:
+        left = _book_state(main[stamp][1])
+        right = _book_state(ref[stamp][1])
+        if left["holding"]:
+            counts["both_long" if right["holding"] else "primary_only"] += 1
+        else:
+            counts["reference_only" if right["holding"] else "both_flat"] += 1
+        if left["next_side"] != right["next_side"]:
+            different += 1
+            same_verdict += int(left["verdict"] == right["verdict"])
+            last = {"bar_open_ms":stamp, "primary":left, "reference":right}
+    # The two latest direct observations are always in a paired window.
+    return {**counts, "different_intents":different, "different_intents_on_agreement":same_verdict,
+            "last_intent_difference":last, "latest":{"primary":left, "reference":right}}
 
 
 def _paired(primary, other, now, news=None):
@@ -61,9 +90,9 @@ def _paired(primary, other, now, news=None):
     for stamp in range(start,latest+1,INTERVAL_MS):
         if stamp not in main or stamp not in ref:
             continue
-        price, meeting = main[stamp]
-        reference, other_meeting = ref[stamp]
-        verdict, peer = meeting["verdict"], other_meeting["verdict"]
+        price, step = main[stamp]
+        reference, other_step = ref[stamp]
+        verdict, peer = step["meeting"]["verdict"], other_step["meeting"]["verdict"]
         difference = 10_000 * (price/reference - 1)
         if not isfinite(difference):
             raise ValueError("INVALID_CLOSE_COMPARISON")
@@ -81,7 +110,7 @@ def _paired(primary, other, now, news=None):
             "primary_verdict":verdict, "reference_verdict":peer,
             "window_start_ms":start, "paired_bars":len(matched), "excluded_bars":slots-len(matched),
             "max_absolute_bps":maximum, "different_verdicts":disagreements,
-            "last_disagreement":detail}
+            "last_disagreement":detail, "paper_positions":_compare_books(matched,main,ref)}
     if news is not None:
         result["news_overlap"] = news_overlap(matched,*news)
     return result
