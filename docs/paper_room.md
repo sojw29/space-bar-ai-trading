@@ -1288,3 +1288,32 @@ opportunities in the rule control. A change to the training labels can
 alter votes, so their reviewed positions may diverge. Neither arm can
 write a forecast or authorize a trade. These histories were already
 inspected. No result can qualify as independent release evidence.
+
+#### Matched experiment results
+
+Commit `67127ce` fixed the comparison before the first evaluation on
+these three inputs. The label-change column gives the range per daily
+fit out of 1,954 shared signal indices. Each trader column gives two
+counts out of seven starts. The first counts improvements over the
+matched immediate-label model. The second counts improvements over the
+training frequency.
+
+| History | Daily fits | Changed labels | ATLAS | ORBIT | ECHO | Entry candidates withheld by each panel, per cost case |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| September | 21 | 339–501 | 1 / 3 | 4 / 4 | 3 / 1 | 234 of 234 |
+| October | 24 | 318–415 | 0 / 1 | 3 / 1 | 3 / 1 | 224 of 224 |
+| Development | 14 | 563–647 | 3 / 7 | 2 / 6 | 4 / 7 | 167 of 167 |
+
+Across the 63 dependent trader, history and offset comparisons, 23
+favored alignment over the matched control, 31 favored alignment over
+frequency, and only 13 favored it over both. All three screens were
+blocked. Both reviewed books stayed flat at both cost levels. Changing
+the target alone did not resolve inactivity. Retain the existing field
+models. No threshold adjustments follow from this experiment.
+
+A separate calculation from open prices reproduced training label
+changes, the reference losses and all paired differences. The two
+rule controls matched under each cost assumption. Tests compared the
+two experimental fits with the frozen optimizer using independent
+target calculations, including a feature exclusion and a last-open
+change that affects only the delayed label.
