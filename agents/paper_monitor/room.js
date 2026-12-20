@@ -1718,7 +1718,7 @@ function render(data){
   chart();
 }
 
-let active, closeMs, latest, failed, serverStale, suspended = false;
+let active, closeMs, latest, failed, serverStale, elapsedExpiry, suspended = false;
 const clockKey = 'monitor-clock-v1';
 function readClock(){
   let raw;
@@ -1753,7 +1753,8 @@ function status(){
   $('status').className = stale ? 'warning':'';
   const label = failed?'시세 수집 실패 · 마지막 기록만 표시':stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료';
   if ($('status').textContent!==label) $('status').textContent = label;
-  $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor(maxAge/1000)+'초';
+  $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor(maxAge/1000)+'초'+
+    (elapsedExpiry?' · 서버 경과 시간 반영':'');
   $('readiness').classList.toggle('historical',stale);
   if (stale) {
     $('checks').querySelector('dd').textContent = '과거 기록';
@@ -1849,14 +1850,21 @@ async function refresh(){
     try { stored = readClock(); } catch {
       return hideRoom('저장된 시각을 확인할 수 없습니다. 개인 주소를 새 탭에서 다시 여세요.');
     }
-    if (!Number.isSafeInteger(data.monitor.latest.bar_open_ms)) throw Error();
+    // New tabs have no saved browser estimate. Respect elapsed time
+    // already observed by this server, including on a different device.
+    const age = data.freshness_age_ms===undefined ? data.age_ms : data.freshness_age_ms;
+    const close = data.monitor.latest.bar_open_ms+300000;
+    if (!Number.isSafeInteger(data.monitor.latest.bar_open_ms) ||
+        !Number.isSafeInteger(data.age_ms) || !Number.isSafeInteger(age) || age<data.age_ms ||
+        !Number.isSafeInteger(close+age) || (age>=300000 && data.stale===false)) throw Error();
     render(data);
     try { sessionStorage.setItem('monitor-token',token); } catch {}
     // A delayed next candle only accounts for one interval of a longer outage.
     // Carry the verified time forward, then subtract the actual candle close.
     const now = performance.now(), wallNow = Date.now();
-    closeMs = data.monitor.latest.bar_open_ms+300000;
-    const fromServer = closeMs+data.age_ms+Math.max(0,now-started,wallNow-wall);
+    closeMs = close;
+    elapsedExpiry = age>=300000 && data.age_ms<300000;
+    const fromServer = closeMs+age+Math.max(0,now-started,wallNow-wall);
     const previous = Math.max(estimateClock(now,wallNow),estimateClock(now,wallNow,stored));
     rememberClock(Math.max(previous,fromServer),now,wallNow);
     failed = data.poll_health?.market_status==='FAILED';

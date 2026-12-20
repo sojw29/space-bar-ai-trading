@@ -856,12 +856,47 @@ the reference book or its poll log withholds the price comparison only.
 The next refresh verifies the changed input from disk. A change to the
 primary observation database or poll log still invalidates the whole read.
 
-The server also remembers the last successfully verified snapshot time
-to millisecond precision. A later request with an earlier server clock
-returns HTTP 503 even when both times are after the latest poll. The
-failed request cannot advance either the time or history checkpoint.
-Once the clock catches up, the server can resume checking snapshots.
-A new candle can reduce the displayed age while the server clock advances.
+#### Expire decisions across readers
+
+The HTTP server remembers both the wall time and an elapsed-time
+reading from the last successful audit. This protects a new tab or a
+second device that has no browser clock history. A five-minute candle
+can expire even if the server wall clock stops advancing.
+
+* `age_ms` measures the difference between the sampled server wall time
+  and the latest candle close. The offline snapshot keeps this contract.
+* HTTP responses also carry `freshness_age_ms`. Advance the previous
+  time estimate by elapsed nanoseconds and take the later of that value
+  and the current wall time. Subtract the current candle close, converting
+  to whole milliseconds only at the output. A new candle may legitimately
+  lower age. A single late candle cannot erase a longer outage.
+* At 300,000 ms the market check becomes historical. The server withholds
+  paired comparisons and marks verified supervision stale. The browser
+  includes the elapsed age when estimating its own clock. **서버 경과 시간
+  반영** identifies a candle that expired on the server's elapsed clock
+  while its wall-clock age was still below five minutes.
+* Only wall time can establish that an observation, forecast or supervision
+  receipt has already arrived. The estimate cannot make future records
+  eligible, add coverage or advance a recording deadline. A wall-clock
+  rollback at millisecond precision, a decreasing elapsed clock or a
+  failed clock read returns an empty HTTP 503. Clock state and history
+  checkpoints advance together after a successful audit.
+
+Linux uses the boot clock including system suspend when available. The
+monotonic fallback can exclude sleep on some systems. One shared audit
+takes one elapsed sample for all readers. Each server starts without a
+prior sample. No reader can infer time lost before the first verified
+snapshot, across server restarts or while both time sources are frozen.
+
+For a replay of copied Bybit and OKX sessions with both journals and
+supervision connected, hold the wall clock fixed. At 299,999 ms the
+original checks remained unchanged. At 300,000 ms both venue orders
+returned a stale market and stale supervision, withheld the comparison
+and retained the same historical book and model votes. Moving the test
+elapsed clock back one nanosecond produced HTTP 503. Restoring it
+recovered the historical response.
+
+#### Carry freshness through browser suspension
 
 The page estimates the latest verified time from the candle close,
 server-reported age and request duration. It also advances its prior

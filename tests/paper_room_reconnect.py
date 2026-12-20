@@ -111,6 +111,42 @@ def slow_audit(page):
     page.locator("#content").wait_for()
 
 
+def check_server_elapsed(browser, path):
+    """Fresh storage must not discard time observed by a different reader."""
+    clock = [NOW.timestamp()]
+    observe(path,provider="bybit",market_fetch=lambda _:market(),news_fetch=rss,clock=lambda:NOW)
+    with patch.object(room,"_elapsed_ns",return_value=0) as timer, monitor(path,clock) as (port,token):
+        url = f"http://127.0.0.1:{port}/#"+token
+        first = browser.new_page()
+        first.goto(url)
+        first.locator("#content").wait_for()
+        assert "장부 확인 완료" in first.locator("#status").inner_text()
+        first.close()
+        for elapsed in (100,200,290):
+            timer.return_value = elapsed*1_000_000_000
+            page = browser.new_page(viewport={"width":320,"height":740},is_mobile=True)
+            page.set_default_timeout(5000)
+            page.goto(url)
+            page.locator("#content").wait_for()
+            age = page.locator("#age").inner_text()
+            assert elapsed+10<=int(age.split("후 ")[1].split("초")[0])<elapsed+15
+            assert ("과거 판단" in page.locator("#decision").inner_text())==(elapsed==290)
+            if elapsed<290:
+                page.close()
+        assert "서버 경과 시간 반영" in age
+        assert "과거 기록" in page.locator("#checks").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        later = NOW+timedelta(minutes=5)
+        observe(path,provider="bybit",market_fetch=lambda _:market(1),news_fetch=rss,clock=lambda:later)
+        page.evaluate("refresh()")
+        assert not page.locator("#content").is_visible()
+        clock[0] = later.timestamp()
+        page.evaluate("refresh()")
+        assert "장부 확인 완료" in page.locator("#status").inner_text()
+        assert "서버 경과 시간 반영" not in page.locator("#age").inner_text()
+        page.close()
+
+
 def check_mobile_age(browser, path):
     """A frozen server and a tab reload must not renew an old decision."""
     clock = [NOW.timestamp()]
@@ -276,6 +312,7 @@ def run(path):
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         simultaneous_views(browser,path,clock)
         check_mobile_age(browser,path.with_name("mobile-age.sqlite"))
+        check_server_elapsed(browser,path.with_name("server-elapsed.sqlite"))
         context = browser.new_context(viewport={"width":320,"height":740}, is_mobile=True, has_touch=True)
         page = context.new_page()
         page.set_default_timeout(4000)
