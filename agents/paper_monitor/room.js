@@ -371,6 +371,60 @@ function showReceipt(item,event,pending,book,expanded){
   item.append(box);
 }
 
+function signedAmount(value){
+  if (!Number.isFinite(value)) throw Error();
+  return Math.abs(value)<.00005?'0.0000':(value>0?'+':'')+fmt(value,4);
+}
+
+function pnlColumn(title,parts,closed){
+  const rows = [
+    [closed?'신호 종가 간 변동':'진입 신호 종가부터 평가 종가까지',parts.signal_move],
+    ['진입 대기',parts.entry_wait]
+  ];
+  if (closed) rows.push(['첫 청산 대기',parts.exit_wait],['청산 재시도',parts.retry_move]);
+  rows.push(['수수료',-parts.fees],['스프레드',-parts.spread],['슬리피지',-parts.slippage],
+    [closed?'실현 손익':'미실현 손익',parts.net_pnl]);
+  const grid = node('dl','');
+  for (const [name,value] of rows){
+    grid.append(node('dt',name),node('dd',signedAmount(value),value>0?'up':value<0?'down':''));
+  }
+  const panel = node('div','');
+  panel.append(node('small',title+' · USDT'),grid);
+  return panel;
+}
+
+function showOpenPosition(item,position,run,book,expanded){
+  if (Boolean(run.summary.open_quantity)!==Boolean(position)) throw Error();
+  if (!position) return;
+  const p = position;
+  if (p.quantity!==run.summary.open_quantity || p.entry_open_ms!==run.protection.entry_ms ||
+      p.mark_bar_ms!==bars.at(-1).timestamp_ms || p.mark_close!==bars.at(-1).close ||
+      p.entry_open_ms!==p.entry_signal_ms+600000 || p.evidence_ms<p.entry_signal_ms+300000 ||
+      p.evidence_ms>=p.entry_open_ms || !Number.isFinite(run.settlement.unrealized) ||
+      Math.abs(p.parts.net_pnl-run.settlement.unrealized)>1e-8) throw Error();
+  const box = node('details','','open-position');
+  box.dataset.key = book+'-open-'+p.entry_signal_ms;
+  box.open = expanded.has(box.dataset.key);
+  const review = p.decision==='LONG'?'진입 동의':'진입 보류';
+  box.append(node('summary','보유 손익 · '+signedAmount(p.parts.net_pnl)+' USDT · 당시 모델 '+review));
+  if (p.gap) box.append(node('small','진입 신호 이후 관측이 누락된 구간이 있습니다.','warning'));
+  if (p.exit_rejections) box.append(node('small','청산 거절 '+p.exit_rejections+'회 · 아직 보유 중','warning'));
+  const columns = node('div','','pnl-columns');
+  const origin = node('div','','pnl-origin');
+  receiptBar(origin,'진입 신호 봉',p.entry_signal_ms);
+  origin.append(node('small','예측 저장 '+utc(p.evidence_ms,true)+' · '+panelReason[p.reason]));
+  for (const v of p.votes){
+    origin.append(node('small',v.agent+' · '+directions[v.decision]+' · '+voteBasis[v.reason]));
+  }
+  receiptBar(origin,'진입 기준 봉',p.entry_open_ms);
+  origin.append(node('small','신호 종가 '+fmt(p.entry_close)+' → 진입 시가 '+fmt(p.entry_open)));
+  receiptBar(origin,'평가 기준 봉',p.mark_bar_ms);
+  origin.append(node('small','보유 '+fmt(p.quantity,8)+' BTC · 평가 종가 '+fmt(p.mark_close)+' USDT'));
+  columns.append(origin,pnlColumn('마지막 확인 봉 기준',p.parts,false));
+  box.append(columns,node('small','모의 진입 비용만 반영했습니다. 청산 전까지 손익은 확정되지 않습니다.'));
+  item.append(box);
+}
+
 function showClosedAttribution(item,run,book,expanded){
   const {closed,with_gaps:gaps,totals,latest} = run.closed_attribution;
   if (closed!==run.summary.closed_trades || Boolean(closed)!==Boolean(latest) ||
@@ -379,23 +433,7 @@ function showClosedAttribution(item,run,book,expanded){
   const box = node('details','','pnl-breakdown');
   box.dataset.key = book+'-pnl';
   box.open = expanded.has(box.dataset.key);
-  const amount = value=>Math.abs(value)<.00005?'0.0000':(value>0?'+':'')+fmt(value,4);
-  box.append(node('summary','청산 손익 분석 · '+closed+'건 · '+amount(totals.net_pnl)+' USDT'));
-  function breakdown(title,parts){
-    const rows = [
-      ['신호 종가 간 변동',parts.signal_move],['진입 대기',parts.entry_wait],
-      ['첫 청산 대기',parts.exit_wait],['청산 재시도',parts.retry_move],
-      ['수수료',-parts.fees],['스프레드',-parts.spread],['슬리피지',-parts.slippage]
-    ];
-    const grid = node('dl','');
-    for (const [name,value] of [...rows,['실현 손익',parts.net_pnl]]){
-      if (!Number.isFinite(value)) throw Error();
-      grid.append(node('dt',name),node('dd',amount(value),value>0?'up':value<0?'down':''));
-    }
-    const panel = node('div','');
-    panel.append(node('small',title+' · USDT'),grid);
-    columns.append(panel);
-  }
+  box.append(node('summary','청산 손익 분석 · '+closed+'건 · '+signedAmount(totals.net_pnl)+' USDT'));
   if (gaps) box.append(node('small','관측 누락 구간을 포함한 거래 '+gaps+'건','warning'));
   const columns = node('div','','pnl-columns');
   const origin = node('div','','pnl-origin');
@@ -409,8 +447,8 @@ function showClosedAttribution(item,run,book,expanded){
   origin.append(node('small','종가 '+fmt(latest.exit_close)+' → 첫 청산 시가 '+fmt(latest.first_exit_open)));
   if (latest.exit_rejections) origin.append(node('small','청산 거절 '+latest.exit_rejections+
     '회 · 최종 시가 '+fmt(latest.exit_open),'warning'));
-  breakdown('최근 청산 손익',latest.parts);
-  if (closed>1) breakdown('전체 청산 합계',totals);
+  columns.append(pnlColumn('최근 청산 손익',latest.parts,true));
+  if (closed>1) columns.append(pnlColumn('전체 청산 합계',totals,true));
   box.append(columns);
   box.append(node('small','신호 봉 종가와 체결 기준 시가의 차이를 모의 수량으로 계산했습니다.'));
   item.append(box);
@@ -422,14 +460,10 @@ function showBookDifference(label,pair){
     ACTIVE_GUARD:'손실 제한 적용',REJECTED_FILL:'체결 거절 이력',RISK_HALT:'누적 손실 제한',
     NONPOSITIVE_RESULT:'수익 기준 미달',NO_INCREMENTAL_RETURN:'규칙 대비 개선 미확인'
   };
-  const signed = x=>{
-    if (!Number.isFinite(x)) throw Error();
-    return Math.abs(x)<.00005?'0.0000':(x>0?'+':'')+fmt(x,4);
-  };
   const card = node('div','');
   card.append(node('b',label+' · 모델 검토 − 규칙'),
-    node('small','실현손익 차이 '+signed(pair.realized_increment_usdt)+' USDT'),
-    node('small','미실현 포함 수익률 차이 '+signed(pair.increment_pct_points)+'%p'));
+    node('small','실현손익 차이 '+signedAmount(pair.realized_increment_usdt)+' USDT'),
+    node('small','미실현 포함 수익률 차이 '+signedAmount(pair.increment_pct_points)+'%p'));
   for (const [name,issues] of [['규칙',pair.control_blockers],['모델 검토',pair.reviewed.failures]]){
     if (issues.length) card.append(node('small',name+' · '+issues.map(code=>reasons[code]||'확인 필요').join(', '),'warning'));
   }
@@ -469,6 +503,7 @@ function showDelayed(data){
         ' · 미실현 '+fmt(costs.unrealized,3)+' USDT','cash-flow'));
       showProtection(item,run);
       const book = scenario+'-'+key;
+      showOpenPosition(item,pair.open_positions[key],run,book,expanded);
       showReceipt(item,run.pending,true,book,expanded);
       showReceipt(item,run.last_execution,false,book,expanded);
       showClosedAttribution(item,run,book,expanded);

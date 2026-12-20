@@ -1792,6 +1792,36 @@ reusing the same market observations.
 This single paired paper episode checks timing and accounting.
 It cannot establish an advantage from model review.
 
+### Review an open delayed position
+
+Expand **보유 손익** in a delayed book. Each cost scenario exposes
+`open_positions.rules` and `open_positions.reviewed` separately.
+An unfilled or rejected purchase has no position. After a simulated
+purchase, the panel decision and each trader's vote and reason come
+from that entry's signal record. A rule position can show a panel veto.
+A subsequent meeting, daily refit or rejected sale cannot replace those
+votes. Use the chart buttons to inspect the signal and reference open
+and the mark when those candles are in the rolling chart.
+
+The mark uses the latest available close, including while a sale is
+pending. Multiply the change from the signal close to that mark by the
+actual quantity. Add the signal close minus the entry reference open
+times quantity, then subtract the entry fee, spread and slippage once.
+This must reconcile to the book's unrealized P&L. The calculation
+includes no hypothetical exit price or sale cost. Rejected sales
+retain the position and count as attempts. The view flags gaps from
+the signal through the mark. Only a filled sale moves a trade into
+closed results. A new entry has its own expandable detail.
+
+On the 2026-12-20 09:35 UTC signal both venues recorded three WAIT
+votes. The delayed rule books entered at the 09:45 reference open.
+The reviewed books stayed flat. At the close of the 09:50 bar, a
+separate decimal calculation using the quantities saved before the
+entry bar was collected matched all four open marks within 1e-8 USDT.
+The base and doubled marks were −1.811696 and −2.760630 USDT on Bybit,
+and −1.753436 and −2.701669 USDT on OKX. These are interim values from
+the same interval, with no realized advantage established.
+
 ### Explain closed delayed trades
 
 Expand **청산 손익 분석** in a delayed book to see the latest completed

@@ -140,6 +140,33 @@ class DelayedAttribution:
         self.entry = self.first_exit = None
         self.rejections = 0
 
+    def open_position(self, costs, votes):
+        """Mark a filled entry against the latest close without inventing an exit."""
+        if self.entry is None:
+            _reconcile(costs["unrealized"],0.)
+            return None
+        start,buy = self.entry
+        signal,opening,mark = self.history[start],self.history[start+2],self.history[-1]
+        issued,discussion = votes[start]
+        qty = buy["quantity"]
+        _reconcile(buy["reference_price"],opening["open"])
+        move = qty*(mark["close"]-signal["close"])
+        wait = qty*(signal["close"]-opening["open"])
+        net = move+wait-buy["fee"]-buy["spread_cost"]-buy["slippage_cost"]
+        _reconcile(net,costs["unrealized"])
+        # Keep the original discussion even if a newer fit or an unsuccessful
+        # sale has replaced the latest meeting or execution on the monitor.
+        return {"entry_signal_ms":signal["timestamp_ms"],"entry_close":signal["close"],
+                "evidence_ms":int(issued.timestamp()*1000),
+                "entry_open_ms":opening["timestamp_ms"],"entry_open":opening["open"],
+                "mark_bar_ms":mark["timestamp_ms"],"mark_close":mark["close"],
+                "quantity":qty,"exit_rejections":self.rejections,
+                "gap":any(i not in self.receipts for i in range(start,len(self.history))),
+                "decision":discussion["decision"],"reason":discussion["reason"],
+                "votes":[{k:v[k] for k in ("agent","decision","reason")} for v in discussion["votes"]],
+                "parts":{"signal_move":move,"entry_wait":wait,"fees":buy["fee"],
+                         "spread":buy["spread_cost"],"slippage":buy["slippage_cost"],"net_pnl":net}}
+
     def report(self, summary, costs):
         if self.closed!=summary["closed_trades"]:
             raise ValueError("DELAYED_ATTRIBUTION_MISMATCH")

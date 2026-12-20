@@ -136,6 +136,9 @@ def run(path):
             assert "최신 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "규칙 원안 상승 → 모델 결론 관망" in page.locator("#minutes-result").inner_text()
             initial_minutes=page.locator("#minutes-votes").inner_text()
+            entry_votes = [" · ".join([v.locator("b").inner_text(),v.locator("strong").inner_text(),
+                                      v.locator("span").inner_text().split(" · ")[0]])
+                           for v in page.locator("#minutes-votes li").all()]
             page.click("#panel-review summary")
             assert page.locator("#model-history li").count()==3
             assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
@@ -267,6 +270,23 @@ def run(path):
             assert "실현손익 차이 0.0000 USDT" in differences.first.inner_text()
             assert "미실현 포함 수익률 차이 -" in differences.first.inner_text()
             assert not page.locator(".pnl-breakdown").count()
+            held = page.locator("#delayed-books .open-position")
+            assert held.count()==2
+            held.first.locator("summary").click()
+            description = held.first.inner_text()
+            assert "당시 모델 진입 보류" in description and "모의 진입 비용만" in description
+            assert all(vote in description for vote in entry_votes)
+            values = [float(value) for value in held.first.locator("dd").all_text_contents()]
+            assert len(values)==6 and abs(sum(values[:-1])-values[-1])<.0004
+            assert all(x<0 for x in values[2:5])
+            assert held.first.locator("summary").inner_text()!=held.last.locator("summary").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            held.first.locator("button").first.click()
+            assert "01-01 11:55 UTC" in page.locator("#candle-at").inner_text()
+            assert "평가 기준 봉 01-01 12:30 UTC" in held.first.inner_text()
+            held.first.locator("button").last.click()
+            assert "01-01 12:30 UTC" in page.locator("#candle-at").inner_text()
+            page.click("#candle-reset")
             receipts.first.locator("summary").click()
             assert "가격 수신 01-01 12:10:10 UTC" in receipts.first.inner_text()
             assert "시가 100.09 USDT · 직접 관측" in receipts.first.inner_text()
@@ -342,12 +362,17 @@ def run(path):
                     assert "모의 체결가" not in receipts.first.inner_text()
                     assert receipts.first.locator("button").count()==1
                     assert "청산 가격 대기" in page.locator("#delayed-books .exit-detail").first.inner_text()
+                    assert held.first.evaluate("el=>el.open")
+                    assert "당시 모델 진입 보류" in held.first.inner_text()
+                    assert "평가 기준 봉 01-01 13:00 UTC" in held.first.inner_text()
+                    assert float(held.first.locator("dd").last.inner_text())!=values[-1]
                     assert "기준 시가 01-01 13:10 UTC" in page.locator("#delayed-books .exit-detail").first.inner_text()
                     assert page.evaluate("document.documentElement.scrollWidth")<=320
             clock[0] = NOW.timestamp()+15*300
             page.click("#refresh")
             page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
             assert protection.count()==0
+            assert held.count()==0
             assert "미청산 포지션" not in differences.first.inner_text()
             assert "실현손익 차이 -" in differences.first.inner_text()
             assert "규칙 대비 개선 미확인" in differences.first.inner_text()
