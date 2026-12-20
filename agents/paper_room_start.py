@@ -19,7 +19,7 @@ from agents.paper_room_receipts import PERIOD, validate_session
 from agents.paper_room_seed import _fetch, capture
 from agents.paper_room_session import CHECK_OFFSET, _phase, _verify
 from agents.paper_room_supervision import _ordered_clock, sample
-from agents.paper_room_timing import slot_ms
+from agents.paper_room_timing import PollClock, slot_ms
 
 
 def _sync(folder):
@@ -50,7 +50,7 @@ def _build(folder, provider, session, clock, sleep, collect, fetch):
     slot = int(target.timestamp())
     signal = (slot-PERIOD)*1000
     book.touch(mode=0o600,exist_ok=False)
-    poll = collect(book,provider=provider,clock=clock)
+    poll = collect(book,provider=provider,clock=PollClock(clock, target))
     if (not poll["inserted"] or poll["snapshot"]["source"]!=PROVIDERS[provider]
             or poll["snapshot"]["bar_open_ms"]!=signal):
         raise ValueError("INVALID_FIRST_OBSERVATION")

@@ -125,6 +125,35 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(len(self.run_polls(collect, sleep=lambda _:self.sleep(jump))), 1)
         self.assertEqual(collect.call_count, 3)
 
+    def test_rollback_after_retry_wake_stops_before_the_market_read(self):
+        fetch = Mock(side_effect=TimeoutError())
+        def collect(path,provider,clock):
+            if self.waits:
+                self.time -= timedelta(microseconds=1)
+            return observe(path,provider=provider,market_fetch=fetch,clock=clock)
+        stream = monitor(self.path,provider="bybit",polls=1,collect=collect,
+                         retry_once=True,clock=lambda:self.time,sleep=self.sleep)
+        self.assertEqual(next(stream)["error"],"NETWORK_TIMEOUT")
+        with self.assertRaisesRegex(RuntimeError,"CLOCK_ROLLBACK"):
+            next(stream)
+        fetch.assert_called_once_with("BTCUSDT")
+        self.assertEqual(self.waits,[10])
+        self.assertFalse(self.path.exists())
+
+    def test_local_clock_failure_does_not_count_as_a_network_attempt(self):
+        for fault in (TimeoutError(),ValueError("CLOCK_ROLLBACK")):
+            clock = Mock(side_effect=[NOW,fault,NOW,NOW])
+            fetch = Mock(side_effect=AssertionError())
+            def collect(path,**kw):
+                return observe(path,market_fetch=fetch,**kw)
+            stream = monitor(self.path,provider="bybit",polls=1,clock=clock,collect=collect,
+                             retry_once=True,sleep=self.sleep)
+            with self.assertRaisesRegex(RuntimeError,"POLL_CLOCK_UNAVAILABLE"):
+                next(stream)
+            fetch.assert_not_called()
+            self.assertFalse(self.waits)
+            self.assertFalse(self.path.exists())
+
     def test_old_or_untrusted_error_names_do_not_reach_the_monitor(self):
         first = observe(self.path, provider="bybit", market_fetch=lambda _:market(),
                         news_fetch=rss, clock=lambda:NOW)

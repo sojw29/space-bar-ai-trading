@@ -113,6 +113,16 @@ class StartTests(unittest.TestCase):
         self.assertFalse(self.requests)
         self.pages.assert_not_called()
 
+    def test_pause_before_initial_request_cannot_start_in_a_different_slot(self):
+        def paused(path,**kw):
+            self.sleep(285)
+            return self.collect(path,**kw)
+        with self.assertRaisesRegex(RuntimeError,"MISSED_POLL_SLOT"):
+            self.start(collect=paused)
+        self.assertFalse(self.requests)
+        self.pages.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()),[])
+
     def test_clock_boundary_and_rollback_abort_before_another_page(self):
         def stall(url):
             self.sleep(300)
