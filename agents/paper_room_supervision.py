@@ -105,6 +105,7 @@ def _review(database, poll_log, journal, advisory, log, session, checkpoint, clo
                             "attempts","failures","duplicates","uninterrupted_bars","uninterrupted_seconds",
                             "news_covered_bars","news_covered_seconds")},
                         "forecast_counts":report["readiness"]["forecast_counts"],
+                        "forecast_timing":votes["forecast_timing"],
                         "risk_checks":report["risk_checks"]}}
 
 

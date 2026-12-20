@@ -173,6 +173,43 @@ function showMinutes(meeting,latestMs){
   $('minutes').hidden = false;
 }
 
+function windowSeconds(us){
+  if (!Number.isSafeInteger(us) || us<0 || us>300000000) throw Error();
+  return fmt(us/1000000,us%1000 ? 6 : 3)+'초';
+}
+
+function showTiming(id,data,count,signal){
+  const panel = $(id), box = panel.querySelector('div');
+  panel.hidden = true;
+  box.replaceChildren();
+  if (!data) return;
+  const forecast = id==='forecast-timing';
+  const {latest,tightest,samples,p95_elapsed_us:p95} = data;
+  if (!samples || samples!==count || latest.signal_ms!==signal ||
+      tightest.signal_ms>signal || tightest.elapsed_us<Math.max(latest.elapsed_us,p95)) throw Error();
+  const stages = forecast ?
+    [['마감 → 관측','close_to_observation_us'],['관측 → 발행','observation_to_issue_us']] :
+    [['마감 → 발행','close_to_issue_us'],['발행 → 점검','issue_to_check_us']];
+  const rows = tightest.signal_ms===signal ? [latest] : [latest,tightest];
+  for (const row of rows){
+    if (row[stages[0][1]]+row[stages[1][1]]!==row.elapsed_us ||
+        row.elapsed_us+row.remaining_us!==300000000 || row.remaining_us<=0) throw Error();
+  }
+  const table = document.createElement('table');
+  table.setAttribute('aria-label',panel.querySelector('summary').textContent);
+  const head = table.createTHead().insertRow();
+  head.append(node('th','구간'),node('th','최근'));
+  if (rows.length>1) head.append(node('th','최소 여유'));
+  const body = table.createTBody();
+  for (const [label,key] of [...stages,['총 소요','elapsed_us'],['당시 여유','remaining_us']]){
+    const line = body.insertRow();
+    line.append(node('th',label),...rows.map(row=>node('td',windowSeconds(row[key]))));
+  }
+  box.append(node('p','검증 '+samples+'건 중 95% 이상이 봉 마감 후 '+windowSeconds(p95)+' 이내'),table);
+  receiptBar(box,'여유가 가장 적었던 봉',tightest.signal_ms);
+  panel.hidden = false;
+}
+
 function recordingLabel(parent,label){
   // A local timeout cannot tell whether the recorder committed in the meantime.
   parent.append(node('span',label,'record-open'),node('span','저장 여부 재확인 필요','record-recheck'));
@@ -180,6 +217,7 @@ function recordingLabel(parent,label){
 
 function showForward(votes,latestMs){
   showMinutes(null);
+  showTiming('forecast-timing',null);
   $('forward').hidden = !votes;
   $('forward-counts').replaceChildren();
   const select = $('fit-select');
@@ -200,6 +238,7 @@ function showForward(votes,latestMs){
     return;
   }
   showMinutes(votes.last_meeting,latestMs);
+  showTiming('forecast-timing',votes.forecast_timing,votes.recorded,votes.latest_bar_open_ms);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
     (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 결과 확정 '+votes.active_matured+'개':'')+
     (votes.expired?' · 모델 유효기간 만료':'');
@@ -748,6 +787,7 @@ const checkValues = {
 function showSupervision(state,detail){
   const progress = $('supervision-progress'), status = $('supervision-status');
   $('supervision').hidden = !state;
+  showTiming('check-timing',null);
   progress.hidden = true;
   progress.value = 0;
   progress.removeAttribute('aria-valuetext');
@@ -761,6 +801,8 @@ function showSupervision(state,detail){
   }
   const labels = {IN_PROGRESS:'점검 중',AWAITING_CHECK:'이번 봉 점검 대기',
     INTERRUPTED:'연속 점검 중단',DAY_RECORDED:'24시간 기록 확보'};
+  const signal = Math.floor(Date.parse(detail.last_verified_utc)/300000)*300000-300000;
+  showTiming('check-timing',detail.check_timing,detail.verified,signal);
   const seconds = detail.elapsed_seconds;
   const duration = Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
   const last = detail.last_verified_utc ? utc(Date.parse(detail.last_verified_utc),true) : '없음';
@@ -1238,6 +1280,7 @@ function clearRoom(message){
   $('content').hidden = true;
   showVenueCheck(null);
   showSupervision(null);
+  showTiming('forecast-timing',null);
   bars = [];
   candleSources = [];
   selectedStamp = null;

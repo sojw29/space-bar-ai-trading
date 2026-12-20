@@ -88,6 +88,28 @@ class SupervisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"NO_SUPERVISION_RECEIPTS"):
             self.check(other)
 
+    def test_timing_pairs_only_successful_checks_to_their_own_vote(self):
+        self.poll(1)
+        failed = self.sample()
+        self.assertIsNone(self.check(failed)["check_timing"])
+        self.vote()
+        self.step(2)
+        self.now += timedelta(seconds=279,microseconds=999999)
+        last = self.sample()
+        result = self.check(self.legacy(),failed,last)
+        timing = result["check_timing"]
+        self.assertEqual(timing["samples"],2)
+        self.assertEqual(timing["latest"],{"signal_ms":(last["slot"]-300)*1000,
+            "close_to_issue_us":15000000,"issue_to_check_us":284999999,
+            "elapsed_us":299999999,"remaining_us":1})
+        self.assertEqual(timing["tightest"],timing["latest"])
+        view = self.watch()["readiness"]
+        self.assertEqual(view["supervision"]["check_timing"],timing)
+        self.assertEqual(view["forecast_timing"]["samples"],3)
+        end = self.review_archive(sha256(self.archive.read_bytes()).hexdigest())["at_close"]
+        self.assertEqual(end["check_timing"],timing)
+        self.assertEqual(end["forecast_timing"],view["forecast_timing"])
+
     def test_every_historical_prefix_is_reconciled(self):
         second = self.step(1)
         for field in (2,4,6):
@@ -351,6 +373,7 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(status["checks"]["forecasts"],"UNVERIFIED")
         self.assertEqual(status["checks"]["supervision"],"UNVERIFIED")
         self.assertIsNone(status["supervision"])
+        self.assertIsNone(status["forecast_timing"])
 
     def test_waiting_and_interrupted_slots_never_inherit_a_pass(self):
         self.check(self.first)
