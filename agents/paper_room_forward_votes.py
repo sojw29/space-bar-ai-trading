@@ -19,7 +19,7 @@ from agents.paper_room_daily import DAY_MS, DailyModels, _DailyReview, load_advi
 from agents.paper_room_workers import isolated
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
-from agents.paper_room_scoring import PairedScores
+from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
 
 MAX_AGE_MS = DAY_MS
@@ -203,6 +203,7 @@ class _FitScores:
     def __init__(self, panel, cutoff, references):
         self.digest = panel.training_sha256
         self.cutoff = cutoff
+        self.limits = vote_limits(panel)
         self.counts = Counter()
         self.classes = Counter()
         self.scores = PairedScores(references)
@@ -216,6 +217,7 @@ class _FitScores:
 
     def report(self):
         return {"training_sha256":self.digest, "trained_through_ms":self.cutoff,
+                "vote_limits":self.limits,
                 **{k:self.counts[k] for k in ("recorded","matured","pending","gap","missing","awaiting_record")},
                 "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report()}
 

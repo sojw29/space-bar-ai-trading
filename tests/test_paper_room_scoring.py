@@ -1,17 +1,19 @@
 """Cross-check historical grid diagnostics against seven independently anchored journals."""
+from dataclasses import replace
 from datetime import timedelta
-from itertools import combinations
-from math import fsum
+from itertools import combinations, product
+from math import exp, fsum, log
 from pathlib import Path
 import tempfile
 import unittest
 
 from agents.ohlcv_indicators_v225 import completed_bars
+from agents.paper_room_advisors import Advisor, CLASSES, FEATURES, Panel, train
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_delayed import historical
 from agents.paper_room_forward_votes import inspect, record
 from agents.paper_room_observer import encode, observe
-from agents.paper_room_scoring import PairedScores, _omission_ranges, timing_sensitivity
+from agents.paper_room_scoring import PairedScores, _omission_ranges, timing_sensitivity, vote_limits
 
 if __package__:
     from .test_paper_room_daily import seed_data
@@ -19,6 +21,40 @@ if __package__:
 else:
     from test_paper_room_daily import seed_data
     from test_paper_room_observer import NOW, market, rss
+
+
+class VoteLimitTests(unittest.TestCase):
+    def test_all_corners_and_intermediate_features_are_bounded(self):
+        panel = train(seed_data())
+        bounds = vote_limits(panel)["upper_bp"]
+        grid = {"ATLAS":((-3,0,3),)*3, "ORBIT":((-1,0,3),(-3,0,3),(-12,0,12)),
+                "ECHO":((-2,-1,0,1,2),(0,1),(0,1))}
+        for m in panel.models:
+            for x in product(*grid[m.name]):
+                scores = [exp(sum(a*b for a,b in zip(row,(1,*x)))) for row in m.weights]
+                for side,p in zip(CLASSES[:2],scores):
+                    self.assertLessEqual(p/sum(scores),bounds[m.name][side]/10000)
+
+    def test_rounding_cannot_exclude_a_vote_at_the_threshold(self):
+        def model(name,p):
+            bias = log(2*p/(1-p))
+            return Advisor(name,((bias,0,0,0),(0,)*4,(0,)*4),800,0)
+        models = tuple(model(name,p) for name,p in zip(FEATURES,(.5,.49999,.49)))
+        panel = Panel(models,"fixture")
+        result = vote_limits(panel)
+        self.assertEqual(result["upper_bp"]["ORBIT"]["LONG"],5000)
+        self.assertEqual(result["excluded_consensus"],["SHORT"])
+        self.assertEqual(models[0].predict(seed_data()[-55:])["decision"],"LONG")
+        weaker = replace(panel,models=(models[0],model("ORBIT",.49),models[2]))
+        self.assertEqual(vote_limits(weaker)["excluded_consensus"],["LONG","SHORT"])
+
+    def test_missing_or_unsupported_coefficients_do_not_prove_exclusion(self):
+        models = tuple(Advisor(name,w,800,0) for name,w in zip(FEATURES,
+                       ((),((101.,)*4,)*3,((0.,)*4,)*3)))
+        result = vote_limits(Panel(models,"fixture"))
+        self.assertEqual(result["excluded_consensus"],[])
+        for name in ("ATLAS","ORBIT"):
+            self.assertEqual(result["upper_bp"][name],{"LONG":None,"SHORT":None})
 
 
 class OmissionTests(unittest.TestCase):
@@ -81,6 +117,9 @@ class TimingTests(unittest.TestCase):
             self.assertEqual([g["windows"] for g in check["grids"]],[3,3,2,2,2,2,2])
             for offset, journal in enumerate(journals):
                 live = inspect(db,log,journal,daily,clock=lambda:now)
+                self.assertEqual(result["fit_limits"],[
+                    {k:fit[k] for k in ("training_sha256","trained_through_ms","vote_limits")}
+                    for fit in live["fit_scores"]])
                 grid = check["grids"][offset]
                 self.assertEqual(grid["offset_bars"],offset)
                 self.assertEqual(grid["windows"],live["matured"])

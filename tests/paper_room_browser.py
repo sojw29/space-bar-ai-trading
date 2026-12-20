@@ -110,7 +110,12 @@ def run(path):
             selector = page.locator("#fit-select")
             assert selector.locator("option").all_text_contents()==["전체 기간","현재 · 01-01 11:50 UTC"]
             assert not page.locator("#fit-counts").is_visible()
+            limits = page.locator("#fit-limits")
+            assert "현재 모델" in limits.inner_text()
+            assert "ORBIT · 상승 상한 48.52% · 하락 상한 46.78%" in limits.inner_text()
+            assert "합의 불가" not in limits.inner_text()
             selector.select_option(index=1)
+            assert "선택한 모델" in limits.inner_text()
             assert "저장 1회 · 결과 확정 0개 · 결과 대기 1개" in page.locator("#fit-counts").inner_text()
             assert page.locator("#delayed-books li").count()==4
             differences = page.locator("#book-differences>div")
@@ -178,6 +183,7 @@ def run(path):
                 assert not page.locator("#panel-review").is_visible()
                 assert not page.locator("#forward-scores li").count()
                 assert not page.locator("#fit-scope").is_visible()
+                assert not limits.text_content()
                 assert not selector.locator("option").count()
                 assert not page.locator("#minutes").is_visible()
                 assert not page.locator("#delayed").is_visible()
@@ -472,6 +478,7 @@ def run(path):
             assert not page.locator("#forward-outcome").inner_text()
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#fit-targets").text_content()
+            assert not limits.text_content()
             assert not selector.locator("option").count()
             assert not page.locator("#delayed").is_visible()
             assert not page.locator("#delayed-books").inner_text()

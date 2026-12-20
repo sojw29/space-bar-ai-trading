@@ -1521,6 +1521,58 @@ Pooled scores weight individual examples equally across refits. Training
 windows overlap, so the fit breakdown supplies no independent performance
 trials. It cannot choose a model, change a vote or release a strategy.
 
+### Check whether a fit can produce two directional votes
+
+In **트레이더 성적**, the pooled view labels the latest model separately
+from the pooled scores. Selecting a training cutoff shows that fit's
+limits. **상승 합의 불가** means at least two traders cannot reach the
+50% LONG probability requirement anywhere in their input ranges.
+The SHORT check is separate. A new fit can change either result.
+
+The inspector exposes `fit_scores[].vote_limits`. For historical data,
+run `python -m agents.paper_room_delayed history.csv` and inspect
+`fit_limits[].vote_limits` in training order. Each fit is keyed by
+the training digest and cutoff. No test prices enter this calculation.
+
+For target class t, the softmax probability is
+`1 / (1 + sum(exp(z_j - z_t) for j != t))`, with z the fitted logits.
+Minimize each affine logit difference separately, using its intercept
+and the less favorable endpoint of each input interval for that rival.
+Substitution gives an upper bound because each exponential increases
+with its argument. The input intervals include every clipped input
+and may also include impossible combinations.
+
+| Trader | Input 1 | Input 2 | Input 3 |
+| --- | --- | --- | --- |
+| ATLAS | [−3, 3] | [−3, 3] | [−3, 3] |
+| ORBIT | [−1, 3] | [−3, 3] | [−12, 12] |
+| ECHO | [−2, 2] | [0, 1] | [0, 1] |
+
+`upper_bp` rounds upward after a 1e−10 probability allowance.
+An unavailable bound or a bound of at least 5,000 basis points cannot
+exclude that vote. The test never certifies a feasible vote. The two
+minima may require different inputs, and votes still need the 10-point
+margin, agreement with the rule proposal and the existing safety checks.
+`excluded_consensus` has no effect on inference, scoring or orders.
+
+Through the 2026-12-20 10:40 UTC collection cycle, 83 Bybit and 76 OKX
+saved meetings contained 477 WAIT votes. The following bounds explain why
+additional signals under those same fits cannot yield a confirmation.
+
+| Fit | ATLAS LONG / SHORT | ORBIT LONG / SHORT | ECHO LONG / SHORT |
+| --- | --- | --- | --- |
+| Bybit | 35.05% / 38.51% | 41.43% / 40.48% | 30.86% / 34.75% |
+| OKX | 35.10% / 39.25% | 40.38% / 42.27% | 30.95% / 35.23% |
+
+On previously inspected September, October and development data,
+the bound excluded LONG consensus in 21/21, 24/24 and 14/14 daily
+fits respectively. It excluded SHORT consensus in 21/21, 24/24 and
+12/14. Independent decimal evaluation at all eight box corners matched
+each rounded limit on these 59 fits and the two field fits. All 50,829
+historical trader forecasts stayed within those limits. The absence
+of reviewed buys under these fits cannot demonstrate good timing or
+effective loss avoidance. Keep the registered experiment unchanged.
+
 ### Accelerated boundary test
 
 Run `PYTHONPATH=.:tests python tests/paper_room_daily_soak.py` for a local

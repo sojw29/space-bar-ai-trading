@@ -85,6 +85,8 @@ header span{font-size:12px}
 #fit-scope label{font-weight:600;font-size:14px}
 #fit-select,.closed-select{display:block;max-width:100%;margin:8px 0;padding:10px 8px;font:inherit;font-size:14px;color:inherit;background:#0c1523;border:1px solid #405370;border-radius:8px}
 #fit-scope p{word-break:keep-all;margin-top:4px}
+#fit-limits{display:grid;gap:4px;word-break:keep-all}
+#fit-limits .warning{color:var(--gold)}
 #forward-scores .warning{color:var(--gold)}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}

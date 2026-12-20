@@ -2,9 +2,46 @@
 from collections import Counter
 from heapq import nlargest, nsmallest
 from itertools import chain
-from math import fsum
+from math import ceil, exp, fsum, isfinite
 
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, HISTORY, label
+
+
+# Supersets of the frozen feature domains. In particular, ORBIT's third
+# feature uses the original volume ratio in [0,4], before subtracting one.
+_DOMAINS = {"ATLAS": ((-3,3),)*3,
+            "ORBIT": ((-1,3),(-3,3),(-12,12)),
+            "ECHO": ((-2,2),(0,1),(0,1))}
+
+
+def _upper_bp(model, target):
+    """Bound a softmax probability without needing any test candles."""
+    weights = model.weights
+    if (not weights or len(weights)!=3 or any(len(row)!=4 for row in weights)
+            or any(not isfinite(w) or abs(w)>100 for row in weights for w in row)):
+        return None
+    # Each rival minus target logit is affine. Minimize separately over
+    # the box, even if the two minima cannot hold simultaneously.
+    limits = []
+    for k,row in enumerate(weights):
+        if k==target:
+            continue
+        diff = [a-b for a,b in zip(row,weights[target])]
+        low = diff[0]+fsum(min(w*l,w*h) for w,(l,h) in zip(diff[1:],_DOMAINS[model.name]))
+        # Lowering a large positive difference only loosens the bound.
+        limits.append(exp(min(low,700.)))
+    upper = 1/(1+fsum(limits))
+    # Pad for floating point arithmetic and round UP to whole basis points.
+    return min(10000,ceil((upper+1e-10)*10000))
+
+
+def vote_limits(panel):
+    """A one-sided test. Passing the bound cannot establish a feasible vote."""
+    bounds = {model.name:{side:_upper_bp(model,CLASSES.index(side)) for side in ("LONG","SHORT")}
+              for model in panel.models}
+    excluded = [side for side in ("LONG","SHORT")
+                if sum(b[side] is not None and b[side]<5000 for b in bounds.values())>=2]
+    return {"upper_bp":bounds, "excluded_consensus":excluded}
 
 
 def _omission_ranges(gains, windows):
