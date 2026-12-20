@@ -4,10 +4,12 @@ from pathlib import Path
 import os
 import tempfile
 from threading import Thread
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
 from agents.paper_room_daily import load_advisory
+from agents.paper_room_advisors import Advisor
 from agents.paper_room_monitor import server
 from agents.paper_room_forward_votes import record
 from test_paper_room_daily import seed_data
@@ -98,6 +100,32 @@ def run(path):
                 assert page.evaluate("document.documentElement.scrollWidth")<=width
                 # Range sizing must follow the plot even before the resize callback.
                 assert page.locator("#candle-range").bounding_box()["width"] < page.locator("#chart").bounding_box()["width"]
+            # A missing model must not leave old directions or scores on screen.
+            predict = Advisor.predict
+            def outage(model,window):
+                if model.name=="ORBIT":
+                    raise RuntimeError("private diagnostic")
+                return predict(model,window)
+            with patch.object(Advisor,"predict",outage):
+                page.click("#refresh")
+                page.get_by_text("최신 봉 개별 점검",exact=False).wait_for()
+                assert page.locator("#panel-votes strong").all_text_contents()==[
+                    "확률 대조 완료","계산 중단","확률 대조 완료"]
+                assert "ORBIT" in page.locator("#panel-votes li").nth(1).inner_text()
+                assert "%" not in page.locator("#panel-votes").inner_text()
+                assert not page.locator("#panel-thresholds").is_visible()
+                assert not page.locator("#panel-review").is_visible()
+                assert not page.locator("#forward-scores li").count()
+                assert not page.locator("#minutes").is_visible()
+                assert not page.locator("#delayed").is_visible()
+                assert page.locator("#decision").inner_text()=="모의 진입 대기"
+                assert "private diagnostic" not in page.content()
+                assert page.evaluate("document.documentElement.scrollWidth")<=320
+            page.click("#refresh")
+            page.locator("#panel-thresholds").wait_for()
+            assert "%" in page.locator("#panel-votes").inner_text()
+            assert page.locator("#minutes-votes").inner_text()==initial_minutes
+            assert page.locator("#forward-scores li").count()==3
             clock[0]+=1
             with log.open("a",encoding="utf-8") as stream:
                 stream.write(encode({"error":"STALE_MARKET","orders_enabled":False,

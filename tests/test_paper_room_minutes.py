@@ -71,3 +71,26 @@ class MinutesTests(unittest.TestCase):
             bad["votes"][0].update(change)
             with self.assertRaises(ValueError):
                 verify_discussion(self.window,meeting(),bad)
+
+    def test_fitted_identity_and_distribution_checks_survive_consistent_labels(self):
+        panel = forced_panel(0,0,2)
+        valid = panel.discuss(self.window,"LONG",False)
+        verify_discussion(self.window,meeting(),valid,panel=panel)
+        for field in ("sample","digest","cutoff","suppressed","rounded","extra"):
+            record = deepcopy(valid)
+            vote = record["votes"][0]
+            if field == "sample":
+                vote["training_samples"] -= 1
+            if field == "digest":
+                record["training_sha256"] = "another window"
+            if field == "cutoff":
+                for v in record["votes"]:
+                    v["trained_through_ms"] += 300000
+            if field == "suppressed":
+                vote.update(probabilities=None,decision="WAIT",reason="INSUFFICIENT_TRAINING")
+            if field == "rounded":
+                vote["probabilities"] = dict(LONG=.99,SHORT=.005,WAIT=.005)
+            if field == "extra":
+                vote["details"] = "unverified field"
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,"MODEL_"):
+                verify_discussion(self.window,meeting(),record,panel=panel)

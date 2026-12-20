@@ -329,16 +329,32 @@ function showReview(history){
   $('panel-review').hidden = false;
 }
 
+const traderChecks = {CHECKED:'확률 대조 완료',NO_EVIDENCE:'자료 부족',MISSING:'참여자 누락',
+    INVALID:'검증 실패',UNAVAILABLE:'계산 중단'};
+const traderFocus = {ATLAS:'추세와 모멘텀',ORBIT:'거래량과 봉 방향',ECHO:'가격 범위와 돌파'};
+
 function showAdvisory(advisory){
   $('advisory').hidden = !advisory;
   $('panel-votes').replaceChildren();
+  $('panel-thresholds').hidden = true;
   showReview(null);
   if (!advisory) return;
   if (advisory.status!=='OBSERVATION_ONLY' || advisory.used_for_book!==false){
+    if (advisory.status==='MODEL_UNAVAILABLE' && advisory.used_for_book===false && advisory.diagnostics){
+      $('panel-status').textContent = '회의 결과 검증 실패 · 최신 봉 개별 점검만 표시합니다.';
+      for(const d of advisory.diagnostics){
+        const item = document.createElement('li');
+        item.append(node('b',d.agent),node('span',traderFocus[d.agent]),
+          node('strong',traderChecks[d.status] || '확인 불가',d.status==='CHECKED'?'up':'warning'));
+        $('panel-votes').append(item);
+      }
+      return;
+    }
     $('panel-status').textContent = advisory.status==='MODEL_UNAVAILABLE'?'모델을 검증할 수 없어 의견을 숨겼습니다.':
       advisory.status==='EXPIRED'?'학습 기준 시각이 24시간을 지났습니다.':'학습 기록과 관측 기록의 연결을 확인할 수 없습니다.';
     return;
   }
+  $('panel-thresholds').hidden = false;
   showReview(advisory.history);
   const panel = advisory.discussion;
   $('panel-status').textContent = panelReason[panel.reason]+(advisory.daily_fits?' · 일별 재학습 적용':'')+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);

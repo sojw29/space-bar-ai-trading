@@ -135,6 +135,8 @@ class DecisionReviewTests(unittest.TestCase):
             incomplete = replace(valid,panel=replace(panel,models=panel.models[:2]))
             unavailable = audit(db,with_monitor=True,advisory=incomplete)
             self.assertEqual(unavailable["monitor"]["advisory"]["status"],"MODEL_UNAVAILABLE")
+            self.assertEqual(unavailable["monitor"]["advisory"]["diagnostics"][-1],
+                             {"agent":"ECHO","status":"MISSING"})
             for result in (report, unavailable):
                 self.assertEqual(result["summary"],baseline["summary"])
                 self.assertEqual(result["monitor"]["latest"],baseline["monitor"]["latest"])

@@ -1,8 +1,10 @@
 """Cross-check decisions from the recorded votes before using a paper discussion."""
-from math import isclose, isfinite
+from math import exp, fsum, isclose, isfinite
+from types import MappingProxyType
 
 from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, FEATURES, HISTORY, TRAIN_BARS
+from agents.paper_room_daily import DAY_MS, _DailyReview
 
 
 def _decision(vote, features):
@@ -31,7 +33,115 @@ def _decision(vote, features):
     return first, "DIRECTIONAL"
 
 
-def verify_discussion(window, meeting, discussion):
+def _readonly(rows):
+    # Candle fields are scalar. No trader can alter another trader's input
+    # or the bar objects shared by the chart, receipt journal and rule audit.
+    return tuple(MappingProxyType(row) for row in rows)
+
+
+def _verify_model(vote, model, features):
+    """Reconstruct softmax from fitted coefficients independently of predict()."""
+    if (set(vote) != {"agent","features","probabilities","trained_through_ms",
+                      "training_samples","decision","reason"}
+            or model.name != vote["agent"] or model.observations != vote["training_samples"]
+            or model.trained_through_ms != vote["trained_through_ms"]):
+        raise ValueError("MODEL_IDENTITY_MISMATCH")
+    reported = vote["probabilities"]
+    if features is None or not model.weights:
+        if reported is not None:
+            raise ValueError("UNSUPPORTED_MODEL_VOTE")
+        return
+    if reported is None or len(model.weights) != len(CLASSES):
+        raise ValueError("MODEL_PROBABILITY_MISMATCH")
+    x = (1., *features)
+    logits = [fsum(w*v for w,v in zip(row,x,strict=True)) for row in model.weights]
+    peak = max(logits)
+    scores = [exp(z-peak) for z in logits]
+    total = fsum(scores)
+    expected = {key:score/total for key,score in zip(CLASSES,scores,strict=True)}
+    if (any(not isclose(reported[key],p,abs_tol=1e-12,rel_tol=0) for key,p in expected.items())
+            or _decision(dict(vote,probabilities=expected),features) != (vote["decision"],vote["reason"])):
+        raise ValueError("MODEL_PROBABILITY_MISMATCH")
+
+
+def _panel_at(panel, window):
+    if isinstance(panel,_DailyReview):
+        stamp = window[-1]["timestamp_ms"]
+        fitted = panel.panel_for(stamp)
+        if any(not 0 < stamp-model.trained_through_ms <= DAY_MS for model in fitted.models):
+            raise ValueError("INVALID_DAILY_MODEL_CUTOFF")
+        return fitted
+    return panel
+
+
+def _invoke(method, *args):
+    # Contain exceptions at the model call boundary only. Keep failures
+    # out of the journal and do not relay arbitrary trader error text.
+    try:
+        return method(*args)
+    except MemoryError:
+        raise
+    except Exception:
+        raise ValueError("INVALID_MODEL_REVIEW") from None
+
+
+def checked_review(advisory, history, index, meeting):
+    """Bound daily panels need only their own window. Fixed panels also verify seed overlap."""
+    daily = isinstance(advisory,_DailyReview)
+    start = index-HISTORY+1 if daily else 0
+    rows = _readonly(history[start:index+1])
+    proposal = {"verdict":meeting["verdict"],
+                "analysis":{"commander":{"risk_veto":meeting["analysis"]["commander"]["risk_veto"]}}}
+    result = _invoke(advisory.review,rows,proposal)
+    if result["status"] == "OBSERVATION_ONLY":
+        if result["used_for_book"] is not False:
+            raise ValueError("INVALID_ADVISORY_SCOPE")
+        panel = advisory if daily else advisory.panel
+        verify_discussion(rows[-HISTORY:],meeting,result["discussion"],panel=panel)
+    return result
+
+
+def checked_discussion(panel, window, meeting):
+    """Use the same isolation and checks for the retrospective read paths."""
+    rows = _readonly(window)
+    result = _invoke(panel.discuss,rows,meeting["verdict"],meeting["analysis"]["commander"]["risk_veto"])
+    verify_discussion(rows,meeting,result,panel=panel)
+    return result
+
+
+def diagnose_traders(panel, window):
+    """Probe each participant independently. Never issue a fallback forecast."""
+    rows = _readonly(window)
+    models = _panel_at(panel,rows).models
+    statuses = []
+    for name, extract in FEATURES.items():
+        matches = [m for m in models if m.name == name]
+        if len(matches) != 1:
+            status = "MISSING" if not matches else "INVALID"
+        else:
+            model = matches[0]
+            try:
+                vote = _invoke(model.predict,rows)
+            except ValueError:
+                statuses.append({"agent":name,"status":"UNAVAILABLE"})
+                continue
+            try:
+                features = extract(rows)
+                decision, reason = _decision(vote,features)
+                _verify_model(vote,model,features)
+                if (model.trained_through_ms >= rows[-1]["timestamp_ms"]
+                        or vote["decision"] != decision or vote["reason"] != reason):
+                    raise ValueError("MODEL_VOTE_MISMATCH")
+                status = "CHECKED" if vote["probabilities"] is not None else "NO_EVIDENCE"
+            except (ValueError, ArithmeticError, IndexError, KeyError, AttributeError):
+                status = "INVALID"
+            except (RuntimeError, OSError, TypeError):
+                status = "UNAVAILABLE"
+        statuses.append({"agent":name,"status":status})
+    return statuses
+
+
+def verify_discussion(window, meeting, discussion, *, panel=None):
     """Validate the panel contract independently of Panel.discuss and its peer loop."""
     votes, reviews = discussion["votes"], discussion["peer_reviews"]
     proposal = meeting["verdict"]
@@ -46,9 +156,18 @@ def verify_discussion(window, meeting, discussion):
         raise ValueError("INVALID_DISCUSSION_CUTOFF")
     positions = {direction:[] for direction in CLASSES}
     incomplete = False
-    for vote in votes:
+    if panel is not None:
+        fitted = _panel_at(panel,window)
+        if (set(discussion) != {"votes","peer_reviews","training_sha256","reason","decision","orders_enabled"}
+                or discussion["training_sha256"] != fitted.training_sha256
+                or tuple(model.name for model in fitted.models) != tuple(FEATURES)):
+            raise ValueError("MODEL_IDENTITY_MISMATCH")
+    for i,vote in enumerate(votes):
         name = vote["agent"]
-        choice, reason = _decision(vote, FEATURES[name](window))
+        features = FEATURES[name](window)
+        choice, reason = _decision(vote,features)
+        if panel is not None:
+            _verify_model(vote,fitted.models[i],features)
         if (choice != vote["decision"] or reason != vote["reason"]
                 or vote["trained_through_ms"] != cutoff):
             raise ValueError("MODEL_VOTE_MISMATCH")

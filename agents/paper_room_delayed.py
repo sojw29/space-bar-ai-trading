@@ -169,7 +169,7 @@ def _historical_replay(rows, sample, panels):
     from hashlib import sha256
     import json
     from agents.paper_room import replay
-    from agents.paper_room_minutes import verify_discussion
+    from agents.paper_room_minutes import checked_discussion
     from agents.paper_room_scoring import timing_sensitivity
 
     baseline = replay(sample,trace=True)
@@ -181,8 +181,7 @@ def _historical_replay(rows, sample, panels):
         issued = close+timedelta(seconds=60)
         meeting = step["meeting"]
         window = sample[i-LOOKBACK+1:i+1]
-        discussion = panels.discuss(window,meeting["verdict"],meeting["analysis"]["commander"]["risk_veto"])
-        verify_discussion(window,meeting,discussion)
+        discussion = checked_discussion(panels,window,meeting)
         votes[i] = (issued,discussion)
     delayed = compare((sample,steps,receipts),votes,issued)
     return {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,

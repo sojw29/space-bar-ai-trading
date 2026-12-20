@@ -61,7 +61,8 @@ h3,#price{font-size:26px}
 header span{font-size:12px}
 }
 #status,#reason{word-break:keep-all}
-#panel-status{margin-top:8px;color:var(--gold)}
+#panel-status{margin-top:8px;word-break:keep-all}
+#panel-status,#panel-votes .warning{color:var(--gold)}
 @media(max-width:740px){
  #panel-votes li{display:grid;grid-template-columns:1fr auto;gap:4px}
  #panel-votes li span,#panel-votes li small{grid-column:1/-1;font-size:12px}
