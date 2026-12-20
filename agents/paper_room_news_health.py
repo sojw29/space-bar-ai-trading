@@ -136,6 +136,47 @@ class NewsHistory:
                 "latest_revised": sum(a["change"] == "REVISED" for a in self.latest),
                 "used_for_decisions": False}
 
+    def comparison_sample(self):
+        """Use only the current committed list, without publisher or receipt times."""
+        titles = {(a["source"],a["article_id"]):self.seen[a["article_id"]][1] for a in self.latest}
+        btc = {(a["source"],a["article_id"]) for a in self.latest if "BTC" in a["assets"]}
+        return frozenset(self.healthy),titles,btc
+
+
+def news_overlap(stamps, primary, reference):
+    """Compare the direct price pairs without sharing article identities or text."""
+    if not stamps:
+        raise ValueError("NO_PAIRED_NEWS_SLOTS")
+    covered = backup = same = empty = btc_differences = source_differences = 0
+    last_difference = None
+    for stamp in stamps:
+        sources,left,btc_left = primary[stamp]
+        other,right,btc_right = reference[stamp]
+        covered += int(bool(sources and other))
+        backup += int(sources==other=={BACKUP})
+        source_differences += int(sources!=other)
+        if not left and not right:
+            empty += 1
+        elif left==right:
+            same += 1
+        else:
+            last_difference = stamp
+        if btc_left!=btc_right or any(left[k]!=right[k] for k in btc_left):
+            btc_differences += 1
+
+    # The final pair is the current direct observation on both sides.
+    # Count a shared URL with a changed title once.
+    common = left.keys() & right.keys()
+    matching = {k for k in common if left[k]==right[k]}
+    return {"both_covered":covered, "both_backup_only":backup,
+            "different_healthy_sources":source_differences,
+            "matching_lists":same, "both_empty":empty, "different_lists":len(stamps)-same-empty,
+            "different_btc_lists":btc_differences, "last_difference_ms":last_difference,
+            "latest":{"matching":len(matching), "different_titles":len(common)-len(matching),
+                      "primary_only":len(left)-len(common), "reference_only":len(right)-len(common),
+                      "primary_btc":len(btc_left), "reference_btc":len(btc_right),
+                      "matching_btc":len(matching & btc_left & btc_right)}}
+
 
 class BitcoinWindows:
     """Descriptive BTC moves after the first explicit mention per URL."""

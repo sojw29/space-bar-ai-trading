@@ -6,6 +6,7 @@ import sqlite3
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK
 from agents.paper_room_audit import audit, watch_inputs
+from agents.paper_room_news_health import news_overlap
 
 DAY = 86_400_000
 
@@ -38,7 +39,7 @@ def _disagreement(stamp, main, ref):
                                 for name,vote in left.items() if vote!=right[name]]}
 
 
-def _paired(primary, other, now):
+def _paired(primary, other, now, news=None):
     source = other["source"]
     if source == primary["source"]:
         raise ValueError("SAME_MARKET_SOURCE")
@@ -53,7 +54,8 @@ def _paired(primary, other, now):
     # The overlapping part of the last 24h, after both first direct reads.
     start = max(min(main), min(ref), latest-DAY+INTERVAL_MS)
     slots = (latest-start)//INTERVAL_MS+1
-    matched = disagreements = 0
+    matched = []
+    disagreements = 0
     last_difference = None
     maximum = 0.
     for stamp in range(start,latest+1,INTERVAL_MS):
@@ -69,28 +71,33 @@ def _paired(primary, other, now):
         if verdict != peer:
             disagreements += 1
             last_difference = stamp
-        matched += 1
+        matched.append(stamp)
     detail = None
     if last_difference is not None:
         detail = _disagreement(last_difference,main[last_difference],ref[last_difference])
     # Both latest direct timestamps matched, so the final iteration is current.
-    return {"status":"PAIRED", "source":source, "bar_open_ms":latest,
+    result = {"status":"PAIRED", "source":source, "bar_open_ms":latest,
             "reference_close":reference, "difference_bps":difference,
             "primary_verdict":verdict, "reference_verdict":peer,
-            "window_start_ms":start, "paired_bars":matched, "excluded_bars":slots-matched,
+            "window_start_ms":start, "paired_bars":len(matched), "excluded_bars":slots-len(matched),
             "max_absolute_bps":maximum, "different_verdicts":disagreements,
             "last_disagreement":detail}
+    if news is not None:
+        result["news_overlap"] = news_overlap(matched,*news)
+    return result
 
 
-def cross_check(primary, reference, now, prefix):
+def cross_check(primary, reference, now, prefix, primary_news=None):
     """An optional second book must not break the independent primary audit."""
     try:
         book, log = reference
         with watch_inputs(book,log) as ensure_current:
-            other = audit(book,poll_log=log,with_evidence=True,prefix=prefix)
+            peer_news = {} if primary_news is not None else None
+            other = audit(book,poll_log=log,with_evidence=True,prefix=prefix,news_window=peer_news)
             if prefix is not None:
                 prefix.checkpoint()
-            result = _paired(primary,other,now)
+            news = (primary_news,peer_news) if primary_news is not None else None
+            result = _paired(primary,other,now,news)
             ensure_current()
     except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
             ArithmeticError, AttributeError, OSError, RecursionError):

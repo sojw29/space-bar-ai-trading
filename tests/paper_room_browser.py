@@ -76,6 +76,11 @@ def run(path):
             page.click("#venue-status")
             assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
             assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
+            shared_news = page.locator("#venue-news")
+            assert shared_news.is_visible()
+            assert "주소와 제목 일치 2건" in shared_news.inner_text()
+            assert "BTC 언급 · BYBIT 2건 · OKX 2건 · 일치 2건" in shared_news.inner_text()
+            assert "Bitcoin ETF filing" not in shared_news.inner_text()
             disagreement = page.locator("#venue-disagreement")
             assert disagreement.locator("thead th").all_text_contents()==["항목","BYBIT","OKX"]
             assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","상승","관망"]
@@ -190,6 +195,7 @@ def run(path):
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
             assert "과거 기록" in page.locator("#checks").inner_text()
             assert not page.locator("#venue-check").is_visible()
+            assert not shared_news.text_content()
             assert "점검 보류" in status.inner_text()
             assert not counts.text_content() and not progress.is_visible()
             assert not page.locator("#venue-metrics").text_content()
@@ -216,6 +222,7 @@ def run(path):
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
+            assert not shared_news.is_visible() and not shared_news.text_content()
             assert status.inner_text()=="이번 봉 점검 대기"
             assert not page.locator("#venue-metrics").text_content()
             assert not disagreement.is_visible() and not disagreement.text_content()
