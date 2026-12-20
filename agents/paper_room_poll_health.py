@@ -6,7 +6,7 @@ from pathlib import Path
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room_news_health import source_states
-from agents.paper_room_observer import encode
+from agents.paper_room_observer import FAILURE_CODES, encode
 
 MAX_LINE = 2 * 1024 * 1024
 
@@ -39,6 +39,8 @@ def reconcile_polls(path, digests):
     remaining = iter(digests)
     current = previous = last_failure = streak_start = None
     attempts = failed = retries = degraded = 0
+    last_code = None
+    codes = {}
     states = None
     for poll in _polls(path):
         now = datetime.fromisoformat(poll["poll_utc"])
@@ -53,6 +55,9 @@ def reconcile_polls(path, digests):
                 raise ValueError("INVALID_FAILURE_RECORD")
             failed += 1
             last_failure = now
+            # Earlier observers recorded Python exception class names only.
+            last_code = poll["error"] if poll["error"] in FAILURE_CODES else "UNCLASSIFIED"
+            codes[last_code] = codes.get(last_code, 0) + 1
             states = streak_start = None
             continue
 
@@ -84,6 +89,7 @@ def reconcile_polls(path, digests):
         "attempts": attempts, "failures": failed, "duplicates": retries,
         "last_poll_utc": previous.astimezone(timezone.utc).isoformat(),
         "last_failure_utc": last_failure.astimezone(timezone.utc).isoformat() if last_failure else None,
+        "last_failure_code": last_code, "failures_by_code": codes,
         "market_status": "FAILED" if states is None else "OK",
         "latest_news_status": states, "degraded_news_polls": degraded,
         "uninterrupted_seconds": seconds, "uninterrupted_day": seconds >= 86400,

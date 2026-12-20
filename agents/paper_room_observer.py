@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sqlite3
 import time
+from urllib.error import HTTPError, URLError
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, validate_candles
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars
@@ -117,7 +118,36 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
                 "poll_utc": observed.isoformat(), "news_status": news["sources"]}
 
 
-def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time.sleep):
+RETRY_DELAY = 10
+TRANSIENT = {"STALE_MARKET", "STALE_OR_INSUFFICIENT_CANDLES", "OHLCV_SOURCE_UNAVAILABLE",
+             "NETWORK_TIMEOUT", "CONNECTION_FAILED", "TEMPORARY_HTTP_FAILURE"}
+FAILURE_CODES = TRANSIENT | {
+    "HTTP_REFUSED", "NETWORK_ERROR", "DATA_INVALID", "CLOCK_MOVED_BACKWARD",
+    "INVALID_MARKET_IDENTITY", "MISSING_MARKET_METADATA", "INVALID_MARKET_CLOCK",
+    "MARKET_MOVED_BACKWARD", "REVISED_CLOSED_CANDLE", "NO_RECOVERY_OVERLAP",
+    "NON_CONTIGUOUS_CANDLES", "DUPLICATE_CANDLE", "HISTORY_MISMATCH",
+    "SESSION_CONFIGURATION_CHANGED", "SESSION_CAPACITY_REACHED", "OBSERVATION_MISMATCH",
+}
+
+
+def failure_code(exc):
+    """Return only known diagnostic codes, never raw messages, URLs or payloads."""
+    if isinstance(exc, HTTPError):
+        return "TEMPORARY_HTTP_FAILURE" if exc.code in (408, 500, 502, 503, 504) else "HTTP_REFUSED"
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    if isinstance(exc, TimeoutError):
+        return "NETWORK_TIMEOUT"
+    if isinstance(exc, ConnectionError):
+        return "CONNECTION_FAILED"
+    if isinstance(exc, ValueError):
+        code = str(exc)
+        return code if code in FAILURE_CODES else "DATA_INVALID"
+    return "NETWORK_ERROR"
+
+
+def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time.sleep,
+            retry_once=False):
     """Poll now and then 15 seconds after each UTC five-minute boundary."""
     if type(polls) is not int or not 1 <= polls <= 289:
         raise ValueError("INVALID_POLL_COUNT")
@@ -125,14 +155,29 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
         if index:
             now = clock().timestamp()
             sleep(300 - now % 300 + 15)
-        try:
-            poll = collect(path, provider=provider, clock=clock)
-        except (OSError, HTTPException, ValueError) as exc:
-            # Never print raw provider errors or present the old book as current.
-            yield {"error": type(exc).__name__, "poll_utc": clock().isoformat(),
-                   "orders_enabled": False, "strategy_approved": False}
-            continue
-        yield poll
+        start = clock().timestamp()
+        for attempt in range(2 if retry_once else 1):
+            try:
+                poll = collect(path, provider=provider, clock=clock)
+            except (OSError, HTTPException, ValueError) as exc:
+                code = failure_code(exc)
+                failed_at = clock()
+                yield {"error": code, "poll_utc": failed_at.isoformat(),
+                       "orders_enabled": False, "strategy_approved": False}
+                if attempt or not retry_once or code not in TRANSIENT:
+                    break
+                # The consumer may pause while persisting the failure. Never
+                # initiate the retry in a new bar or after a clock regression.
+                before = clock().timestamp()
+                boundary = (start // 300 + 1) * 300
+                if not start <= failed_at.timestamp() <= before < boundary - RETRY_DELAY:
+                    break
+                sleep(RETRY_DELAY)
+                if not before + RETRY_DELAY <= clock().timestamp() < boundary:
+                    break
+            else:
+                yield poll
+                break
 
 
 def main():
@@ -141,9 +186,11 @@ def main():
     parser.add_argument("--provider", choices=PROVIDERS, required=True)
     parser.add_argument("--public", action="store_true", required=True, help="Read public prices and RSS")
     parser.add_argument("--polls", type=int, default=1, help="1 to 289 public polls at five-minute intervals")
+    parser.add_argument("--retry-once", action="store_true",
+                        help="Log transient failures and retry once within the same five-minute bar")
     args = parser.parse_args()
     failed = False
-    for item in monitor(args.database, provider=args.provider, polls=args.polls):
+    for item in monitor(args.database, provider=args.provider, polls=args.polls, retry_once=args.retry_once):
         print(encode(item), flush=True)
         failed |= "error" in item
     return 1 if failed else 0
