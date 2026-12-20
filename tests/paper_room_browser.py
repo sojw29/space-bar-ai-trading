@@ -159,6 +159,11 @@ def run(path):
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
             assert "브라이어" in page.locator("#model-history").inner_text()
             assert "보유 중" in page.locator("#delayed-books").inner_text()
+            protection = page.locator("#delayed-books .protection")
+            assert protection.count()==2
+            assert "보유 6봉 · 12봉 기한 01-01 13:05 UTC" in protection.first.inner_text()
+            assert "종가 기준 손절" in protection.first.inner_text()
+            assert protection.first.inner_text()!=protection.last.inner_text()
             assert not page.locator("#delayed-books .cash-flow").first.inner_text().startswith("총비용 0.000")
             assert page.locator("#delayed-books .cash-flow").nth(1).inner_text().startswith("총비용 0.000")
             assert "기록 누락" in page.locator("#checks").inner_text()
@@ -181,9 +186,18 @@ def run(path):
                                news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
                 with log.open("a",encoding="utf-8") as stream:
                     stream.write(encode(poll)+"\n")
+                if i == 13:
+                    clock[0] = NOW.timestamp()+i*300
+                    page.click("#refresh")
+                    page.locator("#delayed-books .exit-detail").first.wait_for()
+                    assert "청산 가격 대기" in page.locator("#delayed-books .exit-detail").first.inner_text()
+                    assert "기준 시가 01-01 13:10 UTC" in page.locator("#delayed-books .exit-detail").first.inner_text()
+                    assert page.evaluate("document.documentElement.scrollWidth")<=320
             clock[0] = NOW.timestamp()+15*300
             page.click("#refresh")
             page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
+            assert protection.count()==0
+            assert "모의 청산 완료 · 최대 보유 기간" in page.locator("#delayed-books .exit-detail").first.inner_text()
             outcomes = page.locator("#control-outcomes").inner_text()
             assert outcomes.count("수익 1건")==2
             assert all(outcomes.count(agent)==2 for agent in ("ATLAS","ORBIT","ECHO"))

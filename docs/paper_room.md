@@ -1194,6 +1194,42 @@ still apply. The best possible result remains review only. A stored
 forecast timestamps the input to this reconstruction. It does not prove
 that a delayed fill or a separate trading decision was recorded live.
 
+### Verify protective exits and interpret a pending sale
+
+The settlement check tracks each filled entry price, its opening
+timestamp and the number of completed holding bars. It independently
+checks the UTC daily loss latch against the previous day's final mark,
+and the lifetime drawdown latch against the peak. Both the original
+ledger and all delayed books must agree with these checks on every bar.
+
+For a held position, a rejected exit keeps its original reason. Otherwise
+the priority is a loss guard, volatility veto, 0.6% stop, 1.8% take-profit,
+opposing consensus and finally the 12-bar time limit. The check uses
+the **close** relative to the simulated entry price. It requires a full
+exit with the correct reason. Suppressing a stop while leaving cash and
+quantity intact used to pass delayed accounting. The same injected fault
+now raises `MISSING_PROTECTIVE_EXIT`. Altered reasons, guards and execution
+slots also invalidate the comparison.
+
+The monitor shows each open delayed position's `protection` thresholds
+and time limit, separately by book and cost scenario. The entry bar
+counts as bar one. A limit at 07:10 UTC means the close that triggers
+the time check. With a timely receipt, an exit prompted by that close
+uses the 07:15 opening price, available after its candle is collected.
+The check covers the engine's intent **before** applying receipt timing.
+An action already in flight retains its slot. A missing observation cannot
+schedule an exit retroactively. The existing next-observation recovery
+rule still applies. Rejections and observation gaps can prolong exposure.
+No displayed price or deadline guarantees a fill.
+
+In the field sessions on 2026-12-20 UTC, the 06:00 signal bar produced a
+LONG rule verdict on both venues. Both saved discussions at 06:06 recorded
+three neutral-class abstentions. The delayed rule books used the 06:10
+open after that bar was received at 06:15. The verified 06:15 bar close
+at 06:20 brought the holding count to two and left the time limit at
+07:10. Both reviewed books remained flat. This checks the entry and
+holding path only. The instruments are paper simulations on public data.
+
 ### Historical delay sensitivity
 
 Run `python -m agents.paper_room_delayed ../btc.csv` for an offline

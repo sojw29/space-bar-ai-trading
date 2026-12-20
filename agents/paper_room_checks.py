@@ -49,10 +49,17 @@ class Settlement:
         self.quantity = self.drawdown = 0.
         self.fees = self.spread = self.slippage = 0.
         self.closed = self.rejections = 0
+        self.entry_price = self.entry_ms = self.retry = None
+        self.held = 0
+        self.day = None
+        self.day_open = INITIAL_EQUITY
+        self.stopped = False
 
     def execute(self, event, pending, opening):
         delta = _verify_execution(event,pending,opening,self.mark,self.multiplier)
         if event["status"] != "FILLED":
+            if pending["side"] == "SELL":
+                self.retry = pending["reason"]
             self.rejections += 1
             return
         buying = pending["side"] == "BUY"
@@ -69,6 +76,9 @@ class Settlement:
             self.flat_cash = cash
             self.closed += 1
         fill = event["fill"]
+        self.entry_price = fill["fill_price"] if buying else None
+        self.entry_ms = event["timestamp_ms"] if buying else None
+        self.held = 0
         self.fees += fill["fee"]
         self.spread += fill["spread_cost"]
         self.slippage += fill["slippage_cost"]
@@ -78,9 +88,55 @@ class Settlement:
             raise ValueError("PAPER_POSITION_MISMATCH")
         if not _matches(step["equity"], self.cash + self.quantity*close):
             raise ValueError("PAPER_EQUITY_MISMATCH")
+        today = step["bar_open_ms"] // 86_400_000
+        if today != self.day:
+            self.day, self.day_open, self.stopped = today, self.mark, False
         self.mark = step["equity"]
         self.peak = max(self.peak,self.mark)
         self.drawdown = max(self.drawdown,1-self.mark/self.peak)
+
+        self.stopped |= self.mark <= self.day_open * (1 - POLICY["daily_loss"])
+        guard = "DRAWDOWN_HALT" if self.drawdown >= POLICY["drawdown"] else "DAILY_STOP" if self.stopped else None
+        if guard != step["guard"]:
+            raise ValueError("PAPER_GUARD_MISMATCH")
+        self._check_exit(step,close,guard)
+        self.retry = None
+
+    def _check_exit(self, step, close, guard):
+        """Check the engine's intent before any delay or gap adapter runs."""
+        intent = step["next_intent"]
+        if not self.quantity:
+            if intent and intent["side"] == "SELL":
+                raise ValueError("INVALID_PAPER_EXIT")
+            return
+        self.held += 1
+        meeting = step["meeting"]
+        move = close / self.entry_price - 1
+        reason = self.retry or guard
+        if not reason:
+            triggers = (
+                (meeting["analysis"]["commander"]["risk_veto"], "VOLATILITY_VETO"),
+                (move <= -POLICY["stop"], "STOP"),
+                (move >= POLICY["take"], "TAKE"),
+                (meeting["verdict"] == "SHORT", "OPPOSING_CONSENSUS"),
+                (self.held >= POLICY["max_holding_bars"], "TIME_LIMIT"),
+            )
+            reason = next((name for active,name in triggers if active), None)
+        if reason and (not intent or intent["side"] != "SELL"):
+            raise ValueError("MISSING_PROTECTIVE_EXIT")
+        if (step["reason"] != (reason or "HOLD")
+                or (intent and (not reason or intent["reason"] != reason
+                                or intent["quantity"] != self.quantity))):
+            raise ValueError("INVALID_PAPER_EXIT")
+
+    def protection(self):
+        if not self.quantity:
+            return None
+        return {"entry_ms":self.entry_ms, "entry_price":self.entry_price,
+                "stop_close":self.entry_price * (1 - POLICY["stop"]),
+                "take_close":self.entry_price * (1 + POLICY["take"]),
+                "held_bars":self.held, "limit_bars":POLICY["max_holding_bars"],
+                "limit_close_ms":self.entry_ms + POLICY["max_holding_bars"] * INTERVAL_MS}
 
     def reconcile(self, summary):
         amounts = {"realized_pnl":self.flat_cash-INITIAL_EQUITY, "total_fees":self.fees,
@@ -104,10 +160,6 @@ def verify_risk(steps, history, *, stress=False, summaries=None):
     """Check the reconstructed trace against policy independently of decision labels."""
     pending = None
     ledger = Settlement(stress)
-    mark = day_open = INITIAL_EQUITY
-    held = entry = 0
-    day = None
-    stopped = halted = False
     buys = guarded = 0
     if not steps or len(steps) != len(history)-LOOKBACK+1:
         raise ValueError("INCOMPLETE_RISK_TRACE")
@@ -125,49 +177,27 @@ def verify_risk(steps, history, *, stress=False, summaries=None):
                     or pending["decided_at_ms"] != ts):
                 raise ValueError("MISALIGNED_PAPER_EXECUTION")
             ledger.execute(event,pending,bar["open"])
-            if event["status"] == "FILLED":
-                if pending["side"] == "BUY":
-                    buys += 1
-                    entry = event["fill"]["fill_price"]
-                else:
-                    held = 0
+            if event["status"] == "FILLED" and pending["side"] == "BUY":
+                buys += 1
         ledger.close(step,bar["close"])
         if summaries is not None:
             ledger.reconcile(summaries[i])
-        quantity = ledger.quantity
-        today = ts // 86400000
-        if day != today:
-            day, day_open, stopped = today, mark, False
-        mark = ledger.mark
-        stopped |= mark <= day_open*(1-POLICY["daily_loss"])
-        halted |= ledger.drawdown >= POLICY["drawdown"]
-        guard = "DRAWDOWN_HALT" if halted else "DAILY_STOP" if stopped else None
-        if guard != step["guard"]:
-            raise ValueError("PAPER_GUARD_MISMATCH")
+        guard = step["guard"]
         meeting = step["meeting"]
         veto = meeting["analysis"]["commander"]["risk_veto"]
-        must_exit = False
-        if quantity:
-            held += 1
-            move = bar["close"] / entry - 1
-            must_exit = (guard or veto or (pending and pending["side"] == "SELL")
-                         or move <= -POLICY["stop"] or move >= POLICY["take"]
-                         or held >= POLICY["max_holding_bars"] or meeting["verdict"] == "SHORT")
         intent = step["next_intent"]
         if guard:
             guarded += 1
-        if must_exit and (not intent or intent["side"] != "SELL"):
-            raise ValueError("MISSING_PROTECTIVE_EXIT")
         if intent:
             if (intent["decided_at_ms"] != ts + INTERVAL_MS or intent["quantity"] <= 0
                     or intent["volume"] != bar["volume"]):
                 raise ValueError("INVALID_PAPER_INTENT")
             if intent["side"] == "BUY":
-                if (guard or veto or quantity or meeting["verdict"] != "LONG"
-                        or not isclose(intent["quantity"]*bar["close"],mark*POLICY["allocation"], rel_tol=1e-12)
+                if (guard or veto or ledger.quantity or meeting["verdict"] != "LONG"
+                        or not isclose(intent["quantity"]*bar["close"],ledger.mark*POLICY["allocation"], rel_tol=1e-12)
                         or (event and event["status"] == "FILLED")):
                     raise ValueError("UNSAFE_PAPER_ENTRY")
-            elif intent["side"] != "SELL" or not must_exit or intent["quantity"] != quantity:
+            elif intent["side"] != "SELL":
                 raise ValueError("INVALID_PAPER_EXIT")
         pending = intent
     return {"checked_bars":len(steps), "buys":buys,"sells":ledger.closed,"rejected":ledger.rejections,
