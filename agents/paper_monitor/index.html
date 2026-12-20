@@ -62,6 +62,13 @@
         <small>현재 모델로 과거 관측을 다시 계산한 결과입니다. 30분 뒤 방향을 겹치지 않는 구간에서 채점합니다. 복구 봉이 포함된 구간은 제외합니다. 브라이어 점수는 낮을수록 좋습니다.</small>
       </details>
     </section>
+    <section id="forward" hidden>
+      <div class="bar"><h2>사전 기록한 예측</h2><small>모의 장부에 미반영</small></div>
+      <p id="forward-status"></p>
+      <dl class="numbers" id="forward-counts"></dl>
+      <ul id="forward-scores"></ul>
+      <small>첫 기록부터 7봉마다 채점합니다. 저장 후 다음 5분 경계에서 시작해 30분 뒤 시가와 비교합니다. 누락된 시세가 포함된 구간은 제외합니다.</small>
+    </section>
     <section><h2>최근 모의 체결 및 거절</h2><ul id="fills"></ul></section>
     <footer><p id="identity"></p>UTC 기준 · 20초마다 장부 대조 · 승인되지 않은 연구 전략</footer>
   </div>

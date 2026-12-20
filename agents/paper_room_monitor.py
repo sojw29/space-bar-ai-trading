@@ -1,6 +1,6 @@
 """Private, loopback-only view of an audited paper observer session."""
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
@@ -12,6 +12,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.paper_room_advisors import Advisory
 from agents.paper_room_audit import audit
 from agents.paper_room_observer import encode
+from agents.paper_room_forward_votes import summarize
 
 ASSETS = Path(__file__).with_name("paper_monitor")
 ROUTES = {
@@ -21,8 +22,11 @@ ROUTES = {
 }
 
 
-def snapshot(database, clock=time.time, advisory=None, poll_log=None):
-    report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log)
+def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None):
+    if vote_journal is not None and (advisory is None or poll_log is None):
+        raise ValueError("MISSING_VOTE_INPUTS")
+    report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
+                   with_evidence=vote_journal is not None)
     now = clock()
     now_ms = int(now*1000)
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
@@ -31,10 +35,18 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None):
         raise ValueError("CLOCK_ROLLBACK")
     report["age_ms"] = now_ms - close_ms
     report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
+    if vote_journal is not None:
+        try:
+            votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc))
+        except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
+                ArithmeticError, AttributeError, OSError, RecursionError):
+            votes = {"status":"UNVERIFIED"}
+        del report["_evidence"]
+        report["monitor"]["forward_votes"] = votes
     return report
 
 
-def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None):
+def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
 
@@ -70,7 +82,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None):
             if not reading.acquire(blocking=False):
                 return self.respond(503)
             try:
-                body = encode(snapshot(database,clock,advisory,poll_log)).encode()
+                body = encode(snapshot(database,clock,advisory,poll_log,vote_journal)).encode()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
                 return self.respond(503)
@@ -88,9 +100,13 @@ def main():
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--training-btc", type=Path, help="Optional same-source V244 history ending during warm-up")
     parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
+    parser.add_argument("--vote-journal", type=Path, help="Read-only prospective advisory journal")
     args = parser.parse_args()
+    if args.vote_journal and not (args.poll_log and args.training_btc):
+        parser.error("--vote-journal requires --poll-log and --training-btc")
     advisory = Advisory.from_history(read_history(args.training_btc)) if args.training_btc else None
-    httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log)
+    httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
+                          vote_journal=args.vote_journal)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

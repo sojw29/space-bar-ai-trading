@@ -523,3 +523,52 @@ The three targets share prices, and adjacent folds reuse past observations
 for training. Do not interpret the counts as independent trials, trading
 win rates or profitability. The candidate remains offline and blocked
 from promotion. No new thresholds were selected from these results.
+
+## Save local forecasts before the scored interval
+
+The optional forecast journal records the three original advisory models'
+votes, probabilities and peer reviews in a separate SQLite file. The
+observer keeps running independently. Use the observer's complete private
+poll log and the same venue's V244 training CSV, with the overlap and
+24-hour model lifetime described above. Keep all four files private and
+use distinct paths. No command here requests market data or sends orders.
+
+```sh
+umask 077
+python -m agents.paper_room_forward_votes record ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --samples 12
+python -m agents.paper_room_forward_votes inspect ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite
+```
+
+Run the monitor in another terminal if recording is still underway.
+Record attempts run immediately and then 60 seconds after each UTC
+five-minute boundary. Each invocation accepts 1–288 attempts. Choose a
+count that fits the remaining model lifetime. A failed attempt prints
+`UNVERIFIED` and makes the recorder exit nonzero after the run. It cannot
+fill in missed forecasts. Repeating a current record is idempotent.
+Inspection opens both databases read-only.
+
+A successful write requires an audited observation, a successful latest
+poll and matching training history. For signal candle index i, the
+observer reads the completed candle after open i+1 has already passed.
+Record before open i+2. Evaluate the existing probabilities against
+the move from open i+2 to open i+8. This is a delayed-start test of the
+original model, which was trained for opens i+1 to i+7. The journal uses
+the original ±0.19% classification band. It reports forecast quality only.
+Wait for candle i+8 to close before scoring, and exclude the window if
+any observation from i through i+8 was missing.
+
+The recorder can save opinions every bar. Score only every seventh
+signal starting with the first saved forecast. This keeps the 30-minute
+target intervals disjoint. A missed slot never moves the grid. A slot
+still open for recording is reported separately. Missing predictions
+do not receive a fabricated score. The monitor separates the recorded
+series from the retrospective analysis and hides unverifiable journal
+results without changing the independently audited book.
+
+Each payload links to the prior payload and its observer snapshot. The
+journal head and row count update in the same transaction. Verification
+replays each opinion using its original history prefix and checks that it
+matches before scoring stored probabilities. These local consistency
+checks cannot authenticate wall clocks, prevent replacement of an entire
+database or prove independent out-of-sample performance.

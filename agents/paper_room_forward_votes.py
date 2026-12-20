@@ -1,0 +1,204 @@
+"""Record current advisory votes separately from the observer and score them later."""
+import argparse
+from collections import Counter
+from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+import time
+
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
+from agents.paper_room import LOOKBACK
+from agents.paper_room_advisors import Advisory, CLASSES, EXIT_OFFSET, FEATURES, label
+from agents.paper_room_audit import audit
+from agents.paper_room_observer import encode, utc_now
+
+MAX_AGE_MS = 86_400_000
+MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
+VERSION = "PAPER_FORWARD_VOTES_1"
+
+
+def _opinion(advisory, evidence, i):
+    history, steps, receipts = evidence
+    if i not in receipts:
+        raise ValueError("NO_DIRECT_OBSERVATION")
+    meeting = steps[i-LOOKBACK+1]["meeting"]
+    opinion = advisory.review(history[:i+1], meeting)
+    if opinion["status"] != "OBSERVATION_ONLY" or opinion["used_for_book"] is not False:
+        raise ValueError("ADVISORY_NOT_CURRENT")
+    return opinion["discussion"]
+
+
+def _payload(evidence, i, source, recorded, discussion, previous):
+    history, _, receipts = evidence
+    observed, digest = receipts[i]
+    stamp = history[i]["timestamp_ms"]
+    if (recorded.tzinfo is None or recorded < observed
+            or recorded.timestamp()*1000 >= stamp + 2*INTERVAL_MS):
+        raise ValueError("OUTSIDE_FORECAST_WINDOW")
+    return encode({"version":VERSION, "source":source, "symbol":"BTCUSDT", "bar_open_ms":stamp,
+                   "observation_sha256":digest,"recorded_utc":recorded.astimezone(timezone.utc).isoformat(),
+                   "previous_sha256":previous,"discussion":discussion,"paper_only":True,
+                   "orders_enabled":False,"used_for_book":False})
+
+
+def _verify(db, report, advisory, now):
+    if now.tzinfo is None or now < datetime.fromisoformat(report["poll_health"]["last_poll_utc"]):
+        raise ValueError("FORECAST_CLOCK_ROLLBACK")
+    evidence = report["_evidence"]
+    history, _, receipts = evidence
+    head = db.execute("SELECT n,digest FROM vote_head WHERE id=1").fetchone()
+    if head is None or not 0 <= head[0] <= MAX_RECORDS:
+        raise ValueError("INVALID_VOTE_HEAD")
+    votes = {}
+    previous = ""
+    for stamp, recorded, payload in db.execute("SELECT stamp,recorded,payload FROM votes ORDER BY stamp"):
+        i, remainder = divmod(stamp-history[0]["timestamp_ms"], INTERVAL_MS)
+        issued = datetime.fromisoformat(recorded)
+        if (len(votes) >= MAX_RECORDS or remainder or i not in receipts
+                or issued.tzinfo is None or issued > now):
+            raise ValueError("INVALID_VOTE_RECORD")
+        discussion = _opinion(advisory, evidence, i)
+        expected = _payload(evidence,i,report["source"],issued,discussion,previous)
+        if expected != payload:
+            raise ValueError("VOTE_MISMATCH")
+        previous = sha256(payload.encode()).hexdigest()
+        votes[i] = (issued,json.loads(payload)["discussion"])
+    if head != (len(votes),previous):
+        raise ValueError("INCOMPLETE_VOTE_JOURNAL")
+    return votes, previous
+
+
+def record(database, poll_log, journal, advisory, *, clock=utc_now):
+    """Only the latest successfully observed bar may receive one forecast."""
+    if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
+        raise ValueError("JOURNAL_PATH_COLLISION")
+    report = audit(database, poll_log=poll_log, with_evidence=True)
+    health = report["poll_health"]
+    if health["market_status"] != "OK":
+        raise ValueError("FAILED_MARKET_POLL")
+    evidence = report["_evidence"]
+    history, _, _ = evidence
+    i = len(history)-1
+    stamp = history[i]["timestamp_ms"]
+    discussion = _opinion(advisory, evidence, i)
+    if Path(journal).is_symlink():
+        raise ValueError("INVALID_JOURNAL_PATH")
+    with closing(sqlite3.connect(journal,timeout=3)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            db.execute("CREATE TABLE votes (stamp INTEGER PRIMARY KEY, recorded TEXT NOT NULL, payload TEXT NOT NULL)")
+            db.execute("CREATE TABLE vote_head (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, digest TEXT NOT NULL)")
+            db.execute("INSERT INTO vote_head VALUES (1,0,'')")
+        votes, previous = _verify(db,report,advisory,clock())
+        issued = clock()
+        if issued.tzinfo is None or issued < datetime.fromisoformat(health["last_poll_utc"]):
+            raise ValueError("FORECAST_CLOCK_ROLLBACK")
+        payload = _payload(evidence,i,report["source"],issued,discussion,previous)
+        if i in votes:
+            return False
+        db.execute("INSERT INTO votes VALUES (?,?,?)", (stamp,issued.isoformat(),payload))
+        db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",
+                   (len(votes)+1,sha256(payload.encode()).hexdigest()))
+        # Abort if acquiring the lock, inference or writing crossed the entry open.
+        finished = clock()
+        if finished < issued or finished.timestamp()*1000 >= stamp+2*INTERVAL_MS:
+            raise ValueError("LATE_FORECAST_WRITE")
+    return True
+
+
+def summarize(report, journal, advisory, now):
+    """Read only. Never generate records for missed bars or modify a stored vote."""
+    uri = Path(journal).resolve().as_uri()+"?mode=ro"
+    with closing(sqlite3.connect(uri,uri=True)) as db:
+        db.execute("BEGIN")
+        votes, head = _verify(db,report,advisory,now)
+    if not votes:
+        raise ValueError("EMPTY_VOTE_JOURNAL")
+    history, _, receipts = report["_evidence"]
+    first, last = min(votes), max(votes)
+    cutoff = advisory.tail[-1]["timestamp_ms"]+MAX_AGE_MS
+    limit = min(len(history)-1,(cutoff-history[0]["timestamp_ms"])//INTERVAL_MS)
+    outcomes = Counter()
+    totals = {name: Counter() for name in FEATURES}
+    # Anchor once at the first record. Missing records cannot shift the scoring grid.
+    for i in range(first,limit+1,EXIT_OFFSET):
+        if i not in votes:
+            open_ms = history[i]["timestamp_ms"]
+            if i == len(history)-1 and now.timestamp()*1000 < open_ms + 2*INTERVAL_MS:
+                outcomes["awaiting_record"] += 1
+            else:
+                outcomes["missing"] += 1
+            continue
+        # The next open i+1 already passed at issuance. Start at i+2.
+        end = i+1+EXIT_OFFSET
+        if end >= len(history):
+            outcomes["pending"] += 1
+            continue
+        if not all(j in receipts for j in range(i,end+1)):
+            outcomes["gap"] += 1
+            continue
+        target = label(history,i+1)
+        outcomes["matured"] += 1
+        for vote in votes[i][1]["votes"]:
+            probabilities = vote["probabilities"]
+            if probabilities is None:
+                continue
+            stats = totals[vote["agent"]]
+            stats["scored"] += 1
+            stats["loss"] += sum((probabilities[k]-int(k==target))**2 for k in CLASSES)
+            if vote["decision"] != "WAIT":
+                stats["directional"] += 1
+                stats["correct_direction"] += int(vote["decision"] == target)
+    agents = {name:{"scored":s["scored"],"directional":s["directional"],
+                    "correct_direction":s["correct_direction"],
+                    "brier":s["loss"]/s["scored"] if s["scored"] else None}
+              for name,s in totals.items()}
+    return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
+            "head_sha256":head, "training_sha256":advisory.panel.training_sha256,
+            "latest_bar_open_ms":history[last]["timestamp_ms"], "expired":limit<len(history)-1,
+            "awaiting_record":outcomes["awaiting_record"],
+            "matured":outcomes["matured"], "pending":outcomes["pending"], "gap":outcomes["gap"],
+            "missing":outcomes["missing"], "agents":agents,
+            "orders_enabled":False,"used_for_book":False,"validated_edge":False}
+
+
+def inspect(database, poll_log, journal, advisory, *, clock=utc_now):
+    report = audit(database, poll_log=poll_log, with_evidence=True)
+    return summarize(report,journal,advisory,clock())
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local shadow forecasts, no market requests")
+    parser.add_argument("mode",choices=("record","inspect"))
+    parser.add_argument("database",type=Path)
+    parser.add_argument("poll_log",type=Path)
+    parser.add_argument("journal",type=Path)
+    parser.add_argument("training_btc",type=Path)
+    parser.add_argument("--samples",type=int,default=1)
+    args = parser.parse_args()
+    if not 1 <= args.samples <= MAX_RECORDS or (args.mode=="inspect" and args.samples!=1):
+        parser.error("Invalid sample count")
+    advisory = Advisory.from_history(read_history(args.training_btc))
+    inputs = (args.database,args.poll_log,args.journal,advisory)
+    if args.mode == "inspect":
+        print(encode(inspect(*inputs)))
+        return 0
+    failed = False
+    for index in range(args.samples):
+        if index:
+            time.sleep(300 - time.time()%300 + 60)
+        try:
+            inserted = record(*inputs)
+            event = {"inserted":inserted,"status":"RECORDED" if inserted else "DUPLICATE"}
+        except (ValueError,sqlite3.Error,OSError,KeyError,TypeError,IndexError,OverflowError):
+            event = {"inserted":False,"status":"UNVERIFIED"}
+            failed = True
+        print(encode({**event,"checked_utc":utc_now().isoformat(),"orders_enabled":False}),flush=True)
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
