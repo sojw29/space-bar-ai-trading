@@ -56,6 +56,9 @@ def run(path):
             assert page.locator("#model-history li").count()==3
             assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
             assert "채점 대기" in page.locator("#model-history").inner_text()
+            assert "현재 시세" in page.locator("#checks").inner_text()
+            assert "최신 봉 확인" in page.locator("#checks").inner_text()
+            assert "결과 대기" in page.locator("#checks").inner_text()
             page.click("#polls summary")
             page.get_by_text("최근 수집 성공",exact=False).wait_for()
             for width in (1280,390,320):
@@ -69,6 +72,8 @@ def run(path):
                                      "poll_utc":(NOW+timedelta(seconds=1)).isoformat()})+"\n")
             page.click("#refresh")
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
+            assert "과거 기록" in page.locator("#checks").inner_text()
+            assert "마지막 관측" in page.locator("#check-note").inner_text()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             clock[0]+=1
             retry = observe(path,provider="bybit",market_fetch=lambda _:market(),
@@ -91,6 +96,8 @@ def run(path):
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
             assert "24시간 초과" in page.locator("#sources").inner_text()
+            assert "예비 출처 사용" in page.locator("#checks").inner_text()
+            assert "최신 봉 확인" in page.locator("#checks").inner_text()
             assert "신규 1건" in page.locator("#news-coverage").inner_text()
             assert "재관측" in page.locator("#news").inner_text()
             assert page.evaluate("document.documentElement.scrollWidth")<=320
@@ -118,6 +125,7 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
             assert page.locator("#forward-scores li").count()==0
+            assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
             clock[0]+=600
             page.click("#refresh")

@@ -10,6 +10,7 @@ import sqlite3
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
+from agents.paper_room_checks import verify_risk
 from agents.paper_room_news_health import NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
@@ -86,6 +87,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
     result = {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
             "observation_span_seconds":elapsed,"degraded_news_observations":degraded,
             "news_health": headlines.report(),
+            "risk_checks": verify_risk(rebuilt["timeline"],history),
             "continuous_market_day":elapsed >= 86400 and backfilled == 0,
             "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}

@@ -79,3 +79,11 @@ header span{font-size:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
 @media(min-width:861px){#forward-counts{grid-template-columns:repeat(5,1fr)}}
+
+#readiness{padding-block:14px}
+#readiness small,#checks .warning dd,#readiness.historical #check-note{color:var(--gold)}
+#checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 24px}
+#checks>div{display:block;padding:6px 0 0}
+#checks dd{text-align:left;font-size:14px;font-weight:600;word-break:keep-all}
+#check-note{margin-top:10px}
+@media(max-width:740px){#checks{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}}

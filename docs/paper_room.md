@@ -572,3 +572,63 @@ replays each opinion using its original history prefix and checks that it
 matches before scoring stored probabilities. These local consistency
 checks cannot authenticate wall clocks, prevent replacement of an entire
 database or prove independent out-of-sample performance.
+
+## Check one paper session without serving a page
+
+Use the same observer, log, training CSV and journal as the private monitor.
+The optional four trial arguments are the original registration, its pinned
+SHA-256, the local capture and its pinned SHA-256. Use the hashes recorded
+at registration and capture. Scoring runs offline once at startup.
+
+```sh
+python -m agents.paper_room_monitor ../room.sqlite --check \
+  --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite \
+  --trial "$PLAN" "$PLAN_SHA" "$ARCHIVE" "$ARCHIVE_SHA"
+```
+
+The command prints a JSON summary without raw candles, titles, predictions,
+private URLs or file paths. Exit 2 means checks are outstanding. Exit 0
+means the evidence is ready for human review only. Treat any other error
+as unverified. Omit the trial or journal if unavailable. The corresponding
+checks stay open. Omit `--check` to view the same checks in the local UI.
+
+- Verify a current market observation. Count at least 289 distinct
+  observations and 86,400 elapsed seconds in the current uninterrupted
+  market streak. Backfill and failed polls reset both streaks.
+- Track news separately. Require at least one usable feed on every poll
+  for the same minimum duration and bar count. A healthy fallback counts.
+  The UI still identifies partial coverage and fallback use. A same-bar
+  retry can break coverage but only an insertion can restart it.
+- Derive fill eligibility, cost, position and marked equity from the
+  preceding intent, prior volume, next open and cash flows. Check protective
+  exits, cooldown, exposure, daily stop and drawdown on every replayed bar,
+  including backfill. Active loss limits and unfilled exits remain visible.
+- Require a verified, unexpired journal within one bar of the observer,
+  no missing scoring slots or market gaps and at least one completed
+  interval scored by each model. This checks recording and scoring only.
+- Require a matching venue and a registered future test that reaches
+  review. Historical or failed screens cannot satisfy this condition.
+
+Independent performance, physical-device recovery and operator review
+remain separate requirements even if every local check passes. No result
+authorizes unattended operation, strategy promotion or live orders.
+
+### Continuous risk replay on inspected data
+
+These are diagnostic runs of the existing rule book from the first
+eligible decision to the end of each file. Each starts with 10,000 units.
+There is no weekly reset or model veto. They do not change the registered
+walk-forward experiment. Reproduce with `read_history` on each V244 file,
+then `replay(rows, stress=stress, trace=True)` and
+`verify_risk(run["timeline"], rows, stress=stress)` for both cost settings.
+
+| File | Decision bars | Base return | Base max drawdown | Double-cost return | Double-cost max drawdown | First halted bar open (UTC) | Guarded bars |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| September | 8,010 | −3.103% | 3.164% | −5.016% | 5.023% | 2026-09-25 08:30 | 1,050 |
+| October | 8,874 | −3.285% | 3.301% | −5.018% | 5.023% | 2026-10-25 16:55 | 1,813 |
+| Development | 5,945 | −3.041% | 3.069% | −5.000% | 5.019% | 2026-12-19 00:35 | 314 |
+
+All six cash and position traces reconciled. None of the base runs halted.
+All three doubled-cost runs latched the 5% drawdown stop, generated no
+further entry intents and finished flat. The threshold acts on a completed
+bar and cannot guarantee a loss ceiling. All six net returns were negative.

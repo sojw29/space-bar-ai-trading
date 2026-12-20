@@ -18,6 +18,11 @@
   <div class="bar"><h1>트레이딩룸 관제</h1><button id="refresh">새로고침</button></div>
   <div class="bar" id="health"><p id="status" role="status">장부 대조 중…</p><small id="age"></small></div>
   <div id="content" hidden>
+    <section id="readiness" aria-labelledby="checks-title">
+      <div class="bar"><h2 id="checks-title">모의 운용 점검</h2><small>무인 운용 미승인</small></div>
+      <dl id="checks"></dl>
+      <p id="check-note"></p>
+    </section>
     <details id="polls" hidden>
       <summary>수집 상태 <span id="poll-summary"></span></summary>
       <dl class="numbers" id="poll-metrics"></dl>

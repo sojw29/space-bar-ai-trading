@@ -11,6 +11,8 @@ import time
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.paper_room_advisors import Advisory
 from agents.paper_room_audit import audit
+from agents.paper_room_checks import assess
+from agents.paper_room_trial import score
 from agents.paper_room_observer import encode
 from agents.paper_room_forward_votes import summarize
 
@@ -22,7 +24,7 @@ ROUTES = {
 }
 
 
-def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None):
+def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None):
     if vote_journal is not None and (advisory is None or poll_log is None):
         raise ValueError("MISSING_VOTE_INPUTS")
     report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
@@ -43,10 +45,11 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
             votes = {"status":"UNVERIFIED"}
         del report["_evidence"]
         report["monitor"]["forward_votes"] = votes
+    report["readiness"] = assess(report,trial)
     return report
 
 
-def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None):
+def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
 
@@ -82,7 +85,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             if not reading.acquire(blocking=False):
                 return self.respond(503)
             try:
-                body = encode(snapshot(database,clock,advisory,poll_log,vote_journal)).encode()
+                body = encode(snapshot(database,clock,advisory,poll_log,vote_journal,trial)).encode()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
                 return self.respond(503)
@@ -101,16 +104,28 @@ def main():
     parser.add_argument("--training-btc", type=Path, help="Optional same-source V244 history ending during warm-up")
     parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
     parser.add_argument("--vote-journal", type=Path, help="Read-only prospective advisory journal")
+    parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
+                        help="Recompute a registered trial offline once at startup")
+    parser.add_argument("--check", action="store_true", help="Print session evidence and exit without serving")
     args = parser.parse_args()
     if args.vote_journal and not (args.poll_log and args.training_btc):
         parser.error("--vote-journal requires --poll-log and --training-btc")
     advisory = Advisory.from_history(read_history(args.training_btc)) if args.training_btc else None
+    trial = None
+    if args.trial:
+        plan, digest, archive, archive_digest = args.trial
+        trial = score(Path(plan),digest,Path(archive),archive_digest)
+    if args.check:
+        report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
+                          vote_journal=args.vote_journal,trial=trial)
+        print(encode(report["readiness"]))
+        return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal)
+                          vote_journal=args.vote_journal,trial=trial)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
