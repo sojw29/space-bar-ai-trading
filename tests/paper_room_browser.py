@@ -205,6 +205,10 @@ def run(path):
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
+            runs = page.locator("#coverage-runs")
+            assert runs.inner_text().count("새 관측 봉 대기 중")==2
+            assert runs.inner_text().count("시세 수집 실패 · 01-01 12:00:11 UTC")==2
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
             clock[0]+=1
             retry = observe(path,provider="bybit",market_fetch=lambda _:market(),
                             news_fetch=partial,clock=lambda:NOW+timedelta(seconds=2))
@@ -213,6 +217,7 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("모의 진입 대기",exact=True).wait_for()
             assert page.locator("#polls").get_attribute("open") is not None
+            assert runs.inner_text().count("새 관측 봉 대기 중")==2
             assert "The Block · 예비" in page.locator("#news-retry").inner_text()
             assert "The Block" not in page.locator("#news").inner_text()
             assert page.locator("#source-counts dd").all_text_contents()==["0회","0회","1회","0회"]
@@ -227,6 +232,9 @@ def run(path):
             assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
             assert not shared_news.is_visible() and not shared_news.text_content()
             assert status.inner_text()=="이번 봉 점검 대기"
+            assert runs.inner_text().count("시작 01-01 12:05:10 UTC")==2
+            assert runs.inner_text().count("1봉 / 최소 289봉")==2
+            assert runs.inner_text().count("최근 중단 요인")==2
             assert not page.locator("#venue-metrics").text_content()
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert page.locator("#minutes-votes").inner_text()==initial_minutes

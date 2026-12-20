@@ -655,6 +655,31 @@ News degradation is counted separately. The log cannot prove that an
 unrecorded failure never happened. Without `--poll-log`, only book and
 bar checks are available. Neither flag authorizes a strategy or an order.
 
+### Distinguish a recovered poll from uninterrupted coverage
+
+Expand **수집 상태** to compare the separate market and news runs.
+The audit's `poll_health.coverage_runs` and the monitor's `--check`
+field `coverage_runs` report the last poll time in UTC, the minimum
+bar count and each run's start, number of new observations, elapsed
+seconds and last interruption. Without a poll log the monitor returns
+null here. Elapsed time ends at the last recorded poll, never the time
+at which the operator opens the page.
+
+- `MARKET_FAILURE` resets both runs. A successful duplicate alone
+  cannot restart either. The next inserted bar can begin new runs.
+- `BACKFILL` resets both runs when a new observation includes a
+  recovered gap. Only the newly observed bar counts toward the new run.
+- `NO_USABLE_FEED` resets news independently, even on a duplicate.
+  A usable fallback preserves news continuity. The latest interruption
+  for each run stays visible after recovery.
+
+For example, Bybit collection failed at 10:05:15 UTC on 2026-12-20.
+The retry at 10:05:26 inserted the same scheduled candle before the
+forecast and supervision checks. All five-minute supervision slots
+remained accounted for. At 10:15:15 the two collection runs had only
+three bars and 589 elapsed seconds each. Recovering a price within its
+slot does not restore the earlier uninterrupted collection time.
+
 ## Verify a supervised paper day
 
 After the observer and forecast recorder have finished each five-minute

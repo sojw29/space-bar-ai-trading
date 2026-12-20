@@ -23,6 +23,9 @@ button:hover{border-color:var(--mint)}
 #polls summary{cursor:pointer;font-size:14px;font-weight:600}
 #poll-summary{margin-left:8px;color:var(--sub);font-size:13px;font-weight:400;word-break:keep-all}
 #poll-notes{margin-top:12px;word-break:keep-all}
+#coverage-runs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin-top:14px;word-break:keep-all}
+#coverage-runs>div{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:4px;font-size:14px}
+#coverage-runs .warning{color:var(--gold)}
 #poll-summary.warning{color:var(--gold)}
 .grid{display:grid;grid-template-columns:1.6fr 1fr;gap:16px}
 section{min-width:0;border:1px solid var(--line);background:#111b2a;border-radius:14px;padding:20px;margin-bottom:16px}

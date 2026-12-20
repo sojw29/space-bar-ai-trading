@@ -670,8 +670,33 @@ function showChecks(report){
     report.risk_checks.guarded_bars+'개 · 모의 체결 거절 '+report.risk_checks.rejected+'회';
 }
 
+function showCoverage(health){
+  const box = $('coverage-runs');
+  box.replaceChildren();
+  if (!health) return;
+  const runs = health.coverage_runs;
+  const causes = {MARKET_FAILURE:'시세 수집 실패',BACKFILL:'누락 봉 복구',NO_USABLE_FEED:'정상 뉴스 출처 없음'};
+  for (const [key,label] of [['market','시세'],['news','뉴스']]){
+    const run = runs[key], seconds = run.elapsed_seconds;
+    const part = node('div','');
+    const elapsed = Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
+    part.append(node('b',label+' 연속 관측 · '+run.bars+'봉 / 최소 '+runs.required_bars+'봉'));
+    if (run.start_utc){
+      part.append(node('small','시작 '+utc(Date.parse(run.start_utc),true)),
+        node('small','마지막 수집 기준 '+elapsed+' / 24시간'));
+    } else {
+      part.append(node('small','새 관측 봉 대기 중','warning'));
+    }
+    const last = run.last_interruption;
+    if (last) part.append(node('small','최근 중단 요인 · '+causes[last.reason]+' · '+
+      utc(Date.parse(last.poll_utc),true)));
+    box.append(part);
+  }
+}
+
 function showPolls(health){
   $('polls').hidden = !health;
+  showCoverage(health);
   if (!health) return;
   const failed = health.market_status==='FAILED';
   const degraded = health.latest_news_status &&
@@ -679,15 +704,14 @@ function showPolls(health){
   $('poll-summary').textContent = (failed?'최근 시세 수집 실패':degraded?'뉴스 일부 제한':'최근 수집 성공')+
     ' · '+utc(Date.parse(health.last_poll_utc));
   $('poll-summary').classList.toggle('warning',failed || degraded);
-  const minutes = Math.floor(health.uninterrupted_seconds/60);
   metrics('poll-metrics',[
     ['수집 시도',health.attempts+'회'],['시세 실패',health.failures+'회'],
     ['중복 수집',health.duplicates+'회'],['뉴스 제한',health.degraded_news_polls+'회'],
-    ['연속 시세 관측',Math.floor(minutes/60)+'시간 '+minutes%60+'분'],
-    ['시세 24시간',health.uninterrupted_day?'기록 확보':'미충족']
+    ['시세 24시간',health.uninterrupted_day?'기록 확보':'미충족'],
+    ['뉴스 24시간',health.news_covered_day?'기록 확보':'미충족']
   ]);
   $('poll-notes').textContent = (health.last_failure_utc?'최근 시세 실패 · '+failureLabel(health.last_failure_code)+' · '+utc(Date.parse(health.last_failure_utc))+' · ':'')+
-    '연속 시간은 실패나 누락 뒤 새로 관측한 봉부터 계산합니다. 뉴스 상태와 전략 검증은 별도입니다.';
+    '시세 수집 실패나 누락 봉 복구 후에는 시세와 뉴스 모두 새 봉부터 계산합니다. 정상 뉴스 출처가 없으면 뉴스 기록만 다시 시작합니다. 5분 간격 점검과는 별개입니다.';
 }
 
 const outlet = {coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The Block · 예비'};
