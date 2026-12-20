@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const fmt = (v,d=2) => v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
-const utc = ms => new Date(ms).toISOString().slice(5,16).replace('T',' ')+' UTC';
+const utc = (ms,seconds=false) => new Date(ms).toISOString().slice(5,seconds?19:16).replace('T',' ')+' UTC';
 const directions = {LONG:'상승',SHORT:'하락',WAIT:'관망'};
 const reasons = {
   CONFIRMED_LONG:'거래량이 상승 합의를 뒷받침했습니다.', NO_CONSENSUS:'세 표 이상이 같은 방향으로 모이지 않았거나 반대 표가 있습니다.',
@@ -55,28 +55,92 @@ function metrics(id,entries){
   }));
 }
 
-let bars = [];
+let bars = [], candleSources = [], selectedStamp = null, plotWidth = 0;
+const originLabels = {DIRECT:'직접 관측',BACKFILLED:'누락 후 복구',WARMUP:'초기 계산용'};
+
+function setCandles(m){
+  bars = m.candles;
+  candleSources = m.candle_sources;
+  if (!bars.length || bars.length!==candleSources.length || candleSources.at(-1).kind!=='DIRECT' ||
+      bars.at(-1).timestamp_ms!==m.latest.bar_open_ms) throw Error();
+  const counts = {DIRECT:0,BACKFILLED:0,WARMUP:0};
+  candleSources.forEach((source,i)=>{
+    if (source.bar_open_ms!==bars[i].timestamp_ms || !Object.hasOwn(counts,source.kind) ||
+        !Number.isFinite(Date.parse(source.received_utc))) throw Error();
+    counts[source.kind]++;
+  });
+  $('candle-legend').replaceChildren(...Object.entries(counts).map(([kind,n])=>{
+    const item=node('span',originLabels[kind]+' '+n+'봉');
+    item.dataset.kind=kind;
+    return item;
+  }));
+  const pinned = bars.findIndex(bar=>bar.timestamp_ms===selectedStamp);
+  if (pinned<0) selectedStamp=null;
+  $('candle-range').max=String(bars.length-1);
+  $('candle-range').value=String(pinned<0?bars.length-1:pinned);
+}
+
 function chart(){
   const svg = $('chart');
   if (!bars.length || !svg.clientWidth) return;
   svg.replaceChildren();
-  const w = svg.clientWidth, h = svg.clientHeight;
-  const hi = Math.max(...bars.map(b=>b.high)), lo = Math.min(...bars.map(b=>b.low));
-  const y = value => hi === lo ? h/2 : 10+(hi-value)/(hi-lo)*(h-20);
-  function line(x1,y1,x2,y2,stroke,width=1){
-    const el = document.createElementNS('http://www.w3.org/2000/svg','line');
-    for(const [key,val] of Object.entries({x1,y1,x2,y2,stroke,'stroke-width':width})) el.setAttribute(key,val);
+  const w=svg.clientWidth, h=svg.clientHeight;
+  const hi=Math.max(...bars.map(b=>b.high)), lo=Math.min(...bars.map(b=>b.low));
+  const y=value=> hi===lo ? h/2 : 12+(hi-value)/(hi-lo)*(h-24);
+  const axis=Math.max(56,fmt(hi).length*7+10);
+  plotWidth=w-axis;
+  $('chart-times').style.width=$('candle-range').style.width='calc(100% - '+axis+'px)';
+  const slot=plotWidth/bars.length;
+  const selected=Number($('candle-range').value);
+  function shape(tag,attrs){
+    const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
     svg.append(el);
+    return el;
   }
-  for(let i=0;i<5;i++) line(0,10+i*(h-20)/4,w,10+i*(h-20)/4,'#27364a');
+  for (let i=0;i<(hi===lo?1:5);i++){
+    const value=hi-i*(hi-lo)/4, level=y(value);
+    shape('line',{x1:0,y1:level,x2:plotWidth,y2:level,stroke:'#27364a'});
+    shape('text',{x:w-1,y:level+4,fill:'#a4b4cc','font-size':11,'text-anchor':'end'}).textContent=fmt(value);
+  }
   bars.forEach((b,i)=>{
-    const x = (i+.5)*w/bars.length;
-    const color = b.close>=b.open?'#64e4c7':'#ff928c';
-    line(x,y(b.high),x,y(b.low),color);
-    const top = Math.min(y(b.open),y(b.close));
-    line(x,top,x,Math.max(top+1,y(b.open),y(b.close)),color,w/bars.length*.65);
+    const x=(i+.5)*slot, kind=candleSources[i].kind;
+    if (kind==='BACKFILLED'){
+      shape('rect',{x:i*slot,y:0,width:slot,height:h,fill:'#ffd088',opacity:.16});
+      shape('circle',{cx:x,cy:5,r:2,fill:'#ffd088','data-recovered':b.timestamp_ms});
+    }
+    if (i===selected){
+      shape('line',{x1:x,y1:0,x2:x,y2:h,stroke:'#fff','stroke-dasharray':'3 3',opacity:.8});
+    }
+    const color=b.close>=b.open?'#64e4c7':'#ff928c';
+    const opacity=kind==='WARMUP' && i!==selected ? .4 : 1;
+    const width=Math.max(1.5,slot*.62);
+    shape('line',{x1:x,y1:y(b.high),x2:x,y2:y(b.low),stroke:color,opacity});
+    shape('rect',{x:x-width/2,y:Math.min(y(b.open),y(b.close)),width,
+      height:Math.max(1,Math.abs(y(b.open)-y(b.close))),fill:color,opacity});
   });
+  const b=bars[selected], source=candleSources[selected];
+  const label=utc(b.timestamp_ms)+' 시작';
+  const origin=originLabels[source.kind];
+  $('candle-range').setAttribute('aria-valuetext',label+' · '+origin+' · 종가 '+fmt(b.close)+' USDT');
+  $('candle-at').textContent=label;
+  $('candle-reset').disabled=selectedStamp===null;
+  $('candle-origin').textContent=origin+' · '+utc(Date.parse(source.received_utc),true)+' 수신';
+  $('candle-origin').classList.toggle('warning',source.kind==='BACKFILLED');
+  metrics('candle-values',[['시가',fmt(b.open)],['고가',fmt(b.high)],['저가',fmt(b.low)],['종가',fmt(b.close)]]);
 }
+function selectCandle(i){
+  if (!bars.length) return;
+  selectedStamp=i===bars.length-1 ? null : bars[i].timestamp_ms;
+  $('candle-range').value=String(i);
+  chart();
+}
+$('candle-range').oninput=event=>selectCandle(Number(event.target.value));
+$('candle-reset').onclick=()=>selectCandle(bars.length-1);
+$('chart').onclick=event=>{
+  const x=event.clientX-$('chart').getBoundingClientRect().left;
+  if (x>=0 && x<plotWidth) selectCandle(Math.floor(x/plotWidth*bars.length));
+};
 new ResizeObserver(chart).observe($('chart'));
 
 const panelReason = {RISK_VETO:'변동성 거부권 행사',INCOMPLETE_EVIDENCE:'입력 또는 학습 자료 부족',
@@ -453,11 +517,12 @@ function render(data){
   if (data.reconciled!==true || data.paper_only!==true || data.orders_enabled!==false ||
       data.strategy_approved!==false || m.model_inference_performed!==false ||
       !Number.isFinite(data.age_ms) || data.age_ms<0) throw Error();
-  bars = m.candles;
+  setCandles(m);
   $('venue').textContent = data.source.split('_')[0]+' · 무기한';
   $('price').textContent = fmt(bars.at(-1).close)+' USDT';
-  $('first').textContent = utc(bars[0].timestamp_ms);
-  $('last').textContent = utc(bars.at(-1).timestamp_ms);
+  const start = utc(bars[0].timestamp_ms), end = utc(bars.at(-1).timestamp_ms);
+  $('first').textContent = start.slice(0,11);
+  $('last').textContent = start.slice(0,5)===end.slice(0,5) ? end.slice(6) : end;
   $('decision').textContent = intent ? (intent.side==='BUY'?'모의 진입 대기':'모의 청산 대기') :
     guard ? '진입 차단' : s.open_quantity ? '모의 보유' : '관망';
   $('reason').textContent = reasons[reason] || reason;
@@ -537,6 +602,12 @@ function hideRoom(message){
   previous?.abort();
   $('content').hidden = true;
   bars = [];
+  candleSources = [];
+  selectedStamp = null;
+  $('chart').replaceChildren();
+  $('candle-values').replaceChildren();
+  $('candle-at').textContent = $('candle-origin').textContent = $('candle-legend').textContent = '';
+  $('candle-range').removeAttribute('aria-valuetext');
   $('age').textContent = '';
   $('status').className = message===checking ? '' : 'warning';
   $('status').textContent = message;

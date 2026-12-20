@@ -374,6 +374,22 @@ Open the session link on the device while the tunnel is active. Never
 publish the port, token, database or logs to a public web host. Responsive
 browser tests do not establish real-device tunnel connectivity.
 
+### Inspect individual candles
+
+Tap a candle or use the slider and arrow keys to inspect a five-minute
+bar's open, high, low and close in USDT. The start of the bar and the
+time the observer first recorded it are separate UTC times. The latest
+price and verdict always refer to the newest verified close. Selecting a
+bar only changes the chart detail. A selection follows its timestamp
+through refreshes until it leaves the 48-bar window. Choose 최근 봉 to
+return to the latest bar immediately.
+
+The legend counts three sources in the visible window. Dim candles are
+history loaded for initial calculations. Gold markers indicate gaps filled
+by a later observation. Only the last candle of each recorded observation
+counts as directly observed. A same-bar retry preserves the original receipt.
+Recovered data cannot establish uninterrupted monitoring or a timely vote.
+
 ### Recovery during a monitor session
 
 The browser hides the book and cancels its current request on an offline

@@ -96,6 +96,8 @@ def run(path):
                 page.set_viewport_size({"width":width,"height":940})
                 page.locator("#chart").wait_for(state="visible")
                 assert page.evaluate("document.documentElement.scrollWidth")<=width
+                # Range sizing must follow the plot even before the resize callback.
+                assert page.locator("#candle-range").bounding_box()["width"] < page.locator("#chart").bounding_box()["width"]
             clock[0]+=1
             with log.open("a",encoding="utf-8") as stream:
                 stream.write(encode({"error":"STALE_MARKET","orders_enabled":False,
