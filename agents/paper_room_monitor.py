@@ -11,7 +11,9 @@ import time
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.paper_room_daily import load_advisory
-from agents.paper_room_audit import audit, watch_inputs
+from agents.paper_room import LOOKBACK
+from agents.paper_room_audit import add_opinion, audit, watch_inputs
+from agents.paper_room_workers import isolated
 from agents.paper_room_checks import assess
 from agents.paper_room_checkpoint import SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_trial import score
@@ -28,14 +30,16 @@ ROUTES = {
 
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
-             *, prefix=None, reference=None, reference_prefix=None):
+             *, prefix=None, reference=None, reference_prefix=None, isolate_traders=False):
+    if isolate_traders and advisory is None:
+        raise ValueError("MISSING_TRADER_MODELS")
     if vote_journal is not None and (advisory is None or poll_log is None):
         raise ValueError("MISSING_VOTE_INPUTS")
     if reference is not None and poll_log is None:
         raise ValueError("REFERENCE_REQUIRES_POLL_LOG")
     with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
         report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
-                           reference,reference_prefix,reads)
+                           reference,reference_prefix,reads,isolate_traders)
         ensure_current()
     if prefix is not None and vote_journal is not None:
         votes = report["monitor"]["forward_votes"]
@@ -45,9 +49,19 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
 
 
 def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
-              reference, reference_prefix, reads):
-    report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
-                   with_evidence=vote_journal is not None or reference is not None, prefix=prefix)
+              reference, reference_prefix, reads, isolate_traders):
+    report = audit(database, with_monitor=True, advisory=None if isolate_traders else advisory,
+                   poll_log=poll_log, prefix=prefix,
+                   with_evidence=isolate_traders or vote_journal is not None or reference is not None)
+    if isolate_traders:
+        history, steps, receipts = report["_evidence"]
+        try:
+            advisory = isolated(advisory,history)
+        except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
+            advisory = None
+            report["monitor"]["advisory"] = {"status":"MODEL_UNAVAILABLE","used_for_book":False}
+        else:
+            add_opinion(report["monitor"],history,steps,{i-LOOKBACK+1 for i in receipts},advisory)
     now = clock()
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
     health = report.get("poll_health", {})
@@ -55,6 +69,8 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         raise ValueError("CLOCK_ROLLBACK")
     if vote_journal is not None:
         try:
+            if advisory is None:
+                raise ValueError("MODEL_UNAVAILABLE")
             check_votes = reads.enter_context(watch_inputs(vote_journal,changed="VOTE_INPUT_CHANGED"))
             votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc),
                               prior_head=prefix.vote_head if prefix else None)
@@ -69,7 +85,8 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         except (sqlite3.Error, ValueError, OSError):
             comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
     if "_evidence" in report:
-        del report["_evidence"], report["_poll_timeline"]
+        del report["_evidence"]
+        report.pop("_poll_timeline",None)
         # Journal replay or a second audit may span a bar boundary.
         finished = clock()
         if finished < now:
@@ -100,7 +117,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
 
 
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
-           checkpoint=None, reference=None):
+           checkpoint=None, reference=None, isolate_traders=False):
     token = secrets.token_urlsafe(32)
     reading = Lock()
     if checkpoint is not None and vote_journal is None:
@@ -145,7 +162,8 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 prefix = _SessionPrefix(previous)
                 peer = _SessionPrefix(previous_reference)
                 report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
-                                  prefix=prefix, reference=reference, reference_prefix=peer)
+                                  prefix=prefix, reference=reference, reference_prefix=peer,
+                                  isolate_traders=isolate_traders)
                 # Compare the actual snapshot clock, including when both reads
                 # are later than the latest observation. A newer bar has lower
                 # age but must not move the verified wall time backwards.
@@ -185,6 +203,7 @@ def main():
     parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
                         help="Recompute a registered trial offline once at startup")
     parser.add_argument("--check", action="store_true", help="Print session evidence and exit without serving")
+    parser.add_argument("--isolate-traders",action="store_true",help="Run each local trader prediction batch in a separate process")
     parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
     parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
@@ -192,6 +211,8 @@ def main():
         parser.error("--reference requires --poll-log")
     if args.expect_checkpoint is not None and not args.vote_journal:
         parser.error("--expect-checkpoint requires --vote-journal")
+    if args.isolate_traders and not args.training_btc:
+        parser.error("--isolate-traders requires --training-btc")
     if args.daily_refit and not args.training_btc:
         parser.error("--daily-refit requires --training-btc")
     if args.vote_journal and not (args.poll_log and args.training_btc):
@@ -204,7 +225,8 @@ def main():
     if args.check:
         prefix = _SessionPrefix(parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {})
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference)
+                          vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference,
+                          isolate_traders=args.isolate_traders)
         state = prefix.checkpoint()
         if report["monitor"].get("forward_votes",{}).get("status") == "VERIFIED":
             report["readiness"]["checkpoint"] = encode_checkpoint(state)
@@ -212,7 +234,7 @@ def main():
         return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
-                          reference=args.reference)
+                          reference=args.reference,isolate_traders=args.isolate_traders)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

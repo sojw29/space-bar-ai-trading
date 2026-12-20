@@ -329,7 +329,7 @@ function showReview(history){
   $('panel-review').hidden = false;
 }
 
-const traderChecks = {CHECKED:'확률 대조 완료',NO_EVIDENCE:'자료 부족',MISSING:'참여자 누락',
+const traderChecks = {TIMEOUT:'응답 시간 초과',CHECKED:'확률 대조 완료',NO_EVIDENCE:'자료 부족',MISSING:'참여자 누락',
     INVALID:'검증 실패',UNAVAILABLE:'계산 중단'};
 const traderFocus = {ATLAS:'추세와 모멘텀',ORBIT:'거래량과 봉 방향',ECHO:'가격 범위와 돌파'};
 

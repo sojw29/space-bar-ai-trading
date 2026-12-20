@@ -11,7 +11,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
-from agents.paper_room_daily import DailyModels
+from agents.paper_room_daily import DailyModels, _DailyReview
 from agents.paper_room_minutes import checked_review, diagnose_traders
 from agents.paper_room_news_health import BitcoinWindows, NewsHistory
 from agents.paper_room_observer import encode, file_identity
@@ -152,25 +152,29 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
             "model_inference_performed": False,
         }
         if advisory is not None:
-            # Optional inference runs after reconciliation, outside the book.
-            panel = None
-            try:
-                daily = isinstance(advisory, DailyModels)
-                model = advisory.bind(history) if daily else advisory
-                panel = model if daily else model.panel
-                opinion = checked_review(model,history,len(history)-1,rebuilt["latest"]["meeting"])
-                if opinion["status"] == "OBSERVATION_ONLY":
-                    opinion["history"] = review_window(history, rebuilt["timeline"], panel,
-                                                       observed=observed_steps)
-            except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
-                opinion = {"status":"MODEL_UNAVAILABLE", "used_for_book":False}
-                if panel is not None:
-                    try:
-                        opinion["diagnostics"] = diagnose_traders(panel,history[-LOOKBACK:])
-                    except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
-                        pass
-            result["monitor"]["advisory"] = opinion
+            add_opinion(result["monitor"],history,rebuilt["timeline"],observed_steps,advisory)
     return result
+
+
+def add_opinion(monitor, history, steps, observed_steps, advisory):
+    # Optional inference runs after reconciliation, outside the book.
+    panel = None
+    try:
+        daily = isinstance(advisory, DailyModels)
+        model = advisory.bind(history) if daily else advisory
+        panel = model if isinstance(model, _DailyReview) else model.panel
+        opinion = checked_review(model,history,len(history)-1,steps[-1]["meeting"])
+        if opinion["status"] == "OBSERVATION_ONLY":
+            opinion["history"] = review_window(history, steps, panel,
+                                               observed=observed_steps)
+    except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
+        opinion = {"status":"MODEL_UNAVAILABLE", "used_for_book":False}
+        if panel is not None:
+            try:
+                opinion["diagnostics"] = diagnose_traders(panel,history[-LOOKBACK:])
+            except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
+                pass
+    monitor["advisory"] = opinion
 
 
 if __name__ == "__main__":

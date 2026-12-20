@@ -281,8 +281,8 @@ class ForwardVotesTests(unittest.TestCase):
         events=[]
         def emit(value,**kwargs):
             events.append(json.loads(value))
-        def read(*args,prefix):
-            return record(*args,clock=lambda:self.now,prefix=prefix)
+        def read(*args,**options):
+            return record(*args,clock=lambda:self.now,**options)
         def advance(seconds):
             nonlocal earlier
             if len(events)==1:

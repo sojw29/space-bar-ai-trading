@@ -120,6 +120,9 @@ def diagnose_traders(panel, window):
             status = "MISSING" if not matches else "INVALID"
         else:
             model = matches[0]
+            if getattr(model,"failure",None) in ("TIMEOUT","UNAVAILABLE","INVALID"):
+                statuses.append({"agent":name,"status":model.failure})
+                continue
             try:
                 vote = _invoke(model.predict,rows)
             except ValueError:
