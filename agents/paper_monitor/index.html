@@ -54,6 +54,13 @@
       <div class="bar"><h2>로컬 모델 교차 검토</h2><small>검증 보류 · 장부에 미반영</small></div>
       <p id="panel-status"></p><ul id="panel-votes"></ul>
       <small>상승·하락·중립 확률은 모델 추정치입니다. 방향 확률 50%와 2순위 대비 10%p 차이를 모두 충족해야 방향 의견을 냅니다.</small>
+      <details id="panel-review" hidden>
+        <summary>모델별 과거 판단 검토</summary>
+        <p id="panel-coverage"></p>
+        <ul id="model-history"></ul>
+        <p id="panel-outcomes"></p>
+        <small>현재 모델로 과거 관측을 다시 계산한 결과입니다. 30분 뒤 방향을 겹치지 않는 구간에서 채점합니다. 복구 봉이 포함된 구간은 제외합니다. 브라이어 점수는 낮을수록 좋습니다.</small>
+      </details>
     </section>
     <section><h2>최근 모의 체결 및 거절</h2><ul id="fills"></ul></section>
     <footer><p id="identity"></p>UTC 기준 · 20초마다 장부 대조 · 승인되지 않은 연구 전략</footer>
