@@ -33,11 +33,108 @@ class FeedFailureTests(TestCase):
         self.waits.append(seconds)
         self.now += timedelta(seconds=seconds)
 
-    def polls(self, provider, fetch, retry=True):
+    def polls(self, provider, fetch, retry=True, news=rss):
         def collect(path, **kw):
-            return observe(path,market_fetch=fetch,news_fetch=rss,**kw)
+            return observe(path,market_fetch=fetch,news_fetch=news,**kw)
         return list(monitor(self.db,provider=provider,polls=1,collect=collect,
                             clock=lambda:self.now,sleep=self.sleep,retry_once=retry))
+
+    def test_stale_market_skips_rss_and_leaves_time_for_current_slot_retry(self):
+        self.now = NOW+timedelta(seconds=270)
+        fetch = Mock(side_effect=[market(-1),market()])
+        def slow_news(source):
+            self.now += timedelta(seconds=3)
+            return rss(source)
+        news = Mock(side_effect=slow_news)
+        failed,recovered = self.polls("bybit",fetch,news=news)
+        self.assertEqual(failed["error"],"STALE_MARKET")
+        self.assertEqual(self.waits,[10])
+        self.assertEqual(news.call_count,2)
+        self.assertEqual(fetch.call_count,2)
+        self.assertTrue(recovered["inserted"])
+        self.log.write_text(encode(failed)+"\n"+encode(recovered)+"\n")
+        report = snapshot(self.db,self.now.timestamp,poll_log=self.log)
+        self.assertEqual(report["poll_health"]["failure_runs"]["same_slot"],1)
+        self.assertEqual(report["poll_health"]["uninterrupted_bars"],1)
+        self.assertFalse(report["stale"] or report["orders_enabled"])
+
+    def test_current_response_returning_at_next_close_skips_all_feeds(self):
+        def late(symbol):
+            self.now += timedelta(seconds=290)
+            return okx(market()["result"]["list"])
+        news = Mock(side_effect=AssertionError("expired market"))
+        result, = self.polls("okx",late,news=news)
+        self.assertEqual(result["error"],"MARKET_WINDOW_EXPIRED")
+        self.assertEqual(self.waits,[])
+        self.assertFalse(self.db.exists())
+
+    def test_feed_deadline_stops_remaining_primary_and_backup_requests(self):
+        for late in ("coindesk","cointelegraph","theblock"):
+            for fails in (False,True):
+                with self.subTest(source=late,unavailable=fails):
+                    self.now = NOW
+                    calls = []
+                    def news(source):
+                        calls.append(source)
+                        if source==late:
+                            self.now += timedelta(seconds=290)
+                            if fails:
+                                raise TimeoutError("private")
+                            return rss(source)
+                        return b"bad"
+                    row, = self.polls("bybit",lambda _:market(),news=news)
+                    self.assertEqual(calls[-1],late)
+                    self.assertEqual(row["error"],"NEWS_WINDOW_EXPIRED")
+                    self.assertNotIn("private",encode(row))
+                    self.assertFalse(self.db.exists())
+        self.assertEqual(self.waits,[])
+
+    def test_last_microsecond_remains_eligible_and_keeps_actual_news_time(self):
+        def news(source):
+            self.now = NOW+timedelta(seconds=289,microseconds=999999)
+            return rss(source)
+        row, = self.polls("bybit",lambda _:market(),news=news)
+        self.assertEqual(row["poll_utc"],self.now.isoformat())
+        articles = row["snapshot"]["news"]["articles"]
+        self.assertEqual(len(articles),2)
+        self.assertTrue(all(x["observed_at_utc"]==row["poll_utc"] for x in articles))
+        self.log.write_text(encode(row)+"\n")
+        self.assertEqual(audit(self.db,poll_log=self.log)["observations"],1)
+
+    def test_clock_regression_after_feed_failure_stops_before_next_request(self):
+        def news(source):
+            self.now -= timedelta(microseconds=1)
+            raise TimeoutError()
+        feed = Mock(side_effect=news)
+        row, = self.polls("bybit",lambda _:market(),news=feed)
+        self.assertEqual(row["error"],"CLOCK_MOVED_BACKWARD")
+        feed.assert_called_once_with("coindesk")
+        self.assertFalse(self.db.exists())
+
+    def test_bad_candle_numbers_and_structure_leave_safe_nonretryable_records(self):
+        huge = market()
+        huge["result"]["list"][-1][5] = 10**400
+        short = market()
+        short["result"]["list"] = []
+        broken = market()
+        broken["result"]["list"][-1] = ["private"]
+        stamp = market()
+        stamp["result"]["list"][-1][0] = "private"
+        for provider,response,code in (
+            ("bybit",huge,"INVALID_OHLCV_VALUE"),
+            ("okx",okx(huge["result"]["list"]),"INVALID_OHLCV_VALUE"),
+            ("bybit",short,"INSUFFICIENT_OHLCV"),
+            ("bybit",broken,"INVALID_OHLCV_ROW"),
+            ("bybit",stamp,"INVALID_CANDLE_TIMESTAMP"),
+            ("okx",{"code":"0","data":[["private"]]},"INVALID_OKX_CANDLE"),
+        ):
+            fetch = Mock(return_value=response)
+            row, = self.polls(provider,fetch,news=Mock(side_effect=AssertionError()))
+            self.assertEqual(row["error"],code)
+            self.assertNotIn("private",encode(row))
+            fetch.assert_called_once_with("BTCUSDT")
+        self.assertFalse(self.db.exists())
+        self.assertEqual(self.waits,[])
 
     def test_provider_limit_unknown_and_invalid_status_never_retry_or_echo(self):
         for provider,field,limit in (("bybit","retCode",10006),("okx","code","50011")):

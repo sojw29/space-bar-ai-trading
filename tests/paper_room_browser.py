@@ -16,7 +16,7 @@ from agents.paper_room_monitor import server
 from agents.paper_room_supervision import sample
 from agents.paper_room_forward_votes import record
 from test_paper_room_daily import seed_data
-from agents.paper_room_observer import encode, observe
+from agents.paper_room_observer import FAILURE_CODES, encode, observe
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_news_health import partial
 from test_paper_room_venues import reference_market
@@ -73,6 +73,12 @@ def run(path):
             page.goto(url+"#"+token)
             page.locator("#content").wait_for()
             assert "#" not in page.url
+            unknown = page.evaluate("codes=>codes.filter(code=>failureLabel(code)==='원인 미분류')",
+                                    sorted(FAILURE_CODES))
+            assert not unknown, unknown
+            assert page.evaluate("failureLabel('NEWS_WINDOW_EXPIRED')")=="뉴스 수집 중 다음 봉 마감"
+            assert page.evaluate("failureLabel('MARKET_WINDOW_EXPIRED')")=="시세 수집 중 다음 봉 마감"
+            assert page.evaluate("failureLabel('private')")=="원인 미분류"
             assert page.locator("#votes li").count()==6
             counts = page.locator("#supervision-counts")
             status = page.locator("#supervision-status")
