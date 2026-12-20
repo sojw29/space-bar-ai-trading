@@ -26,6 +26,64 @@ def monitor(path, clock, port=0):
         thread.join(timeout=5)
 
 
+def slow_audit(page):
+    """Hold a real response and trigger the two browser deadlines deterministically."""
+    page.evaluate("""() => {
+        const fetchRoom = window.fetch;
+        const schedule = window.setTimeout;
+        window.holdResponse = () => {
+            const timers = {};
+            let ready;
+            window.slowReady = new Promise(resolve => { ready = resolve; });
+            window.setTimeout = (fn, ms, ...rest) => {
+                if (ms===12000 || ms===60000) {
+                    timers[ms]=fn;
+                    return;
+                }
+                return schedule(fn,ms,...rest);
+            };
+            window.deadline = ms => timers[ms]();
+            window.fetch = async (url,opts) => {
+                window.setTimeout = schedule;
+                window.fetch = fetchRoom;
+                window.auditSignal = opts.signal;
+                const response = await fetchRoom(url,opts);
+                const body = await response.text();
+                return new Promise(resolve => {
+                    window.releaseAudit = () => resolve(new Response(body));
+                    ready();
+                });
+            };
+            window.slowDone = refresh();
+        };
+    }""")
+    for timeout in (False,True):
+        page.evaluate("window.holdResponse()")
+        page.evaluate("""() => Promise.race([window.slowReady,
+            new Promise((_,reject) => setTimeout(()=>reject(Error("slow response missing")),4000))
+        ])""")
+        assert page.locator("#content").is_visible()
+        page.evaluate("window.deadline(12000)")
+        assert "검증이 길어져" in page.locator("#status").inner_text()
+        assert not page.locator("#content").is_visible()
+        assert not page.locator("#chart *").count()
+        assert page.evaluate("active.signal===window.auditSignal && !window.auditSignal.aborted")
+        page.evaluate("refresh()")
+        assert page.evaluate("active.signal===window.auditSignal")
+        if timeout:
+            page.evaluate("window.deadline(60000)")
+            assert page.evaluate("active===null && window.auditSignal.aborted")
+            assert "초과" in page.locator("#status").inner_text()
+        page.evaluate("window.releaseAudit()")
+        page.evaluate("window.slowDone")
+        if timeout:
+            assert not page.locator("#content").is_visible()
+            assert "초과" in page.locator("#status").inner_text()
+            page.evaluate("refresh()")
+        page.locator("#content").wait_for()
+        assert page.locator("#chart *").count()>0
+
+
 def run(path):
     clock = [NOW.timestamp()]
     def add(i):
@@ -48,6 +106,7 @@ def run(path):
             page.goto(url+"#"+original)
             page.locator("#identity").get_by_text(str(first),exact=False).wait_for()
             assert page.url == url
+            slow_audit(page)
             slider = page.locator("#candle-range")
             assert "직접 관측" in slider.get_attribute("aria-valuetext")
             assert "초기 계산용 47봉" in page.locator("#candle-legend").inner_text()

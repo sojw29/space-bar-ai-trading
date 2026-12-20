@@ -395,11 +395,17 @@ Recovered data cannot establish uninterrupted monitoring or a timely vote.
 The browser hides the book and cancels its current request on an offline
 event, page suspension or tab hide. A tunnel can fail without a browser
 offline event. In that case the next failed read hides the result. The
-foreground refresh interval is 20 seconds and the request timeout is 12
-seconds. Returning to the tab or coming online requests a fresh snapshot.
-A superseded response cannot restore the display. HTTP 401 clears the
-tab's cached token. A new session URL also works in the existing tab when
-only the fragment changes. It is cached only after a successful read.
+foreground refresh interval is 20 seconds. After 12 seconds without a
+complete response the browser hides the prior book and clears the chart.
+The same request can finish a slow replay for up to 60 seconds in total.
+Refreshes do not queue additional requests while it runs. At the deadline
+the browser aborts the request and ignores late responses. Server-side
+verification may still be finishing when a retry arrives. A busy server
+returns 503 without sending book data. Returning to the tab or coming
+online requests a fresh snapshot. A superseded response cannot restore
+the display. HTTP 401 clears the tab's cached token. A new session URL
+also works in the existing tab when only the fragment changes. The tab
+caches the new token only after a successful read.
 
 During one server lifetime, every successful read pins the length and
 digest of the observation history and optional poll log. Later reads must
@@ -409,6 +415,14 @@ if the files pass standalone verification. Restoring the original history
 and appending new observations allows recovery. The optional vote journal
 uses its own prior chain head. A changed or truncated journal hides the
 forecast scores while preserving the separately verified book.
+
+The monitor watches optional files through the final readiness check.
+For example, if the recorder appends a new vote during a long comparison
+with another venue, the report omits the old votes and delayed books.
+It retains the previous verified vote checkpoint. A concurrent change to
+the reference book or its poll log withholds the price comparison only.
+The next refresh verifies the changed input from disk. A change to the
+primary observation database or poll log still invalidates the whole read.
 
 The server also remembers the last successfully verified snapshot time
 to millisecond precision. A later request with an earlier server clock
@@ -1074,6 +1088,23 @@ belonged to the previous fit and the forecast check remained outstanding.
 At observation 303, 43 intervals had matured including one for the new
 fit. The strategy check remained open. This fixture does not count as
 elapsed real-world observation or evidence of a profitable strategy.
+
+### Monitor at the history limit
+
+Run `PYTHONPATH=.:tests python tests/paper_room_capacity.py` locally.
+The fixture uses a temporary directory, a single synthetic replay and
+bulk inserts for 10,000 candles including 54 initialization bars. It
+checks real read paths for 9,946 observations and forecasts across 35
+model fits. Both cold and cached reads must verify every forecast and
+produce identical encoded reports. This measures read latency, excludes
+collection and write throughput, and produces no field evidence.
+
+On one development run, rebuilding the 31,508-byte report took 15.41
+seconds after clearing the fit cache and 5.99 seconds on a repeat read.
+A separate 320 px Chromium run hid the previous view at the 12-second
+threshold and displayed a byte-identical verified result at 16.51 seconds
+over loopback in a single request. Timings depend on the host and feed
+contents. A physical mobile connection still needs separate testing.
 
 ## Compare stored probabilities with historical class frequencies
 

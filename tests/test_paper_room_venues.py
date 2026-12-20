@@ -100,6 +100,25 @@ class VenueTests(unittest.TestCase):
         self.assertEqual(report["readiness"]["venue_comparison"]["status"],"UNVERIFIED")
         self.assertEqual(self.comparison()["status"],"PAIRED")
 
+    def test_reference_failure_after_comparison_discards_only_peer_result(self):
+        from agents.paper_room_checks import assess
+        self.now += timedelta(seconds=1)
+
+        def fail_after_comparison(*args):
+            result = assess(*args)
+            with self.ref[1].open("a") as stream:
+                stream.write(encode({"poll_utc":self.now.isoformat(),"error":"NETWORK_TIMEOUT",
+                                     "orders_enabled":False,"strategy_approved":False})+"\n")
+            return result
+
+        with patch("agents.paper_room_monitor.assess",fail_after_comparison):
+            report = self.view()
+        self.assertTrue(report["reconciled"])
+        self.assertFalse(report["stale"])
+        self.assertEqual(report["readiness"]["venue_comparison"],
+                         {"status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False})
+        self.assertEqual(self.comparison()["status"],"REFERENCE_FAILED")
+
     def test_failed_reference_poll_stays_pinned_across_http_retries(self):
         self.now += timedelta(seconds=1)
         httpd,token = server(self.primary[0],poll_log=self.primary[1],reference=self.ref,clock=self.now.timestamp)

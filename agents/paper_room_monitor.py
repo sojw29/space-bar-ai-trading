@@ -1,5 +1,6 @@
 """Private, loopback-only view of an audited paper observer session."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,14 +33,19 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
         raise ValueError("MISSING_VOTE_INPUTS")
     if reference is not None and poll_log is None:
         raise ValueError("REFERENCE_REQUIRES_POLL_LOG")
-    with watch_inputs(database,poll_log) as ensure_current:
+    with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
         report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
-                           reference,reference_prefix)
+                           reference,reference_prefix,reads)
         ensure_current()
-        return report
+    if prefix is not None and vote_journal is not None:
+        votes = report["monitor"]["forward_votes"]
+        if votes["status"] == "VERIFIED":
+            prefix.vote_head = votes["recorded"], votes["head_sha256"]
+    return report
 
 
-def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix, reference, reference_prefix):
+def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
+              reference, reference_prefix, reads):
     report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
                    with_evidence=vote_journal is not None or reference is not None, prefix=prefix)
     now = clock()
@@ -49,16 +55,19 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix, 
         raise ValueError("CLOCK_ROLLBACK")
     if vote_journal is not None:
         try:
+            check_votes = reads.enter_context(watch_inputs(vote_journal,changed="VOTE_INPUT_CHANGED"))
             votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc),
                               prior_head=prefix.vote_head if prefix else None)
-            if prefix is not None:
-                prefix.vote_head = votes["recorded"], votes["head_sha256"]
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             votes = {"status":"UNVERIFIED"}
         report["monitor"]["forward_votes"] = votes
     if reference is not None:
-        comparison = cross_check(report,reference,now,reference_prefix)
+        try:
+            check_peer = reads.enter_context(watch_inputs(*reference))
+            comparison = cross_check(report,reference,now,reference_prefix)
+        except (sqlite3.Error, ValueError, OSError):
+            comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
     if "_evidence" in report:
         del report["_evidence"], report["_poll_timeline"]
         # Journal replay or a second audit may span a bar boundary.
@@ -69,7 +78,21 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix, 
     report["age_ms"] = int(now*1000) - close_ms
     report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     report["readiness"] = assess(report,trial)
+    # A long reference replay can overlap a new forecast, and either
+    # optional input can change after its own audit. Keep these read-only
+    # watches through assessment, without holding a transaction open.
+    if vote_journal is not None and votes["status"] == "VERIFIED":
+        try:
+            check_votes()
+        except (sqlite3.Error, ValueError, OSError):
+            report["monitor"]["forward_votes"] = {"status":"UNVERIFIED"}
+            report["readiness"] = assess(report,trial)
     if reference is not None:
+        if comparison["status"] != "UNVERIFIED":
+            try:
+                check_peer()
+            except (sqlite3.Error, ValueError, OSError):
+                comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
         if report["stale"] and comparison["status"] != "UNVERIFIED":
             comparison = {"status":"PRIMARY_STALE","used_for_decisions":False,"orders_enabled":False}
         report["readiness"]["venue_comparison"] = comparison
