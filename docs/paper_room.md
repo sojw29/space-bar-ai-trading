@@ -3871,3 +3871,39 @@ The maximum absolute discrepancy across outcomes, predictions and mean
 squared errors was below 3e−13. Replaying four truncated inputs per
 history, including both sides of the first refit, reproduced all earlier
 fits and estimates. Unfinished targets remained unavailable.
+
+### Do the traders add information when V26 proposes a direction?
+
+This exploratory comparison concerns the existing traders, including
+their probabilities when they abstain. The historical files and some
+journal entries have already been inspected for other experiments. Fix
+the following protocol before computing this comparison. Do not use
+it for threshold selection, trade decisions or release approval.
+
+- Start at the first stored meeting and stop at the last eligible
+  forecast bar, including gaps in recording. Count each audited LONG
+  or SHORT separately. Exclude reconstructed signal bars without a
+  direct receipt. Take the first directly observed direction and skip
+  the next eight bars across both sides, including across daily refits.
+  Reserve the span before checking for a forecast or outcome. A missing
+  vote, missing future receipt or incomplete model cannot free the slot.
+- For a proposal at i, require direct receipts throughout i through i+8.
+  Use the existing delayed label on opens i+2 and i+8. Score 1 if the
+  move exceeds 0.19% in the proposed direction, otherwise 0. A neutral
+  move and a reversal both count as misses. SHORT describes a decline,
+  with no simulation of a short position.
+- Compare each trader's probability of the proposed class and their
+  arithmetic mean on identical complete triples. Use binary Brier loss
+  (p − outcome)². The first comparator is the delayed training frequency
+  for that class from the fit at issuance. The second is the running
+  rate for earlier scored proposals on the same side, with one
+  pseudo-observation at the current training frequency. For h prior
+  hits in n such proposals it predicts (h + frequency) / (n + 1).
+  The first comparator and second coincide on the first case per side.
+  The next selection can occur only at i+9 or later, after the prior
+  outcome was observable. Keep the running counts across refits.
+- Report mean losses and comparator minus forecast separately for
+  LONG and SHORT. A positive difference indicates smaller sample loss.
+  Report missing data and empty groups explicitly. These descriptive
+  results share market conditions and training data. They do not carry
+  the uncertainty guarantees of the separate fixed-grid analysis.
