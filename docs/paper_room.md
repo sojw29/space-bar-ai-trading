@@ -159,7 +159,7 @@ evidence only. They do not contribute independent strategy trials.
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
 | Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
 | Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Three widths and loopback SSH reconnection tested. Physical device and cross-host recovery pending. |
-| Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Pending. |
+| Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Offline receipt checks available. Continuous field evidence pending. |
 
 ## Cross-check a second local venue
 
@@ -553,6 +553,53 @@ fee total, drawdown and rejection count. It exposes two time measurements.
 News degradation is counted separately. The log cannot prove that an
 unrecorded failure never happened. Without `--poll-log`, only book and
 bar checks are available. Neither flag authorizes a strategy or an order.
+
+## Verify a supervised paper day
+
+After the observer and forecast recorder have finished each five-minute
+cycle, take one private sample for that session. Use one writer and a
+separate local JSONL file. Choose a stable label per session. Use the
+same training data and refit mode as the recorder. For both commands,
+`--expect-checkpoint` can pin a previous verified observer, poll and
+forecast prefix saved separately. Keep that pin private.
+
+```sh
+umask 077
+python -m agents.paper_room_supervision sample ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit --session primary >> ../checks.jsonl
+python -m agents.paper_room_supervision check ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit --session primary --log ../checks.jsonl
+```
+
+`sample` prints a single receipt. Exit 0 means the current closed bar
+and its vote reconciled. Exit 2 records an unsuccessful check. Exit 1
+leaves no sample on stdout when inputs cannot be read or validated.
+Preserve failures and gaps. Do not append another receipt for the same
+slot or reconstruct missing supervision from later observations.
+
+`check` replays the current session once. For each successful receipt it
+checks the decision ID and the three history prefixes at the recorded
+UTC time, including failed polls and retries. It also reads the earlier
+`5050d09` field format. Interleaved sessions are filtered by label.
+Historical performance and readiness claims in those rows are ignored.
+A missing completed slot or unsuccessful check resets the streak. A
+torn log, duplicate slot, invalid timestamp, changed input or inconsistent
+prefix prevents verification.
+
+Exit 0 and `DAY_RECORDED` require all of the following.
+
+- At least 289 consecutive five-minute checks over at least 86,400
+  elapsed seconds, including the current slot.
+- Independent uninterrupted market and news coverage for a day.
+- A current observation and verified, unexpired forecast journal.
+
+Exit 2 reports incomplete coverage and lists outstanding conditions.
+A new slot remains incomplete until its own check. Invalid evidence
+exits 1. The summary omits the private checkpoints and label. The local
+clock, receipt times and log writer require trust. Agreement with the
+ledgers cannot establish human attendance or detect a wholly rewritten
+set of files. Synthetic tests only validate the verifier. Review the
+separate risk, strategy, recovery and operator evidence before drawing
+any readiness conclusion. Neither command approves unattended operation
+or enables orders.
 
 ## Resume a stopped observer
 

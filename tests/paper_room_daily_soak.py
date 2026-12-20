@@ -6,6 +6,7 @@ import tempfile
 from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_forward_votes import record
 from agents.paper_room_monitor import snapshot
+from agents.paper_room_supervision import check, sample
 from agents.paper_room_observer import observe, encode
 from test_paper_room_daily import seed_data
 from test_paper_room_observer import NOW, market, rss
@@ -14,6 +15,9 @@ from test_paper_room_observer import NOW, market, rss
 def run(folder):
     db, log, journal = (folder / name for name in ("room.sqlite","polls.jsonl","votes.sqlite"))
     model = DailyModels.from_history(seed_data())
+    archive = folder/"checks.jsonl"
+    inputs = db,log,journal,model
+    checkpoint = None
     # The first scoring slot after the 288-bar rollover is 294. Its outcome
     # becomes available eight candles later, at index 302.
     for i in range(DAY_BARS+15):
@@ -24,8 +28,23 @@ def run(folder):
             stream.write(encode(event)+"\n")
         inserted = record(db,log,journal,model,clock=lambda:now)
         assert inserted
+        receipt = sample(*inputs,session="fixture",clock=now.timestamp,checkpoint=checkpoint)
+        checkpoint = receipt["checkpoint"]
+        with archive.open("a",encoding="utf-8") as stream:
+            stream.write(encode(receipt)+"\n")
         if i in (287,288,301,302):
             report = snapshot(db,clock=now.timestamp,advisory=model,poll_log=log,vote_journal=journal)
+            coverage = check(*inputs,archive,session="fixture",clock=now.timestamp,checkpoint=checkpoint)
+            assert coverage["consecutive_checks"] == i+1 and coverage["elapsed_seconds"] == 300*i
+            assert coverage["coverage"] == ("DAY_RECORDED" if i>=288 else "INCOMPLETE")
+            assert not coverage["strategy_approved"] and not coverage["unattended_approved"]
+            if i==288:
+                # One second late at the start leaves 289 checks short of a day.
+                short = folder/"short.jsonl"
+                short.write_text(archive.read_text().replace(NOW.isoformat(),
+                                 (NOW+timedelta(seconds=1)).isoformat(),1))
+                partial = check(*inputs,short,session="fixture",clock=now.timestamp)
+                assert partial["elapsed_seconds"] == 86399 and partial["outstanding"] == ["cadence"]
             status = report["readiness"]
             votes = report["monitor"]["forward_votes"]
             assert report["summary"] == event["snapshot"]["summary"]
