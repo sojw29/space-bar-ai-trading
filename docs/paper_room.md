@@ -446,3 +446,80 @@ Backfilled decisions are excluded, any scoring window touching a missing
 observation is skipped and trades spanning missing observations are grouped
 separately. The display is not an archive of forecasts actually made in
 real time. The ledger never consumes these opinions.
+
+## Independent cost forecasts
+
+Run `python -m agents.paper_room_cost_forecast path/to/btc.csv` to evaluate
+a separate CPU-only diagnostic using the same three chronological windows
+and the preceding 2,016 bars of training for each. This analysis never
+proposes a position. It leaves the registered model, risk policy, future
+trial and operator decisions unchanged.
+
+At each sampled candle close, ask three binary questions for a fixed
+30-minute holding period. Did price rise from the next open to the
+seventh open? Would selling at that open have realized positive P&L
+after both legs' simulated costs? Would P&L still be positive after
+doubling those costs? Price ties and zero P&L are not positive.
+
+Use V145 fills and V149 accounting for a separate 10% allocation from
+10,000 USDT per example. Apply the entry cap and the prior-volume limit
+on both scenarios. Reject the whole example on a failed fill. Report
+exclusions for training and testing separately. The resulting scores
+describe fillable examples only. These examples have no tactical exits
+or portfolio state and cannot measure strategy returns.
+
+Each trader partitions its training examples by direction and above-median
+activity. Thresholds come exclusively from that trader's valid inputs.
+
+| Trader | Direction | Activity |
+| --- | --- | --- |
+| ATLAS | Close relative to its 20-bar average | Sum of absolute fractional returns over 20 bars |
+| ORBIT | Candle body sign | Capped volume relative to the preceding 20-bar average |
+| ECHO | Close relative to prior channel midpoint | Prior 20-bar high/low range as a fraction of the low |
+
+A state estimate uses observed event counts plus 30 observations at the
+trader's overall training frequencies. Shared weights preserve the nested
+event probabilities. Require 100 valid training examples and a previously
+seen state. A missing estimate withholds the equal-weight panel. Use one
+example every seven bars for both training and scoring, with all outcomes
+contained in their respective windows. Overlapping indicator histories
+and changing market conditions can still induce dependence.
+
+**Fixed screen before evaluating the inspected histories.** The sole
+candidate is the equal-weight mean of the three traders. Each of the
+three binary Brier scores must be strictly lower than that of the
+corresponding training event rate in every fold. Require no training
+fill exclusions and complete test coverage. Individual results use the
+same realized outcomes for the forecast and benchmark within each score.
+Exit 2 indicates a blocked screen. Exit 0 permits further research only.
+Previously inspected September, October and development inputs remain
+development evidence. No thresholds are selected on the test windows.
+
+### Cost forecast development results
+
+The estimator and screen were committed as `89f6d81` before running the
+three previously inspected datasets. There were 2,415 scored windows
+with no test or training fill exclusions. Counts below refer to folds
+with a strictly better binary Brier score than the training frequency.
+Each column has three comparisons per dataset.
+
+| Data | Windows | Price rise | Base net positive | Double-cost net positive | Screen |
+| --- | ---: | ---: | ---: | ---: | --- |
+| September | 861 | 3/3 | 3/3 | 3/3 | Review required |
+| October | 987 | 2/3 | 3/3 | 3/3 | Blocked |
+| Development | 567 | 2/3 | 2/3 | 2/3 | Blocked |
+
+**Post hoc sensitivity check.** After seeing these scores, we added
+`day_sensitivity` to omit each UTC decision day in turn, retaining the
+original probabilities and training baseline. All earlier result fields
+were identical on rerun. Of 27 target-by-fold comparisons, 23 favored the
+panel. Only 19 remained positive after every single-day omission. For
+example, in the third September fold the price-rise improvement was
+0.001510 before omission and fell to −0.000567 in the weakest omission.
+This diagnostic is undefined with fewer than two scored days. It does
+not affect the screen or provide a statistical confidence interval.
+
+The three targets share prices, and adjacent folds reuse past observations
+for training. Do not interpret the counts as independent trials, trading
+win rates or profitability. The candidate remains offline and blocked
+from promotion. No new thresholds were selected from these results.
