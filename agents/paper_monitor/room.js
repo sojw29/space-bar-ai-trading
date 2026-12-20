@@ -101,6 +101,17 @@ function showAdvisory(advisory){
   }
 }
 
+function failureLabel(code){
+  const labels = {STALE_MARKET:'최신 봉 미확인',STALE_OR_INSUFFICIENT_CANDLES:'시세 지연 또는 봉 부족',
+    OHLCV_SOURCE_UNAVAILABLE:'거래소 데이터 오류',NETWORK_TIMEOUT:'연결 시간 초과',
+    CONNECTION_FAILED:'연결 실패',TEMPORARY_HTTP_FAILURE:'일시적 응답 오류',
+    HTTP_REFUSED:'요청 거부',NETWORK_ERROR:'통신 오류',DATA_INVALID:'데이터 검증 오류',
+    REVISED_CLOSED_CANDLE:'확정 봉 변경',NO_RECOVERY_OVERLAP:'복구 범위 초과',
+    CLOCK_MOVED_BACKWARD:'시계 역행',INVALID_MARKET_IDENTITY:'종목 정보 불일치',
+    HISTORY_MISMATCH:'장부 이력 불일치',UNCLASSIFIED:'원인 미분류'};
+  return labels[code] || code;
+}
+
 function showPolls(health){
   $('polls').hidden = !health;
   if (!health) return;
@@ -117,7 +128,7 @@ function showPolls(health){
     ['연속 시세 관측',Math.floor(minutes/60)+'시간 '+minutes%60+'분'],
     ['시세 24시간',health.uninterrupted_day?'기록 확보':'미충족']
   ]);
-  $('poll-notes').textContent = (health.last_failure_utc?'최근 시세 실패 '+utc(Date.parse(health.last_failure_utc))+' · ':'')+
+  $('poll-notes').textContent = (health.last_failure_utc?'최근 시세 실패 · '+failureLabel(health.last_failure_code)+' · '+utc(Date.parse(health.last_failure_utc))+' · ':'')+
     '연속 시간은 실패나 누락 뒤 새로 관측한 봉부터 계산합니다. 뉴스 상태와 전략 검증은 별도입니다.';
 }
 

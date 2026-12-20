@@ -141,6 +141,23 @@ error record without a stale snapshot, and a failed poll makes the process
 exit nonzero after the last attempt. A service interruption can shorten the run.
 Resume with the same database and provider. There is no order transport.
 
+Use `--retry-once` to allow a single extra attempt after ten seconds for a
+late candle, temporary source failure, timeout, connection failure or HTTP
+408/500/502/503/504 response. The retry can only start inside the original
+five-minute interval, with the same provider. It cannot bypass an identity
+check, candle conflict, rate limit, credential requirement or failed ledger
+verification. A request can still finish after the interval. The ordinary
+freshness checks remain in effect.
+
+Each failure is flushed before recovery, counts as an attempt and resets
+the uninterrupted timer. A successful retry cannot erase that failure or
+restore a successful CLI exit status for the run. The schedule still counts
+`--polls` in scheduled polls. The attempt log may contain more lines.
+The audit groups failures under `poll_health.failures_by_code`. Unknown
+and older exception names appear as `UNCLASSIFIED`. The monitor shows the
+most recent failure reason even after a later success. Original error text,
+URLs and provider payloads never appear in these diagnostic labels.
+
 The first poll seeds 54 bars and records one decision. Each poll accepts
 only a current completed candle. A duplicate returns the first snapshot and
 separate current news health. Once a bar has been stored its values cannot

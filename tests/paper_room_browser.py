@@ -50,11 +50,12 @@ def run(path):
                 assert page.evaluate("document.documentElement.scrollWidth")<=width
             clock[0]+=1
             with log.open("a",encoding="utf-8") as stream:
-                stream.write(encode({"error":"OSError","orders_enabled":False,
+                stream.write(encode({"error":"STALE_MARKET","orders_enabled":False,
                                      "strategy_approved":False,
                                      "poll_utc":(NOW+timedelta(seconds=1)).isoformat()})+"\n")
             page.click("#refresh")
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
+            assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             clock[0]+=1
             retry = observe(path,provider="bybit",market_fetch=lambda _:market(),
                             news_fetch=partial,clock=lambda:NOW+timedelta(seconds=2))
@@ -73,6 +74,7 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert not page.locator("#news-retry").is_visible()
+            assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
             assert "24시간 초과" in page.locator("#sources").inner_text()
             assert "신규 1건" in page.locator("#news-coverage").inner_text()
