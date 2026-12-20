@@ -19,7 +19,7 @@ from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_scoring import PairedScores
-from agents.paper_room_minutes import minutes, verify_discussion
+from agents.paper_room_minutes import checked_review, minutes
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
@@ -32,9 +32,7 @@ def _opinion(advisory, evidence, i):
         raise ValueError("NO_DIRECT_OBSERVATION")
     meeting = steps[i-LOOKBACK+1]["meeting"]
     try:
-        opinion = advisory.review(history[:i+1], meeting)
-        if opinion["status"] == "OBSERVATION_ONLY":
-            verify_discussion(history[i-LOOKBACK+1:i+1],meeting,opinion["discussion"])
+        opinion = checked_review(advisory,history,i,meeting)
     except (RuntimeError, ArithmeticError, AttributeError, IndexError, KeyError, TypeError, OSError) as exc:
         raise ValueError("INVALID_MODEL_REVIEW") from exc
     if opinion["status"] != "OBSERVATION_ONLY" or opinion["used_for_book"] is not False:

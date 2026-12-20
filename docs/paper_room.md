@@ -927,14 +927,25 @@ issuance times. If a newer bar has arrived, the section labels the meeting
 as earlier. The separate current advisory section uses the latest bar.
 Neither view changes an existing receipt or the rule ledger.
 
-A second check re-derives each vote from its probabilities, checks its
-features against its own history window and validates the common cutoff.
-It groups votes by direction, then verifies all peer lists, veto precedence
-and the final decision. This runs before journal insertion, during journal
-verification and on the monitor's current advisory. The normal model
-replay remains responsible for reproducing the probabilities and training
-identity. The second check shares the feature functions and is not an
-independent estimate of predictive performance.
+The monitor, recorder and delayed research comparison give the local
+classifiers a read-only sequence of candle mappings. No classifier can
+edit the OHLCV fields through this interface. The panel receives only
+the rule proposal and veto flag from the meeting. Daily predictions use
+the 55-bar window ending at the signal and the fit in effect at that
+time. Fixed panels still verify overlap with their original training tail.
+
+A separate check recomputes the three softmax probabilities from each
+trader's fitted coefficients and features, using accurate summation and
+an absolute tolerance of 1e-12. It also requires the same vote and reason
+from the recomputed probabilities. The trader name, sample count,
+training cutoff and panel digest must match the fitted model. It groups
+votes by direction, then verifies all peer lists, veto precedence and
+the final decision. These checks run before journal insertion, during
+journal verification and on current and historical monitor opinions.
+They share the feature functions and fitted weights. They detect an
+inconsistent prediction but cannot establish training quality, statistical
+independence or out-of-sample performance. The frozen trial code is
+unchanged.
 
 Under the existing panel policy a risk veto, unavailable evidence or
 opposing directional votes prevents confirmation. A neutral vote supplies
@@ -946,6 +957,31 @@ disputed result, the recorder cannot advance with that result. A failed
 journal verification clears the displayed minutes and scores. The
 separately audited rule ledger remains visible. This UI shows structured
 votes and cross-reviews, with no generated dialogue or external inference.
+
+### Isolate a failed local trader
+
+If the optional review fails with a loaded panel, the monitor checks
+ATLAS, ORBIT and ECHO separately on the latest candle. It shows only
+trader names and diagnostic states. An unavailable panel can prevent
+these checks entirely. The probes cannot issue votes, supply a majority,
+append forecasts or change paper positions. A successful recheck on the
+latest candle cannot validate a previously disputed forecast.
+
+| Diagnostic | Interpretation |
+| --- | --- |
+| CHECKED | This individual prediction agreed with the fitted model. |
+| NO_EVIDENCE | A feature or fitted distribution was unavailable. |
+| MISSING | The expected participant was absent. |
+| INVALID | Duplicate participant or inconsistent model output. |
+| UNAVAILABLE | The prediction could not finish. |
+
+In one synthetic test, changing ORBIT's probabilities and vote turned
+a disagreement into unanimous LONG support under the previous checks.
+Another injected fault changed a chart candle's volume from 2,000 to
+zero. Both now block forecast insertion. The chart retains its original
+value and the other two traders can still be checked. The isolation
+covers inputs and ordinary exceptions inside the same Python process.
+A process failure or a stalled model still requires operational recovery.
 
 ### Verify a session after restart
 

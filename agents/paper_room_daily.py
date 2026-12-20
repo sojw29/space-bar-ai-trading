@@ -71,13 +71,16 @@ class _DailyReview:
     def active(self):
         return self.panels[-1]
 
-    def discuss(self, window, proposal, risk_veto):
-        # Used for both prospective journal replay and retrospective review.
-        distance = window[-1]["timestamp_ms"] - self.cutoff
+    def panel_for(self, timestamp_ms):
+        # Select by the signal time, never the most recent training date.
+        distance = timestamp_ms - self.cutoff
         day = (distance - 1) // DAY_MS
         if not 0 <= day < len(self.panels):
             raise ValueError("OUTSIDE_DAILY_PANEL")
-        return self.panels[day].discuss(window, proposal, risk_veto)
+        return self.panels[day]
+
+    def discuss(self, window, proposal, risk_veto):
+        return self.panel_for(window[-1]["timestamp_ms"]).discuss(window, proposal, risk_veto)
 
     @property
     def training_sha256(self):

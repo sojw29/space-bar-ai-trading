@@ -8,6 +8,7 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room import LOOKBACK, replay
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, TRAIN_BARS, label, train
 from agents.paper_room_walkforward import study
+from agents.paper_room_minutes import checked_discussion
 
 
 def _agent():
@@ -70,8 +71,7 @@ def review_window(rows, steps, panel, *, observed=None):
         if j not in seen:
             continue
         meeting = step["meeting"]
-        discussion = panel.discuss(rows[i-LOOKBACK+1:i+1], meeting["verdict"],
-                                   meeting["analysis"]["commander"]["risk_veto"])
+        discussion = checked_discussion(panel,rows[i-LOOKBACK+1:i+1],meeting)
         if entry:
             reasons[discussion["reason"]] += 1
             pending = "confirmed" if discussion["decision"] == "LONG" else "unconfirmed"

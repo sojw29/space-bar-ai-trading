@@ -385,6 +385,103 @@ class ForwardVotesTests(unittest.TestCase):
             self.assertEqual(view["monitor"]["advisory"]["status"],"MODEL_UNAVAILABLE")
             self.assertTrue(view["reconciled"])
 
+    def test_failed_trader_does_not_edit_prices_or_hide_individual_health(self):
+        from agents.paper_room_advisors import Advisor
+        self.save()
+        self.poll(1)
+        baseline = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        paths = (self.db,self.log,self.journal)
+        saved = [path.read_bytes() for path in paths]
+        predict = Advisor.predict
+        for name in ("ATLAS","ORBIT","ECHO"):
+            def mutate(model,window):
+                if model.name == name:
+                    window[-1]["volume"] = 0.
+                return predict(model,window)
+            with self.subTest(name=name), patch.object(Advisor,"predict",mutate):
+                with self.assertRaisesRegex(ValueError,"INVALID_MODEL_REVIEW"):
+                    self.save()
+                report = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+                for key in ("latest","candles","executions","decision_id"):
+                    self.assertEqual(report["monitor"][key],baseline["monitor"][key])
+                self.assertEqual(report["summary"],baseline["summary"])
+                self.assertEqual(report["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+                self.assertIsNone(report["readiness"]["delayed"])
+                view = report["monitor"]["advisory"]
+                self.assertNotIn("discussion",view)
+                self.assertNotIn("history",view)
+                self.assertEqual(view["diagnostics"],[
+                    {"agent":trader,"status":"UNAVAILABLE" if trader==name else "CHECKED"}
+                    for trader in ("ATLAS","ORBIT","ECHO")])
+                self.assertEqual(saved,[path.read_bytes() for path in paths])
+        self.assertTrue(self.save())
+        self.assertEqual(self.read()["recorded"],2)
+
+    def test_self_consistent_fabricated_probability_cannot_turn_opposition_into_support(self):
+        from agents.paper_room_advisors import Advisor
+        self.advisor = replace(self.advisor,panel=forced_panel(0,1,0))
+        predict = Advisor.predict
+        def forged(model,window):
+            vote = predict(model,window)
+            if model.name == "ORBIT":
+                vote.update(decision="LONG",reason="DIRECTIONAL",probabilities=dict(LONG=.90,SHORT=.05,WAIT=.05))
+            return vote
+        with patch.object(Advisor,"predict",forged):
+            with self.assertRaisesRegex(ValueError,"MODEL_PROBABILITY_MISMATCH"):
+                self.save()
+            self.assertFalse(self.journal.exists())
+            report = snapshot(self.db,self.now.timestamp,self.advisor,self.log)
+            advisory = report["monitor"]["advisory"]
+            self.assertEqual(advisory["diagnostics"][1],{"agent":"ORBIT","status":"INVALID"})
+            self.assertEqual(advisory["status"],"MODEL_UNAVAILABLE")
+            self.assertNotIn("discussion",advisory)
+        self.assertTrue(self.save())
+        self.assertEqual(self.read()["last_meeting"]["reason"],"DISAGREEMENT")
+
+    def test_invalid_vote_on_an_earlier_bar_blocks_history_without_misattributing_failure(self):
+        from agents.paper_room_advisors import Advisor
+        self.save()
+        self.poll(1)
+        first = int(NOW.timestamp()//300-1)*300000
+        prior = self.journal.read_bytes()
+        predict = Advisor.predict
+        def corrupt(model,window):
+            vote = predict(model,window)
+            if model.name=="ECHO" and window[-1]["timestamp_ms"]==first:
+                vote.update(training_samples=799)
+            return vote
+        with patch.object(Advisor,"predict",corrupt):
+            with self.assertRaisesRegex(ValueError,"MODEL_IDENTITY_MISMATCH"):
+                self.save()
+            report = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+            opinion = report["monitor"]["advisory"]
+            self.assertEqual(opinion["status"],"MODEL_UNAVAILABLE")
+            self.assertEqual([x["status"] for x in opinion["diagnostics"]],["CHECKED"]*3)
+            self.assertEqual(report["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+            self.assertEqual(self.journal.read_bytes(),prior)
+
+    def test_trader_specific_exception_does_not_interrupt_the_observer_or_leak_text(self):
+        from agents.paper_room_advisors import Advisor
+        class TraderFault(Exception):
+            pass
+
+        predict = Advisor.predict
+        def fail(model,window):
+            if model.name == "ATLAS":
+                raise TraderFault("private trader detail")
+            return predict(model,window)
+
+        with patch.object(Advisor,"predict",fail):
+            with self.assertRaisesRegex(ValueError,"INVALID_MODEL_REVIEW"):
+                self.save()
+            report = snapshot(self.db,self.now.timestamp,self.advisor,self.log)
+            self.assertTrue(report["reconciled"])
+            self.assertNotIn("private trader detail",encode(report))
+            diagnostics = report["monitor"]["advisory"]["diagnostics"]
+            self.assertEqual([x["status"] for x in diagnostics],["UNAVAILABLE","CHECKED","CHECKED"])
+            self.assertFalse(self.journal.exists())
+        self.assertTrue(self.save())
+
     def test_failed_local_model_cannot_change_rule_book_or_advance_journal(self):
         from agents.paper_room_advisors import Advisor
         self.save()
