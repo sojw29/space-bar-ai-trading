@@ -210,3 +210,150 @@ class ForwardVotesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"PATH_COLLISION"):
                 record(self.db,self.log,path,self.advisor,clock=lambda:self.now)
             self.assertEqual(path.read_bytes(),raw)
+
+    def test_checkpoint_allows_only_extension_and_duplicate_after_restart(self):
+        from agents.paper_room_checkpoint import SessionPrefix,encode_checkpoint,parse_checkpoint
+        self.save()
+        pin=self.read()["checkpoint"]
+        prefix=SessionPrefix(parse_checkpoint(pin))
+        self.assertFalse(record(*self.args,clock=lambda:self.now,prefix=prefix))
+        self.assertEqual(encode_checkpoint(prefix.checkpoint()),pin)
+        self.poll(1)
+        prefix=SessionPrefix(parse_checkpoint(pin))
+        self.assertTrue(record(*self.args,clock=lambda:self.now,prefix=prefix))
+        verified=inspect(*self.args,clock=lambda:self.now,checkpoint=pin)
+        self.assertEqual(verified["recorded"],2)
+        self.assertEqual(encode_checkpoint(prefix.checkpoint()),verified["checkpoint"])
+        self.assertNotEqual(pin,verified["checkpoint"])
+
+    def test_consistent_older_backup_cannot_replace_the_entire_session(self):
+        from agents.paper_room_checkpoint import SessionPrefix,parse_checkpoint
+        self.save()
+        paths=(self.db,self.log,self.journal)
+        initial=[p.read_bytes() for p in paths]
+        self.poll(1)
+        self.save()
+        pin=self.read()["checkpoint"]
+        for p,data in zip(paths,initial):
+            p.write_bytes(data)
+        self.assertEqual(self.read()["recorded"],1)
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_SHORTENED"):
+            record(*self.args,clock=lambda:self.now,prefix=SessionPrefix(parse_checkpoint(pin)))
+        with self.assertRaisesRegex(ValueError,"HISTORY_SHORTENED"):
+            inspect(*self.args,clock=lambda:self.now,checkpoint=pin)
+        self.assertEqual(initial,[p.read_bytes() for p in paths])
+
+    def test_pin_rejects_valid_log_reformat_and_missing_or_reissued_journal(self):
+        from agents.paper_room_checkpoint import SessionPrefix,parse_checkpoint
+        self.save()
+        pin=self.read()["checkpoint"]
+        def resume():
+            return record(*self.args,clock=lambda:self.now,prefix=SessionPrefix(parse_checkpoint(pin)))
+        raw=self.log.read_bytes()
+        self.log.write_bytes(b" "+raw)
+        self.assertEqual(self.read()["recorded"],1)
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_CHANGED"):
+            resume()
+        self.log.write_bytes(raw)
+        self.journal.unlink()
+        with self.assertRaises(sqlite3.OperationalError):
+            resume()
+        self.assertFalse(self.journal.exists())
+        self.now+=timedelta(seconds=1)
+        self.save()
+        self.poll(1)
+        with self.assertRaisesRegex(ValueError,"VOTE_HISTORY_CHANGED"):
+            resume()
+        self.assertEqual(self.read()["recorded"],1)
+
+    def test_malformed_checkpoint_never_defaults_to_unpinned(self):
+        from agents.paper_room_checkpoint import parse_checkpoint
+        self.save()
+        pin=self.read()["checkpoint"]
+        for bad in ("",pin+"\n",pin.upper(),pin[1:],pin.replace("sb1.1.","sb1.0."),
+                    pin.replace("sb1.1.","sb1.2."),pin.replace("sb1.1.","sb1.10001.")):
+            with self.assertRaisesRegex(ValueError,"INVALID_SESSION_CHECKPOINT"):
+                parse_checkpoint(bad)
+
+    def test_recorder_preserves_prior_pin_after_failure_until_true_history_returns(self):
+        from agents import paper_room_forward_votes as cli
+        earlier=None
+        events=[]
+        def emit(value,**kwargs):
+            events.append(json.loads(value))
+        def read(*args,prefix):
+            return record(*args,clock=lambda:self.now,prefix=prefix)
+        def advance(seconds):
+            nonlocal earlier
+            if len(events)==1:
+                earlier=self.journal.read_bytes()
+                self.journal.unlink()
+                self.now+=timedelta(seconds=1)
+                self.save()
+            else:
+                self.journal.write_bytes(earlier)
+                self.poll(1)
+        argv=["cli","record",str(self.db),str(self.log),str(self.journal),"unused","--samples","3"]
+        with patch("sys.argv",argv),patch.object(cli,"read_history",return_value=[]), \
+             patch.object(cli,"load_advisory",return_value=self.advisor),patch.object(cli,"record",read), \
+             patch.object(cli.time,"sleep",advance),patch("builtins.print",emit):
+            self.assertEqual(cli.main(),1)
+        self.assertEqual([e["status"] for e in events],["RECORDED","UNVERIFIED","RECORDED"])
+        self.assertNotIn("checkpoint",events[1])
+        self.assertEqual(events[-1]["checkpoint"],self.read()["checkpoint"])
+
+    def test_check_only_exports_a_new_checkpoint_for_verified_history(self):
+        from agents import paper_room_monitor as cli
+        self.save()
+        original=self.journal.read_bytes()
+        self.poll(1)
+        self.save()
+        pin=self.read()["checkpoint"]
+        argv=["cli",str(self.db),"--check","--poll-log",str(self.log),"--training-btc","unused",
+              "--vote-journal",str(self.journal),"--expect-checkpoint",pin]
+        def check():
+            with patch("sys.argv",argv),patch.object(cli,"read_history",return_value=[]), \
+                 patch.object(cli,"load_advisory",return_value=self.advisor),patch("builtins.print") as out:
+                self.assertEqual(cli.main(),2)
+                return json.loads(out.call_args.args[0])
+        self.assertEqual(check()["checkpoint"],pin)
+        self.journal.write_bytes(original)
+        blocked=check()
+        self.assertEqual(blocked["checks"]["forecasts"],"UNVERIFIED")
+        self.assertNotIn("checkpoint",blocked)
+
+    def test_restarted_monitor_rejects_old_first_request_and_recovers(self):
+        from threading import Thread
+        from urllib.request import Request,urlopen
+        from urllib.error import HTTPError
+        from agents.paper_room_monitor import server
+        self.save()
+        paths=(self.db,self.log,self.journal)
+        old=[p.read_bytes() for p in paths]
+        self.poll(1)
+        self.save()
+        pin=self.read()["checkpoint"]
+        current=[p.read_bytes() for p in paths]
+        for p,data in zip(paths,old):
+            p.write_bytes(data)
+        httpd,token=server(self.db,clock=self.now.timestamp,advisory=self.advisor,poll_log=self.log,
+                           vote_journal=self.journal,checkpoint=pin)
+        with httpd:
+            worker=Thread(target=httpd.serve_forever,daemon=True)
+            worker.start()
+            request=Request(f"http://127.0.0.1:{httpd.server_port}/api/room",
+                            headers={"Authorization":"Bearer "+token})
+            try:
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(request,timeout=5)
+                self.assertEqual(error.exception.code,503)
+                error.exception.close()
+                for p,data in zip(paths,current):
+                    p.write_bytes(data)
+                with urlopen(request,timeout=5) as response:
+                    result=json.load(response)
+                self.assertEqual(result["monitor"]["forward_votes"]["status"],"VERIFIED")
+                self.assertNotIn(pin,encode(result))
+            finally:
+                httpd.shutdown()
+                worker.join(5)
