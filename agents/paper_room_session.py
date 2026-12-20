@@ -111,7 +111,7 @@ def _phase(target, seconds, clock, sleep):
         raise RuntimeError("MISSED_SESSION_PHASE")
 
 
-def _cycle(inputs, log, session, provider, previous, receipts, clock, sleep, collect, retry_once):
+def _cycle(inputs, log, session, provider, previous, receipts, clock, sleep, collect, retry_once, bridge_gap):
     book,polls,journal,_ = inputs
     expected = file_identity(log)
     with watch_inputs(book,polls) as market_ok, watch_inputs(journal) as votes_ok:
@@ -137,7 +137,7 @@ def _cycle(inputs, log, session, provider, previous, receipts, clock, sleep, col
             return collect(*args,**kwargs)
 
         result = resume(book,polls,provider=provider,polls=1,clock=clock,sleep=sleep,
-                        collect=fetch,retry_once=retry_once,emit_checkpoint=True,
+                        collect=fetch,retry_once=retry_once,bridge_gap=bridge_gap,emit_checkpoint=True,
                         observer_checkpoint=encode_reference_checkpoint(state))
         state.update(parse_reference_checkpoint(result["observer_checkpoint"]))
         failures,attempts = result["failures"],result["appended"]
@@ -175,12 +175,14 @@ def _cycle(inputs, log, session, provider, previous, receipts, clock, sleep, col
 
 
 def run(database, poll_log, journal, advisory, log, *, provider, session, cycles=1,
-        checkpoint=None, supervision_checkpoint=None, retry_once=False,
+        checkpoint=None, supervision_checkpoint=None, retry_once=False, bridge_gap=False,
         clock=utc_now, sleep=time.sleep, collect=observe):
     """Use one writer per stopped session. All checkpoints in the output are private."""
     validate_session(session)
     if provider not in PROVIDERS or type(cycles) is not int or not 1<=cycles<=289:
         raise ValueError("INVALID_SESSION_OPTIONS")
+    if bridge_gap and (retry_once or cycles!=1):
+        raise ValueError("INVALID_GAP_RECOVERY_OPTIONS")
     state = parse_checkpoint(checkpoint) if checkpoint is not None else {}
     receipts = parse_supervision_checkpoint(supervision_checkpoint,session) if supervision_checkpoint is not None else {}
     paths = tuple(map(Path,(database,poll_log,journal,log)))
@@ -198,7 +200,7 @@ def run(database, poll_log, journal, advisory, log, *, provider, session, cycles
             with writer_lock(checks,os.O_RDONLY):
                 restored = _repair(inputs,checks,session,provider,state,receipts,clock) if i==0 else None
                 event,state,receipts = _cycle(inputs,checks,session,provider,state,receipts,
-                                              clock,sleep,collect,retry_once)
+                                              clock,sleep,collect,retry_once,bridge_gap)
                 event["restored_poll_bytes"] = restored
             yield event
 
@@ -215,12 +217,15 @@ def main():
     parser.add_argument("--retry-once",action="store_true")
     parser.add_argument("--expect-checkpoint")
     parser.add_argument("--expect-supervision-checkpoint")
+    parser.add_argument("--bridge-gap",action="store_true",help="Allow two older public candle pages on one cycle")
     args = parser.parse_args()
+    if args.bridge_gap and (args.retry_once or args.cycles!=1):
+        parser.error("--bridge-gap requires one public cycle without retry")
     failed = False
     try:
         model = DailyModels.from_history(read_history(args.training_btc))
         for event in run(args.database,args.poll_log,args.journal,model,args.log,provider=args.provider,
-                         session=args.session,cycles=args.cycles,retry_once=args.retry_once,
+                         session=args.session,cycles=args.cycles,retry_once=args.retry_once,bridge_gap=args.bridge_gap,
                          checkpoint=args.expect_checkpoint,supervision_checkpoint=args.expect_supervision_checkpoint):
             print(encode(event),flush=True)
             failed |= event["status"]!="VERIFIED" or bool(event["poll_failures"])

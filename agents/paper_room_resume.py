@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 import os
 from pathlib import Path
 import time
@@ -10,6 +11,7 @@ import time
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room_audit import audit
+from agents.paper_room_backfill import missing_prefix
 from agents.paper_room_checkpoint import SessionPrefix, encode_reference_checkpoint, parse_reference_checkpoint
 from agents.paper_room_observer import POLL_OFFSET, encode, file_identity, monitor, observe, utc_now, writer_lock
 from agents.paper_room_outbox import acknowledge, append_synced, connect, prefix_digest, restore_locked, stage, verify_staged
@@ -85,11 +87,13 @@ def recover_only(database, poll_log, *, provider, clock=utc_now, observer_checkp
                 "orders_enabled":False, "strategy_approved":False}
 
 
-def resume(database, poll_log, *, provider, polls, retry_once=False,
+def resume(database, poll_log, *, provider, polls, retry_once=False, bridge_gap=False,
            collect=observe, clock=utc_now, sleep=time.sleep, observer_checkpoint=None, emit_checkpoint=False):
     """Append verified attempts. Never synthesize a missing receipt."""
     if type(polls) is not int or not 1 <= polls <= 289:
         raise ValueError("INVALID_POLL_COUNT")
+    if bridge_gap and (retry_once or polls!=1):
+        raise ValueError("INVALID_GAP_RECOVERY_OPTIONS")
     book, log = Path(database), Path(poll_log)
     with _locked_session(book,log,provider,clock,reserve_bars=polls,
                          reserve_attempts=polls*(2 if retry_once else 1),
@@ -113,6 +117,8 @@ def resume(database, poll_log, *, provider, polls, retry_once=False,
         close = slot_ms(datetime.fromisoformat(session.report["latest_utc"]))
         final_slot = close + (MAX_BARS-session.report["bars"])*INTERVAL_MS
         remaining, active_slot = polls, None
+        if bridge_gap:
+            collect = partial(collect,history_prefix=partial(missing_prefix,anchor_ms=close-INTERVAL_MS))
 
         def checked_collect(path, *, provider, clock):
             nonlocal remaining, active_slot
@@ -185,12 +191,15 @@ def main():
     mode.add_argument("--public",action="store_true",help="Continue public market and news collection")
     mode.add_argument("--recover-only",action="store_true",help="Reconcile local files without fetching new data")
     parser.add_argument("--polls",type=int)
+    parser.add_argument("--bridge-gap",action="store_true",help="Allow up to two older public candle pages on one poll")
     parser.add_argument("--retry-once",action="store_true")
     parser.add_argument("--expect-observer-checkpoint",help="Require a saved ref1 book and poll history")
     parser.add_argument("--emit-observer-checkpoint",action="store_true",help="Include the verified ref1 checkpoint")
     args = parser.parse_args()
     options = dict(provider=args.provider,observer_checkpoint=args.expect_observer_checkpoint,
                    emit_checkpoint=args.emit_observer_checkpoint)
+    if args.bridge_gap and (not args.public or args.retry_once or args.polls not in (None,1)):
+        parser.error("--bridge-gap requires one public poll without retry")
     if args.recover_only and (args.polls is not None or args.retry_once):
         parser.error("--recover-only cannot start or retry a poll")
     try:
@@ -198,7 +207,7 @@ def main():
             result = recover_only(args.database,args.poll_log,**options)
         else:
             result = resume(args.database,args.poll_log,polls=1 if args.polls is None else args.polls,
-                            retry_once=args.retry_once,**options)
+                            retry_once=args.retry_once,bridge_gap=args.bridge_gap,**options)
     except (ValueError,RuntimeError) as exc:
         if str(exc) not in {"SESSION_HISTORY_CHANGED","SESSION_HISTORY_SHORTENED",
                             "INVALID_REFERENCE_CHECKPOINT","PENDING_LOG_CONFLICT","SESSION_CAPACITY_REACHED"}:

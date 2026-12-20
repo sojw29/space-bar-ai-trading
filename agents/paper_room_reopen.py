@@ -112,11 +112,13 @@ def _verify_batch(path, batch, session, index):
         raise ValueError("CYCLE_HISTORY_CHANGED")
 
 
-def reopen(destination, initial, *, latest=None, cycles=0, retry_once=False,
+def reopen(destination, initial, *, latest=None, cycles=0, retry_once=False, bridge_gap=False,
            clock=utc_now, sleep=time.sleep, collect=observe):
     """Check locally by default. A positive cycle count explicitly requests continuation."""
     if type(cycles) is not int or not 0<=cycles<=289 or (retry_once and not cycles):
         raise ValueError("INVALID_SESSION_OPTIONS")
+    if bridge_gap and (retry_once or cycles!=1):
+        raise ValueError("INVALID_GAP_RECOVERY_OPTIONS")
     root = Path(destination).resolve()
     room = root/"room"
     original = Path(initial)
@@ -154,7 +156,7 @@ def reopen(destination, initial, *, latest=None, cycles=0, retry_once=False,
                "strategy_approved":False,"unattended_approved":False,"live_trading_approved":False}
         return
     yield from run(*inputs,checks,provider=provider,session=session,cycles=cycles,
-                   retry_once=retry_once,clock=clock,sleep=sleep,collect=collect,**pins)
+                   retry_once=retry_once,bridge_gap=bridge_gap,clock=clock,sleep=sleep,collect=collect,**pins)
 
 
 def main():
@@ -167,7 +169,10 @@ def main():
     cli.add_argument("--public",action="store_true",help="Continue with public prices and headlines")
     cli.add_argument("--cycles",type=int)
     cli.add_argument("--retry-once",action="store_true")
+    cli.add_argument("--bridge-gap",action="store_true",help="Allow two older public candle pages on one cycle")
     args = cli.parse_args()
+    if args.bridge_gap and (not args.public or args.retry_once or args.cycles not in (None,1)):
+        cli.error("--bridge-gap requires one public cycle without retry")
     if not args.public and (args.cycles is not None or args.retry_once):
         cli.error("--cycles and --retry-once require --public")
     if args.public and args.cycles is not None and not 1<=args.cycles<=289:
@@ -175,7 +180,8 @@ def main():
     failed = False
     try:
         cycles = (args.cycles or 1) if args.public else 0
-        for row in reopen(args.destination,args.initial,latest=args.latest,cycles=cycles,retry_once=args.retry_once):
+        for row in reopen(args.destination,args.initial,latest=args.latest,cycles=cycles,retry_once=args.retry_once,
+                          bridge_gap=args.bridge_gap):
             print(encode(row),flush=True)
             if args.public:
                 failed |= row["status"]!="VERIFIED" or bool(row["poll_failures"])

@@ -135,7 +135,8 @@ def _market_response(symbol, provider, fetch):
     raise ValueError(_STATUS_ERRORS[provider].get(code,"MARKET_REJECTED"))
 
 
-def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=utc_now, stage_poll=None):
+def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=utc_now, stage_poll=None,
+            history_prefix=None):
     """One poll. No implicit venue switching. No open candle enters the paper book."""
     before = None
 
@@ -158,8 +159,16 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
     latest_close = bars[-1]["timestamp_ms"] + INTERVAL_MS
     if slot_ms(cutoff) != latest_close:
         raise ValueError("STALE_MARKET")
-    if slot_ms(checked_time()) != latest_close:
-        raise ValueError("MARKET_WINDOW_EXPIRED")
+
+    def market_window():
+        if slot_ms(checked_time()) != latest_close:
+            raise ValueError("MARKET_WINDOW_EXPIRED")
+
+    market_window()
+    if history_prefix is not None:
+        bars = history_prefix(bars,provider,market_window)+bars
+        validate_candles(bars,now=cutoff,min_bars=LOOKBACK)
+        market_window()
 
     def news_time():
         current = checked_time()
@@ -190,7 +199,7 @@ FAILURE_CODES = TRANSIENT | {
     "INVALID_OHLCV_VALUE", "INVALID_OHLCV_ROW",
     "HTTP_REFUSED", "NETWORK_ERROR", "DATA_INVALID", "CLOCK_MOVED_BACKWARD",
     "INVALID_MARKET_IDENTITY", "MISSING_MARKET_METADATA", "INVALID_MARKET_CLOCK",
-    "MARKET_MOVED_BACKWARD", "REVISED_CLOSED_CANDLE", "NO_RECOVERY_OVERLAP",
+    "MARKET_MOVED_BACKWARD", "REVISED_CLOSED_CANDLE", "NO_RECOVERY_OVERLAP", "INVALID_RECOVERY_PAGE",
     "NON_CONTIGUOUS_CANDLES", "DUPLICATE_CANDLE", "HISTORY_MISMATCH",
     "SESSION_CONFIGURATION_CHANGED", "SESSION_CAPACITY_REACHED", "OBSERVATION_MISMATCH",
 }

@@ -103,6 +103,32 @@ class ReopenTests(unittest.TestCase):
         self.assertEqual(runner.call_args.kwargs["checkpoint"],event["checkpoint"])
         self.assertEqual(event2["consecutive_checks"],5)
 
+    def test_long_outage_preserves_missing_forecasts_and_supervision_slots(self):
+        if __package__:
+            from .test_paper_room_backfill import historical
+        else:
+            from test_paper_room_backfill import historical
+        def collect(path,**kwargs):
+            return observe(path,market_fetch=lambda _:market(576),
+                           news_fetch=lambda name:rss(name,published=self.now),**kwargs)
+        self.sleep(576*300)
+        with patch("agents.paper_room_backfill._fetch",side_effect=lambda url:encode(historical(url)).encode()) as fetch:
+            for options in ({},{"cycles":2},{"cycles":1,"retry_once":True}):
+                with self.assertRaisesRegex(ValueError,"INVALID_GAP_RECOVERY_OPTIONS"):
+                    self.read(bridge_gap=True,**options)
+            fetch.assert_not_called()
+            row, = self.read(cycles=1,bridge_gap=True,collect=collect)
+            self.assertEqual(fetch.call_count,2)
+        self.assertEqual((row["new_polls"],row["new_forecast"],row["missing_slots"]),(1,True,575))
+        self.save([row])
+        review, = self.read(latest=self.latest)
+        self.assertEqual(review["observations"],2)
+        self.assertEqual(review["supervision"]["consecutive_checks"],1)
+        self.assertEqual(review["forecast_counts"]["recorded"],2)
+        self.assertEqual(review["forecast_counts"]["matured"],0)
+        self.assertEqual(review["evidence_screen"],"BLOCKED")
+        self.assertFalse(review["orders_enabled"])
+
     def test_failed_poll_checkpoint_and_later_recovery(self):
         failure, = self.read(collect=Mock(side_effect=TimeoutError),cycles=1)
         self.assertEqual(failure["status"],"UNVERIFIED")

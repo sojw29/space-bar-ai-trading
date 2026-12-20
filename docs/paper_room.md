@@ -569,9 +569,11 @@ The first poll seeds 54 bars and records one decision. Each poll accepts
 only a current completed candle. A duplicate returns the first snapshot and
 separate current news health. Once a bar has been stored its values cannot
 change. If previous bars overlap, missed intervals are replayed from price
-data and counted as backfill. A larger gap, a changed provider or risk policy,
-or a 10,000-bar capacity breach requires investigation. Use another database
-for a separate experiment. Do not discard the original to clear a risk stop.
+data and counted as backfill. When the current response no longer overlaps
+the book, see [Recover a longer price gap](#recover-a-longer-price-gap).
+A changed provider or risk policy, a price conflict or a 10,000-bar capacity
+breach requires investigation. Use another database for a separate
+experiment. Do not discard the original to clear a risk stop.
 
 The collector checks fixed public CoinDesk and Cointelegraph RSS feeds.
 When either feed is unavailable, invalid, partial, stale or empty it also
@@ -1562,6 +1564,65 @@ new observation can fill both remaining rows. Two scheduled polls would
 need three rows. If a second close is missed, even one new poll no
 longer fits. Save the stopped session and use a fresh book for any new
 run. Keep the histories separate.
+
+#### Recover a longer price gap
+
+The normal poll asks for 220 recent BTCUSDT candles. With a forming
+candle in the response, only 219 may be closed. The observer requires
+overlap with the last stored candle. A longer outage can leave enough
+book space but no overlap. Default collection still stops the append
+with `NO_RECOVERY_OVERLAP`.
+
+For a stopped room, inspect it offline and retain a backup and its
+independent checkpoints first. To request a single public recovery
+cycle using the existing venue and session, use the normal reopen
+arguments with `--bridge-gap`. Keep the new output private and separate.
+
+```sh
+umask 077
+set -C
+python -m agents.paper_room_reopen ../day-two --initial ../results/start.json \
+  --latest ../results/cycles-01.jsonl --public --cycles 1 --bridge-gap \
+  > ../results/recovery-01.jsonl
+```
+
+Use `--first` only if startup is still the latest trusted result.
+The same option works with `paper_room_session` for one public cycle
+and `paper_room_resume` for one observer-only public poll. Do not mix
+writers. The option cannot run with `--retry-once`, a multi-cycle
+request or offline repair. A poll that already overlaps requires no
+additional pages. The option does not persist across commands.
+
+1. Check capacity, the current completed candle and its UTC window.
+2. If the current page does not overlap, request at most two earlier
+   pages of 224 five-minute candles from the same public venue. Reuse
+   the seed reader's fixed URLs, response limits and candle validation.
+   Each page overlaps its newer neighbor by eight identical normalized
+   candles and contributes 216 older candles. Require at least eight
+   candles of overlap with the book for this extended read.
+3. Recheck the deadline before and after each request and after assembly.
+   Reject malformed or incomplete pages with `INVALID_RECOVERY_PAGE`.
+   Reject a disagreement at either join or anywhere in the stored
+   overlap with `REVISED_CLOSED_CANDLE`. All stored prices must agree
+   in the final transaction before committing.
+4. Replay the existing paper rules and risk checks. Only the newest
+   candle receives an observation. Earlier prices can change simulated
+   fills during replay. These fills cannot demonstrate timely execution.
+   Missed news, forecasts and supervision receipts remain missing.
+   Inspect the saved result and the new coverage counts before continuing.
+
+With 219 closed candles, up to 643 five-minute steps between the old
+and new close fit this bound. At 644 steps the observer records a
+failed poll without requesting older pages. Smaller responses reduce
+this range. A failure never authorizes replacement of a stored candle.
+
+Offline replay used saved Bybit and OKX candles with reconstructed
+responses and synthetic news. At 219, 300, 427, 428, 576 and 643 steps,
+each recovered history matched its input and each final observation
+matched a single wide response byte for byte. Both 644-step tests
+refused recovery. A separate supervised 576-step restart recorded
+one new forecast, 575 missed checks and one consecutive check. These
+tests do not measure live historical endpoint availability.
 
 #### Finish a pending write without a new poll
 

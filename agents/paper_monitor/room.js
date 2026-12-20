@@ -947,6 +947,7 @@ function failureLabel(code){
     CONNECTION_FAILED:'연결 실패',TEMPORARY_HTTP_FAILURE:'일시적 응답 오류',
     HTTP_REFUSED:'요청 거부',NETWORK_ERROR:'통신 오류',DATA_INVALID:'데이터 검증 오류',
     REVISED_CLOSED_CANDLE:'확정 봉 변경',NO_RECOVERY_OVERLAP:'복구 범위 초과',
+    INVALID_RECOVERY_PAGE:'과거 시세 복구 자료 오류',
     CLOCK_MOVED_BACKWARD:'시계 역행',INVALID_MARKET_IDENTITY:'종목 정보 불일치',
     MISSING_MARKET_METADATA:'시세 식별 정보 누락',INVALID_MARKET_CLOCK:'거래소 시각 오류',
     MARKET_MOVED_BACKWARD:'시세 시각 역행',NON_CONTIGUOUS_CANDLES:'연속 봉 누락',
