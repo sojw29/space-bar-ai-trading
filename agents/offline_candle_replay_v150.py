@@ -58,6 +58,8 @@ def replay(candles: list[Candle], actions: dict[int, tuple[str, float]], *,
 
     All actions must be declared before replay. Rejected/over-capacity orders
     remain unfilled (no partial fill); outstanding positions stay open.
+    The last completed bar provides a liquidity proxy. The next bar's
+    total volume is unknown when the simulated fill occurs.
     """
     if not isinstance(actions, dict):
         raise ValueError("actions must be a dict")
@@ -70,7 +72,7 @@ def replay(candles: list[Candle], actions: dict[int, tuple[str, float]], *,
         next_bar = candles[index + 1]
         fill = simulate_fill(side=side, quantity=qty,
                              reference_price=next_bar.open,
-                             available_volume=next_bar.volume,
+                             available_volume=candles[index].volume,
                              max_participation=max_participation)
         if fill is not None:
             session.apply_fill(fill)
