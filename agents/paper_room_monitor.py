@@ -24,6 +24,7 @@ from agents.paper_room_checkpoint import (
     encode_supervision_checkpoint, parse_supervision_checkpoint,
 )
 from agents.paper_room_storage import recovery_capacity
+from agents.paper_room_monitor_state import MonitorState
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_peer_read import start_peer_read
@@ -346,7 +347,8 @@ class _SharedAudit:
 
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
            checkpoint=None, reference=None, reference_checkpoint=None, isolate_traders=False,
-           supervision=None, supervision_checkpoint=None, reference_panel=None):
+           supervision=None, supervision_checkpoint=None, reference_panel=None,
+           monitor_state=None, init_monitor_state=False):
     if reference_panel is not None and (reference is None or vote_journal is None):
         raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
@@ -359,6 +361,17 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
     previous_reference = _reference_state(reference,reference_checkpoint,reference_panel)
     previous_receipts = _supervision_state(supervision,supervision_checkpoint)
     last_verified = None
+    store = None
+    if init_monitor_state and monitor_state is None:
+        raise ValueError("MISSING_MONITOR_STATE_DIRECTORY")
+    if monitor_state is not None:
+        paths = (database,poll_log,vote_journal,*(reference or (None,None)),
+                 reference_panel[0] if reference_panel else None,supervision[0] if supervision else None)
+        store = MonitorState(monitor_state,init_monitor_state,paths,supervision[1] if supervision else None)
+        if not init_monitor_state:
+            saved,pins = store.restore((previous,previous_reference,previous_receipts))
+            previous,previous_reference,previous_receipts = pins
+            last_verified = _VerifiedTime(*saved)
 
     def verified_body(final_clock):
         nonlocal previous, previous_reference, previous_receipts, last_verified
@@ -385,6 +398,8 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
         other = peer.checkpoint() if _verified_reference(report) else previous_reference
         receipts = (prefix.receipts.checkpoint() if report["readiness"].get("supervision") is not None
                     else previous_receipts)
+        if store is not None:
+            store.save(candidate,primary,other,receipts)
         previous, previous_reference, previous_receipts = primary, other, receipts
         last_verified = candidate
         return body
@@ -485,7 +500,15 @@ def main():
                         help="Verify a private five-minute supervision log for the selected session")
     parser.add_argument("--expect-supervision-checkpoint",
                         help="Require the selected session and a previously verified supervision log prefix")
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument("--init-monitor-state",type=Path,metavar="NEW_DIR",
+                       help="Create private restart state for this monitor on the current Linux boot")
+    state.add_argument("--monitor-state",type=Path,metavar="DIR",
+                       help="Require saved monitor time and history prefixes from the same boot")
     args = parser.parse_args()
+    folder = args.init_monitor_state or args.monitor_state
+    if args.check and folder is not None:
+        parser.error("Monitor restart state requires server mode")
     try:
         _validate_supervision(args.supervision,args.vote_journal)
     except ValueError:
@@ -556,11 +579,15 @@ def main():
                 prefix.receipts.checkpoint(),args.supervision[1])
         print(encode(report["readiness"]))
         return 2 if report["readiness"]["outstanding"] else 0
-    httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
-                          reference=args.reference,reference_checkpoint=args.expect_reference_checkpoint,
-                          isolate_traders=args.isolate_traders,supervision=args.supervision,
-                          supervision_checkpoint=args.expect_supervision_checkpoint,reference_panel=panel)
+    try:
+        httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
+                              vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
+                              reference=args.reference,reference_checkpoint=args.expect_reference_checkpoint,
+                              isolate_traders=args.isolate_traders,supervision=args.supervision,
+                              supervision_checkpoint=args.expect_supervision_checkpoint,reference_panel=panel,
+                              monitor_state=folder,init_monitor_state=args.init_monitor_state is not None)
+    except (OSError,ValueError):
+        parser.error("Cannot start private monitor. Check the port, inputs and restart state.")
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()
