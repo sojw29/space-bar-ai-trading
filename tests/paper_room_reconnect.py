@@ -83,6 +83,133 @@ def slow_audit(page):
         page.locator("#content").wait_for()
         assert page.locator("#chart *").count()>0
 
+    # The HTTP promise can resume before a suspended timeout callback.
+    page.evaluate("window.holdResponse()")
+    page.evaluate("window.slowReady")
+    page.evaluate("""async ()=>{
+      const real = Date.now;
+      Date.now = ()=>real()+61000;
+      try {
+        window.releaseAudit();
+        await window.slowDone;
+      } finally { Date.now = real; }
+    }""")
+    assert "초과" in page.locator("#status").inner_text()
+    assert not page.locator("#content").is_visible()
+    assert not page.locator("#chart *").count()
+    assert page.evaluate("active===null && window.auditSignal.aborted")
+    page.evaluate("refresh()")
+    page.locator("#content").wait_for()
+
+
+def check_mobile_age(browser, path):
+    """A frozen server and a tab reload must not renew an old decision."""
+    clock = [NOW.timestamp()]
+    def add(i):
+        now = NOW+timedelta(minutes=5*i)
+        clock[0] = now.timestamp()
+        observe(path,provider="bybit",market_fetch=lambda _:market(i),news_fetch=rss,clock=lambda:now)
+
+    add(0)
+    with monitor(path,clock) as (port,token):
+        url = f"http://127.0.0.1:{port}/#"+token
+        context = browser.new_context(viewport={"width":320,"height":740},is_mobile=True)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror",lambda exc:errors.append(str(exc)))
+        page.goto(url)
+        content = page.locator("#content")
+        content.wait_for()
+        def age():
+            return int(page.locator("#age").inner_text().split("후 ")[1].split("초")[0])
+        def jump(ms):
+            page.evaluate("""ms=>{
+              const real = Date.now;
+              Date.now = ()=>real()+ms;
+              status();
+              Date.now = real;
+              status();
+            }""",ms)
+        historical = page.get_by_text("과거 판단 · 시세 지연",exact=True)
+        jump(180000)
+        assert age()>=190 and not historical.is_visible()
+        jump(630000)
+        historical.wait_for()
+        assert age()>=640
+        stored = page.evaluate("JSON.parse(sessionStorage.getItem('monitor-clock-v1'))")
+        assert set(stored)=={"asOf","steady","wall"}
+        page.reload()
+        historical.wait_for()
+        assert age()>=640
+        add(1)
+        page.evaluate("refresh()")
+        assert historical.is_visible() and age()>=340
+        assert "과거 기록" in page.locator("#checks").inner_text()
+        assert "12:05 UTC" in page.locator("#age").inner_text()
+        add(2)
+        page.evaluate("refresh()")
+        assert not historical.is_visible() and 40<=age()<300
+        assert page.locator("#decision").inner_text()=="모의 보유"
+        assert page.evaluate("document.documentElement.scrollWidth")<=320
+        # Simulate a later time recorded by another document in this tab
+        # while the old page is in the back-forward cache.
+        page.evaluate("""()=>{
+          window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+          const point=JSON.parse(sessionStorage.getItem('monitor-clock-v1'));
+          point.asOf+=310000;
+          sessionStorage.setItem('monitor-clock-v1',JSON.stringify(point));
+          window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+        }""")
+        historical.wait_for()
+        assert age()>=350
+        # Simulate time spent away from the page. The device wall clock
+        # alone advances, leaving the browser's monotonic reading unchanged.
+        page.add_init_script("""
+          if (sessionStorage.getItem('test-broken')){
+            sessionStorage.setItem('monitor-clock-v1','{}');
+          } else {
+            const real=Date.now;
+            Date.now=()=>real()+310000;
+          }
+        """)
+        page.reload()
+        historical.wait_for()
+        assert age()>=660
+        page.evaluate("sessionStorage.setItem('test-broken','1')")
+        page.reload()
+        page.get_by_text("저장된 시각을 확인할 수 없습니다.",exact=False).wait_for()
+        assert not content.is_visible() and not page.locator("#chart *").count()
+        assert not errors, errors
+        context.close()
+
+        # A private URL still works with storage disabled. In-memory checks
+        # must cover the whole outage even if the next bar is different.
+        context = browser.new_context(viewport={"width":320,"height":740},is_mobile=True)
+        page = context.new_page()
+        page.set_default_timeout(5000)
+        page.add_init_script("""Object.defineProperty(window,'sessionStorage',{
+          get(){throw new DOMException('Blocked','SecurityError');}
+        });""")
+        page.goto(url)
+        page.locator("#content").wait_for()
+        page.evaluate("document.dispatchEvent(new Event('freeze'))")
+        assert not page.locator("#content").is_visible()
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.evaluate("refresh()")
+        assert page.evaluate("active===null")
+        assert not page.locator("#content").is_visible()
+        page.evaluate("document.dispatchEvent(new Event('resume'))")
+        page.locator("#content").wait_for()
+        jump(630000)
+        add(3)
+        page.evaluate("refresh()")
+        assert "과거 판단" in page.locator("#decision").inner_text() and age()>=340
+        page.reload()
+        page.get_by_text("접근이 제한됩니다.",exact=False).wait_for()
+        assert not page.locator("#content").is_visible()
+        context.close()
+
 
 def run(path):
     clock = [NOW.timestamp()]
@@ -95,6 +222,7 @@ def run(path):
     first = add(0)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+        check_mobile_age(browser,path.with_name("mobile-age.sqlite"))
         context = browser.new_context(viewport={"width":320,"height":740}, is_mobile=True, has_touch=True)
         page = context.new_page()
         page.set_default_timeout(4000)
@@ -185,6 +313,8 @@ def run(path):
             ])""")
             page.evaluate("window.dispatchEvent(new Event('pagehide'))")
             content.wait_for(state="hidden")
+            page.evaluate("refresh()")
+            assert page.evaluate("active===null")
             page.evaluate("window.finishRequest()")
             page.evaluate("() => new Promise(resolve=>requestAnimationFrame(()=>resolve()))")
             assert not content.is_visible()

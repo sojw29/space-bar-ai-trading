@@ -1076,15 +1076,36 @@ function render(data){
   chart();
 }
 
-let active, receivedAt, receivedWall, age, latest, failed, serverStale;
-let ageKey, maxAge = 0;
-function elapsedAge(now=performance.now(),wall=Date.now()){
-  const elapsed = Math.max(0,now-receivedAt,wall-receivedWall);
-  return Math.max(maxAge,age+elapsed);
+let active, closeMs, latest, failed, serverStale, suspended = false;
+const clockKey = 'monitor-clock-v1';
+function readClock(){
+  let raw;
+  try { raw = sessionStorage.getItem(clockKey); } catch { return null; }
+  if (raw===null) return null;
+  const point = JSON.parse(raw);
+  if (![point.asOf,point.wall,point.steady].every(t=>Number.isFinite(t) && t>0)) throw Error();
+  return point;
+}
+let clockPoint, highestClock = 0;
+function estimateClock(now,wall,point=clockPoint){
+  if (!point) return 0;
+  // Compare elapsed times, never absolute device time with an exchange timestamp.
+  // timeOrigin keeps the monotonic reading comparable across tab reloads.
+  const elapsed = Math.max(0,wall-point.wall,performance.timeOrigin+now-point.steady);
+  return Math.max(highestClock,point.asOf+elapsed);
+}
+function rememberClock(asOf,now,wall){
+  clockPoint = {asOf,wall,steady:performance.timeOrigin+now};
+  try { sessionStorage.setItem(clockKey,JSON.stringify(clockPoint)); } catch { /* In-memory only. */ }
 }
 function status(){
   if ($('content').hidden) return;
-  maxAge = elapsedAge();
+  const now = performance.now(), wall = Date.now();
+  const asOf = estimateClock(now,wall);
+  highestClock = asOf;
+  const maxAge = asOf-closeMs;
+  // Save the crossing even if the device clock is corrected before pagehide.
+  if (maxAge>=300000 && clockPoint.asOf-closeMs<300000) rememberClock(asOf,now,wall);
   const stale = serverStale || maxAge>=300000;
   $('content').classList.toggle('stale',stale);
   $('status').className = stale ? 'warning':'';
@@ -1105,6 +1126,8 @@ function status(){
 const denied = '접근이 제한됩니다. 현재 세션의 개인 주소를 사용하세요.';
 const offline = '연결이 끊겼습니다. 연결이 복구되면 장부를 다시 확인합니다.';
 const checking = '장부 대조 중…';
+const timedOut = '장부 검증 시간이 초과됐습니다. 다음 갱신 때 다시 확인합니다.';
+const requestLimit = 60000;
 
 function hideRoom(message){
   const previous = active;
@@ -1114,6 +1137,10 @@ function hideRoom(message){
 }
 
 function clearRoom(message){
+  if (clockPoint && !$('content').hidden){
+    const now = performance.now(), wall = Date.now();
+    rememberClock(estimateClock(now,wall),now,wall);
+  }
   $('content').hidden = true;
   showVenueCheck(null);
   showSupervision(null);
@@ -1130,7 +1157,7 @@ function clearRoom(message){
 }
 
 async function refresh(){
-  if (active || document.hidden) return;
+  if (active || suspended || document.hidden) return;
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return hideRoom(denied);
   if (!navigator.onLine) return hideRoom(offline);
   const request = new AbortController();
@@ -1141,8 +1168,8 @@ async function refresh(){
     if (active===request) clearRoom('장부 검증이 길어져 이전 결과를 숨겼습니다. 검증 중…');
   },12000);
   const timeout = setTimeout(()=>{
-    if (active===request) hideRoom('장부 검증 시간이 초과됐습니다. 다음 갱신 때 다시 확인합니다.');
-  },60000);
+    if (active===request) hideRoom(timedOut);
+  },requestLimit);
   const started = performance.now(), wall = Date.now();
   try {
     const response = await fetch('/api/room',{cache:'no-store',redirect:'error',
@@ -1156,18 +1183,25 @@ async function refresh(){
     if (!response.ok) throw Error();
     const data = await response.json();
     if (active!==request || document.hidden) return;
+    // A paused timer may not fire until after the response promise resumes.
+    if (!navigator.onLine) return hideRoom(offline);
+    if (Math.max(performance.now()-started,Date.now()-wall)>=requestLimit) return hideRoom(timedOut);
+    // A page restored from the back-forward cache can have an older
+    // in-memory reading than the tab's most recently visited page.
+    let stored;
+    try { stored = readClock(); } catch {
+      return hideRoom('저장된 시각을 확인할 수 없습니다. 개인 주소를 새 탭에서 다시 여세요.');
+    }
+    if (!Number.isSafeInteger(data.monitor.latest.bar_open_ms)) throw Error();
     render(data);
     try { sessionStorage.setItem('monitor-token',token); } catch {}
-    // Account for request latency. A slow or frozen server clock cannot
-    // rejuvenate the same bar, even after a temporary disconnection.
-    const key = data.monitor.decision_id;
+    // A delayed next candle only accounts for one interval of a longer outage.
+    // Carry the verified time forward, then subtract the actual candle close.
     const now = performance.now(), wallNow = Date.now();
-    const fromServer = data.age_ms+Math.max(0,now-started,wallNow-wall);
-    const previousAge = ageKey===key ? elapsedAge(now,wallNow) : 0;
-    age = maxAge = Math.max(previousAge,fromServer);
-    ageKey = key;
-    receivedAt = now;
-    receivedWall = wallNow;
+    closeMs = data.monitor.latest.bar_open_ms+300000;
+    const fromServer = closeMs+data.age_ms+Math.max(0,now-started,wallNow-wall);
+    const previous = Math.max(estimateClock(now,wallNow),estimateClock(now,wallNow,stored));
+    rememberClock(Math.max(previous,fromServer),now,wallNow);
     failed = data.poll_health?.market_status==='FAILED';
     serverStale = data.stale!==false || failed;
     latest = utc(Date.parse(data.latest_utc));
@@ -1184,8 +1218,18 @@ async function refresh(){
 $('refresh').onclick = refresh;
 window.addEventListener('offline',()=>hideRoom(offline));
 window.addEventListener('online',refresh);
-window.addEventListener('pagehide',()=>hideRoom(checking));
-window.addEventListener('pageshow',event=>{if(event.persisted) refresh();});
+function suspend(){
+  suspended = true;
+  hideRoom(checking);
+}
+function resume(){
+  suspended = false;
+  refresh();
+}
+window.addEventListener('pagehide',suspend);
+window.addEventListener('pageshow',event=>{if(event.persisted) resume();});
+document.addEventListener('freeze',suspend);
+document.addEventListener('resume',resume);
 window.addEventListener('hashchange',()=>{
   hideRoom(checking);
   readToken();
