@@ -884,9 +884,9 @@ can expire even if the server wall clock stops advancing.
 
 Linux uses the boot clock including system suspend when available. The
 monotonic fallback can exclude sleep on some systems. One shared audit
-takes one elapsed sample for all readers. Each server starts without a
-prior sample. No reader can infer time lost before the first verified
-snapshot, across server restarts or while both time sources are frozen.
+takes one elapsed sample for all readers. By default each server starts
+without a prior sample. No reader can infer time lost before the first
+verified snapshot or while both time sources are frozen.
 
 For a replay of copied Bybit and OKX sessions with both journals and
 supervision connected, hold the wall clock fixed. At 299,999 ms the
@@ -895,6 +895,63 @@ returned a stale market and stale supervision, withheld the comparison
 and retained the same historical book and model votes. Moving the test
 elapsed clock back one nanosecond produced HTTP 503. Restoring it
 recovered the historical response.
+
+#### Resume a private monitor on the same Linux boot
+
+To count downtime across server restarts, choose a new directory on a
+trusted local filesystem outside the session handoff. The parent must
+already exist. For example, start the observer host's monitor with
+
+```sh
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl \
+  --init-monitor-state ../private-monitor
+```
+
+Open the private session link and wait for a verified room response.
+Initialization creates an owner-only directory. Its first successful
+authenticated audit creates the owner-only file `monitor.json`. If no
+audit succeeded, there is no established baseline to resume. Investigate
+the failure before choosing a new directory for a fresh baseline.
+
+After stopping the monitor, resume with
+
+```sh
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl \
+  --monitor-state ../private-monitor
+```
+
+Use the newly printed URL. Every start rotates the token. Keep the same
+resolved paths for the books, poll logs, forecast journals and supervision
+log, including the same selected supervision session. Keep the same model
+and trial options for comparable results. Those options are outside the
+path check. If using external `--expect-*` checkpoints, supply them at
+initialization. On resume, omit them or supply the exact corresponding
+saved prefixes. Both state options are incompatible with `--check`.
+
+The server saves clock readings and verified history prefixes in one
+bounded record before releasing the response. It syncs a private file,
+atomically replaces the prior record and syncs the directory. A stale
+writer or failed save returns an empty HTTP 503. After a storage error,
+inspect the directory and restart with the last complete record.
+A missing, damaged or mismatched record or a changed boot prevents
+startup in resume mode. A wall or boot clock regression during an audit
+withholds the report. Continue keeping separate trusted checkpoints for
+recovery after reboot.
+
+The record contains no URL, token, raw paths or trade data. Its checksum
+helps detect accidental corruption. An operator who can replace both the
+state and the source files can roll them back together. Keep the directory
+private and separate from exported session files. Without either option,
+the server keeps all its checkpoints in memory.
+
+In a local replay of copied Bybit and OKX sessions, each venue served as
+the primary across four process starts. Replacing just the other journal
+with an older copy withheld the paired forecast comparison. Restoring
+the journal recovered the original report. With a fixed wall clock and
+300 seconds of simulated downtime, freshness age advanced from 146,455
+to 446,455 ms. Both views expired the decision and supervision. A separate
+Chromium check verified the historical display after restart at 320, 390,
+768 and 1440 pixels. These checks used the same host throughout.
 
 #### Carry freshness through browser suspension
 
@@ -914,7 +971,7 @@ A malformed timing record hides the book. With storage blocked the
 estimate survives only in the current document and reopening requires
 the private URL. A new independent tab has no prior estimate. A large
 forward clock jump can conservatively expire several candles until the
-feed catches up. Restarting the server clears its own time checkpoint.
+feed catches up. A default server restart clears its time checkpoint.
 Neither clock nor browser storage is authenticated by these checks.
 
 The monitor and recorder remember their last verified prefixes in memory.
