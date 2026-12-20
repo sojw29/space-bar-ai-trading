@@ -172,6 +172,11 @@ function showMinutes(meeting,latestMs){
   $('minutes').hidden = false;
 }
 
+function recordingLabel(parent,label){
+  // A local timeout cannot tell whether the recorder committed in the meantime.
+  parent.append(node('span',label,'record-open'),node('span','저장 여부 재확인 필요','record-recheck'));
+}
+
 function showForward(votes,latestMs){
   showMinutes(null);
   $('forward').hidden = !votes;
@@ -195,7 +200,11 @@ function showForward(votes,latestMs){
   showMinutes(votes.last_meeting,latestMs);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
     (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 결과 확정 '+votes.active_matured+'개':'')+
-    (votes.expired?' · 모델 유효기간 만료':votes.awaiting_record?' · 다음 기록 대기':'');
+    (votes.expired?' · 모델 유효기간 만료':'');
+  if (votes.awaiting_record){
+    $('forward-status').append(' · ');
+    recordingLabel($('forward-status'),'다음 기록 대기');
+  }
   metrics('forward-counts',[
     ['저장한 예측',votes.recorded+'회'], ['결과 확정',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
     ['시세 누락',votes.gap+'개'], ['예측 미기록',votes.missing+'개']
@@ -229,7 +238,11 @@ function showScores(scope){
   const classes = scope.class_counts;
   $('fit-counts').hidden = Boolean(scope.fit_scores);
   $('fit-counts').textContent = '저장 '+scope.recorded+'회 · 결과 확정 '+scope.matured+'개 · 결과 대기 '+
-    scope.pending+'개 · 시세 누락 '+scope.gap+'개 · 예측 미기록 '+scope.missing+'개 · 저장 대기 '+scope.awaiting_record+'개';
+    scope.pending+'개 · 시세 누락 '+scope.gap+'개 · 예측 미기록 '+scope.missing+'개';
+  if (scope.awaiting_record){
+    $('fit-counts').append(' · ');
+    recordingLabel($('fit-counts'),'저장 대기 '+scope.awaiting_record+'개');
+  }
   $('fit-targets').textContent = '실제 결과 · 상승 '+classes.LONG+'개 · 하락 '+classes.SHORT+'개 · 중립 '+classes.WAIT+'개';
   $('forward-scores').replaceChildren();
   for(const [name,stats] of Object.entries(scope.agents)){
@@ -434,7 +447,11 @@ function showDelayed(data){
   if (data.orders_enabled!==false || data.paper_only!==true || data.used_for_book!==false ||
       data.validated_edge!==false) throw Error();
   $('delayed-status').textContent = '첫 예측 봉 '+utc(data.first_signal_ms)+' · 시세 누락 '+data.market_gaps+
-    '개 · 예측 미기록 '+data.missing_records+'개 · 저장 대기 '+data.awaiting_record+'개';
+    '개 · 예측 미기록 '+data.missing_records+'개';
+  if (data.awaiting_record){
+    $('delayed-status').append(' · ');
+    recordingLabel($('delayed-status'),'저장 대기 '+data.awaiting_record+'개');
+  }
   for (const [scenario,label] of [['base','기본 비용'],['double_cost','비용 2배']]){
     const pair = data.scenarios[scenario];
     showBookDifference(label,pair);
@@ -595,6 +612,11 @@ function showChecks(report){
   const entries = Object.entries(checkLabels);
   metrics('checks',entries.map(([key,label])=>[label,checkValues[report.checks[key]]||'상태 미확인']));
   entries.forEach(([key],i)=>{
+    if (report.checks[key]==='AWAITING_RECORD'){
+      const value = $('checks').children[i].querySelector('dd');
+      value.replaceChildren();
+      recordingLabel(value,checkValues.AWAITING_RECORD);
+    }
     const warn = report.outstanding.includes(key) || (key==='news' && report.checks.news!=='COVERED');
     $('checks').children[i].classList.toggle('warning',warn);
   });
@@ -880,6 +902,7 @@ function status(){
   if ($('content').hidden) return;
   maxAge = elapsedAge();
   const stale = serverStale || maxAge>=300000;
+  $('content').classList.toggle('stale',stale);
   $('status').className = stale ? 'warning':'';
   const label = failed?'시세 수집 실패 · 마지막 기록만 표시':stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료';
   if ($('status').textContent!==label) $('status').textContent = label;

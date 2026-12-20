@@ -23,7 +23,7 @@ from agents.paper_room_checkpoint import (
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_receipts import ReceiptIndex, reconcile, validate_session
-from agents.paper_room_forward_votes import summarize
+from agents.paper_room_forward_votes import settle_recording_window, summarize
 from agents.paper_room_venues import cross_check
 
 ASSETS = Path(__file__).with_name("paper_monitor")
@@ -122,10 +122,18 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         except (sqlite3.Error, ValueError, OSError):
             comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
     cadence = None
+    finished = None
     if identity is not None and votes["status"]=="VERIFIED":
+        def finish_clock():
+            # A receipt later than this reading can invalidate cadence.
+            # Keep the reading so a second clock call cannot mask rollback.
+            nonlocal finished
+            finished = clock()
+            return finished
+
         try:
-            finished,cadence = reconcile(prefix,vote_journal,votes,log,session,report["source"],
-                                         clock,prefix=prefix.receipts)
+            _,cadence = reconcile(prefix,vote_journal,votes,log,session,report["source"],
+                                  finish_clock,prefix=prefix.receipts)
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             cadence = None
@@ -133,13 +141,15 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         del report["_evidence"]
         report.pop("_poll_timeline",None)
         # Journal replay or a second audit may span a bar boundary.
-        if cadence is None:
+        if finished is None:
             finished = clock()
         if finished < now:
             raise ValueError("CLOCK_ROLLBACK")
         now = finished
     report["age_ms"] = int(now*1000) - close_ms
     report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
+    if vote_journal is not None and votes["status"]=="VERIFIED":
+        settle_recording_window(votes,report["monitor"]["latest"]["bar_open_ms"],int(now*1000))
     report["readiness"] = assess(report,trial)
     # A long reference replay can overlap a new forecast, and either
     # optional input can change after its own audit. Keep these read-only

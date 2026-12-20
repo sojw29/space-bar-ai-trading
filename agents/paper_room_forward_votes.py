@@ -166,12 +166,33 @@ def _window(history, i, record):
             "training_sha256":discussion["training_sha256"]}
 
 
-def summarize(report, journal, advisory, now, *, prior_head=None):
+def settle_recording_window(summary, bar_open_ms, finished_ms):
+    """Close a still-empty final slot at the same instant used for market freshness."""
+    if finished_ms < bar_open_ms + 2*INTERVAL_MS:
+        return
+    # Only the latest bar can be awaiting a record. It belongs to the
+    # every-bar comparison but may fall outside the seven-bar score grid.
+    # Pending outcomes already have votes and still require actual prices.
+    for scope in (summary,*summary["fit_scores"]):
+        scope["missing"] += scope["awaiting_record"]
+        scope["awaiting_record"] = 0
+    delayed = summary["delayed"]
+    delayed["missing_records"] += delayed["awaiting_record"]
+    delayed["awaiting_record"] = 0
+
+
+def summarize(report, journal, advisory, now, *, prior_head=None, finish_clock=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
     if not Path(journal).exists():
         raise sqlite3.OperationalError("MISSING_VOTE_JOURNAL")
     with watch_inputs(journal,changed="VOTE_INPUT_CHANGED") as ensure_current:
         result = _summarize(report,journal,advisory,now,prior_head)
+        if finish_clock is not None:
+            finished = finish_clock()
+            if finished.tzinfo is None or finished < now:
+                raise ValueError("FORECAST_CLOCK_ROLLBACK")
+            last_bar = report["_evidence"][0][-1]
+            settle_recording_window(result,last_bar["timestamp_ms"],finished.timestamp()*1000)
         ensure_current()
         return result
 
@@ -281,7 +302,7 @@ def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=
         report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
         if isolate_traders:
             advisory = isolated(advisory,report["_evidence"][0])
-        result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head)
+        result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head,finish_clock=clock)
         ensure_current()
     prefix.vote_head = result["recorded"],result["head_sha256"]
     result["checkpoint"] = encode_checkpoint(prefix.checkpoint())
