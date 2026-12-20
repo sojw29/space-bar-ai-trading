@@ -139,7 +139,7 @@ access and does one poll by default. For a bounded observation run add
 target 15 seconds after a new five-minute boundary. Market failures emit an
 error record without a stale snapshot, and a failed poll makes the process
 exit nonzero after the last attempt. A service interruption can shorten the run.
-Resume with the same database and provider. There is no order transport.
+For an existing book with a complete log, use the checked resume command below. There is no order transport.
 
 Use `--retry-once` to allow a single extra attempt after ten seconds for a
 late candle, temporary source failure, timeout, connection failure or HTTP
@@ -331,8 +331,8 @@ service calls. Retraining or changing the dataset can change this opinion.
 ## Check collector health against the ledger
 
 Keep the observer's complete JSON Lines output next to the private database.
-Use an empty pair of files for a new session. Append on every subsequent
-invocation so previously committed observations remain available for comparison.
+Choose unused paths for a new session. Always retain the original log,
+including attempts that failed.
 
 ```sh
 umask 077
@@ -363,6 +363,54 @@ fee total, drawdown and rejection count. It exposes two time measurements.
 News degradation is counted separately. The log cannot prove that an
 unrecorded failure never happened. Without `--poll-log`, only book and
 bar checks are available. Neither flag authorizes a strategy or an order.
+
+## Resume a stopped observer
+
+On a local Unix filesystem, use this command when continuing an existing
+book after a restart or changing the collector version. Stop any earlier
+collector between polls and verify its final output was flushed. Keep
+the forecast recorder and read-only monitors separate. Do not redirect
+the resume command to the poll log. It appends internally.
+
+```sh
+python -m agents.paper_room_resume ../room.sqlite ../room.jsonl --provider bybit --public --polls 12 --retry-once
+```
+
+The command takes nonblocking advisory locks on both existing files and
+reconciles the complete history before a public read. Use regular files
+with distinct paths, no symlinks or hard links. A different venue, a
+clock rollback or an incomplete log fails the preflight. If the current
+poll slot has already been attempted, wait for the next five-minute
+boundary plus 15 seconds. A later restart can collect the current slot.
+Missed market bars remain marked as backfill. Unobserved news and votes
+are never reconstructed. Each attempt is appended with a newline and
+synced to disk. A final audit checks the attempt count. The command
+prints a summary and returns nonzero if any attempts failed.
+
+The standard Unix observer CLI also takes the book lock when the database
+exists or after first creation. Start only one collector on a new path.
+The locks coordinate cooperating processes. Older collectors, programs
+writing to stdout via shell redirection and direct library callers can
+still modify the files. Do not run two writers. File identity, size and
+modification time are checked between attempts. These checks do not
+authenticate history or protect against an untrusted local operator.
+
+SQLite commit and log append are separate operations. If a disk error
+or interruption leaves a committed observation without its log entry,
+preserve both files and investigate. A new resume refuses to invent a
+matching record. Tests cover this failure, competing writers, path
+replacement, unexpected append, clock rollback, retry and restart.
+
+### Field handover check
+
+On 2026-12-20 the older two-source Bybit session lost news coverage at
+04:45 UTC. The collector stopped between polls after 24 attempts.
+Its successor preserved the exact first 24 lines. The next poll at
+04:50 UTC recorded both CoinDesk and the backup feed as usable, with
+Cointelegraph still stale. The audit showed 24 observations, one old
+failure, one previously backfilled candle, zero duplicates and 16
+uninterrupted market observations. News coverage restarted at one.
+This checks a handover only. It does not establish a continuous day.
 
 ## Register a fixed-window experiment
 

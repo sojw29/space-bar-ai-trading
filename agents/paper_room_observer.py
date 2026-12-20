@@ -1,10 +1,12 @@
 """Explicitly opt-in public observation and local recovery of a shadow paper book."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import json
+import os
+import stat
 from pathlib import Path
 import sqlite3
 import time
@@ -180,6 +182,32 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
                 break
 
 
+def file_identity(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("UNSAFE_SESSION_PATH")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@contextmanager
+def writer_lock(path,flags):
+    # flock is advisory. A legacy stdout collector must be stopped separately.
+    import fcntl
+    expected = file_identity(path)
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if expected[:2] != (info.st_dev,info.st_ino):
+            raise ValueError("SESSION_FILE_CHANGED")
+        try:
+            fcntl.flock(fd,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("SESSION_WRITER_BUSY") from exc
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Public BTCUSDT observer with local simulated accounting")
     parser.add_argument("database", type=Path)
@@ -190,9 +218,22 @@ def main():
                         help="Log transient failures and retry once within the same five-minute bar")
     args = parser.parse_args()
     failed = False
-    for item in monitor(args.database, provider=args.provider, polls=args.polls, retry_once=args.retry_once):
-        print(encode(item), flush=True)
-        failed |= "error" in item
+    with ExitStack() as locks:
+        locked = False
+
+        def lock_existing_book():
+            nonlocal locked
+            if os.name == "posix" and not locked and args.database.exists():
+                locks.enter_context(writer_lock(args.database,os.O_RDONLY))
+                locked = True
+
+        lock_existing_book()
+        for item in monitor(args.database, provider=args.provider, polls=args.polls,
+                            retry_once=args.retry_once):
+            # A new database is first created by a successful collection.
+            lock_existing_book()
+            print(encode(item), flush=True)
+            failed |= "error" in item
     return 1 if failed else 0
 
 
