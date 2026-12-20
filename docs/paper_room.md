@@ -385,6 +385,47 @@ and older exception names appear as `UNCLASSIFIED`. The monitor shows the
 most recent failure reason even after a later success. Original error text,
 URLs and provider payloads never appear in these diagnostic labels.
 
+The public candle reader checks the provider status before handing the
+same response to the unchanged V225 validator. A successful Bybit status
+must be the integer zero. OKX requires the string `"0"`. Normal identity,
+sequence and freshness checks still apply. Transport failures take
+precedence over application codes in an unread HTTP error body.
+
+| Recorded error | [Bybit status](https://bybit-exchange.github.io/docs/v5/error) | [OKX status](https://www.okx.com/docs-v5/en/#error-code) | Eligible for `--retry-once` |
+| --- | --- | --- | --- |
+| `MARKET_TIMEOUT` | 10000 | 50004 | Yes |
+| `MARKET_SERVER_ERROR` | 10016 | 50001, 50013 | Yes |
+| `MARKET_RATE_LIMITED` | 10006 | 50011 | No |
+| `HTTP_RATE_LIMITED` | HTTP 429 | HTTP 429 | No |
+| `MARKET_REJECTED` | Other nonzero status | Other nonzero status | No |
+| `MARKET_STATUS_INVALID` | Missing or malformed status | Missing or malformed status | No |
+| `MARKET_INVALID_JSON` | Unreadable JSON | Unreadable JSON | No |
+
+The previous generic `OHLCV_SOURCE_UNAVAILABLE` remains readable.
+Earlier logs have insufficient detail to infer whether a rate limit,
+server error or invalid response caused any one failure. That generic
+code no longer triggers a retry. Running collectors retain their loaded
+code until their next start.
+
+In **수집 상태**, the recovery panel groups consecutive failed reads
+until the first reconciled success. `poll_health.failure_runs` and the
+monitor's `--check` output give the number of runs, recoveries within
+the first failure's UTC five-minute slot and recoveries in a later slot.
+The latest run includes the first and last error categories, number of
+failures and time to the next successful poll in whole milliseconds.
+An open run stays `PENDING` with no duration or success timestamp.
+`inserted` distinguishes a new observation from a verified duplicate.
+A duplicate can end the failure run but cannot restart either coverage
+clock. The timing describes the polling record. It cannot establish
+the duration of a venue outage or whether the next read was automatic.
+
+Through 12:05:26 UTC on 2026-12-20, four Bybit failure runs were
+recorded. One ended in a later slot. The three generic errors at
+10:05, 12:00 and 12:05 recovered in their original slots after
+10.920, 10.938 and 10.942 seconds respectively. The OKX log had
+no failures at that cutoff. Each recovery left the original failure
+in the log and the uninterrupted day requirement outstanding.
+
 The first poll seeds 54 bars and records one decision. Each poll accepts
 only a current completed candle. A duplicate returns the first snapshot and
 separate current news health. Once a bar has been stored its values cannot

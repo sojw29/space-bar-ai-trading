@@ -1,5 +1,5 @@
 """Reconcile the public observer's private JSON Lines against committed observations."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -44,6 +44,42 @@ def _coverage(start, bars, seconds, interruption):
             "last_interruption":interruption}
 
 
+class _FailureRuns:
+    """Group adjacent failed reads until the next reconciled success."""
+
+    def __init__(self):
+        self.start = self.latest = None
+        self.same = self.later = 0
+
+    def failure(self, now, code):
+        if self.start is None:
+            self.start = now
+            self.latest = {"first_failure_utc":_utc(now), "first_code":code, "failures":0,
+                           "recovery":"PENDING", "next_success_utc":None,
+                           "elapsed_ms":None, "inserted":None}
+        self.latest["failures"] += 1
+        self.latest["last_code"] = code
+
+    def success(self, now, inserted):
+        if self.start is None:
+            return
+        # Compare UTC slots, not the length of the gap. Even a one-second
+        # interval can cross a candle boundary.
+        epoch = datetime(1970,1,1,tzinfo=timezone.utc)
+        interval = timedelta(milliseconds=INTERVAL_MS)
+        same = (self.start-epoch)//interval == (now-epoch)//interval
+        self.same += int(same)
+        self.later += int(not same)
+        self.latest.update(recovery="SAME_SLOT" if same else "LATER_SLOT",
+                           next_success_utc=_utc(now), inserted=inserted,
+                           elapsed_ms=(now-self.start)//timedelta(milliseconds=1))
+        self.start = None
+
+    def report(self):
+        return {"total":self.same+self.later+int(self.start is not None),
+                "same_slot":self.same, "later_slot":self.later, "latest":self.latest}
+
+
 def reconcile_polls(path, digests, *, prefix=None, timeline=None):
     """One insertion per database row. Retries refer to the same immutable snapshot."""
     remaining = iter(digests)
@@ -54,6 +90,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
     streak_bars = news_bars = 0
     last_code = None
     codes = {}
+    runs = _FailureRuns()
     states = None
     for poll in _polls(path, prefix):
         now = datetime.fromisoformat(poll["poll_utc"])
@@ -73,6 +110,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
             # Earlier observers recorded Python exception class names only.
             last_code = poll["error"] if poll["error"] in FAILURE_CODES else "UNCLASSIFIED"
             codes[last_code] = codes.get(last_code, 0) + 1
+            runs.failure(now,last_code)
             states = streak_start = news_start = None
             streak_bars = news_bars = 0
             market_break = news_break = {"poll_utc":_utc(now),"reason":"MARKET_FAILURE"}
@@ -102,6 +140,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
                 news_start = None
             streak_bars += 1
         states = source_states(poll["news_status"])
+        runs.success(now,poll["inserted"])
         # A retry may invalidate coverage, but only a new verified snapshot
         # carrying articles can begin or extend a run of covered bars.
         if "OK" not in states.values():
@@ -129,6 +168,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
         "last_poll_utc": _utc(previous),
         "last_failure_utc": _utc(last_failure),
         "last_failure_code": last_code, "failures_by_code": codes,
+        "failure_runs":runs.report(),
         "market_status": "FAILED" if states is None else "OK",
         "latest_news_status": states, "degraded_news_polls": degraded,
         "uninterrupted_seconds": seconds, "uninterrupted_day": seconds >= 86400 and streak_bars >= day_bars,

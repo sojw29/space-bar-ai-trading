@@ -12,6 +12,7 @@ import sqlite3
 import time
 from urllib.error import HTTPError, URLError
 
+from agents import ohlcv_indicators_v225
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, validate_candles
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars
 from agents.paper_room import LOOKBACK, POLICY, replay
@@ -101,6 +102,38 @@ def _append(db, source, bars, news, observed):
     return snapshot, True
 
 
+_STATUS_ERRORS = {
+    "bybit": {10006:"MARKET_RATE_LIMITED", 10000:"MARKET_TIMEOUT", 10016:"MARKET_SERVER_ERROR"},
+    "okx": {"50011":"MARKET_RATE_LIMITED", "50004":"MARKET_TIMEOUT",
+            "50013":"MARKET_SERVER_ERROR", "50001":"MARKET_SERVER_ERROR"},
+}
+
+
+def _market_response(symbol, provider, fetch):
+    """Classify only the public candle response status, before V225 normalizes it."""
+    try:
+        data = ohlcv_indicators_v225.fetch_public(symbol,provider) if fetch is None else fetch(symbol)
+    except (json.JSONDecodeError,UnicodeDecodeError,RecursionError):
+        raise ValueError("MARKET_INVALID_JSON") from None
+    if not isinstance(data,dict):
+        raise ValueError("MARKET_STATUS_INVALID")
+    if provider == "bybit":
+        code = data.get("retCode")
+        if type(code) is not int:
+            raise ValueError("MARKET_STATUS_INVALID")
+        if code == 0:
+            return data
+    else:
+        code = data.get("code")
+        if not isinstance(code,str) or not code.isascii() or not code.isdigit():
+            raise ValueError("MARKET_STATUS_INVALID")
+        if code == "0":
+            return data
+    # Unknown failures may be refusals. Do not persist the supplied value,
+    # interpret a provider message, or schedule an automatic second request.
+    raise ValueError(_STATUS_ERRORS[provider].get(code,"MARKET_REJECTED"))
+
+
 def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=utc_now, stage_poll=None):
     """One poll. No implicit venue switching. No open candle enters the paper book."""
     before = None
@@ -114,7 +147,8 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
         return before
 
     cutoff = checked_time()
-    bars = completed_bars("BTCUSDT", market_fetch, provider=provider, now=cutoff, strict=True)
+    bars = completed_bars("BTCUSDT",lambda symbol:_market_response(symbol,provider,market_fetch),
+                          provider=provider,now=cutoff,strict=True)
     validate_candles(bars, now=cutoff, min_bars=LOOKBACK)
     news = collect_news(fetch=news_fetch, clock=checked_time)
     observed = checked_time()
@@ -131,9 +165,11 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
 
 
 RETRY_DELAY = 10
-TRANSIENT = {"STALE_MARKET", "STALE_OR_INSUFFICIENT_CANDLES", "OHLCV_SOURCE_UNAVAILABLE",
+TRANSIENT = {"STALE_MARKET", "STALE_OR_INSUFFICIENT_CANDLES", "MARKET_TIMEOUT", "MARKET_SERVER_ERROR",
              "NETWORK_TIMEOUT", "CONNECTION_FAILED", "TEMPORARY_HTTP_FAILURE"}
 FAILURE_CODES = TRANSIENT | {
+    "MARKET_RATE_LIMITED", "HTTP_RATE_LIMITED", "MARKET_STATUS_INVALID", "MARKET_INVALID_JSON",
+    "MARKET_REJECTED", "OHLCV_SOURCE_UNAVAILABLE",
     "HTTP_REFUSED", "NETWORK_ERROR", "DATA_INVALID", "CLOCK_MOVED_BACKWARD",
     "INVALID_MARKET_IDENTITY", "MISSING_MARKET_METADATA", "INVALID_MARKET_CLOCK",
     "MARKET_MOVED_BACKWARD", "REVISED_CLOSED_CANDLE", "NO_RECOVERY_OVERLAP",
@@ -145,6 +181,8 @@ FAILURE_CODES = TRANSIENT | {
 def failure_code(exc):
     """Return only known diagnostic codes, never raw messages, URLs or payloads."""
     if isinstance(exc, HTTPError):
+        if exc.code == 429:
+            return "HTTP_RATE_LIMITED"
         return "TEMPORARY_HTTP_FAILURE" if exc.code in (408, 500, 502, 503, 504) else "HTTP_REFUSED"
     if isinstance(exc, URLError):
         exc = exc.reason
