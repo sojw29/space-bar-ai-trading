@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, validate_candles
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars
 from agents.paper_room import LOOKBACK, POLICY, replay
+from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import collect_news, fetch_rss
 from agents.paper_room_outbox import pending
 
@@ -78,7 +79,10 @@ def _append(db, source, bars, news, observed):
         raise ValueError("SESSION_CAPACITY_REACHED")
     if any(row["timestamp_ms"] != stamp for row,(stamp,_) in zip(history,stored)):
         raise ValueError("STORED_TIMESTAMP_MISMATCH")
-    result = replay(history)
+    result = replay(history,trace=True)
+    # Reject an inconsistent vote or settlement before committing any
+    # additions, including recovered candles that affect the latest book.
+    verify_risk(result["timeline"],history,summaries=result["summaries"])
     additions = [(bar["timestamp_ms"],encode(bar)) for bar in new]
     snapshot = {
         "version": "PAPER_OBSERVER_1", "source": source, "symbol": "BTCUSDT",

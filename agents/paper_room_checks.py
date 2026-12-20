@@ -5,6 +5,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_minutes import verify_rule_meeting
 from agents.paper_room_news import BACKUP
+from agents.paper_room_rule_evidence import verify_rule_evidence
 
 
 def _verify_execution(event, pending, opening, mark, multiplier):
@@ -208,8 +209,9 @@ def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False)
             ledger.execute(event,pending,bar["open"])
             if event["status"] == "FILLED" and pending["side"] == "BUY":
                 buys += 1
-        window = history[i:i+LOOKBACK] if reviewed else None
-        ledger.close(step,bar,panel_window=window)
+        window = history[i:i+LOOKBACK]
+        ledger.close(step,bar,panel_window=window if reviewed else None)
+        verify_rule_evidence(step["meeting"]["analysis"],window)
         if summaries is not None:
             ledger.reconcile(summaries[i])
         guard = step["guard"]
