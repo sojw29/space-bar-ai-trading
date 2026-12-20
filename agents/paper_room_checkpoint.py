@@ -53,3 +53,19 @@ def parse_checkpoint(value):
         raise ValueError("INVALID_SESSION_CHECKPOINT")
     return {"observations":(int(o),bytes.fromhex(od)),"polls":(int(p),bytes.fromhex(pd)),
             "votes":(int(v),vd)}
+
+
+def encode_reference_checkpoint(state):
+    """Bind the reference book and all poll attempts without claiming a vote history."""
+    observations, polls = state["observations"], state["polls"]
+    return ".".join(("ref1",str(observations[0]),observations[1].hex(),
+                     str(polls[0]),polls[1].hex()))
+
+
+def parse_reference_checkpoint(value):
+    if not isinstance(value,str) or not re.fullmatch(r"ref1(?:\.[1-9][0-9]{0,4}\.[0-9a-f]{64}){2}",value):
+        raise ValueError("INVALID_REFERENCE_CHECKPOINT")
+    _,o,od,p,pd = value.split(".")
+    if not (int(o) <= MAX_BARS and int(o) <= int(p) <= MAX_BARS*4):
+        raise ValueError("INVALID_REFERENCE_CHECKPOINT")
+    return {"observations":(int(o),bytes.fromhex(od)),"polls":(int(p),bytes.fromhex(pd))}

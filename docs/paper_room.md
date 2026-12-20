@@ -195,9 +195,8 @@ venue's price or changes trading decisions or the primary release checks.
   local age limit expires. A failed reference leaves the primary book
   available. A second copy of the same venue cannot act as a reference.
   The HTTP server retains a separate reference history checkpoint in
-  memory, including failed polls. The exported checkpoint continues to
-  cover the primary session only. A server restart resets the reference
-  checkpoint.
+  memory, including failed polls. To carry this history across a restart,
+  save the separate reference checkpoint described below.
 
 At the 2026-12-20 06:05 UTC candle, 32 direct timestamps overlapped
 and all 32 rule verdicts agreed. With Bybit as primary and OKX as
@@ -205,6 +204,37 @@ reference, the last difference was −0.6659 bp and the largest absolute
 difference was 1.5079 bp. A separate decimal calculation using the
 stored bars and direct observation timestamps reproduced both directions.
 The sample does not establish long-term feed reliability or profitability.
+
+### Verify a reference after restarting the monitor
+
+Use the local `--check` command before shutdown and retain the
+`reference_checkpoint` field privately, separately from the databases.
+It covers the reference observation digests and exact poll lines, including
+errors and retries. No forecast journal is required for this check.
+The primary session's `checkpoint` still includes its own forecast journal.
+The two values have distinct formats and neither is sent to the browser.
+
+```sh
+umask 077
+python -m agents.paper_room_monitor ../bybit.sqlite --poll-log ../bybit.jsonl \
+  --reference ../okx.sqlite ../okx.jsonl --check
+# On restart, use the saved reference_checkpoint as REF_PIN.
+python -m agents.paper_room_monitor ../bybit.sqlite --poll-log ../bybit.jsonl \
+  --reference ../okx.sqlite ../okx.jsonl --expect-reference-checkpoint "$REF_PIN"
+```
+
+To update the saved value, repeat the second command with `--check`.
+Check `venue_comparison.status` separately from the primary readiness
+exit code. A reconciled failed poll, mismatched bar or stale primary
+can still yield a reference checkpoint. A changed or shortened history
+returns `UNVERIFIED` without prices or a replacement checkpoint. Keep
+the last trusted value until the full history is restored. The primary
+report remains available. An invalid checkpoint format stops startup.
+
+A restart without the saved value begins a fresh comparison. The check
+protects only the retained prefix. Changes after the last saved check
+or replacement of both the checkpoint and the files are outside its
+scope. A verified history cannot establish current price agreement.
 
 ## Public shadow observer
 
