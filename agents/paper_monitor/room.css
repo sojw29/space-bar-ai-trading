@@ -131,3 +131,9 @@ header span{font-size:12px}
 #control-review summary{cursor:pointer;font-size:14px;font-weight:600}
 #control-outcomes li{display:grid;gap:5px;word-break:keep-all;overflow-wrap:anywhere}
 @media(min-width:861px){#control-outcomes{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}}
+
+#venue-check{margin-bottom:12px;word-break:keep-all}
+#venue-status{cursor:pointer;font-size:14px;font-weight:600}
+#venue-status.warning{color:var(--gold)}
+#venue-note{margin-top:8px}
+#venue-metrics dd{font-size:14px;overflow-wrap:anywhere}

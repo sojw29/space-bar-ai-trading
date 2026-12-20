@@ -396,6 +396,36 @@ function showNews(news, summary, polls){
   if (!summary.latest_articles) $('news').append(node('li','해당 관측에서 확인한 기사가 없습니다.'));
 }
 
+function showVenueCheck(comparison,stamp){
+  $('venue-check').hidden = !comparison;
+  $('venue-metrics').replaceChildren();
+  $('venue-note').textContent = $('venue-status').textContent = '';
+  if (!comparison) return;
+  const c = comparison;
+  if (c.used_for_decisions!==false || c.orders_enabled!==false) throw Error();
+  if (c.status!=='PAIRED'){
+    const reasons = {DIFFERENT_BARS:'거래소별 최신 봉 시각이 다릅니다.',REFERENCE_FAILED:'비교 거래소 시세 수집 실패',
+      PRIMARY_STALE:'기준 시세 지연',UNVERIFIED:'다른 거래소의 기록을 검증할 수 없습니다.'};
+    $('venue-status').className = 'warning';
+    $('venue-status').textContent = '종가 비교 보류 · '+(reasons[c.status]||'기록 미확인');
+    return;
+  }
+  if (c.bar_open_ms!==stamp || !Number.isFinite(c.difference_bps)) throw Error();
+  const peer = c.source.split('_')[0];
+  const same = c.primary_verdict===c.reference_verdict;
+  $('venue-status').className = same ? '' : 'warning';
+  $('venue-status').textContent = peer+' 대비 '+(c.difference_bps>0?'+':'')+
+    fmt(c.difference_bps,2)+' bp · 규칙 판단 '+(same?'일치':'불일치');
+  metrics('venue-metrics',[
+    [peer+' 종가',fmt(c.reference_close)+' USDT'],
+    ['규칙 판단 · 현재 / '+peer,directions[c.primary_verdict]+' / '+directions[c.reference_verdict]],
+    ['공통 관측 / 누락 제외',c.paired_bars+'봉 / '+c.excluded_bars+'봉'],
+    ['판단 불일치',c.different_verdicts+'봉'],
+    ['최대 종가 차이',fmt(c.max_absolute_bps,2)+' bp']
+  ]);
+  $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';
+}
+
 function render(data){
   const m = data.monitor, s = data.summary;
   const {meeting,guard,reason,next_intent:intent} = m.latest;
@@ -433,6 +463,7 @@ function render(data){
     return item;
   }));
   showChecks(data.readiness);
+  showVenueCheck(data.readiness.venue_comparison,m.latest.bar_open_ms);
   showPolls(data.poll_health);
   showNews(m.news, data.news_health, data.poll_health);
   $('fills').replaceChildren(...m.executions.map(e=>{
@@ -468,6 +499,7 @@ function status(){
   $('readiness').classList.toggle('historical',stale);
   if (stale) {
     $('checks').querySelector('dd').textContent = '과거 기록';
+    if (!$('venue-check').hidden) showVenueCheck(null);
     $('check-note').textContent = '마지막 관측 당시의 점검 결과입니다.';
     $('decision').textContent = failed?'과거 판단 · 수집 실패':'과거 판단 · 시세 지연';
     $('reason').textContent = '현재 판단을 확인할 수 없습니다. 아래 수치와 뉴스는 마지막 관측 기록입니다.';

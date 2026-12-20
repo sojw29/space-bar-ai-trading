@@ -14,6 +14,7 @@ from test_paper_room_daily import seed_data
 from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_news_health import partial
+from test_paper_room_venues import reference_market
 
 
 def run(path):
@@ -25,7 +26,12 @@ def run(path):
     advisory = load_advisory(seed_data(),False)
     journal = path.with_name("votes.sqlite")
     record(path,log,journal,advisory,clock=lambda:NOW)
-    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal)
+    peer,peer_log = path.with_name("okx.db"),path.with_name("okx.jsonl")
+    initial = observe(peer,provider="okx",market_fetch=lambda _:reference_market(0),
+                      news_fetch=rss,clock=lambda:NOW)
+    peer_log.write_text(encode(initial)+"\n",encoding="utf-8")
+    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal,
+                         reference=(peer,peer_log))
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -44,6 +50,9 @@ def run(path):
             page.locator("#content").wait_for()
             assert "#" not in page.url
             assert page.locator("#votes li").count()==6
+            page.click("#venue-status")
+            assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
+            assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
             assert page.locator("#decision").inner_text()=="모의 진입 대기"
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
@@ -95,6 +104,8 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
             assert "과거 기록" in page.locator("#checks").inner_text()
+            assert not page.locator("#venue-check").is_visible()
+            assert not page.locator("#venue-metrics").text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             clock[0]+=1
@@ -116,6 +127,8 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
+            assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
+            assert not page.locator("#venue-metrics").text_content()
             assert page.locator("#minutes-votes").inner_text()==initial_minutes
             values=[float(v) for v in page.locator("#settlement dd").all_text_contents()]
             assert all(x>0 for x in values[:4])
