@@ -2225,6 +2225,33 @@ all 105 trader and fit combinations, including the unavailable results.
 The largest absolute difference among the 84 numeric model and baseline
 losses was below 2e-15.
 
+### Compare two full journals at the history limit
+
+Run `PYTHONPATH=.:tests python tests/paper_room_capacity.py --paired`
+for a synthetic Bybit and OKX read with 9,946 forecasts per side.
+Both books use the same signal times and different OHLCV histories.
+Each read verifies all stored decisions and compares the latest 288
+shared signals. The test requires identical encoded reports on the
+first and repeat reads. It uses a fixed clock, so this test measures
+computation time only.
+
+The monitor retains up to 70 daily fits in memory, enough for two
+sets of 35 at the current history limit. Every training window is
+keyed by its complete encoded inputs. Changed windows need new fits.
+The monitor still audits both books, poll logs and vote histories on
+every request. Neither previous verification results nor previously
+displayed data bypass the next audit.
+
+| Fit capacity | Cold seconds | Repeat seconds | Training windows missing from cache on repeat |
+| --- | ---: | ---: | ---: |
+| 36 | 24.917 | 20.236 | 68 |
+| 70 | 25.877 | 12.546 | 0 |
+
+These separate two-CPU runs produced 86,664-byte reports. Times vary
+with system load. The 12-second threshold still hides the old book
+on a slow read. The monitor keeps only one refresh in flight and stops
+waiting after 60 seconds.
+
 ## Compare stored probabilities with historical class frequencies
 
 The recorder's existing opinion bytes, scoring grid and target remain

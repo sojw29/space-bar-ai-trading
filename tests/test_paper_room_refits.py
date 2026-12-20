@@ -57,6 +57,27 @@ class MonitorRefitTests(unittest.TestCase):
             self.assertNotEqual(result.active.training_sha256,self.expected.active.training_sha256)
             self.assertEqual(self.model.bind(self.session),self.expected)
 
+    def test_alternating_full_books_keep_both_fits_and_evict_the_oldest_window(self):
+        n = len(range(0,refits.MAX_BARS,DAY_BARS))
+        left = [f"primary-{i}" for i in range(n)]
+        right = [f"reference-{i}" for i in range(n)]
+        new = "revised"
+        values = {key:object() for key in left+right+[new]}
+        trained = []
+        def train(windows):
+            trained.extend(windows)
+            return {key:values[key] for key in windows}
+
+        with patch.object(refits,"_train_missing",side_effect=train):
+            for windows in (left,right,left,right,left):
+                self.assertEqual(self.model._fits(windows),[values[key] for key in windows])
+            self.assertEqual(trained,left+right)
+            self.assertEqual(self.model._fits([new]),[values[new]])
+            self.assertEqual(list(self.cache),right[1:]+left+[new])
+            self.assertEqual(self.model._fits(right),[values[key] for key in right])
+            self.assertEqual(trained,left+right+[new,right[0]])
+            self.assertEqual(len(self.cache),2*n)
+
     def test_truncated_reordered_and_failed_batches_use_complete_serial_results(self):
         records = [json.dumps(asdict(panel)).encode() for panel in self.expected.panels[1::2]]
         duplicate = records[0].replace(b'"observations":',b'"observations":42,"observations":',1)
