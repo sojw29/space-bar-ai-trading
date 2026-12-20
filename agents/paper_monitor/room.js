@@ -717,13 +717,21 @@ function showAdvisory(advisory){
 
 function failureLabel(code){
   const labels = {STALE_MARKET:'최신 봉 미확인',STALE_OR_INSUFFICIENT_CANDLES:'시세 지연 또는 봉 부족',
-    OHLCV_SOURCE_UNAVAILABLE:'거래소 데이터 오류',NETWORK_TIMEOUT:'연결 시간 초과',
+    OHLCV_SOURCE_UNAVAILABLE:'거래소 응답 오류(상세 미기록)',NETWORK_TIMEOUT:'연결 시간 초과',
+    MARKET_RATE_LIMITED:'거래소 요청 한도',HTTP_RATE_LIMITED:'HTTP 429 요청 제한',
+    MARKET_TIMEOUT:'거래소 처리 시간 초과',MARKET_SERVER_ERROR:'거래소 일시 장애',
+    MARKET_INVALID_JSON:'시세 응답 해석 실패',MARKET_STATUS_INVALID:'응답 상태 형식 오류',
+    MARKET_REJECTED:'기타 거래소 오류',
     CONNECTION_FAILED:'연결 실패',TEMPORARY_HTTP_FAILURE:'일시적 응답 오류',
     HTTP_REFUSED:'요청 거부',NETWORK_ERROR:'통신 오류',DATA_INVALID:'데이터 검증 오류',
     REVISED_CLOSED_CANDLE:'확정 봉 변경',NO_RECOVERY_OVERLAP:'복구 범위 초과',
     CLOCK_MOVED_BACKWARD:'시계 역행',INVALID_MARKET_IDENTITY:'종목 정보 불일치',
-    HISTORY_MISMATCH:'장부 이력 불일치',UNCLASSIFIED:'원인 미분류'};
-  return labels[code] || code;
+    MISSING_MARKET_METADATA:'시세 식별 정보 누락',INVALID_MARKET_CLOCK:'거래소 시각 오류',
+    MARKET_MOVED_BACKWARD:'시세 시각 역행',NON_CONTIGUOUS_CANDLES:'연속 봉 누락',
+    DUPLICATE_CANDLE:'중복 봉',HISTORY_MISMATCH:'장부 이력 불일치',
+    SESSION_CONFIGURATION_CHANGED:'수집 설정 변경',SESSION_CAPACITY_REACHED:'장부 한도 도달',
+    OBSERVATION_MISMATCH:'관측 기록 불일치'};
+  return Object.hasOwn(labels,code)?labels[code]:'원인 미분류';
 }
 
 const checkLabels = {market:'현재 시세',continuity:'시세 24시간',news:'뉴스 출처',news_day:'뉴스 24시간',
@@ -808,9 +816,43 @@ function showCoverage(health){
   }
 }
 
+function showFailures(health){
+  const box = $('failure-runs'), runs = health?.failure_runs;
+  box.replaceChildren();
+  box.hidden = !runs?.latest;
+  if (box.hidden) return;
+  const latest = runs.latest, pending = latest.recovery==='PENDING';
+  const header = node('div','','bar');
+  header.append(node('strong','시세 수집 복구'),node('small','실패 구간 '+runs.total+'건'));
+  const summary = node('p','','counts');
+  summary.append(node('span','같은 봉 복구 '+runs.same_slot+'건'),
+    node('span','이후 봉 복구 '+runs.later_slot+'건'));
+  if (pending) summary.append(node('span','복구 대기 1건','warning'));
+  box.append(header,summary);
+  const counts = node('p','','counts');
+  for (const [code,n] of Object.entries(health.failures_by_code)){
+    counts.append(node('span',failureLabel(code)+' '+n+'회'));
+  }
+  box.append(counts);
+  const first = node('p','','counts');
+  first.append(node('span','최근 실패 시작 · '+utc(Date.parse(latest.first_failure_utc),true)),
+    node('span','연속 '+latest.failures+'회 실패','warning'));
+  box.append(first);
+  if (pending){
+    box.append(node('p','다음 수집 성공을 기다리고 있습니다.','warning'));
+  } else {
+    const next = node('p','','counts');
+    const result = latest.inserted?'새 봉 기록':'기존 봉 재확인';
+    next.append(node('span','수집 재개 · '+utc(Date.parse(latest.next_success_utc),true)),
+      node('span',(latest.elapsed_ms/1000).toFixed(3)+'초 후 '+result,'up'));
+    box.append(next);
+  }
+}
+
 function showPolls(health){
   $('polls').hidden = !health;
   showCoverage(health);
+  showFailures(health);
   if (!health) return;
   const failed = health.market_status==='FAILED';
   const degraded = health.latest_news_status &&

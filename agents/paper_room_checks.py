@@ -305,6 +305,8 @@ def assess(report, trial=None):
             "coverage_runs":health["coverage_runs"] if health else None,
             "news_coverage":report["news_health"]["coverage"],
             "last_failure_code":health["last_failure_code"] if health else None,
+            "failures_by_code":health["failures_by_code"] if health else None,
+            "failure_runs":health["failure_runs"] if health else None,
             "forecast_counts":({k:votes[k] for k in ("recorded","matured","missing","gap","pending")}
                                if votes and votes["status"]=="VERIFIED" else None),
             "outstanding":outstanding, "evidence_screen":"BLOCKED" if outstanding else "REVIEW_REQUIRED",

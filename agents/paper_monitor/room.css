@@ -26,6 +26,11 @@ button:hover{border-color:var(--mint)}
 #coverage-runs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin-top:14px;word-break:keep-all}
 #coverage-runs>div{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:4px;font-size:14px}
 #coverage-runs .warning{color:var(--gold)}
+#failure-runs{margin-top:14px;padding:12px;background:#0b111c;border-radius:8px;word-break:keep-all;overflow-wrap:anywhere}
+#failure-runs strong{font-size:14px}
+#failure-runs .warning{color:var(--gold)}
+#failure-runs p{margin-top:6px}
+#failure-runs .counts{display:flex;gap:5px 14px;flex-wrap:wrap}
 #poll-summary.warning{color:var(--gold)}
 .grid{display:grid;grid-template-columns:1.6fr 1fr;gap:16px}
 section{min-width:0;border:1px solid var(--line);background:#111b2a;border-radius:14px;padding:20px;margin-bottom:16px}

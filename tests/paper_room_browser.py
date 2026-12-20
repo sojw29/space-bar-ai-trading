@@ -174,6 +174,8 @@ def run(path):
             assert "결과 대기" in page.locator("#checks").inner_text()
             page.click("#polls summary")
             page.get_by_text("최근 수집 성공",exact=False).wait_for()
+            failures = page.locator("#failure-runs")
+            assert not failures.is_visible()
             for width in (1280,390,320):
                 page.set_viewport_size({"width":width,"height":940})
                 page.locator("#chart").wait_for(state="visible")
@@ -234,6 +236,8 @@ def run(path):
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
+            assert "복구 대기 1건" in failures.inner_text()
+            assert "최신 봉 미확인 1회" in failures.inner_text()
             runs = page.locator("#coverage-runs")
             assert runs.inner_text().count("새 관측 봉 대기 중")==2
             assert runs.inner_text().count("시세 수집 실패 · 01-01 12:00:11 UTC")==2
@@ -246,6 +250,9 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("모의 진입 대기",exact=True).wait_for()
             assert page.locator("#polls").get_attribute("open") is not None
+            assert "같은 봉 복구 1건" in failures.inner_text()
+            assert "1.000초 후 기존 봉 재확인" in failures.inner_text()
+            assert "복구 대기" not in failures.inner_text()
             assert runs.inner_text().count("새 관측 봉 대기 중")==2
             assert "The Block · 예비" in page.locator("#news-retry").inner_text()
             assert "The Block" not in page.locator("#news").inner_text()
@@ -277,6 +284,7 @@ def run(path):
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             assert not page.locator("#news-retry").is_visible()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
+            assert "1.000초 후 기존 봉 재확인" in failures.inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
             assert "24시간 초과" in page.locator("#sources").inner_text()
             assert "예측 저장 대기" in page.locator("#checks").inner_text()
