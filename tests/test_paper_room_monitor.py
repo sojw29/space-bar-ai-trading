@@ -1,3 +1,4 @@
+from datetime import timedelta
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ from threading import Thread
 import unittest
 
 from agents.paper_room_monitor import server
-from agents.paper_room_observer import observe
+from agents.paper_room_observer import encode, observe
 if __package__:
     from .test_paper_room_observer import NOW, market, rss
 else:
@@ -18,10 +19,14 @@ class MonitorTests(unittest.TestCase):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.path = Path(workspace.name)/"book.sqlite"
-        self.initial = observe(self.path, provider="bybit", market_fetch=lambda _:market(),
-                               news_fetch=rss, clock=lambda:NOW)["snapshot"]
+        self.first = observe(self.path, provider="bybit", market_fetch=lambda _:market(),
+                             news_fetch=rss, clock=lambda:NOW)
+        self.initial = self.first["snapshot"]
         self.now = NOW.timestamp()
-        self.httpd, self.token = server(self.path,clock=lambda:self.now)
+        self.start_monitor()
+
+    def start_monitor(self, log=None):
+        self.httpd, self.token = server(self.path,clock=lambda:self.now,poll_log=log)
         self.thread = Thread(target=self.httpd.serve_forever,daemon=True)
         self.thread.start()
         self.addCleanup(self.httpd.server_close)
@@ -78,3 +83,53 @@ class MonitorTests(unittest.TestCase):
         code,_,body = self.request()
         self.assertEqual(code,503)
         self.assertEqual(body,b"")
+
+    def test_valid_older_book_and_alternate_history_rejected_until_restored(self):
+        old = self.path.read_bytes()
+        self.assertEqual(self.request()[0],200)
+        now = NOW + timedelta(minutes=5)
+        self.now = now.timestamp()
+        observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                news_fetch=rss,clock=lambda:now)
+        current = self.path.read_bytes()
+        self.assertEqual(json.loads(self.request()[2])["observations"],2)
+        self.path.write_bytes(old)
+        self.assertEqual(self.request()[0],503)
+        observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                news_fetch=rss,clock=lambda:now+timedelta(seconds=1))
+        self.now += 1
+        self.assertEqual(self.request()[0],503)
+        self.path.write_bytes(current)
+        self.assertEqual(self.request()[0],200)
+
+    def test_removing_or_rewriting_a_failed_poll_cannot_restore_fresh_status(self):
+        log = self.path.with_suffix(".jsonl")
+        self.start_monitor(log)
+        self.now += 2
+        first = encode(self.first)+"\n"
+        failure = {"error":"STALE_MARKET","poll_utc":(NOW+timedelta(seconds=1)).isoformat(),
+                   "orders_enabled":False,"strategy_approved":False}
+        original = first + encode(failure)+"\n"
+        log.write_text(original)
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+        log.write_text(first)
+        self.assertEqual(self.request()[0],503)
+        log.write_text(first+encode({**failure,"error":"OSError"})+"\n")
+        self.assertEqual(self.request()[0],503)
+        retry = observe(self.path, provider="bybit", market_fetch=lambda _:market(),
+                        news_fetch=rss,clock=lambda:NOW+timedelta(seconds=2))
+        log.write_text(original+encode(retry)+"\n")
+        self.assertFalse(json.loads(self.request()[2])["stale"])
+
+    def test_failed_clock_check_does_not_pin_unverified_poll(self):
+        log = self.path.with_suffix(".jsonl")
+        self.start_monitor(log)
+        first = encode(self.first)+"\n"
+        log.write_text(first)
+        self.assertEqual(self.request()[0],200)
+        retry = observe(self.path, provider="bybit", market_fetch=lambda _:market(),
+                        news_fetch=rss,clock=lambda:NOW+timedelta(seconds=1))
+        log.write_text(first+encode(retry)+"\n")
+        self.assertEqual(self.request()[0],503)
+        log.write_text(first)
+        self.assertEqual(self.request()[0],200)

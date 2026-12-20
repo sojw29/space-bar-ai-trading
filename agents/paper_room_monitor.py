@@ -1,6 +1,7 @@
 """Private, loopback-only view of an audited paper observer session."""
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
@@ -24,11 +25,45 @@ ROUTES = {
 }
 
 
-def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None):
+class _SessionPrefix:
+    """Check a fresh read against the last verified, process-local log prefixes."""
+
+    def __init__(self, previous):
+        self.previous = previous
+        self.vote_head = previous.get("votes")
+        self.streams = {}
+
+    def append(self, name, content):
+        # Observation digests have fixed width. Poll lines include the newline.
+        if name not in self.streams:
+            self.streams[name] = (0, sha256())
+        count, digest = self.streams[name]
+        digest.update(content)
+        count += 1
+        if name in self.previous:
+            size, expected = self.previous[name]
+            if count == size and digest.digest() != expected:
+                raise ValueError("SESSION_HISTORY_CHANGED")
+        self.streams[name] = count, digest
+
+    def checkpoint(self):
+        for name, (size, _) in self.previous.items():
+            if name == "votes":
+                continue
+            if name not in self.streams or self.streams[name][0] < size:
+                raise ValueError("SESSION_HISTORY_SHORTENED")
+        result = {name: (size, digest.digest()) for name, (size, digest) in self.streams.items()}
+        if self.vote_head is not None:
+            result["votes"] = self.vote_head
+        return result
+
+
+def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
+             *, prefix=None):
     if vote_journal is not None and (advisory is None or poll_log is None):
         raise ValueError("MISSING_VOTE_INPUTS")
     report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
-                   with_evidence=vote_journal is not None)
+                   with_evidence=vote_journal is not None, prefix=prefix)
     now = clock()
     now_ms = int(now*1000)
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
@@ -39,7 +74,10 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
     report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     if vote_journal is not None:
         try:
-            votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc))
+            votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc),
+                              prior_head=prefix.vote_head if prefix else None)
+            if prefix is not None:
+                prefix.vote_head = votes["recorded"], votes["head_sha256"]
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             votes = {"status":"UNVERIFIED"}
@@ -52,6 +90,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
+    previous = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -70,6 +109,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal previous
             host = self.headers.get("Host")
             allowed = {f"{addr}:{self.server.server_port}" for addr in ("localhost", "127.0.0.1")}
             if host not in allowed or self.headers.get("Origin") not in (None, "http://"+host):
@@ -85,7 +125,12 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             if not reading.acquire(blocking=False):
                 return self.respond(503)
             try:
-                body = encode(snapshot(database,clock,advisory,poll_log,vote_journal,trial)).encode()
+                prefix = _SessionPrefix(previous)
+                report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
+                                  prefix=prefix)
+                body = encode(report).encode()
+                # Only advance when the full read and serialization succeed.
+                previous = prefix.checkpoint()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
                 return self.respond(503)

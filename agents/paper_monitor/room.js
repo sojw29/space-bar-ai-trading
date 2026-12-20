@@ -28,12 +28,17 @@ const voteReasons = {
   'Volatility exceeds paper risk gate':'변동성 한도 초과',
   'No risk veto; not a trade approval':'변동성 거부권 미행사'
 };
-let token = location.hash.slice(1);
-history.replaceState(null,'','/');
-try {
-  if (token) sessionStorage.setItem('monitor-token',token);
-  else token = sessionStorage.getItem('monitor-token');
-} catch { /* In-memory access still works when storage is disabled. */ }
+let token;
+function readToken(){
+  const fragment = location.hash.slice(1);
+  history.replaceState(null,'','/');
+  token = fragment;
+  try {
+    if (!fragment) token = sessionStorage.getItem('monitor-token');
+    else sessionStorage.removeItem('monitor-token');
+  } catch { /* The private URL works without storage. */ }
+}
+readToken();
 
 function node(tag,text,cls=''){
   const el = document.createElement(tag);
@@ -297,7 +302,7 @@ function render(data){
   chart();
 }
 
-let busy=false, receivedAt, receivedWall, age, latest, failed, serverStale;
+let active, receivedAt, receivedWall, age, latest, failed, serverStale;
 function status(){
   if ($('content').hidden) return;
   const elapsed = Math.max(performance.now()-receivedAt,Date.now()-receivedWall);
@@ -315,16 +320,43 @@ function status(){
   }
 }
 
+const denied = '접근이 제한됩니다. 현재 세션의 개인 주소를 사용하세요.';
+const offline = '연결이 끊겼습니다. 연결이 복구되면 장부를 다시 확인합니다.';
+const checking = '장부 대조 중…';
+
+function hideRoom(message){
+  const previous = active;
+  active = null;
+  previous?.abort();
+  $('content').hidden = true;
+  bars = [];
+  $('age').textContent = '';
+  $('status').className = message===checking ? '' : 'warning';
+  $('status').textContent = message;
+}
+
 async function refresh(){
-  if (busy) return;
-  busy = true;
+  if (active || document.hidden) return;
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return hideRoom(denied);
+  if (!navigator.onLine) return hideRoom(offline);
+  const request = new AbortController();
+  active = request;
+  const timeout = setTimeout(()=>request.abort(),12000);
   const started = performance.now(), wall = Date.now();
   try {
-    const response = await fetch('/api/room',{cache:'no-store',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(12000)});
-    if (response.status===401) throw Error('auth');
+    const response = await fetch('/api/room',{cache:'no-store',redirect:'error',
+      headers:{Authorization:'Bearer '+token},signal:request.signal});
+    if (active!==request) return;
+    if (response.status===401) {
+      token = null;
+      try { sessionStorage.removeItem('monitor-token'); } catch {}
+      return hideRoom(denied);
+    }
     if (!response.ok) throw Error();
     const data = await response.json();
+    if (active!==request || document.hidden) return;
     render(data);
+    try { sessionStorage.setItem('monitor-token',token); } catch {}
     receivedAt = started;
     receivedWall = wall;
     failed = data.poll_health?.market_status==='FAILED';
@@ -332,17 +364,28 @@ async function refresh(){
     age = data.age_ms;
     latest = utc(Date.parse(data.latest_utc));
     status();
-  } catch (err) {
-    $('content').hidden = true;
-    bars=[];
-    $('age').textContent='';
-    $('status').className = 'warning';
-    $('status').textContent = err.message==='auth'?'접근이 제한됩니다. 현재 세션의 개인 주소를 사용하세요.':
-      '장부를 검증할 수 없습니다. 다음 갱신 때 다시 확인합니다.';
-  } finally { busy=false; }
+  } catch {
+    if (active===request) hideRoom(navigator.onLine ?
+      '장부를 검증할 수 없습니다. 다음 갱신 때 다시 확인합니다.' : offline);
+  } finally {
+    clearTimeout(timeout);
+    if (active===request) active = null;
+  }
 }
 $('refresh').onclick = refresh;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){status();refresh();}});
+window.addEventListener('offline',()=>hideRoom(offline));
+window.addEventListener('online',refresh);
+window.addEventListener('pagehide',()=>hideRoom(checking));
+window.addEventListener('pageshow',event=>{if(event.persisted) refresh();});
+window.addEventListener('hashchange',()=>{
+  hideRoom(checking);
+  readToken();
+  refresh();
+});
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) hideRoom(checking);
+  else refresh();
+});
 setInterval(status,1000);
-setInterval(()=>{if(!document.hidden) refresh();},20000);
+setInterval(refresh,20000);
 refresh();

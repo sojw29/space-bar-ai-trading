@@ -18,7 +18,7 @@ def _unique_object(fields):
     return obj
 
 
-def _polls(path):
+def _polls(path, prefix):
     with Path(path).open("rb") as stream:
         for _ in range(MAX_BARS * 4):
             line = stream.readline(MAX_LINE+1)
@@ -29,12 +29,14 @@ def _polls(path):
             poll = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_object)
             if not isinstance(poll, dict) or not isinstance(poll.get("poll_utc"), str):
                 raise ValueError("INVALID_POLL")
+            if prefix is not None:
+                prefix.append("polls", line)
             yield poll
         if stream.read(1):
             raise ValueError("TOO_MANY_POLLS")
 
 
-def reconcile_polls(path, digests):
+def reconcile_polls(path, digests, *, prefix=None):
     """One insertion per database row. Retries refer to the same immutable snapshot."""
     remaining = iter(digests)
     current = previous = last_failure = streak_start = None
@@ -44,7 +46,7 @@ def reconcile_polls(path, digests):
     last_code = None
     codes = {}
     states = None
-    for poll in _polls(path):
+    for poll in _polls(path, prefix):
         now = datetime.fromisoformat(poll["poll_utc"])
         if now.tzinfo is None or (previous and now < previous):
             raise ValueError("INVALID_POLL_CLOCK")

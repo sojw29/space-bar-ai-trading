@@ -44,7 +44,7 @@ def _payload(evidence, i, source, recorded, discussion, previous):
                    "orders_enabled":False,"used_for_book":False})
 
 
-def _verify(db, report, advisory, now):
+def _verify(db, report, advisory, now, prior_head=None):
     if now.tzinfo is None or now < datetime.fromisoformat(report["poll_health"]["last_poll_utc"]):
         raise ValueError("FORECAST_CLOCK_ROLLBACK")
     evidence = report["_evidence"]
@@ -52,6 +52,8 @@ def _verify(db, report, advisory, now):
     head = db.execute("SELECT n,digest FROM vote_head WHERE id=1").fetchone()
     if head is None or not 0 <= head[0] <= MAX_RECORDS:
         raise ValueError("INVALID_VOTE_HEAD")
+    if prior_head is not None and head[0] < prior_head[0]:
+        raise ValueError("VOTE_HISTORY_SHORTENED")
     votes = {}
     previous = ""
     for stamp, recorded, payload in db.execute("SELECT stamp,recorded,payload FROM votes ORDER BY stamp"):
@@ -66,6 +68,8 @@ def _verify(db, report, advisory, now):
             raise ValueError("VOTE_MISMATCH")
         previous = sha256(payload.encode()).hexdigest()
         votes[i] = (issued,json.loads(payload)["discussion"])
+        if prior_head is not None and len(votes) == prior_head[0] and previous != prior_head[1]:
+            raise ValueError("VOTE_HISTORY_CHANGED")
     if head != (len(votes),previous):
         raise ValueError("INCOMPLETE_VOTE_JOURNAL")
     return votes, previous
@@ -109,12 +113,12 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
     return True
 
 
-def summarize(report, journal, advisory, now):
+def summarize(report, journal, advisory, now, *, prior_head=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
     uri = Path(journal).resolve().as_uri()+"?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
-        votes, head = _verify(db,report,advisory,now)
+        votes, head = _verify(db,report,advisory,now,prior_head)
     if not votes:
         raise ValueError("EMPTY_VOTE_JOURNAL")
     history, _, receipts = report["_evidence"]

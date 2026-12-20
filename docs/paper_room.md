@@ -119,7 +119,7 @@ selecting a regime. Both datasets have now been inspected.
 | Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Public RSS fallback, revision tracking, replay and outage tests available. Sustained feed health pending. |
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
 | Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
-| Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Loopback monitor tested at three widths. Physical device access and tunnel recovery pending. |
+| Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Three widths and loopback SSH reconnection tested. Physical device and cross-host recovery pending. |
 | Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Pending. |
 
 ## Public shadow observer
@@ -231,6 +231,47 @@ for example `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@observer-host`.
 Open the session link on the device while the tunnel is active. Never
 publish the port, token, database or logs to a public web host. Responsive
 browser tests do not establish real-device tunnel connectivity.
+
+### Recovery during a monitor session
+
+The browser hides the book and cancels its current request on an offline
+event, page suspension or tab hide. A tunnel can fail without a browser
+offline event. In that case the next failed read hides the result. The
+foreground refresh interval is 20 seconds and the request timeout is 12
+seconds. Returning to the tab or coming online requests a fresh snapshot.
+A superseded response cannot restore the display. HTTP 401 clears the
+tab's cached token. A new session URL also works in the existing tab when
+only the fragment changes. It is cached only after a successful read.
+
+During one server lifetime, every successful read pins the length and
+digest of the observation history and optional poll log. Later reads must
+preserve that prefix, including the exact bytes of failure and retry
+lines. Older backups, rewrites or a missing suffix return HTTP 503 even
+if the files pass standalone verification. Restoring the original history
+and appending new observations allows recovery. The optional vote journal
+uses its own prior chain head. A changed or truncated journal hides the
+forecast scores while preserving the separately verified book.
+
+These checkpoints live in server memory. Restarting the monitor starts a
+new comparison and rotates its access token. Keep the private files and
+investigate discrepancies before restarting. A one-shot `--check` has no
+previous session for comparison.
+
+Run the optional local browser tests with Playwright and Chromium installed.
+Set `CHROMIUM_PATH` if using a system Chromium executable.
+
+```sh
+PYTHONPATH=.:tests python tests/paper_room_browser.py
+PYTHONPATH=.:tests python tests/paper_room_reconnect.py
+```
+
+The second test exercises network loss during a candle change, late
+responses, resume, tab reload and monitor restart at 320 px. A separate
+local smoke test used an ephemeral OpenSSH forward between two loopback
+addresses. Disconnecting it hid the book on refresh. Reconnecting restored
+the same decision ID. This covers a local tunnel only. A physical phone,
+a second host and recovery across a mobile network change are still
+unverified.
 
 ## Local classifier review
 
