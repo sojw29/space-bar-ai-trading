@@ -764,3 +764,56 @@ Smaller Brier losses indicate better probability estimates on the measured
 sample. They do not demonstrate profitability or change the risk, readiness
 or strategy rules. This is an additional diagnostic for the local journal.
 The frozen weekly trial retains its own original target and comparator.
+
+## Build the initial training CSV for an existing observer
+
+Use the observer's own database and complete poll log. Select a new,
+private CSV path for each venue. The command is opt-in and reads public
+market data only.
+
+```sh
+umask 077
+python -m agents.paper_room_seed ../room.sqlite ../room.jsonl ../training.csv --public
+python -m agents.paper_room_forward_votes record ../room.sqlite ../room.jsonl ../votes.sqlite ../training.csv --daily-refit --samples 12
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../training.csv --vote-journal ../votes.sqlite --daily-refit
+```
+
+After reconciling the book and log, the command selects the venue from
+that book and requests nine fixed pages of 224 BTCUSDT five-minute
+candles. The first recorded signal's open is the exclusive end of the
+training period. The same cutoff applies if capture is requested later.
+Data from the first decision and subsequent observations are excluded.
+For OKX swaps the base volume comes from volCcy. Contract count would
+give different capacity and feature values.
+
+V225 parses each page relative to its historical end, and V244 checks
+the resulting continuous series. The final 54 bars must match every
+warm-up candle in the audited book. Only then does the command publish
+a new owner-only CSV in the destination directory. No existing path is
+replaced. Retain the returned source, time bounds, first observation digest
+and CSV digest with the private data. A later refetch may fail if history
+has been revised. The overlap check cannot authenticate the rest of an
+arbitrary CSV. This seed is for the advisory journal only. It does not
+create earlier predictions or change registered trial inputs.
+
+### First field check, 2026-12-20 UTC
+
+Both venue-specific public captures produced 2,016 candles and matched
+54 audited warm-up candles each. The new Bybit capture reproduced all
+2,016 parsed rows in the earlier training window. Its first saved forecast
+at 03:53 UTC preceded the 03:55 entry reference. The 04:25 exit reference
+was scored after the 04:30 close was observed. The move was +0.06981%,
+inside the neutral band. All three agents abstained on direction.
+
+| Probability source | Brier loss, one interval |
+| --- | ---: |
+| Training frequency | 0.532969 |
+| ATLAS | 0.573837 |
+| ORBIT | 0.539966 |
+| ECHO | 0.562731 |
+
+The reference had the lowest loss on this interval. A separate decimal
+calculation from stored probabilities and open prices matched the fixed
+and daily readers. The dashboard displayed the same rounded figures.
+One outcome checks the pipeline and cannot establish an edge. A separate
+OKX journal began after its own capture. No earlier votes were inferred.
