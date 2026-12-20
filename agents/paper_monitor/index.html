@@ -22,6 +22,12 @@
       <div class="bar"><h2 id="checks-title">모의 운용 점검</h2><small>무인 운용 미승인</small></div>
       <dl id="checks"></dl>
       <p id="check-note"></p>
+      <details class="window-time" id="delay-trial" hidden>
+        <summary>등록 전략 · 일별 재학습과 체결 지연 검증</summary>
+        <p id="delay-trial-status"></p>
+        <div id="trial-periods"></div>
+        <small>확정 봉을 15초 뒤 수신하고 60초 뒤 예측한 것으로 가정했습니다. 이후 첫 시가로 모의 체결했습니다. 보유 전략은 시작 자금의 10%를 매수해 마지막 시가에 청산합니다. 청산 건수는 모델 검토 장부 기준입니다.</small>
+      </details>
       <div id="supervision" hidden>
         <div class="bar"><strong>5분 간격 연속 점검</strong><span id="supervision-status"></span></div>
         <progress id="supervision-progress" max="86400" value="0" aria-label="24시간 연속 점검 경과 시간"></progress>

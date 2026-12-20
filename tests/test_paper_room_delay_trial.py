@@ -8,11 +8,14 @@ from unittest.mock import patch
 
 from agents import paper_room_delay_trial as delay
 from agents import paper_room_trial as trial
+from agents import paper_room_monitor as monitor
 
 if __package__:
     from .test_paper_room_trial import page, stamp
+    from .test_paper_room_observer import NOW, market, rss
 else:
     from test_paper_room_trial import page, stamp
+    from test_paper_room_observer import NOW, market, rss
 
 
 class RegistrationTests(unittest.TestCase):
@@ -60,6 +63,17 @@ class RegistrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"DELAY_PROTOCOL_CHANGED"):
                     delay.score(*self.args,sha256(raw).hexdigest(),self.archive,"0"*64)
 
+    def test_monitor_rejects_missing_parent_or_unfinished_study_before_reading_a_book(self):
+        digest = self.register()
+        args = ["monitor","book","--delay-supplement",str(self.extra),digest,"--check"]
+        parent = ["--trial",str(self.plan),self.digest,str(self.archive),"f"*64]
+        for argv in (args,args+parent):
+            with patch("sys.argv",argv),patch("sys.stderr"),patch.object(monitor,"snapshot",
+                    side_effect=AssertionError),patch.object(trial,"_now_ms",return_value=stamp("2024-09-10")), \
+                    self.assertRaises(SystemExit) as error:
+                monitor.main()
+            self.assertEqual(error.exception.code,2)
+
     def test_full_offline_replay_uses_the_same_21_fits_and_never_approves(self):
         digest = self.register()
         def liquid_page(start,end):
@@ -97,6 +111,23 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual(scenario["passive"]["sell_ms"],period["test_last_ms"])
         with self.assertRaisesRegex(ValueError,"ARTIFACT_DIGEST_MISMATCH"):
             delay.score(*self.args,digest,self.archive,"0"*64)
+
+        from agents.paper_room_observer import observe
+        db = self.plan.with_name("room.sqlite")
+        observe(db,provider="bybit",market_fetch=lambda _:market(),news_fetch=rss,clock=lambda:NOW)
+        def read(result):
+            return monitor.snapshot(db,trial=result,clock=NOW.timestamp)["readiness"]
+        ready = read(report)
+        self.assertEqual(ready["checks"]["strategy"],"BLOCKED")
+        self.assertEqual(ready["trial"]["delay"]["supplement_sha256"],digest)
+        self.assertEqual(len(ready["trial"]["delay"]["periods"]),4)
+        self.assertNotIn("fit_digests",json.dumps(ready))
+        other = read(dict(report,source="OKX_USDT_PERPETUAL_5M"))
+        self.assertEqual(other["checks"]["strategy"],"WRONG_VENUE")
+        self.assertEqual(other["trial"]["delay"]["periods"],[])
+        for drift in (dict(orders_enabled=True),dict(screen="REVIEW_REQUIRED"),dict(observed_forecasts=True)):
+            with self.assertRaisesRegex(ValueError,"UNSAFE_DELAY_TRIAL"):
+                read(dict(report,**drift))
 
 
 class ControlTests(unittest.TestCase):
