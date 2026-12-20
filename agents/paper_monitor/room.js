@@ -411,14 +411,19 @@ function render(data){
 }
 
 let active, receivedAt, receivedWall, age, latest, failed, serverStale;
+let ageKey, maxAge = 0;
+function elapsedAge(now=performance.now(),wall=Date.now()){
+  const elapsed = Math.max(0,now-receivedAt,wall-receivedWall);
+  return Math.max(maxAge,age+elapsed);
+}
 function status(){
   if ($('content').hidden) return;
-  const elapsed = Math.max(performance.now()-receivedAt,Date.now()-receivedWall);
-  const stale = serverStale || age+elapsed>=300000;
+  maxAge = elapsedAge();
+  const stale = serverStale || maxAge>=300000;
   $('status').className = stale ? 'warning':'';
   const label = failed?'시세 수집 실패 · 마지막 기록만 표시':stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료';
   if ($('status').textContent!==label) $('status').textContent = label;
-  $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor((age+elapsed)/1000)+'초';
+  $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor(maxAge/1000)+'초';
   $('readiness').classList.toggle('historical',stale);
   if (stale) {
     $('checks').querySelector('dd').textContent = '과거 기록';
@@ -465,11 +470,18 @@ async function refresh(){
     if (active!==request || document.hidden) return;
     render(data);
     try { sessionStorage.setItem('monitor-token',token); } catch {}
-    receivedAt = started;
-    receivedWall = wall;
+    // Account for request latency. A slow or frozen server clock cannot
+    // rejuvenate the same bar, even after a temporary disconnection.
+    const key = data.monitor.decision_id;
+    const now = performance.now(), wallNow = Date.now();
+    const fromServer = data.age_ms+Math.max(0,now-started,wallNow-wall);
+    const previousAge = ageKey===key ? elapsedAge(now,wallNow) : 0;
+    age = maxAge = Math.max(previousAge,fromServer);
+    ageKey = key;
+    receivedAt = now;
+    receivedWall = wallNow;
     failed = data.poll_health?.market_status==='FAILED';
     serverStale = data.stale!==false || failed;
-    age = data.age_ms;
     latest = utc(Date.parse(data.latest_utc));
     status();
   } catch {

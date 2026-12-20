@@ -323,6 +323,23 @@ and appending new observations allows recovery. The optional vote journal
 uses its own prior chain head. A changed or truncated journal hides the
 forecast scores while preserving the separately verified book.
 
+The server also remembers the last successfully verified snapshot time
+to millisecond precision. A later request with an earlier server clock
+returns HTTP 503 even when both times are after the latest poll. The
+failed request cannot advance either the time or history checkpoint.
+Once the clock catches up, the server can resume checking snapshots.
+A new candle can reduce the displayed age while the server clock advances.
+
+The page keeps the highest measured age of the current decision across
+refreshes and temporary network outages. It considers elapsed device
+wall time and monotonic time, including request latency. A large forward
+jump can conservatively expire a decision. Reversing that jump or
+refreshing the same candle cannot restore it as current. The next
+verified decision starts its own age measurement. A successful same-bar
+retry can clear a feed failure if the candle has not expired. The page
+does not persist age across a full reload. Restarting the server clears
+its time checkpoint. These guards cannot authenticate either clock.
+
 The monitor and recorder remember their last verified prefixes in memory.
 Restarting rotates the monitor access token. By default a new process
 has no comparison point. For a session with all three histories, retain

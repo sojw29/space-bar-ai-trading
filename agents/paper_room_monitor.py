@@ -61,6 +61,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
     if checkpoint is not None and vote_journal is None:
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
+    last_verified_ms = None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -79,7 +80,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             self.wfile.write(body)
 
         def do_GET(self):
-            nonlocal previous
+            nonlocal previous, last_verified_ms
             host = self.headers.get("Host")
             allowed = {f"{addr}:{self.server.server_port}" for addr in ("localhost", "127.0.0.1")}
             if host not in allowed or self.headers.get("Origin") not in (None, "http://"+host):
@@ -98,9 +99,15 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 prefix = _SessionPrefix(previous)
                 report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
                                   prefix=prefix)
+                # Compare the actual snapshot clock, including when both reads
+                # are later than the latest observation. A newer bar has lower
+                # age but must not move the verified wall time backwards.
+                current_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS + report["age_ms"]
+                if last_verified_ms is not None and current_ms < last_verified_ms:
+                    raise ValueError("MONITOR_CLOCK_ROLLBACK")
                 body = encode(report).encode()
-                # Only advance when the full read and serialization succeed.
-                previous = prefix.checkpoint()
+                # Commit both checkpoints only after all verification succeeds.
+                previous, last_verified_ms = prefix.checkpoint(), current_ms
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
                 body = None

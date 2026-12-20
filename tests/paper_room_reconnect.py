@@ -57,6 +57,42 @@ def run(path):
             assert page.locator("#decision").inner_text() == "모의 보유"
             assert page.evaluate("document.documentElement.scrollWidth") <= 320
 
+            # Simulate device sleep with a frozen server clock. Advance the
+            # page's wall clock only. Reverting the device time or receiving
+            # another response for this bar cannot make the bar live again.
+            page.evaluate("""() => {
+              const prior = Date.now;
+              window.undoSleep = () => { Date.now = prior; };
+              window.advanceSleep = ms => { Date.now = () => prior()+ms; };
+            }""")
+            # Small gaps must accumulate across several successful refreshes
+            # returning identical (frozen) server timestamps.
+            for delta in (105000,210000,315000):
+                page.evaluate("ms => window.advanceSleep(ms)",delta)
+                with page.expect_response("**/api/room") as response:
+                    page.click("#refresh")
+                assert not response.value.json()["stale"]
+                page.wait_for_function("() => active===null")
+            historical = page.get_by_text("과거 판단 · 시세 지연",exact=True)
+            historical.wait_for()
+            page.evaluate("window.undoSleep()")
+            with page.expect_response("**/api/room") as response:
+                page.click("#refresh")
+            assert not response.value.json()["stale"]
+            page.wait_for_function("() => active===null")
+            assert historical.is_visible()
+            assert "과거 기록" in page.locator("#checks").inner_text()
+            assert "시세 지연" in page.locator("#status").inner_text()
+            context.set_offline(True)
+            content.wait_for(state="hidden")
+            context.set_offline(False)
+            historical.wait_for()
+            third = add(2)
+            page.click("#refresh")
+            page.locator("#identity").get_by_text(str(third),exact=False).wait_for()
+            assert not historical.is_visible()
+            assert "장부 확인 완료" in page.locator("#status").inner_text()
+
             # Simulate a late successful response racing with page suspension.
             page.evaluate("""() => {
               const actual = window.fetch;
@@ -97,7 +133,7 @@ def run(path):
             page.evaluate("fragment => location.hash=fragment", fresh)
             content.wait_for()
             assert page.url == url
-            assert str(second) in page.locator("#identity").inner_text()
+            assert str(third) in page.locator("#identity").inner_text()
             page.reload()
             content.wait_for()
             assert not errors, errors
