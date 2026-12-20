@@ -274,8 +274,11 @@ def assess(report, trial=None):
         checks["execution"] = "GAPS"
     elif delayed["awaiting_record"]:
         checks["execution"] = "AWAITING_RECORD"
-    elif any("LOW_SAMPLE" in c["reviewed"]["failures"] for c in delayed["scenarios"].values()):
+    elif any("LOW_SAMPLE" in c["reviewed"]["failures"] or "LOW_SAMPLE" in c["control_blockers"]
+             for c in delayed["scenarios"].values()):
         checks["execution"] = "LOW_SAMPLE"
+    elif any(c["control_blockers"] for c in delayed["scenarios"].values()):
+        checks["execution"] = "CONTROL_BLOCKED"
     else:
         checks["execution"] = delayed["screen"]
     if trial is None:

@@ -1593,14 +1593,42 @@ initiate a trade, veto an exit or override a loss limit.
   records keep this check open. Expiry and forecast scores remain
   separate checks.
 
-The `PAPER_SESSION_CHECKS_2` execution check uses the existing minimum
-of 30 closed trades per scenario, positive realized and marked results,
-no residual position, rejections, active loss guard or pending action,
-and a positive return difference versus the same delayed rules. It
-applies these conditions to each reviewed book. All earlier conditions
-still apply. The best possible result remains review only. A stored
-forecast timestamps the input to this reconstruction. It does not prove
-that a delayed fill or a separate trading decision was recorded live.
+### Check both sides of the delayed comparison
+
+For each cost scenario the two differences shown in the monitor use
+the reviewed book minus the delayed rule book.
+
+- `realized_increment_usdt` compares net realized P&L on closed trades.
+- `increment_pct_points` compares marked returns and includes open
+  positions. It can be positive even when realized P&L is identical.
+
+The execution check now requires **each book** to close at least 30
+trades, finish flat without pending actions, record no rejected fills
+and have no active loss guard or drawdown halt. These checks apply
+independently at base and doubled costs. A losing rule book remains
+a valid benchmark when it meets these requirements. The rule book's
+`failures` still describes its own performance. `control_blockers`
+lists the reasons it cannot serve as a benchmark.
+
+The reviewed book must also have positive realized P&L and marked
+return, a positive difference in marked returns, and a realized
+advantage exceeding the settlement tolerance of 0.00000001 USDT.
+The monitor lists obstacles for each book. After checking data gaps
+and pending forecasts, `checks.execution` reports `LOW_SAMPLE` for
+either undersized book or `CONTROL_BLOCKED` for other benchmark
+problems. The combined screen remains blocked if either cost scenario
+fails. Existing market, journal and strategy checks still apply.
+
+In a synthetic regression both books closed 30 identical trades.
+After an additional rule-only entry the reviewed book led by 0.007388
+percentage points at base costs, with zero realized difference. The
+old comparison allowed review. The current comparison blocks it until
+the position settles and checks the resulting difference again.
+This diagnostic never forces a sale at the end of the history.
+
+The best possible result remains review only. A stored forecast dates
+the input to this reconstruction. It cannot establish that a delayed
+fill or a separate trading decision was recorded live.
 
 ### Reconcile rule votes and missing paper entries
 

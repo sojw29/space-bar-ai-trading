@@ -142,11 +142,19 @@ def compare(evidence,votes,now):
         control, outcomes = _simulate(evidence,votes,reviewed=False,stress=stress)
         tested, _ = _simulate(evidence,votes,reviewed=True,stress=stress)
         increment = tested["summary"]["return_pct"] - control["summary"]["return_pct"]
-        if increment <= 0:
+        realized = tested["summary"]["realized_pnl"] - control["summary"]["realized_pnl"]
+        # Ignore differences inside the settlement tolerance. An open loss
+        # in the rule book cannot establish an advantage for a panel veto.
+        if increment <= 0 or realized <= 1e-8:
             tested["failures"].append("NO_INCREMENTAL_RETURN")
+        # A fully settled benchmark may lose money. Its sample, risk and
+        # execution requirements still apply independently in each scenario.
+        blockers = [reason for reason in control["failures"] if reason!="NONPOSITIVE_RESULT"]
         cases[scenario] = {"rules":control,"reviewed":tested,"increment_pct_points":increment,
+                           "realized_increment_usdt":realized, "control_blockers":blockers,
                            "control_outcomes":outcomes}
-    blocked = gaps or missing or awaiting or any(c["reviewed"]["failures"] for c in cases.values())
+    blocked = gaps or missing or awaiting or any(
+        c["control_blockers"] or c["reviewed"]["failures"] for c in cases.values())
     return {"first_signal_ms":history[first]["timestamp_ms"], "bars":len(history)-first,
             "market_gaps":gaps, "missing_records":missing, "awaiting_record":awaiting,
             "minimum_closed_trades":MIN_TRADES, "scenarios":cases,
