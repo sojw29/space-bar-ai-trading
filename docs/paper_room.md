@@ -1181,6 +1181,18 @@ Exit 0 and `DAY_RECORDED` require all of the following.
   elapsed seconds, including the current slot.
 - Independent uninterrupted market and news coverage for a day.
 - A current observation and verified, unexpired forecast journal.
+- A final successful receipt covering the complete observation, poll and
+  forecast histories, including retries after the initial observation.
+
+The live summary separates cadence from coverage of the latest inputs.
+`current_slot_verified` means a check succeeded in the current slot.
+`supervised_day` measures the duration and count of those checks.
+`tail_verified` means the last selected receipt succeeded and its three
+checkpoints still match the complete inputs. A healthy duplicate poll
+after the check can leave the first two true and the third false. In this
+case `check` adds `tail` to `outstanding` and reports `INCOMPLETE`. Keep
+the extra poll. Let the next scheduled check verify the extended history.
+Never replace the earlier receipt or issue another in its slot.
 
 Exit 2 reports incomplete coverage and lists outstanding conditions.
 A new slot remains incomplete until its own check. Invalid evidence
@@ -1497,9 +1509,19 @@ python -m agents.paper_room_monitor ../room.sqlite --check \
 The five-minute panel shows consecutive checks, elapsed time, last
 successful UTC time and totals for missed and unsuccessful checks.
 `checks.supervision` moves from `IN_PROGRESS` to `DAY_RECORDED` once the
-current streak meets **both** the count and duration thresholds. This
-field measures cadence alone. Market, news and journal checks stay
-independent. Use the standalone `check` above for combined day coverage.
+current streak meets **both** the count and duration thresholds and
+the latest receipt covers the entire input history. Market, news and
+journal checks stay independent. Use the standalone `check` above for
+combined day coverage.
+
+If the current check succeeded but a later poll extended the log,
+`TAIL_CHANGED` shows **점검 후 수집 기록 변경**. The operator can still
+inspect the historical check count and timing. A stale market takes
+precedence and hides progress. In a simulated day, a healthy retry after
+the 289th check left all 86,400 seconds of cadence intact. The monitor
+withheld completion and archive verification refused the unmatched log.
+The next scheduled receipt covered the extra poll and both checks passed
+with 290 receipts across 86,700 simulated seconds.
 
 An open slot awaiting a receipt shows `AWAITING_CHECK` while the prior
 streak survives. A failed check or missed completed slot interrupts

@@ -1048,6 +1048,7 @@ function showSupervision(state,detail){
   showTiming('check-timing',null);
   progress.hidden = true;
   progress.value = 0;
+  progress.classList.toggle('pending',state==='TAIL_CHANGED');
   progress.removeAttribute('aria-valuetext');
   status.classList.remove('complete');
   status.textContent = $('supervision-counts').textContent = $('supervision-note').textContent = '';
@@ -1058,7 +1059,7 @@ function showSupervision(state,detail){
     return;
   }
   const labels = {IN_PROGRESS:'점검 중',AWAITING_CHECK:'이번 봉 점검 대기',
-    INTERRUPTED:'연속 점검 중단',DAY_RECORDED:'24시간 기록 확보'};
+    TAIL_CHANGED:'점검 후 수집 기록 변경',INTERRUPTED:'연속 점검 중단',DAY_RECORDED:'24시간 기록 확보'};
   const signal = Math.floor(Date.parse(detail.last_verified_utc)/300000)*300000-300000;
   showTiming('check-timing',detail.check_timing,detail.verified,signal);
   const seconds = detail.elapsed_seconds;
@@ -1068,10 +1069,13 @@ function showSupervision(state,detail){
   status.classList.toggle('complete',state==='DAY_RECORDED');
   progress.hidden = false;
   progress.value = Math.min(seconds,progress.max);
-  progress.setAttribute('aria-valuetext',duration+' / 24시간');
+  progress.setAttribute('aria-valuetext',duration+' / 24시간 · '+status.textContent);
   $('supervision-counts').textContent = '연속 '+detail.consecutive_checks+'회 / 최소 289회 · '+duration+' / 24시간';
   $('supervision-note').textContent = '최근 확인 '+last+' · 전체 누락 '+detail.missing_slots+
     '회 · 미확인 '+detail.unsuccessful+'회';
+  if (state==='TAIL_CHANGED'){
+    $('supervision-note').textContent += ' · 다음 봉 점검에서 추가 수집 기록을 확인해야 합니다.';
+  }
 }
 
 function showDelayTrial(trial){

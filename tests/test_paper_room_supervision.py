@@ -162,6 +162,34 @@ class SupervisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"PREFIX_MISMATCH"):
             self.check(dict(self.first,checked=self.now.isoformat()))
 
+    def test_post_check_retry_waits_for_next_receipt_without_losing_cadence(self):
+        self.check(self.legacy(),dict(self.first,session="other"))
+        read = self.serve()
+        self.assertTrue(read("IN_PROGRESS")["tail_verified"])
+        self.now += timedelta(microseconds=1)
+        retry = dict(json.loads(self.log.read_text()),inserted=False,poll_utc=self.now.isoformat())
+        with self.log.open("a") as stream:
+            stream.write(encode(retry)+"\n")
+        pending = self.check()
+        self.assertTrue(pending["current_slot_verified"])
+        self.assertFalse(pending["tail_verified"])
+        self.assertIn("tail",pending["outstanding"])
+        self.assertEqual(pending["verified"],1)
+        self.assertFalse(read("TAIL_CHANGED")["tail_verified"])
+        self.assertEqual(self.watch()["readiness"]["checks"]["market"],"CURRENT")
+        with self.assertRaisesRegex(ValueError,"UNVERIFIED_SUPERVISION_TAIL"):
+            self.review_archive(sha256(self.archive.read_bytes()).hexdigest())
+        self.poll(1)
+        self.vote()
+        self.assertFalse(read("AWAITING_CHECK")["tail_verified"])
+        with self.archive.open("a") as stream:
+            stream.write(encode(self.sample())+"\n")
+        latest = read("IN_PROGRESS")
+        self.assertTrue(latest["tail_verified"])
+        self.assertEqual(latest["consecutive_checks"],2)
+        self.assertNotIn("tail",self.check()["outstanding"])
+        self.assertEqual(self.review_archive(sha256(self.archive.read_bytes()).hexdigest())["at_close"]["verified"],2)
+
     def test_clock_order_and_slot_rollover(self):
         t = self.now.timestamp()
         def crossing():
