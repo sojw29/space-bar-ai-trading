@@ -849,6 +849,10 @@ function showAdvisory(advisory){
 
 function failureLabel(code){
   const labels = {STALE_MARKET:'최신 봉 미확인',STALE_OR_INSUFFICIENT_CANDLES:'시세 지연 또는 봉 부족',
+    MARKET_WINDOW_EXPIRED:'시세 수집 중 다음 봉 마감',NEWS_WINDOW_EXPIRED:'뉴스 수집 중 다음 봉 마감',
+    OHLCV_RESPONSE_TOO_LARGE:'시세 응답 크기 초과',INSUFFICIENT_OHLCV:'시세 봉 수 부족',
+    INVALID_OKX_CANDLE:'OKX 봉 형식 오류',INVALID_CANDLE_TIMESTAMP:'봉 시각 오류',
+    INVALID_OHLCV_VALUE:'가격 또는 거래량 오류',INVALID_OHLCV_ROW:'시세 봉 형식 오류',
     OHLCV_SOURCE_UNAVAILABLE:'거래소 응답 오류(상세 미기록)',NETWORK_TIMEOUT:'연결 시간 초과',
     MARKET_RATE_LIMITED:'거래소 요청 한도',HTTP_RATE_LIMITED:'HTTP 429 요청 제한',
     MARKET_TIMEOUT:'거래소 처리 시간 초과',MARKET_SERVER_ERROR:'거래소 일시 장애',

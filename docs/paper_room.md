@@ -503,6 +503,49 @@ server error or invalid response caused any one failure. That generic
 code no longer triggers a retry. Running collectors retain their loaded
 code until their next start.
 
+### Distinguish a stale response from a missed collection window
+
+The observer checks the last completed candle against the UTC slot in
+which the market request started. It checks again after market validation,
+before each RSS request (including fallback), at each RSS receipt and
+before writing the observation. A request already in flight may run past
+the deadline. The observer discards the expired result and skips remaining
+feeds. It never moves the original observation into the next slot.
+
+| Poll failure | Meaning | Eligible for `--retry-once` |
+| --- | --- | --- |
+| `STALE_MARKET` | The validated series already lacked the expected closed candle at the initial cutoff. No RSS call is needed. | Yes, within the original slot |
+| `MARKET_WINDOW_EXPIRED` | The expected candle was present but the next close was reached by the end of market validation. | No |
+| `NEWS_WINDOW_EXPIRED` | The deadline was reached during the news phase, including a failed fetch or fallback. | No |
+| `INVALID_OHLCV_VALUE` | A price or volume was invalid or too large to represent as a float. | No |
+| `INVALID_CANDLE_TIMESTAMP`, `INVALID_OHLCV_ROW`, `INVALID_OKX_CANDLE` | A timestamp, row or OKX confirmation field was malformed. | No |
+| `INSUFFICIENT_OHLCV`, `OHLCV_RESPONSE_TOO_LARGE` | Too few provider rows or a response above the transport limit. | No |
+
+These failures preserve the existing coverage reset. In a supervised
+cycle, an expired phase stops the writer. On restart the missed receipt
+stays missing and a logged failure consumes its own slot. A later
+successful observation can recover price history only. Older
+`STALE_MARKET` or `DATA_INVALID` records cannot distinguish all of
+these causes.
+
+In an offline timing check against `fa30c8b`, a stale response preceded
+a current response with one retry allowed. Each of two synthetic feeds
+took three seconds, market requests took zero simulated time and start
+times ranged from 275 through 299 seconds after close in one-second
+steps. For each venue the observer recovered 9 of 25 cases in the same
+slot, up from 3. Skipping late feeds reduced RSS calls from 68 to 27.
+Earlier failure detection allowed more retries, raising market requests
+from 34 to 40 across the 25 cases. These counts depend on the fixture.
+They do not measure exchange uptime or predict a field recovery rate.
+
+Separately, reconstructing 161 Bybit and 153 OKX observations through
+the 2026-12-20 16:15 UTC poll preserved every recorded price history
+digest, paper decision and book summary. With synthetic feeds and
+fixed receipt times, successful poll outputs matched the parent byte
+for byte, including fallback and unavailable feeds.
+
+### Inspect recovery after a failed poll
+
 In **수집 상태**, the recovery panel groups consecutive failed reads
 until the first reconciled success. `poll_health.failure_runs` and the
 monitor's `--check` output give the number of runs, recoveries within

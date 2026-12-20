@@ -77,11 +77,15 @@ def parse_rss(source, raw, observed):
     return {"status": status, "invalid": invalid, "stale": stale, "articles": list(records.values())}
 
 
-def collect_news(*, fetch=fetch_rss, clock):
+def collect_news(*, fetch=fetch_rss, clock, before_fetch=None):
     sources, articles = {}, []
     for source in (*PRIMARY, BACKUP):
         if source == BACKUP and all(sources[key]["status"] == "OK" for key in PRIMARY):
             break
+        # A failed request has no receipt timestamp. Check the deadline
+        # before each new request, outside the feed error handler.
+        if before_fetch is not None:
+            before_fetch()
         try:
             raw = fetch(source)
         except (OSError, HTTPException, TimeoutError):

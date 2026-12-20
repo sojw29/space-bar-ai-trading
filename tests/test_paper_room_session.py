@@ -154,6 +154,45 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.review()["consecutive_checks"],1)
         self.assertEqual(audit(self.book,poll_log=self.polls)["backfilled"],1)
 
+    def test_bad_market_number_is_logged_and_supervised_without_stopping_the_cycle(self):
+        self.cycles()
+        raw = market(1)
+        raw["result"]["list"][1][1] = 10**400
+        def bad(path,**kwargs):
+            return observe(path,market_fetch=lambda _:raw,news_fetch=Mock(side_effect=AssertionError()),
+                           **kwargs)
+        failed, = self.cycles(collect=bad,retry_once=True)
+        self.assertEqual((failed["status"],failed["new_polls"],failed["new_forecast"]),
+                         ("UNVERIFIED",1,False))
+        report = audit(self.book,poll_log=self.polls)
+        self.assertEqual(report["poll_health"]["last_failure_code"],"INVALID_OHLCV_VALUE")
+        self.assertEqual(report["observations"],1)
+        recovered, = self.cycles(**self.pins(failed))
+        self.assertEqual(recovered["status"],"VERIFIED")
+        self.assertEqual(self.review()["unsuccessful"],1)
+        self.assertEqual(audit(self.book,poll_log=self.polls)["backfilled"],1)
+
+    def test_expired_rss_does_not_backdate_a_forecast_or_check_after_restart(self):
+        first, = self.cycles()
+        def delayed(source):
+            self.sleep(285)
+            return rss(source)
+        news = Mock(side_effect=delayed)
+        def collect(path,**kwargs):
+            return observe(path,market_fetch=lambda _:market(1),news_fetch=news,**kwargs)
+        with self.assertRaisesRegex(RuntimeError,"MISSED_SESSION_PHASE"):
+            self.cycles(collect=collect,retry_once=True)
+        news.assert_called_once_with("coindesk")
+        report = audit(self.book,poll_log=self.polls)
+        self.assertEqual(report["poll_health"]["last_failure_code"],"NEWS_WINDOW_EXPIRED")
+        self.assertEqual(report["observations"],1)
+        row, = self.cycles(**self.pins(first))
+        self.assertEqual(row["missing_slots"],1)
+        self.assertEqual((row["status"],row["new_polls"],row["new_forecast"]),("UNVERIFIED",0,False))
+        recovered, = self.cycles(**self.pins(row))
+        self.assertEqual(recovered["consecutive_checks"],1)
+        self.assertEqual(audit(self.book,poll_log=self.polls)["backfilled"],2)
+
     def test_recovered_timeout_does_not_clear_health_failure(self):
         self.cycles()
         calls = []

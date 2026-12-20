@@ -19,7 +19,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import collect_news, fetch_rss
 from agents.paper_room_outbox import pending
-from agents.paper_room_timing import wait_for_slot
+from agents.paper_room_timing import slot_ms, wait_for_slot
 
 
 def utc_now():
@@ -148,14 +148,27 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
         return before
 
     cutoff = checked_time()
-    bars = completed_bars("BTCUSDT",lambda symbol:_market_response(symbol,provider,market_fetch),
-                          provider=provider,now=cutoff,strict=True)
+    try:
+        bars = completed_bars("BTCUSDT",lambda symbol:_market_response(symbol,provider,market_fetch),
+                              provider=provider,now=cutoff,strict=True)
+    except OverflowError:
+        # A JSON integer can exceed the range of the candle's float fields.
+        raise ValueError("INVALID_OHLCV_VALUE") from None
     validate_candles(bars, now=cutoff, min_bars=LOOKBACK)
-    news = collect_news(fetch=news_fetch, clock=checked_time)
-    observed = checked_time()
     latest_close = bars[-1]["timestamp_ms"] + INTERVAL_MS
-    if not 0 <= int(observed.timestamp()*1000) - latest_close < INTERVAL_MS:
+    if slot_ms(cutoff) != latest_close:
         raise ValueError("STALE_MARKET")
+    if slot_ms(checked_time()) != latest_close:
+        raise ValueError("MARKET_WINDOW_EXPIRED")
+
+    def news_time():
+        current = checked_time()
+        if slot_ms(current) != latest_close:
+            raise ValueError("NEWS_WINDOW_EXPIRED")
+        return current
+
+    news = collect_news(fetch=news_fetch, clock=news_time, before_fetch=news_time)
+    observed = news_time()
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         snapshot, inserted = _append(db, PROVIDERS[provider], bars, news, observed)
         item = {"inserted": inserted, "snapshot": snapshot,
@@ -172,6 +185,9 @@ TRANSIENT = {"STALE_MARKET", "STALE_OR_INSUFFICIENT_CANDLES", "MARKET_TIMEOUT", 
 FAILURE_CODES = TRANSIENT | {
     "MARKET_RATE_LIMITED", "HTTP_RATE_LIMITED", "MARKET_STATUS_INVALID", "MARKET_INVALID_JSON",
     "MARKET_REJECTED", "OHLCV_SOURCE_UNAVAILABLE",
+    "MARKET_WINDOW_EXPIRED", "NEWS_WINDOW_EXPIRED", "OHLCV_RESPONSE_TOO_LARGE",
+    "INSUFFICIENT_OHLCV", "INVALID_OKX_CANDLE", "INVALID_CANDLE_TIMESTAMP",
+    "INVALID_OHLCV_VALUE", "INVALID_OHLCV_ROW",
     "HTTP_REFUSED", "NETWORK_ERROR", "DATA_INVALID", "CLOCK_MOVED_BACKWARD",
     "INVALID_MARKET_IDENTITY", "MISSING_MARKET_METADATA", "INVALID_MARKET_CLOCK",
     "MARKET_MOVED_BACKWARD", "REVISED_CLOSED_CANDLE", "NO_RECOVERY_OVERLAP",
