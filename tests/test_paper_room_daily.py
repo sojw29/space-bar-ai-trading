@@ -123,6 +123,13 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(late["readiness"]["checks"]["forecasts"],"RECORDER_LATE")
         old,active = late["monitor"]["forward_votes"]["fit_scores"]
         self.assertEqual((old["recorded"],old["pending"],active["recorded"],active["awaiting_record"]),(1,1,0,1))
+        ticks = iter([now,now+timedelta(seconds=290)])
+        overdue = inspect(*args,self.daily,clock=ticks.__next__)
+        previous,current = overdue["fit_scores"]
+        self.assertEqual(previous,old)
+        self.assertEqual((current["awaiting_record"],current["missing"]),(0,1))
+        self.assertEqual((overdue["awaiting_record"],overdue["missing"]),(0,1))
+        self.assertEqual(overdue["delayed"]["missing_records"],7)
         self.assertIsNone(active["agents"]["ORBIT"]["brier"])
         for i in range(288,297):
             if i>288:

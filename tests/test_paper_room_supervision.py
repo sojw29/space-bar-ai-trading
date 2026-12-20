@@ -320,6 +320,28 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(broken["supervision"]["consecutive_checks"],0)
         self.assertEqual(broken["supervision"]["unsuccessful"],1)
 
+    def test_rollback_during_receipt_check_cannot_advance_vote_checkpoint(self):
+        self.check(self.first)
+        t = self.now.timestamp()
+        prefix = receipts.ReceiptIndex({})
+        ticks = iter([t,t-1,t+1])
+        with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):
+            self.watch(clock=ticks.__next__,prefix=prefix)
+        self.assertIsNone(prefix.vote_head)
+        self.assertEqual(next(ticks),t+1)
+
+    def test_supervision_and_journal_use_one_completion_time(self):
+        self.check(self.first)
+        self.poll(1)
+        t = self.now.timestamp()
+        result = self.watch(clock=iter([t,t+290]).__next__)
+        self.assertTrue(result["stale"])
+        status = result["readiness"]
+        self.assertEqual(status["checks"]["supervision"],"STALE")
+        self.assertEqual(status["checks"]["execution"],"GAPS")
+        self.assertEqual(status["delayed"]["missing_records"],1)
+        self.assertEqual(status["delayed"]["awaiting_record"],0)
+
     def serve(self, checkpoint=None):
         httpd,token = monitor.server(self.db,poll_log=self.log,advisory=self.model,
                                      vote_journal=self.journal,clock=lambda:self.now.timestamp(),

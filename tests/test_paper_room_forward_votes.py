@@ -206,6 +206,71 @@ class ForwardVotesTests(unittest.TestCase):
         self.now += timedelta(minutes=5)
         self.assertEqual(self.read()["missing"],1)
 
+    def test_deadline_during_replay_matches_fresh_read_on_and_off_score_grid(self):
+        from agents.paper_room_forward_votes import _verify
+        self.save()
+        for i in range(1,8):
+            self.poll(i)
+            if i in (1,7):
+                end = self.now + timedelta(seconds=290)
+                before = end - timedelta(microseconds=1)
+                early = inspect(*self.args,clock=lambda:before)
+                self.assertEqual(early["delayed"]["awaiting_record"],1)
+                self.assertEqual(early["awaiting_record"],int(i==7))
+                expected = inspect(*self.args,clock=lambda:end)
+                journal = self.journal.read_bytes()
+                with patch("agents.paper_room_forward_votes._verify",wraps=_verify) as verify:
+                    late = inspect(*self.args,clock=iter([before,end]).__next__)
+                    self.assertEqual(verify.call_count,1)
+                self.assertEqual(late,expected)
+                self.assertEqual(late["checkpoint"],early["checkpoint"])
+                self.assertEqual(late["delayed"]["missing_records"],1)
+                self.assertEqual(late["missing"],int(i==7))
+                self.assertEqual(late["fit_scores"][0]["missing"],late["missing"])
+                self.assertEqual(late["pending"],early["pending"])
+                self.assertEqual(late["agents"],early["agents"])
+                with patch("agents.paper_room_forward_votes._verify",wraps=_verify) as verify:
+                    ticks = iter([before.timestamp(),end.timestamp()])
+                    report = snapshot(self.db,ticks.__next__,self.advisor,self.log,self.journal)
+                    self.assertEqual(verify.call_count,1)
+                self.assertTrue(report["stale"])
+                self.assertEqual(report["readiness"]["checks"]["execution"],"GAPS")
+                self.assertEqual(report["readiness"]["forecast_counts"]["missing"],late["missing"])
+                self.assertEqual(report["monitor"]["forward_votes"],
+                                 {k:v for k,v in expected.items() if k!="checkpoint"})
+                self.assertEqual(self.journal.read_bytes(),journal)
+            self.save()
+
+    def test_final_inspection_clock_cannot_hide_a_new_record_or_move_backwards(self):
+        self.save()
+        self.poll(1)
+        with self.assertRaisesRegex(ValueError,"FORECAST_CLOCK_ROLLBACK"):
+            inspect(*self.args,clock=iter([self.now,self.now-timedelta(seconds=1)]).__next__)
+        readings = 0
+        def clock():
+            nonlocal readings
+            readings += 1
+            if readings==2:
+                self.assertTrue(self.save())
+            return self.now
+        with self.assertRaisesRegex(ValueError,"VOTE_INPUT_CHANGED"):
+            inspect(*self.args,clock=clock)
+        self.assertEqual(self.read()["recorded"],2)
+
+    def test_poll_failure_before_deadline_does_not_close_the_recording_window(self):
+        self.save()
+        self.poll(1)
+        self.now += timedelta(seconds=1)
+        self.failure(self.now)
+        result = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        self.assertTrue(result["stale"])
+        self.assertEqual(result["readiness"]["checks"]["execution"],"AWAITING_RECORD")
+        self.assertEqual(result["readiness"]["delayed"]["missing_records"],0)
+        self.now += timedelta(seconds=1)
+        self.duplicate(self.now,1)
+        self.assertTrue(self.save())
+        self.assertEqual(self.read()["delayed"]["missing_records"],0)
+
     def test_wrong_training_missing_journal_and_path_collisions(self):
         with self.assertRaises(sqlite3.OperationalError):
             self.read()
@@ -520,8 +585,8 @@ class ForwardVotesTests(unittest.TestCase):
             stream.write(encode({"error":"NETWORK_TIMEOUT","poll_utc":at.isoformat(),
                                  "orders_enabled":False,"strategy_approved":False})+"\n")
 
-    def duplicate(self,at):
-        item=observe(self.db,provider="bybit",market_fetch=lambda _:market(),news_fetch=rss,clock=lambda:at)
+    def duplicate(self,at,index=0):
+        item=observe(self.db,provider="bybit",market_fetch=lambda _:market(index),news_fetch=rss,clock=lambda:at)
         self.assertFalse(item["inserted"])
         with self.log.open("a",encoding="utf-8") as stream:
             stream.write(encode(item)+"\n")

@@ -238,6 +238,9 @@ def run(path):
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
             assert "24시간 초과" in page.locator("#sources").inner_text()
+            assert "예측 저장 대기" in page.locator("#checks").inner_text()
+            assert "저장 대기 1개" in page.locator("#delayed-status").inner_text()
+            assert "다음 기록 대기" not in page.locator("#forward-status").inner_text()
             assert "예비 출처 사용" in page.locator("#checks").inner_text()
             assert "최신 봉 확인" in page.locator("#checks").inner_text()
             assert "신규 1건" in page.locator("#news-coverage").inner_text()
@@ -282,6 +285,29 @@ def run(path):
             assert page.locator("#panel-review").get_attribute("open") is not None
             assert page.evaluate("document.documentElement.scrollWidth")<=320
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            # The tab can age out while the server still holds a valid snapshot.
+            # Wait for fresh evidence before counting an absent vote as missed.
+            assert "다음 기록 대기" in page.locator("#forward-status").inner_text()
+            assert "저장 대기 1개" in page.locator("#fit-counts").inner_text()
+            page.evaluate("""() => {
+                const current = Date.now;
+                Date.now = () => current()+300000;
+                status();
+                Date.now = current;
+            }""")
+            for name in ("forward-status","fit-counts","delayed-status"):
+                assert "저장 여부 재확인 필요" in page.locator("#"+name).inner_text()
+            assert "예측 미기록 0개" in page.locator("#fit-counts").inner_text()
+            selector.select_option(index=0)
+            selector.select_option(index=1)
+            assert "저장 여부 재확인 필요" in page.locator("#fit-counts").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            clock[0] = NOW.timestamp()+7*300+290
+            page.click("#refresh")
+            page.locator("#fit-counts").get_by_text("예측 미기록 1개",exact=False).wait_for()
+            assert "저장 여부 재확인 필요" not in page.locator("#forward-status").inner_text()
+            assert "예측 미기록 7개" in page.locator("#delayed-status").inner_text()
+            assert "저장 대기" not in page.locator("#delayed-status").inner_text()
             poll = observe(path,provider="bybit",market_fetch=lambda _:market(8),
                            news_fetch=rss,clock=lambda:NOW+timedelta(minutes=40))
             with log.open("a",encoding="utf-8") as stream:

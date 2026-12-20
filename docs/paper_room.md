@@ -1196,6 +1196,22 @@ either case. Retry against the complete files. Use regular, single-link
 files for all watched inputs. The monitor measures the age again after
 journal replay to cover expiry while scoring.
 
+The recording window closes exactly five minutes after the signal bar
+closes (UTC). Journal inspection and the monitor use the time at the end
+of replay, even if the read began just before that deadline. A market
+poll failure alone does not close the window early. A retry in the same
+slot can still record the forecast. If the slot stays empty through the
+deadline, the delayed comparison counts a missing record and stays
+blocked. Only slots on the seven-bar scoring grid also count as missing
+in the pooled results and the corresponding daily fit. Previously saved
+forecasts still need observed prices to settle. No score is imputed.
+
+A stale browser asks for another check instead of deciding locally
+whether a pending write succeeded. Refresh to confirm the journal state.
+If the server clock moves backwards during replay, the read fails even
+when the same clock reading invalidates a supervision receipt. The
+monitor does not advance the verified vote checkpoint on that failure.
+
 A local stress run interleaved HTTP reads with 41 synthetic observations,
 41 votes and ten injected market failures. After the final failure, all
 41 votes reconciled and the server reported stale market data. Concurrent
