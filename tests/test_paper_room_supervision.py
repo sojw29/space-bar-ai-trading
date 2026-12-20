@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import timedelta
 from hashlib import sha256
@@ -6,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -441,6 +442,38 @@ class SupervisionTests(unittest.TestCase):
             finally:
                 client.close()
         return read
+
+    def test_shared_read_crossing_slot_rechecks_age_with_supervision(self):
+        self.check(self.first)
+        read = self.serve()
+        read("IN_PROGRESS")
+        replaying, joined = Event(), Event()
+        summarize, wait = monitor.summarize, monitor._SharedAudit.wait
+
+        def paused(*args,**kwargs):
+            result = summarize(*args,**kwargs)
+            replaying.set()
+            if not joined.wait(3):
+                raise TimeoutError()
+            return result
+
+        def waiting(batch):
+            self.now += timedelta(minutes=5)
+            joined.set()
+            return wait(batch)
+
+        with patch.object(monitor,"summarize",side_effect=paused) as replay, \
+                patch.object(monitor._SharedAudit,"wait",waiting), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(read,"STALE")
+            self.assertTrue(replaying.wait(3))
+            second = pool.submit(read,"STALE")
+            cadence = first.result()
+            self.assertEqual(cadence,second.result())
+            self.assertFalse(cadence["current_slot_verified"])
+            self.assertEqual(replay.call_count,1)
+        second = self.step(1)
+        self.check(self.first,second)
+        self.assertEqual(read("IN_PROGRESS")["consecutive_checks"],2)
 
     def test_server_remembers_failed_supervision_across_retries(self):
         self.check(self.first)

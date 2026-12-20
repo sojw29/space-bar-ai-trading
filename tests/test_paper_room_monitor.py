@@ -1,12 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
-from threading import Event, Thread
+from threading import Event, Semaphore, Thread
 from unittest.mock import patch
 import unittest
 
+from agents import paper_room_monitor as monitor
 from agents.paper_room_monitor import server
 from agents.paper_room_observer import encode, observe
 if __package__:
@@ -155,6 +158,90 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(self.request()[0],200)
             finally:
                 release.set()
+
+    @contextmanager
+    def overlap(self, count=2, stage="audit"):
+        """Pause the owner until each follower has actually joined."""
+        started, release, joined = Event(), Event(), Semaphore(0)
+        original = getattr(monitor,stage)
+        wait = monitor._SharedAudit.wait
+
+        def pause(*args,**kwargs):
+            result = original(*args,**kwargs)
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return result
+
+        def waiting(batch):
+            joined.release()
+            return wait(batch)
+
+        with patch.object(monitor,stage,side_effect=pause) as calls, \
+                patch.object(monitor._SharedAudit,"wait",waiting), ThreadPoolExecutor(count) as pool:
+            try:
+                replies = [pool.submit(self.request)]
+                self.assertTrue(started.wait(2))
+                for _ in range(count-1):
+                    replies.append(pool.submit(self.request))
+                    self.assertTrue(joined.acquire(timeout=2))
+                yield
+            finally:
+                release.set()
+            self.replies = [f.result() for f in replies]
+            self.assertEqual(calls.call_count,1)
+
+    def test_overlapping_readers_share_one_sample_then_refresh_independently(self):
+        with self.overlap(4):
+            self.assertEqual(self.request(Authorization="")[0],401)
+            self.assertEqual(self.request(Origin="https://other.invalid")[0],403)
+            self.assertEqual(self.request("/room.css")[0],200)
+            code,_,body = self.request()
+            self.assertEqual((code,body),(503,b""))
+            self.now += 2
+        for code,headers,body in self.replies:
+            self.assertEqual(code,200)
+            self.assertEqual(headers["Cache-Control"],"no-store")
+            self.assertEqual(body,self.replies[0][2])
+            self.assertEqual(json.loads(body)["age_ms"],12000)
+        self.now += 290
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+        self.now -= 1
+        self.assertEqual(self.request()[0],503)
+
+    def test_request_after_freshness_sample_cannot_join(self):
+        with self.overlap(1,"assess"):
+            self.now += 300
+            code,_,body = self.request()
+            self.assertEqual((code,body),(503,b""))
+        self.assertFalse(json.loads(self.replies[0][2])["stale"])
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+
+    def test_timed_out_viewer_does_not_cancel_the_audit(self):
+        with self.overlap(1), patch.object(monitor._SharedAudit,"WAIT_SECONDS",0):
+            code,_,body = self.request()
+            self.assertEqual((code,body),(503,b""))
+        self.assertEqual(self.replies[0][0],200)
+        self.assertEqual(self.request()[0],200)
+
+    def test_changed_book_withholds_every_response_and_next_read_recovers(self):
+        with self.overlap():
+            now = NOW+timedelta(minutes=5)
+            self.now = now.timestamp()
+            observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                    news_fetch=rss,clock=lambda:now)
+        for code,_,body in self.replies:
+            self.assertEqual((code,body),(503,b""))
+        self.assertEqual(json.loads(self.request()[2])["observations"],2)
+
+    def test_shared_failure_does_not_reuse_last_good_response_or_pin_clock(self):
+        self.assertEqual(self.request()[0],200)
+        with self.overlap():
+            self.now -= 1
+        for code,_,body in self.replies:
+            self.assertEqual((code,body),(503,b""))
+        self.now += 1
+        self.assertEqual(self.request()[0],200)
 
     def test_rollback_after_expiry_cannot_revive_a_previous_decision(self):
         self.now+=305
