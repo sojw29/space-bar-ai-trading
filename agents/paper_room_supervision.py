@@ -99,16 +99,19 @@ class _Index(SessionPrefix):
                 raise ValueError("SUPERVISION_COUNT_MISMATCH")
 
 
-def _receipts(path, session):
+def _receipts(path, session, expected_digest=None):
     # Field logs can interleave several venues. Reject torn lines and
     # duplicate keys before filtering, including on the last append.
+    digest = sha256()
     with Path(path).open("rb") as stream:
         for _ in range(MAX_BARS*4):
             line = stream.readline(MAX_LINE+1)
             if not line:
-                return
+                break
             if len(line)>MAX_LINE or not line.endswith(b"\n"):
                 raise ValueError("INCOMPLETE_SUPERVISION_LOG")
+            if expected_digest is not None:
+                digest.update(line)
             row = json.loads(line.decode("utf-8"),object_pairs_hook=_unique_object)
             if not isinstance(row,dict) or not isinstance(row.get("session"),str):
                 raise ValueError("INVALID_SUPERVISION_ROW")
@@ -116,9 +119,11 @@ def _receipts(path, session):
                 yield row
         if stream.read(1):
             raise ValueError("TOO_MANY_SUPERVISION_ROWS")
+    if expected_digest is not None and digest.hexdigest()!=expected_digest:
+        raise ValueError("SUPERVISION_LOG_MISMATCH")
 
 
-def _cadence(rows, index, source, clock):
+def _cadence(rows, index, source, clock, terminal=False):
     first = last = previous = None
     total = verified = missing = streak = 0
     for row in rows:
@@ -151,7 +156,14 @@ def _cadence(rows, index, source, clock):
     now = clock()
     if checked.timestamp()>now:
         raise ValueError("INVALID_SUPERVISION_CLOCK")
-    age = (int(now)//PERIOD*PERIOD-previous)//PERIOD
+    if terminal:
+        # Require the last row for this session to bind the complete replay.
+        # Even a successful same-slot retry after this receipt changes the tail.
+        if not current or parse_checkpoint(row["checkpoint"])!=index.checkpoint():
+            raise ValueError("UNVERIFIED_SUPERVISION_TAIL")
+        age = 0
+    else:
+        age = (int(now)//PERIOD*PERIOD-previous)//PERIOD
     # The current five-minute slot is still open. Never count it before
     # the matching successful check, or silently carry a pass forward.
     if age>1:
@@ -168,6 +180,18 @@ def _cadence(rows, index, source, clock):
 
 def check(database, poll_log, journal, advisory, log, *, session, checkpoint=None, clock=time.time):
     """Verify historical availability and cadence. No archived release verdict is trusted."""
+    return _review(database,poll_log,journal,advisory,log,session,checkpoint,clock,None)
+
+
+def archive(database, poll_log, journal, advisory, log, *, session, log_sha256,
+            checkpoint=None, clock=time.time):
+    """Reconcile an ended run against an independently retained supervision log digest."""
+    if not isinstance(log_sha256,str) or len(log_sha256)!=64:
+        raise ValueError("INVALID_SUPERVISION_DIGEST")
+    return _review(database,poll_log,journal,advisory,log,session,checkpoint,clock,log_sha256)
+
+
+def _review(database, poll_log, journal, advisory, log, session, checkpoint, clock, log_sha256):
     index = _Index(parse_checkpoint(checkpoint) if checkpoint is not None else {})
     with watch_inputs(database,poll_log) as market_ok, \
          watch_inputs(journal,log,changed="SUPERVISION_INPUT_CHANGED") as evidence_ok:
@@ -178,36 +202,54 @@ def check(database, poll_log, journal, advisory, log, *, session, checkpoint=Non
             raise ValueError("UNVERIFIED_VOTE_JOURNAL")
         index.checkpoint()
         index.finish(journal)
-        now,cadence = _cadence(_receipts(log,session),index,report["source"],clock)
+        rows = _receipts(log,session,log_sha256)
+        now,cadence = _cadence(rows,index,report["source"],clock,log_sha256 is not None)
         stamp = report["monitor"]["latest"]["bar_open_ms"]
         elapsed = int(now*1000)-stamp-INTERVAL_MS
         if elapsed<report["age_ms"]:
             raise ValueError("CLOCK_ROLLBACK")
         health = report["poll_health"]
         requirements = {"cadence":cadence["supervised_day"],
-                        "market":health["uninterrupted_day"],"news":health["news_covered_day"],
-                        "current":not report["stale"] and elapsed<INTERVAL_MS,
-                        "journal":not votes["expired"] and votes["latest_bar_open_ms"]==stamp}
-        outstanding = [k for k,v in requirements.items() if not v]
+                        "market":health["uninterrupted_day"],"news":health["news_covered_day"]}
+        if log_sha256 is None:
+            requirements["current"] = not report["stale"] and elapsed<INTERVAL_MS
+        requirements["journal"] = not votes["expired"] and votes["latest_bar_open_ms"]==stamp
         evidence_ok()
         market_ok()
-    return {**cadence,"source":report["source"],"outstanding":outstanding,
-            "coverage":"INCOMPLETE" if outstanding else "DAY_RECORDED",
-            "paper_only":True,"orders_enabled":False,"strategy_approved":False,"unattended_approved":False}
+    outstanding = [k for k,v in requirements.items() if not v]
+    result = {"source":report["source"],"outstanding":outstanding,"paper_only":True,
+              "orders_enabled":False,"strategy_approved":False,"unattended_approved":False}
+    if log_sha256 is None:
+        return {**cadence,**result,"coverage":"INCOMPLETE" if outstanding else "DAY_RECORDED"}
+    # Only expose evidence recomputed from the frozen ledger. Do not present
+    # a historical check as current data, even if replayed in the same slot.
+    del cadence["current_slot_verified"],cadence["supervised_day"]
+    return {**result,"scope":"HISTORICAL_ONLY","live_trading_approved":False,
+            "archive_coverage":"INCOMPLETE" if outstanding else "DAY_RECORDED",
+            "at_close":{**cadence,"decision_id":report["monitor"]["decision_id"],
+                        "observations":report["observations"],"backfilled":report["backfilled"],
+                        "polls":{key:health[key] for key in (
+                            "attempts","failures","duplicates","uninterrupted_bars","uninterrupted_seconds",
+                            "news_covered_bars","news_covered_seconds")},
+                        "forecast_counts":report["readiness"]["forecast_counts"],
+                        "risk_checks":report["risk_checks"]}}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Sample or audit private paper supervision receipts")
-    parser.add_argument("mode",choices=("sample","check"))
+    parser.add_argument("mode",choices=("sample","check","archive"))
     for key in ("database","poll_log","journal","training_btc"):
         parser.add_argument(key,type=Path)
     parser.add_argument("--session",required=True)
     parser.add_argument("--log",type=Path,help="Existing local supervision JSON Lines file to check")
+    parser.add_argument("--expect-log-sha256",help="Previously retained digest of the complete frozen supervision log")
     parser.add_argument("--daily-refit",action="store_true")
     parser.add_argument("--expect-checkpoint")
     args = parser.parse_args()
-    if (args.mode=="check") != (args.log is not None):
-        parser.error("--log is required for check and excluded for sample")
+    if (args.mode!="sample") != (args.log is not None):
+        parser.error("--log is required for check and archive and excluded for sample")
+    if (args.mode=="archive") != (args.expect_log_sha256 is not None):
+        parser.error("--expect-log-sha256 is required only for archive")
     if not args.session.strip() or len(args.session)>128 or not args.session.isprintable():
         parser.error("Invalid session label")
     try:
@@ -226,7 +268,10 @@ def _run(args):
         row = sample(*inputs,**options)
         print(encode(row))
         return 0 if row["status"]=="VERIFIED" else 2
-    result = check(*inputs,args.log,**options)
+    if args.mode=="archive":
+        result = archive(*inputs,args.log,log_sha256=args.expect_log_sha256,**options)
+    else:
+        result = check(*inputs,args.log,**options)
     print(encode(result))
     return 2 if result["outstanding"] else 0
 

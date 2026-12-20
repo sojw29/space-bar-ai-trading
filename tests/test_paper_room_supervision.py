@@ -1,4 +1,5 @@
 from datetime import timedelta
+from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
@@ -59,6 +60,10 @@ class SupervisionTests(unittest.TestCase):
             self.archive.write_text("".join(encode(row)+"\n" for row in rows))
         options.setdefault("clock",self.now.timestamp)
         return supervision.check(*self.inputs,self.archive,session="test",**options)
+
+    def review_archive(self, digest, **options):
+        options.setdefault("clock",self.now.timestamp)
+        return supervision.archive(*self.inputs,self.archive,session="test",log_sha256=digest,**options)
 
     def legacy(self):
         return dict(self.first,version="5050d09",bar_current=True,journal_current=True,
@@ -162,3 +167,68 @@ class SupervisionTests(unittest.TestCase):
         with patch.object(supervision,"_cadence",side_effect=append_after):
             with self.assertRaisesRegex(ValueError,"SUPERVISION_INPUT_CHANGED"):
                 self.check(self.first)
+
+    def test_archived_replay_uses_final_receipt_and_separate_scope(self):
+        second = self.step(1)
+        self.check(self.legacy(),second)
+        digest = sha256(self.archive.read_bytes()).hexdigest()
+        result = self.review_archive(digest,checkpoint=self.first["checkpoint"])
+        self.now += timedelta(days=30)
+        self.assertEqual(result,self.review_archive(digest))
+        self.assertEqual(result["scope"],"HISTORICAL_ONLY")
+        self.assertEqual(result["archive_coverage"],"INCOMPLETE")
+        self.assertEqual(result["outstanding"],["cadence","market","news"])
+        end = result["at_close"]
+        self.assertEqual(end["last_verified_utc"],second["checked"])
+        self.assertEqual(end["decision_id"],second["decision"])
+        self.assertEqual(end["elapsed_seconds"],300)
+        self.assertEqual(end["forecast_counts"]["recorded"],2)
+        self.assertEqual(end["risk_checks"]["checked_bars"],2)
+        self.assertEqual(end["polls"]["attempts"],2)
+        self.assertEqual(self.check()["consecutive_checks"],0)
+        self.assertNotIn("coverage",result)
+        for key in ("current_slot_verified","supervised_day","sb1.",digest,"checkpoint"):
+            self.assertNotIn(key,encode(result))
+        for flag in ("orders_enabled","strategy_approved","unattended_approved","live_trading_approved"):
+            self.assertIs(result[flag],False)
+
+    def test_archive_digest_includes_other_sessions_and_receipt_times(self):
+        second = self.step(1)
+        other = dict(self.first,session="other")
+        self.check(self.first,other,second)
+        digest = sha256(self.archive.read_bytes()).hexdigest()
+        self.assertEqual(self.review_archive(digest)["at_close"]["checks"],2)
+        for value in (None,"","0"*63):
+            with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_DIGEST"):
+                self.review_archive(value)
+        later = (NOW+timedelta(seconds=12)).isoformat()
+        for rows in ((self.first,second),(dict(self.first,checked=later),other,second)):
+            self.check(*rows)
+            with self.assertRaisesRegex(ValueError,"SUPERVISION_LOG_MISMATCH"):
+                self.review_archive(digest)
+
+    def test_later_retry_or_failure_cannot_be_ignored_in_archive(self):
+        self.check(self.first)
+        digest = sha256(self.archive.read_bytes()).hexdigest()
+        retry = json.loads(self.log.read_text())
+        for extra in (dict(error="timeout",orders_enabled=False,strategy_approved=False),
+                      dict(retry,inserted=False)):
+            self.now += timedelta(seconds=1)
+            with self.log.open("a") as stream:
+                stream.write(encode(dict(extra,poll_utc=self.now.isoformat()))+"\n")
+            with self.assertRaisesRegex(ValueError,"UNVERIFIED_SUPERVISION_TAIL"):
+                self.review_archive(digest)
+
+    def test_archive_cannot_skip_failed_tail_or_select_an_earlier_bar(self):
+        self.check(self.first)
+        old = sha256(self.archive.read_bytes()).hexdigest()
+        second = self.step(1)
+        with self.assertRaisesRegex(ValueError,"UNVERIFIED_SUPERVISION_TAIL"):
+            self.review_archive(old)
+        self.check(self.first,dict(second,status="UNVERIFIED"))
+        with self.assertRaisesRegex(ValueError,"UNVERIFIED_SUPERVISION_TAIL"):
+            self.review_archive(sha256(self.archive.read_bytes()).hexdigest())
+        self.check(self.first,second)
+        with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_CLOCK"):
+            self.review_archive(sha256(self.archive.read_bytes()).hexdigest(),
+                                clock=(self.now-timedelta(seconds=1)).timestamp)

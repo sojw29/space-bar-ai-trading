@@ -601,6 +601,41 @@ separate risk, strategy, recovery and operator evidence before drawing
 any readiness conclusion. Neither command approves unattended operation
 or enables orders.
 
+### Recheck a completed session offline
+
+A stopped observer will go stale in `check`. To preserve evidence at
+shutdown, finish the last sample, stop all writers, and keep consistent
+backups of both SQLite databases, the poll log, training data and the
+complete supervision log. At that time, use `sha256sum ../checks.jsonl`
+and retain the first field separately with the session label. The digest
+covers every byte including newlines and other sessions in a shared log.
+Keep it private. Computing a fresh digest from an untrusted copy cannot
+tell you whether the original receipts changed.
+
+For later review, pass the saved 64-character lowercase digest in
+`CHECKS_SHA256`. Use the same session, files and training mode.
+
+```sh
+python -m agents.paper_room_supervision archive ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit --session primary --log ../checks.jsonl --expect-log-sha256 "$CHECKS_SHA256"
+```
+
+The final receipt for this session must be successful and match the
+entire observation, poll and forecast histories. Even one subsequent
+retry would leave the receipt short of the end. An unsuccessful final
+check or future timestamp also prevents verification. There is no
+operator-selected cutoff. The optional `--expect-checkpoint` checks an
+earlier trusted prefix independently.
+
+Only `archive_coverage` describes the recorded day. The result is
+`HISTORICAL_ONLY` and has no live coverage or freshness flag. Its
+`at_close` section reports the last verified time, decision, supervision
+streak, market and news coverage, and full-session counts and settlement
+recomputed from the ledgers. The last 24 hours can meet the coverage
+criteria even if older failures are visible in these totals. Exit 0
+means the day was covered at the last check, 2 means the evidence is
+consistent but short of coverage, and 1 indicates unverifiable inputs.
+Review outstanding strategy and safety conditions separately.
+
 ## Resume a stopped observer
 
 On a local Unix filesystem, use this command when continuing an existing

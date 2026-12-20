@@ -1,12 +1,13 @@
 """Optional accelerated full-day integration check, local fixtures only."""
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 import tempfile
 
 from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_forward_votes import record
 from agents.paper_room_monitor import snapshot
-from agents.paper_room_supervision import check, sample
+from agents.paper_room_supervision import archive as review_archive, check, sample
 from agents.paper_room_observer import observe, encode
 from test_paper_room_daily import seed_data
 from test_paper_room_observer import NOW, market, rss
@@ -70,6 +71,16 @@ def run(folder):
             print(i, votes["recorded"], votes["matured"], votes["active_matured"], status["outstanding"],flush=True)
     assert status["outstanding"] == ["execution","strategy"]
     assert status["checks"]["execution"] == "LOW_SAMPLE"
+    later = (now+timedelta(days=7)).timestamp
+    stale = check(*inputs,archive,session="fixture",clock=later)
+    assert stale["coverage"] == "INCOMPLETE" and not stale["current_slot_verified"]
+    frozen = review_archive(*inputs,archive,session="fixture",clock=later,
+                            log_sha256=sha256(archive.read_bytes()).hexdigest())
+    assert frozen["scope"] == "HISTORICAL_ONLY" and frozen["archive_coverage"] == "DAY_RECORDED"
+    assert frozen["at_close"]["consecutive_checks"] == DAY_BARS+15
+    assert frozen["at_close"]["risk_checks"] == report["risk_checks"]
+    assert frozen["at_close"]["forecast_counts"] == status["forecast_counts"]
+    assert not frozen["orders_enabled"] and not frozen["unattended_approved"]
 
 
 if __name__ == "__main__":
