@@ -12,6 +12,7 @@ from agents import paper_room_workers as workers
 from agents.paper_room_daily import load_advisory
 from agents.paper_room_advisors import Advisor
 from agents.paper_room_monitor import server
+from agents.paper_room_supervision import sample
 from agents.paper_room_forward_votes import record
 from test_paper_room_daily import seed_data
 from agents.paper_room_observer import encode, observe
@@ -29,13 +30,16 @@ def run(path):
     advisory = load_advisory(seed_data(),False)
     journal = path.with_name("votes.sqlite")
     record(path,log,journal,advisory,clock=lambda:NOW)
+    checks = path.with_name("checks.jsonl")
+    receipt = sample(path,log,journal,advisory,session="primary",clock=NOW.timestamp)
+    checks.write_text(encode(receipt)+"\n",encoding="utf-8")
     peer,peer_log = path.with_name("okx.db"),path.with_name("okx.jsonl")
     initial = observe(peer,provider="okx",market_fetch=lambda _:reference_market(0),
                       news_fetch=rss,clock=lambda:NOW)
     peer_log.write_text(encode(initial)+"\n",encoding="utf-8")
     isolated = os.environ.get("PAPER_TEST_WORKERS")=="1"
     httpd,token = server(path,isolate_traders=isolated,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal,
-                         reference=(peer,peer_log))
+                         reference=(peer,peer_log),supervision=(checks,"primary"))
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -54,6 +58,21 @@ def run(path):
             page.locator("#content").wait_for()
             assert "#" not in page.url
             assert page.locator("#votes li").count()==6
+            counts = page.locator("#supervision-counts")
+            status = page.locator("#supervision-status")
+            progress = page.locator("#supervision-progress")
+            assert status.inner_text()=="점검 중"
+            assert "연속 1회 / 최소 289회" in counts.inner_text()
+            assert progress.is_visible()
+            checks.write_text("incomplete",encoding="utf-8")
+            page.click("#refresh")
+            page.get_by_text("기록 검증 실패",exact=True).wait_for()
+            assert not counts.text_content() and not progress.is_visible()
+            assert not progress.get_attribute("aria-valuetext")
+            assert page.locator("#ledger").is_visible()
+            checks.write_text(encode(receipt)+"\n",encoding="utf-8")
+            page.click("#refresh")
+            progress.wait_for(state="visible")
             page.click("#venue-status")
             assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
             assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
@@ -167,6 +186,8 @@ def run(path):
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
             assert "과거 기록" in page.locator("#checks").inner_text()
             assert not page.locator("#venue-check").is_visible()
+            assert "점검 보류" in status.inner_text()
+            assert not counts.text_content() and not progress.is_visible()
             assert not page.locator("#venue-metrics").text_content()
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
@@ -191,6 +212,7 @@ def run(path):
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
+            assert status.inner_text()=="이번 봉 점검 대기"
             assert not page.locator("#venue-metrics").text_content()
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert page.locator("#minutes-votes").inner_text()==initial_minutes
@@ -315,6 +337,8 @@ def run(path):
             assert not page.locator("#control-outcomes").inner_text()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
+            assert status.inner_text()=="기록 검증 실패"
+            assert not counts.text_content() and not progress.is_visible()
             clock[0]+=600
             page.click("#refresh")
             page.get_by_text("과거 판단 · 시세 지연",exact=True).wait_for()

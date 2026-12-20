@@ -46,6 +46,12 @@ def run(folder):
                                  (NOW+timedelta(seconds=1)).isoformat(),1))
                 partial = check(*inputs,short,session="fixture",clock=now.timestamp)
                 assert partial["elapsed_seconds"] == 86399 and partial["outstanding"] == ["cadence"]
+            watched = snapshot(db,clock=now.timestamp,advisory=model,poll_log=log,vote_journal=journal,
+                               supervision=(archive,"fixture"))["readiness"]
+            assert watched["checks"]["supervision"] == ("DAY_RECORDED" if i>=288 else "IN_PROGRESS")
+            assert watched["supervision"]["elapsed_seconds"] == 300*i
+            assert ("supervision" in watched["outstanding"]) == (i<288)
+            assert watched["evidence_screen"] == "BLOCKED" and not watched["unattended_approved"]
             status = report["readiness"]
             votes = report["monitor"]["forward_votes"]
             assert report["summary"] == event["snapshot"]["summary"]

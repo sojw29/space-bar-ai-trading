@@ -492,8 +492,38 @@ const checkValues = {
   AWAITING_RECORD:'예측 저장 대기',LOW_SAMPLE:'청산 표본 부족',NO_TRIAL:'검증 미연결',WRONG_VENUE:'거래소 불일치',BLOCKED:'검증 미통과',HISTORICAL_ONLY:'과거 자료만 확인',
   REVIEW_REQUIRED:'추가 검토 필요'
 };
+function showSupervision(state,detail){
+  const progress = $('supervision-progress'), status = $('supervision-status');
+  $('supervision').hidden = !state;
+  progress.hidden = true;
+  progress.value = 0;
+  progress.removeAttribute('aria-valuetext');
+  status.classList.remove('complete');
+  status.textContent = $('supervision-counts').textContent = $('supervision-note').textContent = '';
+  if (!state) return;
+  if (state==='STALE' || !detail){
+    status.textContent = state==='STALE'?'시세 지연 · 점검 보류':'기록 검증 실패';
+    $('supervision-note').textContent = '현재 연속 점검 기록을 확인할 수 없습니다.';
+    return;
+  }
+  const labels = {IN_PROGRESS:'점검 중',AWAITING_CHECK:'이번 봉 점검 대기',
+    INTERRUPTED:'연속 점검 중단',DAY_RECORDED:'24시간 기록 확보'};
+  const seconds = detail.elapsed_seconds;
+  const duration = Math.floor(seconds/3600)+'시간 '+Math.floor(seconds%3600/60)+'분 '+seconds%60+'초';
+  const last = detail.last_verified_utc ? utc(Date.parse(detail.last_verified_utc),true) : '없음';
+  status.textContent = labels[state] || '상태 미확인';
+  status.classList.toggle('complete',state==='DAY_RECORDED');
+  progress.hidden = false;
+  progress.value = Math.min(seconds,progress.max);
+  progress.setAttribute('aria-valuetext',duration+' / 24시간');
+  $('supervision-counts').textContent = '연속 '+detail.consecutive_checks+'회 / 최소 289회 · '+duration+' / 24시간';
+  $('supervision-note').textContent = '최근 확인 '+last+' · 전체 누락 '+detail.missing_slots+
+    '회 · 미확인 '+detail.unsuccessful+'회';
+}
+
 function showChecks(report){
   if (report.unattended_approved!==false || report.orders_enabled!==false || report.strategy_approved!==false) throw Error();
+  showSupervision(report.checks.supervision,report.supervision);
   const entries = Object.entries(checkLabels);
   metrics('checks',entries.map(([key,label])=>[label,checkValues[report.checks[key]]||'상태 미확인']));
   entries.forEach(([key],i)=>{
@@ -752,6 +782,7 @@ function status(){
   if (stale) {
     $('checks').querySelector('dd').textContent = '과거 기록';
     if (!$('venue-check').hidden) showVenueCheck(null);
+    if (!$('supervision').hidden && !$('supervision-progress').hidden) showSupervision('STALE');
     $('check-note').textContent = '마지막 관측 당시의 점검 결과입니다.';
     $('decision').textContent = failed?'과거 판단 · 수집 실패':'과거 판단 · 시세 지연';
     $('reason').textContent = '현재 판단을 확인할 수 없습니다. 아래 수치와 뉴스는 마지막 관측 기록입니다.';
@@ -772,6 +803,7 @@ function hideRoom(message){
 function clearRoom(message){
   $('content').hidden = true;
   showVenueCheck(null);
+  showSupervision(null);
   bars = [];
   candleSources = [];
   selectedStamp = null;
