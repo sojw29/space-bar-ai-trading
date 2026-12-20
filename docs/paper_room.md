@@ -866,6 +866,53 @@ still modify the files. Do not run two writers. File identity, size and
 modification time are checked between attempts. These checks do not
 authenticate history or protect against an untrusted local operator.
 
+### Detect a rolled-back observer before resuming
+
+An older database and its matching older poll log can pass an ordinary
+audit together. To detect this across restarts, retain a checkpoint
+separately from those two files. Both resume modes accept the same
+`ref1` observation and poll checkpoint as the monitor's reference book.
+Use a previously trusted checkpoint for that exact venue and session.
+For an initial verified baseline on a stopped observer, run
+
+```sh
+python -m agents.paper_room_resume ../room.sqlite ../room.jsonl \
+  --provider bybit --recover-only --emit-observer-checkpoint
+```
+
+This may complete a pending append. It cannot establish what happened
+before the first retained baseline. Store the JSON field
+`observer_checkpoint` privately. With its value in `OBSERVER_CHECKPOINT`,
+verify the next handover before allowing any public fetch.
+
+```sh
+python -m agents.paper_room_resume ../room.sqlite ../room.jsonl \
+  --provider bybit --public --polls 12 --retry-once \
+  --expect-observer-checkpoint "$OBSERVER_CHECKPOINT" --emit-observer-checkpoint
+```
+
+The expectation also works with `--recover-only`. A mismatch or shortened
+history blocks both modes before appending a missing suffix, clearing
+a staged record or waiting to fetch. A valid pending line can complete
+the expected history. The check includes failed polls and exact log
+bytes. Dropping a failure can change coverage even when the database
+is unchanged. After collection, the final audit rechecks the entire
+starting prefix and the digest of all appended lines.
+
+Only `--emit-observer-checkpoint` includes a checkpoint in the summary.
+Retain the latest reconciled value even when the summary reports a
+failed poll. With a verification error and no summary, preserve the
+previous value and both files for investigation. A retained checkpoint
+can only detect loss within its own prefix. Keep the full `sb1` vote
+checkpoint and the separate supervision checkpoint for their respective
+monitor checks. Neither is accepted as an observer checkpoint.
+
+On independent copies of the 2026-12-20 sessions, 101 Bybit observations
+and 103 attempts, and 93 OKX observations and 93 attempts, reproduced
+the stored histories. Removing the final observation and matching log
+suffix passed ordinary reconciliation on each copy. Both protected
+restarts refused the rollback without modifying either file.
+
 ### Interrupted append recovery
 
 For attempts made by this version of the resume command, the observer
@@ -876,7 +923,10 @@ and SHA-256 hashes before and after append. The command checks the
 committed line, appends it, calls fsync, then clears the row. While a
 row is pending, an audit requires the exact completed log, even if the
 pending line is only a failed attempt. A direct observer cannot advance
-the book until resume has acknowledged the row.
+the book until resume has acknowledged the row. Before acknowledgement
+the writer reads back the exact appended suffix. A silent short write
+leaves the pending row available for recovery. A conflicting suffix
+requires investigation and is never overwritten automatically.
 
 After an interruption, use the same files and venue. To finish a
 committed local write and stop without making new requests, run
