@@ -9,9 +9,14 @@ import json
 import math
 import tempfile
 from pathlib import Path
-from chronological_holdout_v102 import split_csv
-from holdout_comparison_v103 import compare
-from holdout_evidence_adapter_v193 import assess_legacy_holdout
+if __package__:
+    from .chronological_holdout_v102 import split_csv
+    from .holdout_comparison_v103 import compare
+    from .holdout_evidence_adapter_v193 import assess_legacy_holdout
+else:
+    from chronological_holdout_v102 import split_csv
+    from holdout_comparison_v103 import compare
+    from holdout_evidence_adapter_v193 import assess_legacy_holdout
 
 FEE_RATE = 0.00055
 SLIPPAGE_RATE = 0.0002  # 0.02% adverse per side, illustrative constant

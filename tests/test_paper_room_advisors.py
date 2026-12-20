@@ -93,6 +93,12 @@ class AdvisorTests(unittest.TestCase):
         for fold in result["folds"]:
             self.assertLess(fold["training_last_ms"],fold["test_first_ms"])
             self.assertEqual(fold["scores"]["ATLAS"]["windows"],41)
+            for scenario in ("base", "double_cost"):
+                case = fold[scenario]
+                for name in ("rules", "reviewed"):
+                    closed = case[name + "_diagnostics"]["closed"]
+                    self.assertEqual(closed["closed_trades"], case[name]["closed_trades"])
+                    self.assertAlmostEqual(closed["net_pnl"], case[name]["realized_pnl"])
         self.assertEqual(result["screen"],"BLOCKED")
 
     def test_monitor_opinion_requires_shared_history_and_expires(self):

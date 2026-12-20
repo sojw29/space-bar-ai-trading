@@ -8,8 +8,12 @@ import csv
 import json
 import math
 from pathlib import Path
-from chronological_holdout_v102 import split_csv
-from ema_holdout_pipeline_v104 import _ema
+if __package__:
+    from .chronological_holdout_v102 import split_csv
+    from .ema_holdout_pipeline_v104 import _ema
+else:
+    from chronological_holdout_v102 import split_csv
+    from ema_holdout_pipeline_v104 import _ema
 
 WINDOW = 20
 MIN_ROWS = 80
