@@ -252,10 +252,11 @@ and appending new observations allows recovery. The optional vote journal
 uses its own prior chain head. A changed or truncated journal hides the
 forecast scores while preserving the separately verified book.
 
-These checkpoints live in server memory. Restarting the monitor starts a
-new comparison and rotates its access token. Keep the private files and
-investigate discrepancies before restarting. A one-shot `--check` has no
-previous session for comparison.
+The monitor and recorder remember their last verified prefixes in memory.
+Restarting rotates the monitor access token. By default a new process
+has no comparison point. For a session with all three histories, retain
+a trusted checkpoint separately to continue verification across restarts.
+See the forecast journal instructions below.
 
 Run the optional local browser tests with Playwright and Chromium installed.
 Set `CHROMIUM_PATH` if using a system Chromium executable.
@@ -683,6 +684,34 @@ replays each opinion using its original history prefix and checks that it
 matches before scoring stored probabilities. These local consistency
 checks cannot authenticate wall clocks, prevent replacement of an entire
 database or prove independent out-of-sample performance.
+
+### Verify a session after restart
+
+Successful recorder events, journal inspections and monitor `--check`
+reports with verified forecasts include a `checkpoint` string. It encodes
+counts and digests for the ordered observations, exact poll log bytes and
+vote chain. Keep the most recent verified value separately from the
+session backups. It contains no access token and grants no permission.
+The browser endpoint does not return this string.
+
+Use the saved value as `PIN` with the original venue and training inputs.
+For sessions using daily refits, keep `--daily-refit` on every invocation.
+
+```sh
+python -m agents.paper_room_forward_votes inspect ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --expect-checkpoint "$PIN"
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite --check --expect-checkpoint "$PIN"
+```
+
+The same flag works on `record` and the private monitor server. Histories
+may grow. A recorder checks the previous successful checkpoint on each
+subsequent attempt, even if an intervening attempt failed. A shortened
+book, changed poll prefix or replaced vote chain blocks the new write.
+A missing pinned journal is never created. The monitor rejects book or
+poll conflicts and withholds unverifiable forecasts. Investigate before
+restarting with different inputs. Only history through the trusted
+checkpoint is protected across restarts. An operator who replaces the
+checkpoint along with the backup can defeat this comparison. A valid
+checkpoint makes no assertion about freshness or strategy performance.
 
 ## Check one paper session without serving a page
 

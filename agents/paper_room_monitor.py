@@ -1,7 +1,6 @@
 """Private, loopback-only view of an audited paper observer session."""
 import argparse
 from datetime import datetime, timezone
-from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
@@ -13,6 +12,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.paper_room_daily import load_advisory
 from agents.paper_room_audit import audit
 from agents.paper_room_checks import assess
+from agents.paper_room_checkpoint import SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode
 from agents.paper_room_forward_votes import summarize
@@ -23,39 +23,6 @@ ROUTES = {
     "/room.css": ("room.css", "text/css"),
     "/room.js": ("room.js", "text/javascript"),
 }
-
-
-class _SessionPrefix:
-    """Check a fresh read against the last verified, process-local log prefixes."""
-
-    def __init__(self, previous):
-        self.previous = previous
-        self.vote_head = previous.get("votes")
-        self.streams = {}
-
-    def append(self, name, content):
-        # Observation digests have fixed width. Poll lines include the newline.
-        if name not in self.streams:
-            self.streams[name] = (0, sha256())
-        count, digest = self.streams[name]
-        digest.update(content)
-        count += 1
-        if name in self.previous:
-            size, expected = self.previous[name]
-            if count == size and digest.digest() != expected:
-                raise ValueError("SESSION_HISTORY_CHANGED")
-        self.streams[name] = count, digest
-
-    def checkpoint(self):
-        for name, (size, _) in self.previous.items():
-            if name == "votes":
-                continue
-            if name not in self.streams or self.streams[name][0] < size:
-                raise ValueError("SESSION_HISTORY_SHORTENED")
-        result = {name: (size, digest.digest()) for name, (size, digest) in self.streams.items()}
-        if self.vote_head is not None:
-            result["votes"] = self.vote_head
-        return result
 
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
@@ -87,10 +54,13 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
     return report
 
 
-def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None):
+def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
+           checkpoint=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
-    previous = {}
+    if checkpoint is not None and vote_journal is None:
+        raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
+    previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -157,7 +127,10 @@ def main():
                         help="Recompute a registered trial offline once at startup")
     parser.add_argument("--check", action="store_true", help="Print session evidence and exit without serving")
     parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
+    parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
+    if args.expect_checkpoint is not None and not args.vote_journal:
+        parser.error("--expect-checkpoint requires --vote-journal")
     if args.daily_refit and not args.training_btc:
         parser.error("--daily-refit requires --training-btc")
     if args.vote_journal and not (args.poll_log and args.training_btc):
@@ -168,12 +141,16 @@ def main():
         plan, digest, archive, archive_digest = args.trial
         trial = score(Path(plan),digest,Path(archive),archive_digest)
     if args.check:
+        prefix = _SessionPrefix(parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {})
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial)
+                          vote_journal=args.vote_journal,trial=trial,prefix=prefix)
+        state = prefix.checkpoint()
+        if report["monitor"].get("forward_votes",{}).get("status") == "VERIFIED":
+            report["readiness"]["checkpoint"] = encode_checkpoint(state)
         print(encode(report["readiness"]))
         return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial)
+                          vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

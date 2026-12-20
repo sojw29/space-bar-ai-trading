@@ -13,6 +13,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, read_his
 from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, label
 from agents.paper_room_audit import audit
+from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
@@ -77,11 +78,12 @@ def _verify(db, report, advisory, now, prior_head=None, *, capacity=MAX_RECORDS)
     return votes, previous
 
 
-def record(database, poll_log, journal, advisory, *, clock=utc_now):
+def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None):
     """Only the latest successfully observed bar may receive one forecast."""
     if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
         raise ValueError("JOURNAL_PATH_COLLISION")
-    report = audit(database, poll_log=poll_log, with_evidence=True)
+    report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
+    prior = prefix.checkpoint().get("votes") if prefix is not None else None
     health = report["poll_health"]
     if health["market_status"] != "OK":
         raise ValueError("FAILED_MARKET_POLL")
@@ -95,29 +97,35 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
     discussion = _opinion(advisory, evidence, i)
     if Path(journal).is_symlink():
         raise ValueError("INVALID_JOURNAL_PATH")
-    with closing(sqlite3.connect(journal,timeout=3)) as db, db:
+    # A missing pinned journal must never be replaced with a fresh empty file.
+    target = Path(journal).resolve().as_uri()+"?mode=rw" if prior else journal
+    with closing(sqlite3.connect(target,timeout=3,uri=bool(prior))) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
             db.execute("CREATE TABLE votes (stamp INTEGER PRIMARY KEY, recorded TEXT NOT NULL, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE vote_head (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, digest TEXT NOT NULL)")
             db.execute("INSERT INTO vote_head VALUES (1,0,'')")
         capacity = MAX_BARS - LOOKBACK + 1 if daily else MAX_RECORDS
-        votes, previous = _verify(db,report,advisory,clock(),capacity=capacity)
+        votes, previous = _verify(db,report,advisory,clock(),prior,capacity=capacity)
         issued = clock()
         if issued.tzinfo is None or issued < datetime.fromisoformat(health["last_poll_utc"]):
             raise ValueError("FORECAST_CLOCK_ROLLBACK")
         payload = _payload(evidence,i,report["source"],issued,discussion,previous)
         if i in votes:
+            if prefix is not None:
+                prefix.vote_head = len(votes),previous
             return False
         if len(votes) >= capacity:
             raise ValueError("VOTE_JOURNAL_FULL")
         db.execute("INSERT INTO votes VALUES (?,?,?)", (stamp,issued.isoformat(),payload))
-        db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",
-                   (len(votes)+1,sha256(payload.encode()).hexdigest()))
+        head = len(votes)+1,sha256(payload.encode()).hexdigest()
+        db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",head)
         # Abort if acquiring the lock, inference or writing crossed the entry open.
         finished = clock()
         if finished < issued or finished.timestamp()*1000 >= stamp+2*INTERVAL_MS:
             raise ValueError("LATE_FORECAST_WRITE")
+    if prefix is not None:
+        prefix.vote_head = head
     return True
 
 
@@ -226,9 +234,13 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
             "orders_enabled":False,"used_for_book":False,"validated_edge":False}
 
 
-def inspect(database, poll_log, journal, advisory, *, clock=utc_now):
-    report = audit(database, poll_log=poll_log, with_evidence=True)
-    return summarize(report,journal,advisory,clock())
+def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=None):
+    prefix = SessionPrefix(parse_checkpoint(checkpoint) if checkpoint is not None else {})
+    report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
+    result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head)
+    prefix.vote_head = result["recorded"],result["head_sha256"]
+    result["checkpoint"] = encode_checkpoint(prefix.checkpoint())
+    return result
 
 
 def main():
@@ -240,21 +252,26 @@ def main():
     parser.add_argument("training_btc",type=Path)
     parser.add_argument("--samples",type=int,default=1)
     parser.add_argument("--daily-refit",action="store_true",help="Refit on the last seven completed days at each expiry")
+    parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
     if not 1 <= args.samples <= MAX_RECORDS or (args.mode=="inspect" and args.samples!=1):
         parser.error("Invalid sample count")
     advisory = load_advisory(read_history(args.training_btc),args.daily_refit)
     inputs = (args.database,args.poll_log,args.journal,advisory)
     if args.mode == "inspect":
-        print(encode(inspect(*inputs)))
+        print(encode(inspect(*inputs,checkpoint=args.expect_checkpoint)))
         return 0
+    previous = parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {}
     failed = False
     for index in range(args.samples):
         if index:
             time.sleep(300 - time.time()%300 + 60)
         try:
-            inserted = record(*inputs)
-            event = {"inserted":inserted,"status":"RECORDED" if inserted else "DUPLICATE"}
+            prefix = SessionPrefix(previous)
+            inserted = record(*inputs,prefix=prefix)
+            previous = prefix.checkpoint()
+            event = {"inserted":inserted,"status":"RECORDED" if inserted else "DUPLICATE",
+                     "checkpoint":encode_checkpoint(previous)}
         except (ValueError,sqlite3.Error,OSError,KeyError,TypeError,IndexError,OverflowError):
             event = {"inserted":False,"status":"UNVERIFIED"}
             failed = True
