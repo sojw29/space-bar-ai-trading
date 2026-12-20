@@ -76,6 +76,13 @@ def run(path):
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
             assert page.locator("#delayed-books li").count()==4
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
+            receipts = page.locator("#delayed-books li").first.locator(".fill-receipt")
+            assert receipts.count()==1
+            receipts.first.locator("summary").click()
+            assert "진입 근거 · 01-01 12:10 UTC 이후" in receipts.first.inner_text()
+            assert "예측 저장 01-01 12:00:10 UTC" in receipts.first.inner_text()
+            assert "모의 체결가" not in receipts.first.inner_text()
+            assert receipts.first.locator("button").count()==1
             page.click("#control-review summary")
             assert page.locator("#control-outcomes li").count()==2
             assert page.locator("#control-outcomes").inner_text().count("대조할 청산 거래가 없습니다")==2
@@ -200,6 +207,15 @@ def run(path):
             assert "보유 중" in page.locator("#delayed-books").inner_text()
             protection = page.locator("#delayed-books .protection")
             assert protection.count()==2
+            receipts.first.locator("summary").click()
+            assert "가격 수신 01-01 12:10:10 UTC" in receipts.first.inner_text()
+            assert "시가 100.09 USDT · 직접 관측" in receipts.first.inner_text()
+            assert "모의 체결가 100.1300 USDT" in receipts.first.inner_text()
+            receipts.first.locator("button").last.click()
+            assert "01-01 12:05 UTC" in page.locator("#candle-at").inner_text()
+            assert page.locator("#candle-values dd").first.inner_text()=="100.09"
+            assert page.locator("#candle-range").evaluate("el=>el===document.activeElement")
+            page.click("#candle-reset")
             assert "보유 6봉 · 12봉 기한 01-01 13:05 UTC" in protection.first.inner_text()
             assert "종가 기준 손절" in protection.first.inner_text()
             assert protection.first.inner_text()!=protection.last.inner_text()
@@ -229,6 +245,13 @@ def run(path):
                     clock[0] = NOW.timestamp()+i*300
                     page.click("#refresh")
                     page.locator("#delayed-books .exit-detail").first.wait_for()
+                    assert receipts.count()==2
+                    assert receipts.last.evaluate("el=>el.open")
+                    receipts.first.locator("summary").click()
+                    assert "청산 근거 · 01-01 13:15 UTC 이후" in receipts.first.inner_text()
+                    assert "청산 근거 수신 01-01 13:05:10 UTC" in receipts.first.inner_text()
+                    assert "모의 체결가" not in receipts.first.inner_text()
+                    assert receipts.first.locator("button").count()==1
                     assert "청산 가격 대기" in page.locator("#delayed-books .exit-detail").first.inner_text()
                     assert "기준 시가 01-01 13:10 UTC" in page.locator("#delayed-books .exit-detail").first.inner_text()
                     assert page.evaluate("document.documentElement.scrollWidth")<=320
@@ -236,6 +259,14 @@ def run(path):
             page.click("#refresh")
             page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
             assert protection.count()==0
+            assert receipts.count()==1 and receipts.first.evaluate("el=>el.open")
+            assert "청산 근거 · 모의 체결" in receipts.first.inner_text()
+            assert "가격 수신 01-01 13:15:10 UTC" in receipts.first.inner_text()
+            assert "모의 체결가 101.3494 USDT" in receipts.first.inner_text()
+            assert receipts.first.locator("button").count()==2
+            receipts.first.locator("button").last.click()
+            assert page.locator("#candle-reset").is_enabled()
+            assert "01-01 13:10 UTC" in page.locator("#candle-at").inner_text()
             assert "모의 청산 완료 · 최대 보유 기간" in page.locator("#delayed-books .exit-detail").first.inner_text()
             outcomes = page.locator("#control-outcomes").inner_text()
             assert outcomes.count("수익 1건")==2
@@ -252,6 +283,7 @@ def run(path):
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#delayed").is_visible()
             assert not page.locator("#delayed-books").inner_text()
+            assert not page.locator("#delayed-books .fill-receipt").count()
             assert not page.locator("#control-outcomes").inner_text()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()

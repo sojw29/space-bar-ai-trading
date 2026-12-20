@@ -1367,13 +1367,44 @@ schedule an exit retroactively. The existing next-observation recovery
 rule still applies. Rejections and observation gaps can prolong exposure.
 No displayed price or deadline guarantees a fill.
 
+In each delayed book, expand **진입 근거** or **청산 근거** to trace the
+pending action and most recent attempt. Each shows the signal bar, the
+forecast save time for entries or observation receipt for exits, the
+reference opening time and simulated quantity. The pending time in the
+summary is the earliest close after which that opening price can be
+collected. Pending and rejected actions have no fill price.
+
+Use **차트** to pin the signal or opening candle within the last 48 bars.
+Even a link to the latest candle stays on that timestamp as new bars
+arrive. Reset to the latest candle to resume following the chart.
+For an opening candle in view, the detail shows its raw opening price,
+receipt time and whether the price was reconstructed after a gap.
+The simulated execution price includes spread and slippage. Fees are
+accounted for in the separate cost totals. Older attempts retain their
+outcome and provenance without a chart link to an unrelated bar.
+
 In the field sessions on 2026-12-20 UTC, the 06:00 signal bar produced a
 LONG rule verdict on both venues. Both saved discussions at 06:06 recorded
 three neutral-class abstentions. The delayed rule books used the 06:10
 open after that bar was received at 06:15. The verified 06:15 bar close
 at 06:20 brought the holding count to two and left the time limit at
-07:10. Both reviewed books remained flat. This checks the entry and
-holding path only. The instruments are paper simulations on public data.
+07:10. Both venues reported the twelfth bar at 07:10:16. The rule
+books scheduled a time-limit exit. At 07:15:16 the reference candle
+was still incomplete. Its 07:15 opening price became available to the
+observer at 07:20. Both reviewed books remained flat.
+
+An independent decimal calculation from the public candles matched both
+legs, fees, spread, slippage and realized P&L within 0.00000001 USDT.
+Each row below represents the same signal, with the two cost scenarios
+reusing the same market observations.
+
+| Rule book | Base total cost (USDT) | Base net P&L (USDT) | Doubled total cost (USDT) | Doubled net P&L (USDT) |
+| --- | ---: | ---: | ---: | ---: |
+| Bybit | 1.897662 | -4.350806 | 3.795325 | -6.248469 |
+| OKX | 1.897664 | -4.408710 | 3.795329 | -6.306375 |
+
+This single paired paper episode checks timing and accounting.
+It cannot establish an advantage from model review.
 
 ### Historical delay sensitivity
 
