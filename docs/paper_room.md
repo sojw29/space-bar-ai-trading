@@ -848,6 +848,78 @@ separate risk, strategy, recovery and operator evidence before drawing
 any readiness conclusion. Neither command approves unattended operation
 or enables orders.
 
+### Start a new supervised paper room
+
+Use a **new** name under a trusted private directory on a local Unix
+filesystem. The parent must exist. Choose one venue, `bybit` or `okx`.
+Keep the label and the returned checkpoints private. Save the printed
+result separately in a private location.
+
+```sh
+umask 077
+python -m agents.paper_room_start ../day-one --provider okx --session primary --public
+```
+
+The command reserves the destination before any network request. It
+waits for the next 15-second poll offset on a UTC five-minute boundary.
+If that offset has passed, it waits for the next interval. It reads
+public BTCUSDT candles and RSS once, then obtains nine historical pages
+from the same venue. It validates 2,016 training bars and matches the
+last 54 against the warm-up bars in the first book. Training ends before
+the signal.
+There is no fallback to a different venue or implicit retry.
+
+Three isolated local traders produce the first advisory forecast at or
+after 60 seconds. The first supervision receipt is due at 120 seconds.
+The command refuses to move either action to another interval. A slow
+history request can leave insufficient time for a valid forecast. The
+initial receipt requires a reproducible journal and a current market
+observation. News availability remains a separate coverage check.
+
+On success the command renames the checked directory into
+`../day-one/room` as one operation. It contains the book, poll log,
+training CSV, vote journal, supervision log and a copy of the initial
+result in `initial.json`. Exit 0 and `VERIFIED` mean exactly one cycle
+was checked. They do not establish day coverage or trading readiness.
+Retain both printed checkpoints independently of this directory.
+To continue immediately, set `BOOK_PIN` and `CHECKS_PIN` from
+`checkpoint` and `supervision_checkpoint` respectively.
+
+```sh
+r=../day-one/room
+python -m agents.paper_room_session "$r/room.sqlite" "$r/polls.jsonl" \
+  "$r/votes.sqlite" "$r/training.csv" --public --provider okx \
+  --session primary --log "$r/checks.jsonl" --cycles 12 \
+  --expect-checkpoint "$BOOK_PIN" --expect-supervision-checkpoint "$CHECKS_PIN"
+```
+
+Use the newest independently retained pins on subsequent restarts.
+Startup never reuses a destination. If interrupted, look for the final
+`room` directory before trying again. It can exist even if the process
+stopped before reporting success. In that case run the local monitor
+with `--check`, both journals, daily refits, supervision and the matching
+checkpoints. An initial result recovered from the same disk cannot
+authenticate that disk. If the final directory is absent, leave the
+reserved directory and any private staging files unused. Start a fresh
+session at a new path. Never join two attempts into one coverage run.
+
+#### Startup verification
+
+On 2026-12-20 a separate single-cycle OKX public check recorded a WAIT
+forecast 60.780 seconds after the 13:55 UTC close. Its receipt verified
+at 120.056 seconds. All 2,016 training candles, the 55 book candles
+and the first rule meeting agreed with the existing OKX session. Both
+sessions use the same data provider. A local replay of those prices
+with synthetic RSS reproduced the CSV bytes and advisory discussion.
+This short session ended after the first receipt, before its forecast
+could be scored. It contributes no time to the longer session.
+
+Separate local tests killed the startup process after polling, training
+capture, voting, sampling, before the staging directory sync and after
+rename. Only the last case left a published room. All six reserved names
+rejected a second startup. These process interruptions do not simulate
+physical storage failure.
+
 ### Run observation, voting and supervision together
 
 `paper_room_session` continues one **stopped** daily-refit session on a
