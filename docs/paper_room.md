@@ -2186,3 +2186,72 @@ rule controls matched under each cost assumption. Tests compared the
 two experimental fits with the frozen optimizer using independent
 target calculations, including a feature exclusion and a last-open
 change that affects only the delayed label.
+
+### Paired experiment on training-only feature scaling
+
+Run `python -m agents.paper_room_scaling history.csv` offline. Under the
+current softmax optimizer, a one-unit input change can be large relative
+to a typical ATLAS trend move and small relative to an ORBIT volume spike.
+The regularization and fixed gradient steps act on these different
+scales. Test one candidate with standardized features to determine
+whether it improves probability quality and yields usable consensus.
+
+- Use the exact original daily panel as the control. Both arms use
+  the last 2,016 candles before each 288-bar test block. Keep the
+  original open i+1 to i+7 training labels, all 1,955 eligible indices
+  before per-trader feature exclusions, and delayed i+2 to i+8 scoring.
+- For each trader, compute the mean and population standard deviation
+  of each feature over its valid training examples only. Subtract
+  the mean and divide by the deviation. Map deviations below 1e−8
+  to a constant zero input. Keep the intercept, optimizer settings,
+  probability and margin requirements, peer checks and execution rules.
+- Convert the fitted coefficients back to raw input units. Divide
+  each slope by its scale and subtract the dot product of the new
+  slopes and training means from the intercept. An ignored column
+  has zero slope. The existing raw-feature verifier checks every vote.
+  Training statistics are listed in `fits[].transforms`.
+- Freeze the screen before evaluating the inspected histories. Require
+  all three traders at all seven offsets to beat both the original
+  model and the delayed training frequencies by more than 1e−12 in
+  mean Brier loss. Require complete pairing and the existing delayed
+  execution screen under both cost assumptions. It requires at least
+  30 closed trades per book, positive reviewed results and an improvement
+  over the control rule book. Report every offset. No offset selection
+  or adjustment of the 50% vote requirement is permitted in this study.
+
+Exit 2 means blocked. Exit 0 only allows review. A larger probability
+upper bound cannot demonstrate better forecasts. These data were
+already inspected, and the seven grids reuse market observations.
+The experiment never writes to the observer or changes the registered
+trial, field models or trading permissions.
+
+#### Feature scaling results
+
+Commit `4ac034f` fixed the method and screen before running the three
+inspected histories. The exclusion column counts daily fits where the
+upper bounds ruled out two LONG votes. The next column counts individual
+directional predictions across all seven grids, with correct predictions
+in parentheses. The last three columns count lower Brier loss in the 21
+trader-by-offset comparisons per history.
+
+| History | LONG excluded, original → scaled | Scaled directional (correct) | Beat original | Beat frequency | Beat both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 21 → 6 | 1 (0) | 8 | 9 | 6 |
+| October | 24 → 3 | 14 (7) | 11 | 5 | 4 |
+| Development | 14 → 10 | 13 (4) | 5 | 18 | 5 |
+
+All three comparisons were blocked. Across 50,757 individual scored
+forecasts, the original panel issued eight directional votes and the
+scaled panel issued 28. Only 15 of 63 dependent comparisons favored
+scaling against both benchmarks. Both panels withheld every delayed
+entry candidate (234, 224 and 167 respectively) in each cost scenario.
+The looser bounds did not translate into a single reviewed purchase.
+Retain the original field models. Neither panel has demonstrated
+profitable execution.
+
+A separate check used population deviations computed with Python's
+statistics module and the frozen optimizer on directly transformed
+inputs. It reproduced the directional counts and both Brier scores
+within 1e−12 on all 63 comparisons. The original rule books matched
+between arms. Standalone delayed replays reproduced the complete
+original control reports on all three histories.
