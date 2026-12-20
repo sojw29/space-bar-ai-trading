@@ -848,6 +848,96 @@ separate risk, strategy, recovery and operator evidence before drawing
 any readiness conclusion. Neither command approves unattended operation
 or enables orders.
 
+### Run observation, voting and supervision together
+
+`paper_room_session` continues one **stopped** daily-refit session on a
+local Unix filesystem. It needs the observer database and complete poll
+log, a matching journal with at least one forecast, the original training
+CSV and a private supervision log. Use the same session label. Stop the
+separate collector, recorder and sample writers before using it. The
+read-only monitor may stay open.
+
+For an existing session, supply the two trusted checkpoints from the
+monitor's local `--check` output or the previous cycle. For a first
+supervision run, create an empty private file with a new name and omit
+`--expect-supervision-checkpoint`. Both pins are optional. Omitting one
+means trusting the corresponding internally consistent starting history.
+Never truncate an existing log. The command preserves interleaved rows
+for other sessions, but a nonempty log must already include the selected
+session. Use separate files for concurrent writers.
+
+```sh
+umask 077
+python -m agents.paper_room_session ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv \
+  --provider bybit --public --session primary --log ../checks.jsonl \
+  --expect-checkpoint "$BOOK_PIN" --expect-supervision-checkpoint "$CHECKS_PIN" \
+  --cycles 12 --retry-once >> ../cycle-results.jsonl
+```
+
+Keep the output private and separate from all inputs. Each result includes
+both new checkpoints. Retain trusted copies separately. The default is
+one cycle with no extra public attempt. The range is 1–289 cycles. Each
+cycle targets three times after a UTC five-minute boundary.
+
+| Offset | Action |
+| --- | --- |
+| 15 seconds | Reuse a poll already logged in this slot or run one checked public observation. The existing bounded retry policy applies only with `--retry-once`. |
+| 60 seconds | After a successful observation, run three isolated local traders for that candle. A previously committed forecast is checked and reused. |
+| 120 seconds | Replay the book and votes, take one receipt and verify the proposed complete log before replacing the file. |
+
+A late start uses the still-open slot. A completed receipt, including
+an unsuccessful check, consumes its slot. Expired slots stay missing.
+A market failure without recovery skips the forecast and produces an
+unsuccessful check. An invalid journal or failed trader stops the cycle.
+The command does not give old observations a new timestamp or allow a
+late forecast to move to another signal.
+
+If interrupted, restart with the last retained pins. The writer checks
+a pending poll against the observer, journal and receipt histories before
+repairing a torn append. The result's `restored_poll_bytes` is null when
+there was no pending poll, zero for a complete pending line, or the
+number of bytes restored. The writer syncs a private candidate receipt
+file, checks that inputs stayed fixed, replaces the log atomically and
+syncs the parent directory. A hard stop can leave an unused temporary
+file. Only the configured log counts. Locks coordinate cooperating
+writers and cannot prevent another program from editing these files.
+
+Exit 1 means the run stopped before reporting all requested cycles.
+Inspect the files since a stage may already have committed. Exit 2
+means at least one new poll failed or a receipt was unsuccessful. Exit
+0 means all requested cycles finished without those failures. Run the
+separate supervision `check` for day coverage. None of these exit codes
+establishes profitability, human attendance or unattended readiness.
+
+#### Integrated restart and public-read checks
+
+On 2026-12-20 a local process was terminated at six boundaries, including
+a partial poll append and immediately before and after replacing the
+receipt log. Restart reproduced the existing forecast where present,
+restored the partial poll and left exactly one simulated entry in each
+fixture. An abrupt stop before replacement can leave a private temporary
+copy next to the receipt log.
+
+A synthetic day in three invocations of 101, 101 and 87 cycles preserved
+both checkpoints across restarts and covered a daily model refit. All 289
+forecasts and checks reconciled across 86,400 simulated seconds. Both
+the current and archived verifiers reported day coverage. This accelerated
+test contributes no elapsed field time.
+
+At 13:30 UTC a single new cycle ran on separate private copies of both
+ongoing sessions, using public market and news reads. The original
+collectors continued independently. On each venue the new candle, price
+history digest, rule decision, simulated account summary and three
+traders' discussion agreed with that venue's running session.
+
+| Venue | Seconds from close to forecast | Seconds from close to check | Usable news feeds |
+| --- | ---: | ---: | --- |
+| Bybit | 60.772 | 120.453 | Cointelegraph and The Block. CoinDesk unavailable. |
+| OKX | 60.571 | 120.386 | CoinDesk and Cointelegraph |
+
+Both receipts verified. These two parallel checks add no elapsed time
+to the original sessions and establish no trading advantage.
+
 ### Follow supervision in the private monitor
 
 To follow the same checks in the local UI, omit `--check` from this
