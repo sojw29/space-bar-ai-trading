@@ -974,14 +974,48 @@ latest candle cannot validate a previously disputed forecast.
 | MISSING | The expected participant was absent. |
 | INVALID | Duplicate participant or inconsistent model output. |
 | UNAVAILABLE | The prediction could not finish. |
+| TIMEOUT | The separate prediction process exceeded its five-second batch timeout. |
 
 In one synthetic test, changing ORBIT's probabilities and vote turned
 a disagreement into unanimous LONG support under the previous checks.
 Another injected fault changed a chart candle's volume from 2,000 to
 zero. Both now block forecast insertion. The chart retains its original
-value and the other two traders can still be checked. The isolation
-covers inputs and ordinary exceptions inside the same Python process.
-A process failure or a stalled model still requires operational recovery.
+value and the other two traders can still be checked. The default mode handles ordinary
+exceptions inside the same Python process.
+
+### Run each local trader in its own process
+
+Add `--isolate-traders` to the monitor (including `--check`) or the
+forecast recorder and inspector. The monitor requires `--training-btc`.
+This works with both fixed models and daily refits. Keep a single recorder
+per journal. For example, to recheck a daily session without appending
+anything, run
+
+```sh
+python -m agents.paper_room_forward_votes inspect ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit --isolate-traders --expect-checkpoint "$PIN"
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite --daily-refit --isolate-traders --expect-checkpoint "$PIN" --check
+```
+
+One request starts three local Python processes concurrently. Each
+receives its own models and the audited BTC candle series via stdin.
+For each signal the worker selects the fit available at that time and
+passes a read-only 55-bar window ending on the signal to the predictor.
+The parent checks the outputs against the corresponding fit, coordinates
+peer review and reuses the batch for that request's journal replay.
+An expired fixed fit can still verify its original records.
+
+A timeout kills and reaps that child. A missing or corrupt result blocks
+a new vote and leaves the observer book independent. The monitor hides
+unverified scores and can show individual checks. A fresh request starts
+fresh workers. There is no inline retry or partial vote. Forecast write
+deadlines and checks for concurrent book changes still apply.
+
+Use only trusted local code. The processes share the user's OS permissions.
+The timeout applies to communication and execution after child creation.
+Fitting, audit, input encoding and independent verification still run in the
+parent. The full request can take longer than five seconds. The optional
+Chromium test uses `PAPER_TEST_WORKERS=1` to exercise the timeout display
+and recovery.
 
 ### Verify a session after restart
 

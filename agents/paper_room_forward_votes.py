@@ -15,7 +15,8 @@ from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, label
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
-from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
+from agents.paper_room_daily import DAY_MS, DailyModels, _DailyReview, load_advisory
+from agents.paper_room_workers import isolated
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_scoring import PairedScores
@@ -90,16 +91,16 @@ def _verify(db, report, advisory, now, prior_head=None, *, capacity=MAX_RECORDS)
     return votes, previous
 
 
-def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None):
+def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None, isolate_traders=False):
     """Only the latest successfully observed bar may receive one forecast."""
     if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
         raise ValueError("JOURNAL_PATH_COLLISION")
     book, log = Path(database), Path(poll_log)
     with watch_inputs(book,log,changed="FORECAST_INPUT_CHANGED") as ensure_current:
-        return _record(book,log,journal,advisory,clock,prefix,ensure_current)
+        return _record(book,log,journal,advisory,clock,prefix,ensure_current,isolate_traders)
 
 
-def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current):
+def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current,isolate_traders):
     report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
     prior = prefix.checkpoint().get("votes") if prefix is not None else None
     health = report["poll_health"]
@@ -110,7 +111,9 @@ def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current):
     i = len(history)-1
     stamp = history[i]["timestamp_ms"]
     daily = isinstance(advisory, DailyModels)
-    if daily:
+    if isolate_traders:
+        advisory = isolated(advisory,history)
+    elif daily:
         advisory = advisory.bind(history)
     discussion = _opinion(advisory, evidence, i)
     ensure_current()
@@ -175,8 +178,8 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
 
 def _summarize(report, journal, advisory, now, prior_head):
     history, _, receipts = report["_evidence"]
-    daily = isinstance(advisory, DailyModels)
-    if daily:
+    daily = isinstance(advisory, (DailyModels,_DailyReview))
+    if isinstance(advisory, DailyModels):
         advisory = advisory.bind(history)
     capacity = MAX_BARS - LOOKBACK + 1 if daily else MAX_RECORDS
     uri = Path(journal).resolve().as_uri()+"?mode=ro"
@@ -241,10 +244,12 @@ def _summarize(report, journal, advisory, now, prior_head):
             "orders_enabled":False,"used_for_book":False,"validated_edge":False}
 
 
-def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=None):
+def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=None, isolate_traders=False):
     prefix = SessionPrefix(parse_checkpoint(checkpoint) if checkpoint is not None else {})
     with watch_inputs(database,poll_log) as ensure_current:
         report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
+        if isolate_traders:
+            advisory = isolated(advisory,report["_evidence"][0])
         result = summarize(report,journal,advisory,clock(),prior_head=prefix.vote_head)
         ensure_current()
     prefix.vote_head = result["recorded"],result["head_sha256"]
@@ -260,6 +265,7 @@ def main():
     parser.add_argument("journal",type=Path)
     parser.add_argument("training_btc",type=Path)
     parser.add_argument("--samples",type=int,default=1)
+    parser.add_argument("--isolate-traders",action="store_true",help="Run each local trader prediction batch in a separate process")
     parser.add_argument("--daily-refit",action="store_true",help="Refit on the last seven completed days at each expiry")
     parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
@@ -268,7 +274,7 @@ def main():
     advisory = load_advisory(read_history(args.training_btc),args.daily_refit)
     inputs = (args.database,args.poll_log,args.journal,advisory)
     if args.mode == "inspect":
-        print(encode(inspect(*inputs,checkpoint=args.expect_checkpoint)))
+        print(encode(inspect(*inputs,checkpoint=args.expect_checkpoint,isolate_traders=args.isolate_traders)))
         return 0
     previous = parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {}
     failed = False
@@ -277,7 +283,7 @@ def main():
             time.sleep(300 - time.time()%300 + 60)
         try:
             prefix = SessionPrefix(previous)
-            inserted = record(*inputs,prefix=prefix)
+            inserted = record(*inputs,prefix=prefix,isolate_traders=args.isolate_traders)
             previous = prefix.checkpoint()
             event = {"inserted":inserted,"status":"RECORDED" if inserted else "DUPLICATE",
                      "checkpoint":encode_checkpoint(previous)}

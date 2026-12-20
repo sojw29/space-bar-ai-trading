@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
+from agents import paper_room_workers as workers
 from agents.paper_room_daily import load_advisory
 from agents.paper_room_advisors import Advisor
 from agents.paper_room_monitor import server
@@ -32,7 +33,8 @@ def run(path):
     initial = observe(peer,provider="okx",market_fetch=lambda _:reference_market(0),
                       news_fetch=rss,clock=lambda:NOW)
     peer_log.write_text(encode(initial)+"\n",encoding="utf-8")
-    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal,
+    isolated = os.environ.get("PAPER_TEST_WORKERS")=="1"
+    httpd,token = server(path,isolate_traders=isolated,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal,
                          reference=(peer,peer_log))
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
@@ -106,11 +108,18 @@ def run(path):
                 if model.name=="ORBIT":
                     raise RuntimeError("private diagnostic")
                 return predict(model,window)
-            with patch.object(Advisor,"predict",outage):
+            run_batch = workers._run
+            def timed_out(models,*args):
+                if models[0].name=="ORBIT":
+                    return {}, "TIMEOUT"
+                return run_batch(models,*args)
+            fault = (patch.object(workers,"_run",timed_out) if isolated else
+                     patch.object(Advisor,"predict",outage))
+            with fault:
                 page.click("#refresh")
                 page.get_by_text("최신 봉 개별 점검",exact=False).wait_for()
                 assert page.locator("#panel-votes strong").all_text_contents()==[
-                    "확률 대조 완료","계산 중단","확률 대조 완료"]
+                    "확률 대조 완료","응답 시간 초과" if isolated else "계산 중단","확률 대조 완료"]
                 assert "ORBIT" in page.locator("#panel-votes li").nth(1).inner_text()
                 assert "%" not in page.locator("#panel-votes").inner_text()
                 assert not page.locator("#panel-thresholds").is_visible()
