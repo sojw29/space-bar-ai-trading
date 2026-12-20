@@ -108,6 +108,10 @@ def run(path):
             selector.select_option(index=1)
             assert "저장 1회 · 결과 확정 0개 · 결과 대기 1개" in page.locator("#fit-counts").inner_text()
             assert page.locator("#delayed-books li").count()==4
+            differences = page.locator("#book-differences>div")
+            assert differences.count()==2
+            assert "규칙 · 청산 표본 부족, 체결 대기" in differences.first.inner_text()
+            assert "실현손익 차이 0.0000 USDT" in differences.first.inner_text()
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             receipts = page.locator("#delayed-books li").first.locator(".fill-receipt")
             assert receipts.count()==1
@@ -249,6 +253,9 @@ def run(path):
             assert "보유 중" in page.locator("#delayed-books").inner_text()
             protection = page.locator("#delayed-books .protection")
             assert protection.count()==2
+            assert "미청산 포지션" in differences.first.inner_text()
+            assert "실현손익 차이 0.0000 USDT" in differences.first.inner_text()
+            assert "미실현 포함 수익률 차이 -" in differences.first.inner_text()
             assert not page.locator(".pnl-breakdown").count()
             receipts.first.locator("summary").click()
             assert "가격 수신 01-01 12:10:10 UTC" in receipts.first.inner_text()
@@ -308,6 +315,9 @@ def run(path):
             page.click("#refresh")
             page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
             assert protection.count()==0
+            assert "미청산 포지션" not in differences.first.inner_text()
+            assert "실현손익 차이 -" in differences.first.inner_text()
+            assert "규칙 대비 개선 미확인" in differences.first.inner_text()
             assert receipts.count()==1 and receipts.first.evaluate("el=>el.open")
             assert "청산 근거 · 모의 체결" in receipts.first.inner_text()
             assert "가격 수신 01-01 13:15:10 UTC" in receipts.first.inner_text()
@@ -346,6 +356,7 @@ def run(path):
             assert not page.locator("#delayed").is_visible()
             assert not page.locator("#delayed-books").inner_text()
             assert not page.locator("#delayed-books .fill-receipt").count()
+            assert differences.count()==0
             assert not page.locator("#control-outcomes").inner_text()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()

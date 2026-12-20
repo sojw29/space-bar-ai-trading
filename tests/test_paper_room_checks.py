@@ -262,7 +262,16 @@ class SessionCheckTests(unittest.TestCase):
         self.assertEqual(assess(report,trial)["outstanding"],["execution"])
         report["monitor"]["forward_votes"]["delayed"] = {
             "market_gaps":0, "missing_records":0, "awaiting_record":0, "screen":"REVIEW_REQUIRED",
-            "scenarios":{key:{"reviewed":{"failures":[]}} for key in ("base","double_cost")}}
+            "scenarios":{key:{"reviewed":{"failures":[]},"control_blockers":[]}
+                         for key in ("base","double_cost")}}
+        control = report["monitor"]["forward_votes"]["delayed"]["scenarios"]["double_cost"]
+        for reason,status in (("LOW_SAMPLE","LOW_SAMPLE"),("REJECTED_FILL","CONTROL_BLOCKED")):
+            control["control_blockers"] = [reason]
+            blocked = assess(report,trial)
+            self.assertEqual(blocked["checks"]["execution"],status)
+            self.assertEqual(blocked["outstanding"],["execution"])
+            self.assertEqual(blocked["evidence_screen"],"BLOCKED")
+        control["control_blockers"] = []
         result = assess(report,trial)
         self.assertEqual(result["evidence_screen"],"REVIEW_REQUIRED")
         self.assertEqual(result["outstanding"],[])

@@ -403,9 +403,30 @@ function showClosedAttribution(item,run,book,expanded){
   item.append(box);
 }
 
+function showBookDifference(label,pair){
+  const reasons = {
+    LOW_SAMPLE:'청산 표본 부족',OPEN_EXPOSURE:'미청산 포지션',PENDING_ACTION:'체결 대기',
+    ACTIVE_GUARD:'손실 제한 적용',REJECTED_FILL:'체결 거절 이력',RISK_HALT:'누적 손실 제한',
+    NONPOSITIVE_RESULT:'수익 기준 미달',NO_INCREMENTAL_RETURN:'규칙 대비 개선 미확인'
+  };
+  const signed = x=>{
+    if (!Number.isFinite(x)) throw Error();
+    return Math.abs(x)<.00005?'0.0000':(x>0?'+':'')+fmt(x,4);
+  };
+  const card = node('div','');
+  card.append(node('b',label+' · 모델 검토 − 규칙'),
+    node('small','실현손익 차이 '+signed(pair.realized_increment_usdt)+' USDT'),
+    node('small','미실현 포함 수익률 차이 '+signed(pair.increment_pct_points)+'%p'));
+  for (const [name,issues] of [['규칙',pair.control_blockers],['모델 검토',pair.reviewed.failures]]){
+    if (issues.length) card.append(node('small',name+' · '+issues.map(code=>reasons[code]||'확인 필요').join(', '),'warning'));
+  }
+  $('book-differences').append(card);
+}
+
 function showDelayed(data){
   const expanded = new Set([...$('delayed-books').querySelectorAll('details[open]')].map(d=>d.dataset.key));
   $('delayed').hidden = true;
+  $('book-differences').replaceChildren();
   $('delayed-books').replaceChildren();
   $('control-outcomes').replaceChildren();
   $('delayed-status').textContent = $('delayed-note').textContent = '';
@@ -416,6 +437,7 @@ function showDelayed(data){
     '개 · 예측 미기록 '+data.missing_records+'개 · 저장 대기 '+data.awaiting_record+'개';
   for (const [scenario,label] of [['base','기본 비용'],['double_cost','비용 2배']]){
     const pair = data.scenarios[scenario];
+    showBookDifference(label,pair);
     showControlOutcomes(label,pair.control_outcomes);
     for (const [key,name] of [['rules','규칙'],['reviewed','모델 검토']]){
       const run = pair[key], s = run.summary;
@@ -442,7 +464,7 @@ function showDelayed(data){
   }
   const model = data.scenarios.base.reviewed;
   $('delayed-note').textContent = '기본 비용 기준 진입 후보 '+model.candidates+'건 중 모델 보류 '+
-    model.model_vetoes+'건 · 비용 조건별 검토 기준 청산 '+data.minimum_closed_trades+'회 이상';
+    model.model_vetoes+'건 · 각 비용 조건에서 두 장부 모두 '+data.minimum_closed_trades+'회 이상 청산해야 비교할 수 있습니다.';
   $('delayed').hidden = false;
 }
 
@@ -536,7 +558,7 @@ const checkValues = {
   NO_JOURNAL:'기록 미연결',UNVERIFIED:'검증 실패',EXPIRED:'학습 기한 만료',GAPS:'기록 누락',
   RECORDER_LATE:'예측 저장 지연',AWAITING_OUTCOME:'결과 대기',INCOMPLETE_SCORES:'일부 채점 불가',SCORED:'채점 기록 있음',
   AWAITING_RECORD:'예측 저장 대기',LOW_SAMPLE:'청산 표본 부족',NO_TRIAL:'검증 미연결',WRONG_VENUE:'거래소 불일치',BLOCKED:'검증 미통과',HISTORICAL_ONLY:'과거 자료만 확인',
-  REVIEW_REQUIRED:'추가 검토 필요'
+  REVIEW_REQUIRED:'추가 검토 필요',CONTROL_BLOCKED:'규칙 장부 비교 보류'
 };
 function showSupervision(state,detail){
   const progress = $('supervision-progress'), status = $('supervision-status');

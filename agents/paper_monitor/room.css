@@ -106,6 +106,10 @@ header span{font-size:12px}
 #forward-reference:not([hidden]){display:block;margin-bottom:6px}
 
 #delayed p{margin:10px 0;word-break:keep-all}
+#book-differences{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+#book-differences>div{background:#0c1523;border-radius:8px;padding:12px;font-size:14px;word-break:keep-all;overflow-wrap:anywhere}
+#book-differences small{display:block;margin-top:5px}
+#book-differences .warning{color:var(--gold)}
 #delayed-books li{flex-wrap:wrap}
 #delayed-books b{min-width:146px}
 #delayed-books span{min-width:125px}

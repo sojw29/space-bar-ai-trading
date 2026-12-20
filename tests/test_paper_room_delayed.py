@@ -335,3 +335,80 @@ class DelayedTests(unittest.TestCase):
             for n in (57,70):
                 with self.assertRaisesRegex(ValueError,"DELAYED_ATTRIBUTION_MISMATCH"):
                     case(candles(n))
+
+
+class SettledComparisonTests(unittest.TestCase):
+    """Thirty identical completed trades, followed by a rule-only candidate."""
+
+    signal = 54 + 30*18
+
+    def run_pair(self, extra, *, rejected=False, pending=False, final_price=165.):
+        k = self.signal
+        rows = candles(k+extra)
+        for i in range(54,k+1,18):
+            rows[i]["volume"] = 2000.
+        if extra>=4:
+            rows[k+2].update(close=165.,low=165.)
+        if rejected:
+            rows[k+2]["volume"] = 0.
+            rows[k+6].update(open=final_price,low=final_price)
+        if extra>=5:
+            rows[k+4].update(open=final_price,low=final_price)
+        if pending:
+            rows[-1]["volume"] = 2000.
+        evidence,votes,now = sample(rows)
+        veto = sample(rows,decision="WAIT")[1]
+        votes[k] = veto[k]
+        if pending:
+            votes[len(rows)-1] = veto[len(rows)-1]
+        return compare(evidence,votes,now)
+
+    def test_rule_position_cannot_create_advantage_on_identical_realized_pnl(self):
+        for extra in (3,4):
+            report = self.run_pair(extra)
+            self.assertEqual(report["screen"],"BLOCKED")
+            for pair in report["scenarios"].values():
+                self.assertGreater(pair["increment_pct_points"],0.)
+                self.assertEqual(pair["realized_increment_usdt"],0.)
+                self.assertEqual(pair["reviewed"]["summary"]["closed_trades"],30)
+                self.assertIn("NO_INCREMENTAL_RETURN",pair["reviewed"]["failures"])
+                self.assertIn("OPEN_EXPOSURE",pair["control_blockers"])
+                self.assertEqual("PENDING_ACTION" in pair["control_blockers"],extra==4)
+
+    def test_review_only_after_settlement_in_both_cost_scenarios(self):
+        report = self.run_pair(6)
+        self.assertEqual(report["screen"],"REVIEW_REQUIRED")
+        self.assertFalse(report["orders_enabled"])
+        self.assertFalse(report["validated_edge"])
+        for pair in report["scenarios"].values():
+            self.assertEqual(pair["control_blockers"],[])
+            self.assertEqual(pair["reviewed"]["failures"],[])
+            realized = (pair["reviewed"]["summary"]["realized_pnl"]
+                        - pair["rules"]["summary"]["realized_pnl"])
+            self.assertGreater(realized,0.)
+            self.assertEqual(pair["realized_increment_usdt"],realized)
+
+    def test_pending_control_buy_and_rejected_control_exit_each_block_review(self):
+        for options,reason in (({"pending":True},"PENDING_ACTION"),({"rejected":True},"REJECTED_FILL")):
+            report = self.run_pair(9,**options)
+            self.assertEqual(report["screen"],"BLOCKED")
+            for pair in report["scenarios"].values():
+                self.assertEqual(pair["reviewed"]["failures"],[])
+                self.assertEqual(pair["rules"]["summary"]["open_quantity"],0.)
+                self.assertEqual(pair["control_blockers"],[reason])
+
+    def test_active_guard_on_only_one_control_blocks_both_scenarios(self):
+        # Place the sale just above the base daily stop and below it after double costs.
+        report = self.run_pair(6,final_price=131.10)
+        self.assertEqual(report["screen"],"BLOCKED")
+        cases = report["scenarios"]
+        self.assertEqual(cases["base"]["control_blockers"],[])
+        self.assertEqual(cases["double_cost"]["control_blockers"],["ACTIVE_GUARD"])
+        self.assertEqual(cases["double_cost"]["reviewed"]["failures"],[])
+
+    def test_settled_losing_control_is_still_a_valid_benchmark(self):
+        report = self.run_pair(6,final_price=132.)
+        case = report["scenarios"]["double_cost"]
+        self.assertEqual(case["rules"]["failures"],["NONPOSITIVE_RESULT"])
+        self.assertEqual(case["control_blockers"],[])
+        self.assertEqual(report["screen"],"REVIEW_REQUIRED")
