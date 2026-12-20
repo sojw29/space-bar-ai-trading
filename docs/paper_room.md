@@ -818,11 +818,29 @@ The full timeline stays local and is excluded from the monitor response.
 An unverifiable existing vote blocks further appends. Preserve the files
 for inspection instead of rewriting that vote.
 
+The private monitor (including `--check`) and journal inspection also
+watch the observer inputs through replay. A changed book or poll log
+invalidates the whole read. The HTTP endpoint returns an empty 503
+without advancing its verified checkpoint. On retry, a recorded market
+outage marks the last known decision stale. A change limited to the
+journal during scoring invalidates only the forecasts in the monitor.
+The independent market ledger remains visible, and the delayed comparison
+is hidden until the next successful read. Journal inspection fails in
+either case. Retry against the complete files. Use regular, single-link
+files for all watched inputs. The monitor measures the age again after
+journal replay to cover expiry while scoring.
+
+A local stress run interleaved HTTP reads with 41 synthetic observations,
+41 votes and ten injected market failures. After the final failure, all
+41 votes reconciled and the server reported stale market data. Concurrent
+HTTP reads included empty 503 responses. This accelerated test supplies
+no elapsed field time.
+
 These are optimistic checks across separate files. They do not make
 the observer and recorder a single atomic transaction or prove the
 clock at durable commit. Recheck the journal against the latest complete
-log after interruptions. The recorder uses regular single-link files
-for its observer book and log.
+log after interruptions. A new commit after the last verification can
+only be observed by a subsequent read.
 
 ### Inspect the last recorded meeting
 

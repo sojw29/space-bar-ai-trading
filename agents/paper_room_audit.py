@@ -1,6 +1,6 @@
 """Reconcile one local observer database with an offline rebuild. Never writes."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -14,10 +14,30 @@ from agents.paper_room_checks import verify_risk
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_minutes import verify_discussion
 from agents.paper_room_news_health import BitcoinWindows, NewsHistory
-from agents.paper_room_observer import encode
+from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_poll_health import reconcile_polls
 from agents.paper_room_outbox import require_complete
 from agents.paper_room_review import review_window
+
+
+@contextmanager
+def watch_inputs(database, poll_log=None, *, changed="SESSION_INPUT_CHANGED"):
+    """Detect replacement, appends and SQLite commits without holding a read lock."""
+    book = Path(database)
+    paths = [book] if poll_log is None else [book, Path(poll_log)]
+    identities = [file_identity(path) for path in paths]
+    uri = book.resolve().as_uri()+"?mode=ro"
+    # A separate connection outside a transaction observes commits to the WAL
+    # even when the database file metadata has not changed.
+    with closing(sqlite3.connect(uri,uri=True,timeout=0)) as observer:
+        version = observer.execute("PRAGMA data_version").fetchone()
+
+        def ensure_current():
+            if (observer.execute("PRAGMA data_version").fetchone() != version
+                    or [file_identity(path) for path in paths] != identities):
+                raise ValueError(changed)
+
+        yield ensure_current
 
 
 def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None):

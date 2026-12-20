@@ -10,7 +10,7 @@ import time
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.paper_room_daily import load_advisory
-from agents.paper_room_audit import audit
+from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checks import assess
 from agents.paper_room_checkpoint import SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_trial import score
@@ -29,16 +29,20 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
              *, prefix=None):
     if vote_journal is not None and (advisory is None or poll_log is None):
         raise ValueError("MISSING_VOTE_INPUTS")
+    with watch_inputs(database,poll_log) as ensure_current:
+        report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix)
+        ensure_current()
+        return report
+
+
+def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix):
     report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
                    with_evidence=vote_journal is not None, prefix=prefix)
     now = clock()
-    now_ms = int(now*1000)
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
     health = report.get("poll_health", {})
     if now < datetime.fromisoformat(health.get("last_poll_utc",report["latest_utc"])).timestamp():
         raise ValueError("CLOCK_ROLLBACK")
-    report["age_ms"] = now_ms - close_ms
-    report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     if vote_journal is not None:
         try:
             votes = summarize(report, vote_journal, advisory, datetime.fromtimestamp(now,timezone.utc),
@@ -50,6 +54,13 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
             votes = {"status":"UNVERIFIED"}
         del report["_evidence"], report["_poll_timeline"]
         report["monitor"]["forward_votes"] = votes
+        # Journal replay and daily model fitting may span a bar boundary.
+        finished = clock()
+        if finished < now:
+            raise ValueError("CLOCK_ROLLBACK")
+        now = finished
+    report["age_ms"] = int(now*1000) - close_ms
+    report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     report["readiness"] = assess(report,trial)
     return report
 

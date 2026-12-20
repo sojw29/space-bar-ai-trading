@@ -517,3 +517,58 @@ class ForwardVotesTests(unittest.TestCase):
             record(*self.args,clock=lambda:next(times))
         self.assertEqual(self.journal.read_bytes(),raw)
         self.assertTrue(self.save())
+
+    def test_inspection_aborts_if_poll_fails_after_audit(self):
+        self.save()
+        def clock():
+            self.now += timedelta(seconds=1)
+            self.failure(self.now)
+            return self.now
+        with self.assertRaisesRegex(ValueError,"SESSION_INPUT_CHANGED"):
+            inspect(*self.args,clock=clock)
+        self.assertEqual(self.read()["recorded"],1)
+        retry = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        self.assertTrue(retry["stale"])
+        self.assertEqual(retry["monitor"]["forward_votes"]["status"],"VERIFIED")
+
+    def test_new_vote_during_scoring_hides_only_advisory_until_retry(self):
+        from agents.paper_room_delayed import compare
+        self.save()
+        self.poll(1)
+        prefix = _SessionPrefix({})
+        def append_vote(*args):
+            self.assertTrue(self.save())
+            return compare(*args)
+        with patch("agents.paper_room_forward_votes.compare",append_vote):
+            result = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal,prefix=prefix)
+        self.assertEqual(result["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+        self.assertEqual(result["readiness"]["checks"]["forecasts"],"UNVERIFIED")
+        self.assertIsNone(result["readiness"]["delayed"])
+        self.assertTrue(result["reconciled"])
+        self.assertIsNone(prefix.vote_head)
+        self.assertEqual(self.read()["recorded"],2)
+
+    def test_journal_wal_commit_during_scoring_invalidates_inspection(self):
+        from agents.paper_room_delayed import compare
+        self.save()
+        with closing(sqlite3.connect(self.journal,timeout=0)) as writer:
+            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+            def write_metadata(*args):
+                writer.execute("PRAGMA user_version=1")
+                return compare(*args)
+            with patch("agents.paper_room_forward_votes.compare",write_metadata):
+                with self.assertRaisesRegex(ValueError,"VOTE_INPUT_CHANGED"):
+                    self.read()
+        self.assertEqual(self.read()["recorded"],1)
+
+    def test_replay_crossing_expiry_or_clock_rollback(self):
+        self.save()
+        def read_after(seconds):
+            times = iter([self.now.timestamp(),self.now.timestamp()+seconds])
+            return snapshot(self.db,lambda:next(times),self.advisor,self.log,self.journal)
+        self.assertFalse(read_after(289)["stale"])
+        expired = read_after(290)
+        self.assertTrue(expired["stale"])
+        self.assertEqual(expired["readiness"]["checks"]["market"],"STALE")
+        with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):
+            read_after(-1)
