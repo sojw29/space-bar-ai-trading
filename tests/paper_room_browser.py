@@ -398,6 +398,9 @@ def run(path):
             details.first.locator("summary").click()
             assert "청산 손익 분석 · 1건" in details.first.inner_text()
             assert "청산 수량" in details.first.inner_text()
+            assert "당시 모델 진입 보류" in details.first.inner_text()
+            assert all(vote in details.first.inner_text() for vote in entry_votes)
+            assert "최대 보유 기간" in details.first.inner_text()
             assert "첫 청산 신호 봉 01-01 13:00 UTC" in details.first.inner_text()
             values = [float(text) for text in details.first.locator("dd").all_text_contents()]
             assert len(values)==8 and abs(sum(values[:-1])-values[-1])<.0005
@@ -412,9 +415,16 @@ def run(path):
             assert ranges.count()==0
             # Keep the original scoring grid. Only the two newly saved
             # forecasts can join the first scored window.
-            for i in range(16,37):
+            def later_market(_):
+                data = market(i)
+                # A second volume-confirmed signal at i=21. Keep that
+                # candle unchanged on every subsequent overlapping page.
+                if i>=20:
+                    data["result"]["list"][i-20][5] = 2000.
+                return data
+            for i in range(16,64):
                 at = NOW+timedelta(minutes=i*5)
-                poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
+                poll = observe(path,provider="bybit",market_fetch=later_market,
                                news_fetch=rss,clock=lambda:at)
                 with log.open("a",encoding="utf-8") as stream:
                     stream.write(encode(poll)+"\n")
@@ -427,6 +437,26 @@ def run(path):
                     page.locator("#forward-scores").get_by_text(str(count)+"건 제외 시",exact=False).first.wait_for()
                     assert ranges.count()==count*3
                     assert page.evaluate("document.documentElement.scrollWidth")<=320
+                if i==36:
+                    choices = details.first.locator(".closed-select")
+                    assert choices.locator("option").count()==2
+                    assert "최근 청산 · 01-01 14:55 UTC" in details.first.inner_text()
+                    choices.select_option(index=1)
+                    assert "선택한 청산 · 01-01 13:10 UTC" in details.first.inner_text()
+                    assert all(vote in details.first.inner_text() for vote in entry_votes)
+                    assert "최근 청산 · 01-01 14:55 UTC" in details.last.text_content()
+                    assert page.evaluate("document.documentElement.scrollWidth")<=320
+                if i in (62,63):
+                    clock[0] = at.timestamp()
+                    page.click("#refresh")
+                    if i==62:
+                        page.locator("#last").get_by_text("17:05",exact=False).wait_for()
+                        assert "선택한 청산 · 01-01 13:10 UTC" in details.first.inner_text()
+                        assert not details.first.locator("button").count()
+                    else:
+                        details.first.get_by_text("선택한 거래가",exact=False).wait_for()
+                        assert not choices.count()
+                        assert "최근 청산 · 01-01 14:55 UTC" in details.first.inner_text()
             pooled = ranges.all_text_contents()
             selector.select_option(index=1)
             assert ranges.all_text_contents()==pooled

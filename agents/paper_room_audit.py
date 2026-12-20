@@ -19,6 +19,8 @@ from agents.paper_room_poll_health import reconcile_polls
 from agents.paper_room_outbox import require_complete
 from agents.paper_room_review import review_window
 
+CHART_BARS = 48
+
 
 @contextmanager
 def watch_inputs(database, poll_log=None, *, changed="SESSION_INPUT_CHANGED"):
@@ -58,7 +60,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         rebuilt = replay(history,trace=True)
         digests = []
         observed_steps = set()
-        chart_start = max(0,len(history)-48)
+        chart_start = max(0,len(history)-CHART_BARS)
         candle_sources = []
         receipts = {}
         headlines = NewsHistory()

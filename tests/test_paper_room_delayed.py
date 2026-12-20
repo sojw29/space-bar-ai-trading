@@ -381,6 +381,67 @@ class DelayedTests(unittest.TestCase):
         for key,value in final["totals"].items():
             self.assertAlmostEqual(value,first["totals"][key]+final["latest"]["parts"][key])
 
+    def test_closed_reviews_follow_signal_votes_across_later_trades_and_chart_expiry(self):
+        rows = candles(149)
+        rows[72]["volume"] = 2000.
+        def review(n):
+            evidence,votes,now = sample(rows[:n])
+            votes[54] = sample(rows[:n],decision="WAIT")[1][54]
+            return compare(evidence,votes,now)["scenarios"]["base"]
+        def results(n):
+            return review(n)["closed_reviews"]["rules"]
+        self.assertEqual(results(69),[])
+        first, = results(70)
+        self.assertEqual(first["entry"]["decision"],"WAIT")
+        self.assertEqual([v["reason"] for v in first["entry"]["votes"]],["WEAK_MARGIN"]*3)
+        self.assertEqual(first["first_reason"],"TIME_LIMIT")
+        self.assertIsNone(first["threshold_close"])
+        self.assertEqual(results(75),[first])
+        pair = review(88)
+        second,prior = pair["closed_reviews"]["rules"]
+        self.assertEqual(prior,first)
+        self.assertEqual(second["entry"]["decision"],"LONG")
+        self.assertEqual(second["number"],2)
+        self.assertEqual(second["trade"],pair["rules"]["closed_attribution"]["latest"])
+        reviewed, = pair["closed_reviews"]["reviewed"]
+        self.assertEqual(reviewed["number"],1)
+        self.assertEqual(reviewed["entry"],second["entry"])
+        self.assertEqual(results(117),[second,first])
+        self.assertEqual(results(118),[second])
+        self.assertEqual(results(149),[second])
+
+    def test_closed_review_preserves_first_stop_and_separate_recovery_exit(self):
+        rows = candles(64)
+        rows[56].update(low=103.,close=103.,volume=0.)
+        evidence,votes,now = sample(rows,gaps=(58,))
+        result = compare(evidence,votes,now)
+        for cost,k in (("base",1),("double_cost",2)):
+            for name in ("rules","reviewed"):
+                review, = result["scenarios"][cost]["closed_reviews"][name]
+                self.assertEqual(review["first_reason"],"STOP")
+                self.assertEqual(review["final_reason"],"OBSERVATION_GAP")
+                self.assertTrue(review["trade"]["gap"])
+                self.assertEqual(review["trade"]["exit_rejections"],1)
+                self.assertEqual(review["trade"]["first_exit_signal_ms"],rows[56]["timestamp_ms"])
+                self.assertEqual(review["final_signal_ms"],rows[59]["timestamp_ms"])
+                self.assertEqual(review["first_evidence_ms"],int(evidence[2][56][0].timestamp()*1000))
+                self.assertEqual(review["final_evidence_ms"],int(evidence[2][59][0].timestamp()*1000))
+                self.assertEqual(review["entry"]["evidence_ms"],int(votes[54][0].timestamp()*1000))
+                self.assertAlmostEqual(review["entry_price"],rows[56]["open"]*(1+k*.0004))
+                self.assertAlmostEqual(review["threshold_close"],review["entry_price"]*.994)
+                self.assertAlmostEqual(review["exit_price"],rows[61]["open"]*(1-k*.0004))
+
+    def test_take_uses_actual_entry_price_and_rejected_buy_has_no_review(self):
+        rows = candles(60)
+        rows[56].update(high=111.,close=111.)
+        pair = compare(*sample(rows))["scenarios"]["base"]
+        review, = pair["closed_reviews"]["rules"]
+        self.assertEqual(review["first_reason"],"TAKE")
+        self.assertAlmostEqual(review["threshold_close"],review["entry_price"]*1.018)
+        rows[56].update(open=400.,high=400.)
+        rejected = compare(*sample(rows))["scenarios"]["base"]
+        self.assertEqual(rejected["closed_reviews"],{"rules":[],"reviewed":[]})
+
     def test_gap_flags_cover_entry_wait_and_final_open_only_through_exit(self):
         for gap in (55,56,57,69,70):
             result = case(candles(71),gaps=(gap,))["closed_attribution"]
