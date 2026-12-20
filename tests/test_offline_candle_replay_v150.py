@@ -30,6 +30,15 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(len(s.performance.records), 1)
         self.assertGreater(s.performance.records[0], 9)
 
+    def test_next_open_capacity_uses_only_completed_volume(self):
+        for first, second, expected in [(0, 1000, 0), (1000, 0, 1)]:
+            with self.subTest(first=first, second=second):
+                data = rows()
+                data[0] = (*data[0][:-1], first)
+                data[1] = (*data[1][:-1], second)
+                session = replay(self.load(data), {0: ("BUY", 1)})
+                self.assertEqual(session.ledger.signed_qty, expected)
+
     def test_determinism(self):
         candles = self.load(rows())
         actions = {0: ("BUY", 1), 1: ("SELL", 1)}

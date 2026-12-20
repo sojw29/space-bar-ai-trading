@@ -15,3 +15,10 @@ The server binds **only to `127.0.0.1:8765`**. A missing/invalid CSV or occupied
 Alternative CLI: `python agents/dashboard_api_v28.py --history data/history/BTC_5m.csv --port 8765` (runs until Ctrl+C). For additional features or developer test workflows, see `reports/`.
 
 **Research-only safety:** GET endpoints return historical analysis or explicitly opted-in public market observations; POST returns HTTP 405. V58's desktop launcher starts historical read-only mode only. No exchange API keys, account connectivity or real trades.
+
+## Integrated paper research
+
+The [paper room research screen](docs/paper_room.md) connects V26 votes,
+a volume review and bounded next-open simulation to chronological cost
+checks. It runs offline on a V244 BTCUSDT CSV. The initial strategy failed
+the research screen and remains blocked for unattended paper operation.

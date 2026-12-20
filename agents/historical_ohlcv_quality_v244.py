@@ -54,6 +54,25 @@ def validate_candles(rows, *, now=None, min_bars=MIN_BARS):
             "backtest_performed": False, "quality_gate": "PASS",
             "warning": "Contiguous candles alone do not establish exchange authenticity or historical survivorship."}
 
+def read_history(source):
+    """Read the bounded V244 CSV once. Call validate_candles before consuming it."""
+    with source.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle, strict=True)
+        fields = {"timestamp_ms", "open", "high", "low", "close", "volume"}
+        if (reader.fieldnames is None or len(reader.fieldnames) != len(fields)
+                or set(reader.fieldnames) != fields):
+            raise ValueError("INVALID_CSV_SCHEMA")
+        # Read one extra record to detect overflow without consuming the tail.
+        rows = list(islice(reader, MAX_BARS + 1))
+        if len(rows) > MAX_BARS:
+            raise ValueError("INVALID_HISTORY_LENGTH")
+        if any(None in row or any(value is None for value in row.values()) for row in rows):
+            raise ValueError("INVALID_CSV_ROW")
+    # CSV conversion is explicit; invalid values fail closed.
+    return [{"timestamp_ms": int(row["timestamp_ms"]),
+             **{key: float(row[key]) for key in ("open", "high", "low", "close", "volume")}}
+            for row in rows]
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("csv_path")
@@ -69,22 +88,7 @@ def main():
         raise ValueError("INPUT_OUTPUT_PATH_COLLISION")
     temporary = None
     try:
-        with source.open(encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle, strict=True)
-            fields = {"timestamp_ms", "open", "high", "low", "close", "volume"}
-            if (reader.fieldnames is None or len(reader.fieldnames) != len(fields)
-                    or set(reader.fieldnames) != fields):
-                raise ValueError("INVALID_CSV_SCHEMA")
-            # Read one extra record to detect overflow without consuming the tail.
-            rows = list(islice(reader, MAX_BARS + 1))
-            if len(rows) > MAX_BARS:
-                raise ValueError("INVALID_HISTORY_LENGTH")
-            if any(None in row or any(value is None for value in row.values()) for row in rows):
-                raise ValueError("INVALID_CSV_ROW")
-        # CSV conversion is explicit; invalid values fail closed.
-        converted = [{"timestamp_ms": int(row["timestamp_ms"]),
-                      **{key: float(row[key]) for key in ("open", "high", "low", "close", "volume")}}
-                     for row in rows]
+        converted = read_history(source)
         result = validate_candles(converted)
         target.parent.mkdir(parents=True, exist_ok=True)
         # Atomic replacement avoids partial reports and never follows a target symlink.
