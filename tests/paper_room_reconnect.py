@@ -4,10 +4,12 @@ from datetime import timedelta
 import os
 from pathlib import Path
 import tempfile
-from threading import Thread
+from threading import Event, Thread
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
+from agents import paper_room_monitor as room
 from agents.paper_room_monitor import server
 from agents.paper_room_observer import observe
 from test_paper_room_observer import NOW, market, rss
@@ -218,6 +220,49 @@ def check_mobile_age(browser, path):
         context.close()
 
 
+def simultaneous_views(browser,path,clock):
+    """Start one local audit on desktop, then let the mobile page join it."""
+    desktop = browser.new_page(viewport={"width":1440,"height":900})
+    mobile = browser.new_page(viewport={"width":320,"height":740},is_mobile=True,has_touch=True)
+    errors = []
+    for page in (desktop,mobile):
+        page.set_default_timeout(5000)
+        page.on("pageerror",lambda exc:errors.append(str(exc)))
+    started, joined = Event(), Event()
+    audit, wait = room.audit, room._SharedAudit.wait
+
+    def paused(*args,**kwargs):
+        result = audit(*args,**kwargs)
+        started.set()
+        if not joined.wait(5):
+            raise TimeoutError()
+        return result
+
+    def waiting(batch):
+        joined.set()
+        return wait(batch)
+
+    with monitor(path,clock) as (port,token):
+        url = f"http://127.0.0.1:{port}/#"+token
+        with patch.object(room,"audit",side_effect=paused) as reads, \
+                patch.object(room._SharedAudit,"wait",waiting), \
+                desktop.expect_response("**/api/room") as first, mobile.expect_response("**/api/room") as second:
+            desktop.goto(url,wait_until="domcontentloaded")
+            assert started.wait(3)
+            mobile.goto(url,wait_until="domcontentloaded")
+        assert first.value.status==second.value.status==200
+        assert reads.call_count==1 and joined.is_set()
+        assert first.value.body()==second.value.body()
+        for page in (desktop,mobile):
+            page.locator("#content").wait_for()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        for selector in ("#identity","#decision"):
+            assert desktop.locator(selector).inner_text()==mobile.locator(selector).inner_text()
+        assert not errors, errors
+        desktop.close()
+        mobile.close()
+
+
 def run(path):
     clock = [NOW.timestamp()]
     def add(i):
@@ -229,6 +274,7 @@ def run(path):
     first = add(0)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+        simultaneous_views(browser,path,clock)
         check_mobile_age(browser,path.with_name("mobile-age.sqlite"))
         context = browser.new_context(viewport={"width":320,"height":740}, is_mobile=True, has_touch=True)
         page = context.new_page()

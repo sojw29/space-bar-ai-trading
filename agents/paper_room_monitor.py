@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
 import sqlite3
-from threading import Lock
+from threading import Event, Lock
 import time
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
@@ -55,7 +55,7 @@ def _supervision_state(supervision, checkpoint):
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
              *, prefix=None, reference=None, reference_prefix=None, isolate_traders=False,
-             supervision=None, reference_panel=None):
+             supervision=None, reference_panel=None, _final_clock=None):
     if reference_panel is not None and (reference is None or vote_journal is None):
         raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
@@ -73,7 +73,8 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
     if type(advisory) is DailyModels:
         advisory = MonitorDaily(advisory.seed)
     with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
-        report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
+        report = _snapshot(database,clock,clock if _final_clock is None else _final_clock,
+                           advisory,poll_log,vote_journal,trial,prefix,
                            reference,reference_prefix,reads,isolate_traders,supervision,reference_panel)
         ensure_current()
     if prefix is not None and vote_journal is not None:
@@ -83,7 +84,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
     return report
 
 
-def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
+def _snapshot(database, clock, final_clock, advisory, poll_log, vote_journal, trial, prefix,
               reference, reference_prefix, reads, isolate_traders, supervision, reference_panel):
     identity = None
     if supervision is not None:
@@ -107,7 +108,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
             report["monitor"]["advisory"] = {"status":"MODEL_UNAVAILABLE","used_for_book":False}
         else:
             add_opinion(report["monitor"],history,steps,{i-LOOKBACK+1 for i in receipts},advisory)
-    now = clock()
+    now = clock() if "_evidence" in report else final_clock()
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
     health = report.get("poll_health", {})
     if now < datetime.fromisoformat(health.get("last_poll_utc",report["latest_utc"])).timestamp():
@@ -153,7 +154,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
             # A receipt later than this reading can invalidate cadence.
             # Keep the reading so a second clock call cannot mask rollback.
             nonlocal finished
-            finished = clock()
+            finished = final_clock()
             return finished
 
         try:
@@ -167,7 +168,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         report.pop("_poll_timeline",None)
         # Journal replay or a second audit may span a bar boundary.
         if finished is None:
-            finished = clock()
+            finished = final_clock()
         if finished < now:
             raise ValueError("CLOCK_ROLLBACK")
         now = finished
@@ -283,6 +284,22 @@ def _verified_reference(report):
         "PAIRED","REFERENCE_FAILED","DIFFERENT_BARS","PRIMARY_STALE")
 
 
+class _SharedAudit:
+    """Only authenticated requests arriving before the freshness sample can join."""
+
+    MAX_VIEWERS = 4
+    WAIT_SECONDS = 60
+
+    def __init__(self):
+        self.viewers = 1
+        self.sealed = False
+        self.body = None
+        self.done = Event()
+
+    def wait(self):
+        return self.body if self.done.wait(self.WAIT_SECONDS) else None
+
+
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
            checkpoint=None, reference=None, reference_checkpoint=None, isolate_traders=False,
            supervision=None, supervision_checkpoint=None, reference_panel=None):
@@ -290,13 +307,70 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
         raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
     token = secrets.token_urlsafe(32)
-    reading = Lock()
+    guard = Lock()
+    active = None
     if checkpoint is not None and vote_journal is None:
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
     previous_reference = _reference_state(reference,reference_checkpoint,reference_panel)
     previous_receipts = _supervision_state(supervision,supervision_checkpoint)
     last_verified_ms = None
+
+    def verified_body(final_clock):
+        nonlocal previous, previous_reference, previous_receipts, last_verified_ms
+        prefix = (ReceiptIndex(previous,previous_receipts) if supervision is not None
+                  else _SessionPrefix(previous))
+        peer = _SessionPrefix(previous_reference)
+        report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
+                          prefix=prefix, reference=reference, reference_prefix=peer,
+                          isolate_traders=isolate_traders,supervision=supervision,
+                          reference_panel=reference_panel,_final_clock=final_clock)
+        # Compare wall time across candles even when the new bar has a lower age.
+        current_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS + report["age_ms"]
+        if last_verified_ms is not None and current_ms < last_verified_ms:
+            raise ValueError("MONITOR_CLOCK_ROLLBACK")
+        body = encode(report).encode()
+        # Commit all checkpoints together, including any verified failed polls.
+        primary = prefix.checkpoint()
+        other = peer.checkpoint() if _verified_reference(report) else previous_reference
+        receipts = (prefix.receipts.checkpoint() if report["readiness"].get("supervision") is not None
+                    else previous_receipts)
+        previous, previous_reference, previous_receipts = primary, other, receipts
+        last_verified_ms = current_ms
+        return body
+
+    def read():
+        nonlocal active
+        with guard:
+            owner = active is None
+            if owner:
+                active = _SharedAudit()
+            elif active.sealed or active.viewers >= _SharedAudit.MAX_VIEWERS:
+                return None
+            else:
+                active.viewers += 1
+            batch = active
+        if not owner:
+            return batch.wait()
+
+        def final_clock():
+            # The shared sample must postdate admission of every reader.
+            with guard:
+                batch.sealed = True
+            return clock()
+
+        try:
+            batch.body = verified_body(final_clock)
+        except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
+                OverflowError, AttributeError, OSError, RecursionError):
+            return None
+        finally:
+            # No cache across requests. Release all readers even on unexpected
+            # exceptions, before any socket writes or client disconnects.
+            with guard:
+                active = None
+                batch.done.set()
+        return batch.body
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -315,7 +389,6 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             self.wfile.write(body)
 
         def do_GET(self):
-            nonlocal previous, previous_reference, previous_receipts, last_verified_ms
             host = self.headers.get("Host")
             allowed = {f"{addr}:{self.server.server_port}" for addr in ("localhost", "127.0.0.1")}
             if host not in allowed or self.headers.get("Origin") not in (None, "http://"+host):
@@ -328,36 +401,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             supplied = self.headers.get("Authorization", "").encode()
             if not secrets.compare_digest(supplied, ("Bearer "+token).encode()):
                 return self.respond(401)
-            if not reading.acquire(blocking=False):
-                return self.respond(503)
-            try:
-                prefix = (ReceiptIndex(previous,previous_receipts) if supervision is not None
-                          else _SessionPrefix(previous))
-                peer = _SessionPrefix(previous_reference)
-                report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
-                                  prefix=prefix, reference=reference, reference_prefix=peer,
-                                  isolate_traders=isolate_traders,supervision=supervision,reference_panel=reference_panel)
-                # Compare the actual snapshot clock, including when both reads
-                # are later than the latest observation. A newer bar has lower
-                # age but must not move the verified wall time backwards.
-                current_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS + report["age_ms"]
-                if last_verified_ms is not None and current_ms < last_verified_ms:
-                    raise ValueError("MONITOR_CLOCK_ROLLBACK")
-                body = encode(report).encode()
-                # Pin audited failures too. Removing the failed poll cannot restore a quote.
-                primary_state = prefix.checkpoint()
-                if _verified_reference(report):
-                    previous_reference = peer.checkpoint()
-                if report["readiness"].get("supervision") is not None:
-                    previous_receipts = prefix.receipts.checkpoint()
-                previous, last_verified_ms = primary_state, current_ms
-            except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
-                    OverflowError, AttributeError, OSError, RecursionError):
-                body = None
-            finally:
-                # Network I/O must never own the checkpoint lock. A client may
-                # retry as soon as it receives an error, before this thread exits.
-                reading.release()
+            body = read()
             if body is None:
                 return self.respond(503)
             self.respond(200,body,"application/json")

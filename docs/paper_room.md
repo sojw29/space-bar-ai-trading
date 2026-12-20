@@ -714,13 +714,28 @@ the browser aborts the request and ignores late responses. It also
 checks elapsed time after reading the response, since a suspended
 timer can run after the response handler. While the page is frozen
 or in the back-forward cache, reconnect events cannot reopen the book.
-Resuming a visible page starts a new verification. Server-side
-verification may still be finishing when a retry arrives. A busy server
-returns 503 without sending book data. Returning to the tab or coming
-online requests a fresh snapshot. A superseded response cannot restore
-the display. HTTP 401 clears the tab's cached token. A new session URL
+Resuming a visible page requests a fresh snapshot. Returning to the tab
+or coming online can overlap another request. A superseded response
+cannot restore the display. HTTP 401 clears the tab's cached token. A new session URL
 also works in the existing tab when only the fragment changes. The tab
 caches the new token only after a successful read.
+
+For one local server, up to four authenticated requests can share an
+audit in progress. Each request passes the same host, origin and bearer
+checks before joining. The first request runs the audit. Admission ends
+just before the server reads the clock for the final freshness check,
+including when supervision supplies that reading. A fifth request or
+one arriving after that cutoff while verification is still running
+gets an empty HTTP 503. Each joining request waits at most 60 seconds.
+Its timeout leaves the original audit running.
+
+All admitted readers still waiting receive the same verified response.
+A failed primary audit withholds the book from all of them. Optional
+inputs retain their separate checks below. The server advances the
+checkpoints once and stops sharing before sending any bytes. A later
+request repeats verification from disk even if another client is
+still receiving its response. Each browser applies its own elapsed
+time and stale-data checks.
 
 During one server lifetime, every successful read pins the length and
 digest of the observation history and optional poll log. Later reads must
@@ -779,7 +794,9 @@ PYTHONPATH=.:tests python tests/paper_room_browser.py
 PYTHONPATH=.:tests python tests/paper_room_reconnect.py
 ```
 
-The second test exercises network loss during a candle change, late
+The second test opens 1440 px desktop and 320 px mobile views during
+one audit and compares the response bytes, decision ID and displayed
+decision. It also exercises network loss during a candle change, late
 responses, simulated freeze and history events, tab reload, clock
 changes, unavailable or damaged storage and monitor restart at 320 px.
 A separate local headless Chromium check switched tabs and used
@@ -791,6 +808,22 @@ addresses. Disconnecting it hid the book on refresh. Reconnecting restored
 the same decision ID. This covers a local tunnel only. A physical phone,
 a second host and recovery across a mobile network change are still
 unverified.
+
+An offline check used private copies through the 2026-12-20 16:15 UTC
+poll with 132 supervision checks per venue. Bybit and OKX each served
+as the primary with isolated trader workers and 143 paired forecasts.
+Four simultaneous local HTTP reads shared one supervision replay. Their
+responses and a subsequent independent refresh matched the single-reader
+output of `48f25f7` byte for byte in both directions. This exercises
+consistency under simultaneous access. It contributes no additional
+observations to the supervised day.
+
+In a separate local HTTP test, four simultaneous clients requested the
+paired synthetic fixture with 9,946 forecasts per venue. The cold read
+took 26.851 seconds, and repeated reads took 11.318 and 10.596 seconds.
+Each group ran one snapshot. All 12 responses matched at 122,603 bytes
+with a fixed clock. These are single-host measurements under concurrent
+test load. The cold read still crosses the 12-second display cutoff.
 
 ## Local classifier review
 
