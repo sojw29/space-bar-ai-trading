@@ -3,6 +3,7 @@ from math import isclose, isfinite
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
+from agents.paper_room_minutes import verify_rule_meeting
 from agents.paper_room_news import BACKUP
 
 
@@ -83,7 +84,8 @@ class Settlement:
         self.spread += fill["spread_cost"]
         self.slippage += fill["slippage_cost"]
 
-    def close(self, step, close):
+    def close(self, step, bar, *, panel_window=None):
+        close = bar["close"]
         if self.quantity != step["quantity"]:
             raise ValueError("PAPER_POSITION_MISMATCH")
         if not _matches(step["equity"], self.cash + self.quantity*close):
@@ -99,16 +101,43 @@ class Settlement:
         guard = "DRAWDOWN_HALT" if self.drawdown >= POLICY["drawdown"] else "DAILY_STOP" if self.stopped else None
         if guard != step["guard"]:
             raise ValueError("PAPER_GUARD_MISMATCH")
-        self._check_exit(step,close,guard)
+        intent = step["next_intent"]
+        if intent is not None and (intent["decided_at_ms"] != step["bar_open_ms"] + INTERVAL_MS
+                or intent["volume"] != bar["volume"] or type(intent["quantity"]) not in (float,int)
+                or not isfinite(intent["quantity"]) or intent["quantity"] <= 0):
+            raise ValueError("INVALID_PAPER_INTENT")
+        if self.quantity:
+            self._check_exit(step,close,guard)
+        else:
+            self._check_entry(step,close,guard)
+        verify_rule_meeting(step["meeting"],panel_window)
         self.retry = None
+
+    def _check_entry(self, step, close, guard):
+        """A flat book must explain either an entry or its absence."""
+        meeting, event = step["meeting"], step["execution"]
+        intent = step["next_intent"]
+        verdict = meeting["verdict"]
+        if guard:
+            reason = guard
+        elif event and event["status"] == "FILLED":
+            reason = "COOLDOWN"
+        elif verdict == "LONG":
+            if intent is None:
+                raise ValueError("MISSING_PAPER_ENTRY")
+            if (intent["side"] != "BUY" or meeting["analysis"]["commander"]["risk_veto"]
+                    or intent["reason"] != "CONFIRMED_LONG" or step["reason"] != "CONFIRMED_LONG"
+                    or not isclose(intent["quantity"]*close,self.mark*POLICY["allocation"],rel_tol=1e-12)):
+                raise ValueError("UNSAFE_PAPER_ENTRY")
+            return
+        else:
+            reason = "LONG_ONLY" if verdict == "SHORT" else meeting["review"]
+        if intent is not None or step["reason"] != reason:
+            raise ValueError("INVALID_FLAT_DECISION")
 
     def _check_exit(self, step, close, guard):
         """Check the engine's intent before any delay or gap adapter runs."""
         intent = step["next_intent"]
-        if not self.quantity:
-            if intent and intent["side"] == "SELL":
-                raise ValueError("INVALID_PAPER_EXIT")
-            return
         self.held += 1
         meeting = step["meeting"]
         move = close / self.entry_price - 1
@@ -156,7 +185,7 @@ class Settlement:
                 "unrealized":self.mark-self.flat_cash if self.quantity else 0.}
 
 
-def verify_risk(steps, history, *, stress=False, summaries=None):
+def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False):
     """Check the reconstructed trace against policy independently of decision labels."""
     pending = None
     ledger = Settlement(stress)
@@ -179,27 +208,14 @@ def verify_risk(steps, history, *, stress=False, summaries=None):
             ledger.execute(event,pending,bar["open"])
             if event["status"] == "FILLED" and pending["side"] == "BUY":
                 buys += 1
-        ledger.close(step,bar["close"])
+        window = history[i:i+LOOKBACK] if reviewed else None
+        ledger.close(step,bar,panel_window=window)
         if summaries is not None:
             ledger.reconcile(summaries[i])
         guard = step["guard"]
-        meeting = step["meeting"]
-        veto = meeting["analysis"]["commander"]["risk_veto"]
-        intent = step["next_intent"]
         if guard:
             guarded += 1
-        if intent:
-            if (intent["decided_at_ms"] != ts + INTERVAL_MS or intent["quantity"] <= 0
-                    or intent["volume"] != bar["volume"]):
-                raise ValueError("INVALID_PAPER_INTENT")
-            if intent["side"] == "BUY":
-                if (guard or veto or ledger.quantity or meeting["verdict"] != "LONG"
-                        or not isclose(intent["quantity"]*bar["close"],ledger.mark*POLICY["allocation"], rel_tol=1e-12)
-                        or (event and event["status"] == "FILLED")):
-                    raise ValueError("UNSAFE_PAPER_ENTRY")
-            elif intent["side"] != "SELL":
-                raise ValueError("INVALID_PAPER_EXIT")
-        pending = intent
+        pending = step["next_intent"]
     return {"checked_bars":len(steps), "buys":buys,"sells":ledger.closed,"rejected":ledger.rejections,
             "settlement":ledger.costs(),
             "guarded_bars":guarded,"active_guard":guard,"exits_pending":bool(

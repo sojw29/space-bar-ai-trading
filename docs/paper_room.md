@@ -1210,6 +1210,34 @@ still apply. The best possible result remains review only. A stored
 forecast timestamps the input to this reconstruction. It does not prove
 that a delayed fill or a separate trading decision was recorded live.
 
+### Reconcile rule votes and missing paper entries
+
+A flat ledger can balance even when the engine silently drops every
+eligible entry. In an injected failure on 64 synthetic bars, both
+schedules accepted zero candidates after the engine removed the one
+confirmed long and labeled it a lack of consensus. Both checks now
+raise `MISSING_PAPER_ENTRY`.
+
+For every bar, the check recounts the six distinct V26 participants.
+QUANT and APEX must abstain. A direction needs three or more votes,
+no opposing vote and no risk veto. An upward proposal needs a LONG
+vote from ORBIT. The declared totals, proposal, review and verdict
+must agree. This checks aggregation of the recorded votes. It does
+not independently estimate volatility or prove forecasting skill.
+
+When flat, a loss guard takes priority, followed by the one-bar
+cooldown after a filled sale. A rejection does not start a cooldown.
+Otherwise a confirmed long requires the configured allocation at the
+signal close. Check the reason, size, decision time and signal volume
+before the delayed scheduler considers an existing action, a gap,
+an absent forecast or a separate journal veto. These scheduling
+conditions can still prevent an entry.
+
+For a replay that explicitly used a local panel, pass `reviewed=True`
+to `verify_risk`. Each embedded discussion must agree with its own
+55-bar window and the rule proposal before any veto. Plain observer
+and delayed rule traces reject embedded panels.
+
 ### Verify protective exits and interpret a pending sale
 
 The settlement check tracks each filled entry price, its opening

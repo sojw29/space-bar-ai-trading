@@ -1,9 +1,8 @@
 """Receipt-timed paper diagnostics on a previously verified forecast journal."""
 from dataclasses import dataclass, replace
-from math import isclose
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents.paper_room import LOOKBACK, POLICY, Intent, _Book
+from agents.paper_room import LOOKBACK, Intent, _Book
 from agents.paper_room_checks import Settlement
 from agents.paper_room_outcomes import ControlOutcomes
 from agents.paper_room_research import MIN_TRADES, _failures
@@ -64,11 +63,9 @@ def _simulate(evidence, votes, *, reviewed, stress):
                               "price":event.get("fill",{}).get("fill_price"),
                               "backfilled":i not in receipts}
             scheduled = None
-        ledger.close(step,bar["close"])
+        ledger.close(step,bar)
         if step["next_intent"] != (vars(candidate) if candidate else None):
             raise ValueError("DELAYED_INTENT_MISMATCH")
-        if candidate and (candidate.decided_at_ms != ts+INTERVAL_MS or candidate.volume != bar["volume"]):
-            raise ValueError("INVALID_DELAYED_EVIDENCE")
         quantity = ledger.quantity
 
         # Decisions on the intervening candle arrive after the scheduled
@@ -95,11 +92,6 @@ def _simulate(evidence, votes, *, reviewed, stress):
                 missed += 1
                 continue
             issued, discussion = votes[i]
-            if (quantity or step["guard"] or meeting["verdict"] != "LONG"
-                    or meeting["analysis"]["commander"]["risk_veto"]
-                    or not isclose(candidate.quantity*bar["close"],book.mark*POLICY["allocation"],
-                                   rel_tol=1e-12)):
-                raise ValueError("UNSAFE_DELAYED_ENTRY")
             candidates += 1
             if reviewed and discussion["decision"] != "LONG":
                 vetoes += 1

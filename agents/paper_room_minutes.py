@@ -79,6 +79,52 @@ def verify_discussion(window, meeting, discussion):
         raise ValueError("INVALID_PANEL_VERDICT")
 
 
+def verify_rule_meeting(meeting, panel_window=None):
+    """Recount V26 votes and validate the rule review before using its verdict."""
+    analysis = meeting["analysis"]
+    commander = analysis["commander"]
+    agents = analysis["agents"]
+    votes = {v["agent"]:v["decision"] for v in agents}
+    expected = {"ATLAS","ORBIT","ECHO","PULSE","QUANT","APEX"}
+    risk = commander["risk_veto"]
+    if (len(agents) != len(expected) or set(votes) != expected
+            or any(choice not in CLASSES for choice in votes.values())
+            or votes["QUANT"] != "WAIT" or votes["APEX"] != "WAIT"
+            or type(risk) is not bool):
+        raise ValueError("INVALID_RULE_VOTES")
+    longs = sum(choice == "LONG" for choice in votes.values())
+    shorts = sum(choice == "SHORT" for choice in votes.values())
+    proposal = "WAIT"
+    if not risk and max(longs,shorts) >= 3 and min(longs,shorts) == 0:
+        proposal = "LONG" if longs else "SHORT"
+    if (commander["decision"] != proposal
+            or any(type(commander[k]) is not int or commander[k] != n for k,n in
+                   (("long_votes",longs),("short_votes",shorts)))):
+        raise ValueError("INVALID_RULE_CONSENSUS")
+
+    verdict = proposal
+    reason = "CONSENSUS"
+    if risk:
+        reason = "VOLATILITY_VETO"
+    elif proposal == "WAIT":
+        reason = "NO_CONSENSUS"
+    elif proposal == "LONG" and votes["ORBIT"] != "LONG":
+        verdict, reason = "WAIT", "VOLUME_UNCONFIRMED"
+    if panel_window is not None and "local_panel" not in meeting:
+        raise ValueError("MISSING_RULE_PANEL")
+    if "local_panel" in meeting:
+        # Only an explicitly reviewed replay may embed a panel. The
+        # receipt-timed comparison applies its journal veto separately.
+        if panel_window is None:
+            raise ValueError("UNEXPECTED_RULE_PANEL")
+        panel = meeting["local_panel"]
+        verify_discussion(panel_window,dict(meeting,verdict=verdict),panel)
+        if verdict == "LONG" and panel["decision"] != "LONG":
+            verdict, reason = "WAIT", "MODEL_ABSTENTION"
+    if meeting["verdict"] != verdict or meeting["review"] != reason:
+        raise ValueError("INVALID_RULE_REVIEW")
+
+
 def minutes(evidence, index, record):
     """Summarize a verified vote payload against its own recorded rule meeting."""
     history, steps, receipts = evidence
