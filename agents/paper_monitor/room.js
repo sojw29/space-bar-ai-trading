@@ -74,6 +74,32 @@ function chart(){
 }
 new ResizeObserver(chart).observe($('chart'));
 
+function showForward(votes){
+  $('forward').hidden = !votes;
+  $('forward-counts').replaceChildren();
+  $('forward-scores').replaceChildren();
+  if (!votes) return;
+  const valid = votes.status==='VERIFIED' && votes.orders_enabled===false && votes.used_for_book===false;
+  $('forward-status').classList.toggle('warning',!valid || votes.expired);
+  if (!valid){
+    $('forward-status').textContent = '예측 기록을 검증할 수 없어 점수를 숨겼습니다.';
+    return;
+  }
+  $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
+    (votes.expired?' · 모델 유효기간 만료':votes.awaiting_record?' · 다음 기록 대기':'');
+  metrics('forward-counts',[
+    ['저장한 예측',votes.recorded+'회'], ['평가 완료',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
+    ['시세 누락',votes.gap+'개'], ['예측 미기록',votes.missing+'개']
+  ]);
+  for(const [name,stats] of Object.entries(votes.agents)){
+    const item = document.createElement('li');
+    item.append(node('b',name),
+      node('span',stats.brier===null?'채점 대기':'브라이어 '+fmt(stats.brier,4)+' · '+stats.scored+'개'),
+      node('small',stats.directional?'방향 적중 '+stats.correct_direction+' / '+stats.directional:'방향 의견 없음'));
+    $('forward-scores').append(item);
+  }
+}
+
 function showReview(history){
   $('panel-review').hidden = true;
   $('model-history').replaceChildren();
@@ -241,6 +267,7 @@ function render(data){
   }));
   if(!m.executions.length) $('fills').append(node('li','아직 체결이나 거절 기록이 없습니다.'));
   showAdvisory(m.advisory);
+  showForward(m.forward_votes);
   $('identity').textContent = '판단 ID · '+m.decision_id;
   $('content').hidden = false;
   chart();

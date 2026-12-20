@@ -73,3 +73,9 @@ header span{font-size:12px}
 #model-history li{flex-wrap:wrap;gap:6px 14px}
 #model-history li small:last-child:nth-child(4){flex-basis:100%}
 #model-history li span{min-width:160px}
+#forward-status{margin-top:8px}
+#forward-status.warning{color:var(--gold)}
+#forward-scores{margin-bottom:12px}
+#forward-scores li{flex-wrap:wrap}
+#forward-scores li span{min-width:150px}
+@media(min-width:861px){#forward-counts{grid-template-columns:repeat(5,1fr)}}

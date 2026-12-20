@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_advisors import Advisory
 from agents.paper_room_monitor import server
+from agents.paper_room_forward_votes import record
 from test_paper_room_advisors import forced_panel
 from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
@@ -24,7 +25,9 @@ def run(path):
     log.write_text(encode(first)+"\n",encoding="utf-8")
     tail = tuple(completed_bars("BTCUSDT",lambda _:market(),now=NOW)[-56:-1])
     advisory = Advisory(forced_panel(2,2,2), tail)
-    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory)
+    journal = path.with_name("votes.sqlite")
+    record(path,log,journal,advisory,clock=lambda:NOW)
+    httpd,token = server(path,clock=lambda:clock[0],poll_log=log,advisory=advisory,vote_journal=journal)
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -47,6 +50,8 @@ def run(path):
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
             assert "BTC · ETF" in page.locator("#news").inner_text()
+            assert page.locator("#forward-scores li").count()==3
+            assert "채점 대기" in page.locator("#forward-scores").inner_text()
             page.click("#panel-review summary")
             assert page.locator("#model-history li").count()==3
             assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
@@ -100,6 +105,20 @@ def run(path):
             assert "브라이어" in page.locator("#model-history").inner_text()
             assert page.locator("#panel-review").get_attribute("open") is not None
             assert page.evaluate("document.documentElement.scrollWidth")<=320
+            assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            poll = observe(path,provider="bybit",market_fetch=lambda _:market(8),
+                           news_fetch=rss,clock=lambda:NOW+timedelta(minutes=40))
+            with log.open("a",encoding="utf-8") as stream:
+                stream.write(encode(poll)+"\n")
+            clock[0] = NOW.timestamp()+2400
+            page.click("#refresh")
+            page.locator("#forward-scores").get_by_text("브라이어",exact=False).first.wait_for()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            journal.write_bytes(b"unverified")
+            page.click("#refresh")
+            page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
+            assert page.locator("#forward-scores li").count()==0
+            assert page.locator("#ledger").is_visible()
             clock[0]+=600
             page.click("#refresh")
             page.get_by_text("과거 판단 · 시세 지연",exact=True).wait_for()

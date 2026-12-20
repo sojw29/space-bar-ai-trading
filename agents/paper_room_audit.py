@@ -16,7 +16,7 @@ from agents.paper_room_poll_health import reconcile_polls
 from agents.paper_room_review import review_window
 
 
-def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
+def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -32,6 +32,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
         rebuilt = replay(history,trace=True)
         digests = []
         observed_steps = set()
+        receipts = {}
         headlines = NewsHistory()
         prior_count = count = backfilled = degraded = 0
         previous_time = None
@@ -73,6 +74,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
                     or encode(row["summary"]) != encode(rebuilt["summaries"][n-LOOKBACK])):
                 raise ValueError("REPLAY_DIVERGENCE")
             observed_steps.add(n-LOOKBACK)
+            if with_evidence:
+                receipts[n-1] = (observed, digest)
             backfilled += missed
             degraded += int(row["news"]["degraded"])
             count += 1
@@ -89,6 +92,10 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
 
     if poll_log is not None:
         result["poll_health"] = reconcile_polls(poll_log, digests)
+    if with_evidence:
+        # Local-only input for the separate forecast journal. Never serialize
+        # the full history or trace in the monitor response.
+        result["_evidence"] = (history, rebuilt["timeline"], receipts)
     if with_monitor:
         # Use this same read transaction's verified values. Never re-open the
         # database between reconciliation and selecting the displayed decision.
