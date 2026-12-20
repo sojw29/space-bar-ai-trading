@@ -205,6 +205,36 @@ difference was 1.5079 bp. A separate decimal calculation using the
 stored bars and direct observation timestamps reproduced both directions.
 The sample does not establish long-term feed reliability or profitability.
 
+### Inspect the latest rule disagreement
+
+Expand the venue comparison under the price. When the latest verdicts
+agree, the summary still shows the count of earlier differences in the
+comparison window. The table identifies the most recent differing
+five-minute bar by its opening time in UTC. It shows both closes,
+reviewed verdicts, long and short vote counts, vetoes and volume ratios.
+Each ratio uses that venue's own preceding 20 completed bars. A missing
+ratio stays unavailable. Individual rows show only agents whose
+directional votes differed. An APEX volatility veto can change the
+verdict even when all directional votes match.
+
+The API includes this comparison in
+`readiness.venue_comparison.last_disagreement` only for a paired view.
+It is null if no directly observed pair disagreed in the rolling window.
+The detail comes from the same two audited meetings as the count. It
+excludes the separate learned panel and carries no execution instruction.
+The chart button selects the direct primary candle while it remains
+among the latest 48 bars. Older details remain readable until they leave
+the comparison window. A stale or unavailable comparison clears the table.
+
+In a later field check, 58 direct pairs through the 08:15 UTC candle
+on 2026-12-20 included one disagreement. On the 07:45 UTC candle
+ATLAS and PULSE voted long on both venues. Bybit volume was 0.9360
+times its previous average and ORBIT waited. OKX volume was 1.7323
+times its average on a rising candle and ORBIT voted long. The latter
+met the 1.3 volume threshold and brought the OKX count to three long
+votes. The Bybit rule book waited. The separately recorded learned
+reviews both waited. This comparison does not assess profitability.
+
 ### Verify a reference after restarting the monitor
 
 Use the local `--check` command before shutdown and retain the

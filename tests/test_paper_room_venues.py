@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
@@ -78,6 +79,52 @@ class VenueTests(unittest.TestCase):
         self.now += timedelta(minutes=5)
         self.assertEqual(self.comparison()["status"],"PRIMARY_STALE")
         self.assertNotIn("reference_close",self.comparison())
+
+    def test_last_disagreement_belongs_to_its_original_meeting_in_both_directions(self):
+        first = self.comparison()
+        detail = first["last_disagreement"]
+        self.assertEqual(detail["bar_open_ms"],first["bar_open_ms"])
+        self.assertEqual(detail["primary"],dict(close=99.9,verdict="LONG",review="CONSENSUS",
+                         long_votes=4,short_votes=0,risk_veto=False,volume_ratio=1.8182))
+        self.assertEqual(detail["reference"],dict(close=99.9*1.01,verdict="WAIT",review="VOLUME_UNCONFIRMED",
+                         long_votes=3,short_votes=0,risk_veto=False,volume_ratio=1.0))
+        self.assertEqual(detail["vote_differences"],[dict(agent="ORBIT",primary="LONG",reference="WAIT")])
+        self.poll(1)
+        self.assertNotIn("last_disagreement",self.comparison())
+        self.poll(1,peer=True)
+        later = self.comparison()
+        self.assertEqual(later["primary_verdict"],later["reference_verdict"])
+        self.assertEqual(later["last_disagreement"],detail)
+        reverse = snapshot(self.ref[0],self.now.timestamp,poll_log=self.ref[1],reference=self.primary)
+        other = reverse["readiness"]["venue_comparison"]["last_disagreement"]
+        self.assertEqual((other["primary"],other["reference"]),(detail["reference"],detail["primary"]))
+        self.assertEqual(other["vote_differences"],[dict(agent="ORBIT",primary="WAIT",reference="LONG")])
+        self.now += timedelta(minutes=5)
+        self.assertNotIn("last_disagreement",self.comparison())
+
+    def test_most_recent_direct_disagreement_can_be_a_veto_with_identical_votes(self):
+        from agents.paper_room import LOOKBACK
+        from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+        first = LOOKBACK-1
+        bars = [{"timestamp_ms":i*INTERVAL_MS,"close":100.} for i in range(first+4)]
+        steps = [self.view()["monitor"]["latest"]]*4
+        peer = deepcopy(steps[0])
+        meeting = peer["meeting"]
+        meeting.update(verdict="WAIT",review="VOLATILITY_VETO")
+        meeting["analysis"]["agents"].reverse()
+        meeting["analysis"]["commander"].update(risk_veto=True,decision="WAIT")
+        indices = dict.fromkeys(range(first,first+4))
+        direct = dict(indices)
+        del direct[first+2]
+        report = _paired({"source":"primary","_evidence":(bars,steps,indices)},
+                         {"source":"other","_evidence":(bars,[peer,peer,peer,steps[-1]],direct),
+                          "poll_health":{"last_poll_utc":NOW.isoformat(),"market_status":"OK"}},NOW.timestamp())
+        self.assertEqual((report["different_verdicts"],report["excluded_bars"]),(2,1))
+        detail = report["last_disagreement"]
+        self.assertEqual(detail["bar_open_ms"],bars[first+1]["timestamp_ms"])
+        self.assertEqual(detail["vote_differences"],[])
+        self.assertTrue(detail["reference"]["risk_veto"])
+        self.assertFalse(detail["primary"]["risk_veto"])
 
     def test_same_venue_future_time_or_unreadable_reference_cannot_supply_prices(self):
         with self.assertRaisesRegex(ValueError,"REFERENCE_REQUIRES_POLL_LOG"):
@@ -278,9 +325,13 @@ class VenueTests(unittest.TestCase):
         receipts = dict.fromkeys(range(first,len(bars)))
         direct = dict(receipts)
         del direct[first+17]
+        other_steps = steps.copy()
+        other_steps[0] = other_steps[17] = {"meeting":{"verdict":"SHORT"}}
         report = _paired({"source":"primary","_evidence":(bars,steps,receipts)},
-                         {"source":"other","_evidence":(peer,steps,direct),
+                         {"source":"other","_evidence":(peer,other_steps,direct),
                           "poll_health":{"last_poll_utc":NOW.isoformat(),"market_status":"OK"}},NOW.timestamp())
         self.assertEqual(report["paired_bars"],287)
         self.assertEqual(report["excluded_bars"],1)
         self.assertEqual(report["max_absolute_bps"],0.)
+        self.assertEqual(report["different_verdicts"],0)
+        self.assertIsNone(report["last_disagreement"])

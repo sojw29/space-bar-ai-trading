@@ -57,6 +57,15 @@ def run(path):
             page.click("#venue-status")
             assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
             assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
+            disagreement = page.locator("#venue-disagreement")
+            assert disagreement.locator("thead th").all_text_contents()==["항목","BYBIT","OKX"]
+            assert disagreement.locator(".vote-difference > *").all_text_contents()==["ORBIT","상승","관망"]
+            assert disagreement.locator("tr").filter(has_text="거래량 비율").locator("td").all_text_contents()==["1.8182배","1.0000배"]
+            assert "거래량 미확인" in disagreement.inner_text()
+            disagreement.locator("button").click()
+            assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
+            assert page.locator("#candle-reset").is_enabled()
+            page.click("#candle-reset")
             assert page.locator("#decision").inner_text()=="모의 진입 대기"
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
@@ -159,6 +168,7 @@ def run(path):
             assert "과거 기록" in page.locator("#checks").inner_text()
             assert not page.locator("#venue-check").is_visible()
             assert not page.locator("#venue-metrics").text_content()
+            assert not disagreement.is_visible() and not disagreement.text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             clock[0]+=1
@@ -182,6 +192,7 @@ def run(path):
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "최신 봉 시각이 다릅니다" in page.locator("#venue-status").inner_text()
             assert not page.locator("#venue-metrics").text_content()
+            assert not disagreement.is_visible() and not disagreement.text_content()
             assert page.locator("#minutes-votes").inner_text()==initial_minutes
             values=[float(v) for v in page.locator("#settlement dd").all_text_contents()]
             assert all(x>0 for x in values[:4])
