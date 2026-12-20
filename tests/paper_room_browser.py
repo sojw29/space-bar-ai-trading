@@ -197,7 +197,10 @@ def run(path):
             assert not page.locator("#fit-counts").is_visible()
             limits = page.locator("#fit-limits")
             assert "현재 모델" in limits.inner_text()
-            assert "ORBIT · 상승 상한 48.52% · 하락 상한 46.78%" in limits.inner_text()
+            assert limits.locator("tbody th").all_text_contents()==["ATLAS","ORBIT","ECHO"]
+            orbit_bounds = limits.locator("tbody tr").nth(1)
+            assert orbit_bounds.locator(".warning").all_text_contents()==[
+                "확률 47.15%","격차 2.41%p","확률 46.78%","격차 0.01%p"]
             assert "합의 불가" not in limits.inner_text()
             selector.select_option(index=1)
             assert "선택한 모델" in limits.inner_text()

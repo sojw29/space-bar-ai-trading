@@ -96,6 +96,11 @@ header span{font-size:12px}
 #fit-scope p{word-break:keep-all;margin-top:4px}
 #fit-limits{display:grid;gap:4px;word-break:keep-all}
 #fit-limits .warning{color:var(--gold)}
+#fit-limits table{border-collapse:collapse;width:100%;max-width:620px;font-size:13px}
+#fit-limits :is(th,td){border-top:1px solid var(--line);text-align:right;padding:5px 0}
+#fit-limits th:first-child{text-align:left}
+#fit-limits span{display:inline-block;white-space:nowrap;margin-left:6px}
+@media(max-width:440px){#fit-limits table{font-size:12px}#fit-limits span{display:block;margin-left:0}}
 #forward-scores .warning{color:var(--gold)}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}

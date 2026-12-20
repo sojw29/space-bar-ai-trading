@@ -25,6 +25,7 @@ from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
 from agents.paper_room_timing import WindowTiming, slot_ms, wait_for_slot
 from agents.paper_room_uncertainty import gain_uncertainty
+from agents.paper_room_vote_bounds import joint_vote_limits
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
@@ -236,7 +237,7 @@ class _FitScores:
     def report(self, panel):
         last = explain_proposal(panel,*self.latest_directional) if self.latest_directional else None
         return {"last_proposal":last, "training_sha256":self.digest, "trained_through_ms":self.cutoff,
-                "vote_limits":self.limits,
+                "vote_limits":self.limits, "joint_vote_limits":joint_vote_limits(panel),
                 **{k:self.counts[k] for k in ("recorded","matured","pending","gap","missing","awaiting_record")},
                 "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report(),
                 "contributions":self.contributions.report()}

@@ -2549,9 +2549,11 @@ trials. It cannot choose a model, change a vote or release a strategy.
 
 In **트레이더 성적**, the pooled view labels the latest model separately
 from the pooled scores. Selecting a training cutoff shows that fit's
-limits. **상승 합의 불가** means at least two traders cannot reach the
-50% LONG probability requirement anywhere in their input ranges.
-The SHORT check is separate. A new fit can change either result.
+limits. **상승 합의 불가** means at least two traders cannot meet
+the LONG voting requirements anywhere in their input ranges. The SHORT
+check is separate. A new fit can change either result.
+
+#### Original probability bounds
 
 The inspector exposes `fit_scores[].vote_limits`. For historical data,
 run `python -m agents.paper_room_delayed history.csv` and inspect
@@ -2596,6 +2598,79 @@ each rounded limit on these 59 fits and the two field fits. All 50,829
 historical trader forecasts stayed within those limits. The absence
 of reviewed buys under these fits cannot demonstrate good timing or
 effective loss avoidance. Keep the registered experiment unchanged.
+
+#### Bound probability and the lead over both rivals
+
+The monitor now shows two upper bounds for each trader and direction.
+Yellow marks a bound below the 50% probability or 10 percentage point
+lead requirement. Each trader counts at most once toward exclusion,
+even when both bounds fall short. An unknown bound cannot exclude a vote.
+Reaching either upper bound or reaching both at once may be impossible.
+
+The journal inspector returns `fit_scores[].joint_vote_limits`. Its
+`bounds` entries give `probability_bp` and `lead_bp` in basis points,
+or null for unavailable fits. Use the following offline command to
+inspect the same bounds on rolling daily fits from a local V244 CSV.
+
+```sh
+python -m agents.paper_room_vote_bounds history.csv
+```
+
+The calculation uses the fitted weights alone. It does not read future
+outcomes to set limits. The original `vote_limits` fields remain available
+for comparison. The separately registered delayed experiment, ballot
+thresholds, paper positions and release screen are unchanged.
+
+For a target direction, let u and v denote the rival logits minus the
+target logit. Define S = exp(u) + exp(v) and M = max(u, v). Then
+
+* The target probability is `1 / (1 + S)`.
+* Its positive lead over the strongest rival is
+  `max(0, 1 − exp(M)) / (1 + S)`.
+
+To bound both from above, find lower bounds on log(S) and M. Start with
+separate minima of u and v. For each t in 0, 1/64, …, 1, minimize the
+affine function `t u + (1 − t) v` at the vertices of the same input
+region. Its minimum bounds M from below. Adding binary entropy
+`−t ln(t) − (1 − t) ln(1 − t)` gives a lower bound on log(S) by the
+weighted arithmetic–geometric mean inequality. Use zero for endpoint
+entropy. Keep the largest lower bound for each quantity. A coarser grid
+can only weaken this test.
+
+ATLAS uses the original box. ORBIT uses four corners with capped
+volume ratio r in {0, 4} and clipped body b in {−3, 3}. The vector
+`(r − 1, b, b r)` lies in their convex hull by bilinear interpolation.
+ECHO uses separate segments for the two breakout flags and neither
+flag. The position ranges are [1, 2] above, [−2, −1] below and
+[−1, 2] inside. The inside upper endpoint also covers overflow while
+doubling an extreme price difference. Take the largest upper bound
+across segments. Add 1e−10 to each final bound before rounding upward
+to basis points. A reported lead of 0.01 pp can result from padding zero.
+
+Offline checks on the initial BTCUSDT field fits gave these upper bounds.
+A lead is measured in percentage points (pp).
+
+| Venue | Trader | LONG probability | LONG lead | SHORT probability | SHORT lead |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Bybit | ATLAS | 33.49% | 0.01 pp | 37.43% | 5.80 pp |
+| Bybit | ORBIT | 39.32% | 8.59 pp | 39.86% | 0.67 pp |
+| Bybit | ECHO | 30.25% | 0.01 pp | 34.48% | 0.01 pp |
+| OKX | ATLAS | 32.46% | 0.01 pp | 38.26% | 7.28 pp |
+| OKX | ORBIT | 38.03% | 6.94 pp | 42.17% | 4.99 pp |
+| OKX | ECHO | 29.70% | 0.01 pp | 34.90% | 0.01 pp |
+
+Across the same 59 previously inspected daily fits, 283 of 354
+directional probability bounds tightened. All 59 still excluded LONG.
+The SHORT exclusion count rose from 57 to 58. In the first development
+fit, the ATLAS SHORT upper bound fell to 49.88% and ECHO was already
+below 50%. The one remaining fit has no feasibility guarantee. All
+50,829 historical trader forecasts respected both bounds. Independent
+46-digit decimal calculations using weighted geometric means matched
+the 732 rounded bounds across these fits and the two field fits. In
+3,000 synthetic panels, none of 485 actual confirmations was excluded.
+The 165 Bybit and 158 OKX records through the 2026-12-20 17:30 UTC
+poll respected all available bounds. These diagnostics provide no
+evidence of profitability.
 
 ### Accelerated boundary test
 
