@@ -145,7 +145,9 @@ def assess(report, trial=None):
         checks["forecasts"] = "GAPS"
     elif report["monitor"]["latest"]["bar_open_ms"] - votes["latest_bar_open_ms"] > INTERVAL_MS:
         checks["forecasts"] = "RECORDER_LATE"
-    elif not votes["matured"]:
+    elif votes.get("active_records") == 0:
+        checks["forecasts"] = "RECORDER_LATE"
+    elif not votes["matured"] or votes.get("active_matured") == 0:
         checks["forecasts"] = "AWAITING_OUTCOME"
     elif any(a["scored"] != votes["matured"] for a in votes["agents"].values()):
         checks["forecasts"] = "INCOMPLETE_SCORES"

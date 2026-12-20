@@ -63,7 +63,7 @@ def run(path):
             page.get_by_text("최근 수집 성공",exact=False).wait_for()
             for width in (1280,390,320):
                 page.set_viewport_size({"width":width,"height":940})
-                page.wait_for_function("document.querySelector('#chart').clientWidth > 0")
+                page.locator("#chart").wait_for(state="visible")
                 assert page.evaluate("document.documentElement.scrollWidth")<=width
             clock[0]+=1
             with log.open("a",encoding="utf-8") as stream:
