@@ -500,7 +500,11 @@ foreground refresh interval is 20 seconds. After 12 seconds without a
 complete response the browser hides the prior book and clears the chart.
 The same request can finish a slow replay for up to 60 seconds in total.
 Refreshes do not queue additional requests while it runs. At the deadline
-the browser aborts the request and ignores late responses. Server-side
+the browser aborts the request and ignores late responses. It also
+checks elapsed time after reading the response, since a suspended
+timer can run after the response handler. While the page is frozen
+or in the back-forward cache, reconnect events cannot reopen the book.
+Resuming a visible page starts a new verification. Server-side
 verification may still be finishing when a retry arrives. A busy server
 returns 503 without sending book data. Returning to the tab or coming
 online requests a fresh snapshot. A superseded response cannot restore
@@ -532,15 +536,24 @@ failed request cannot advance either the time or history checkpoint.
 Once the clock catches up, the server can resume checking snapshots.
 A new candle can reduce the displayed age while the server clock advances.
 
-The page keeps the highest measured age of the current decision across
-refreshes and temporary network outages. It considers elapsed device
-wall time and monotonic time, including request latency. A large forward
-jump can conservatively expire a decision. Reversing that jump or
-refreshing the same candle cannot restore it as current. The next
-verified decision starts its own age measurement. A successful same-bar
-retry can clear a feed failure if the candle has not expired. The page
-does not persist age across a full reload. Restarting the server clears
-its time checkpoint. These guards cannot authenticate either clock.
+The page estimates the latest verified time from the candle close,
+server-reported age and request duration. It also advances its prior
+estimate by the larger of elapsed wall time and elapsed monotonic time.
+The later estimate wins. Subtracting the actual close prevents a single
+late candle from erasing a longer outage. For example, if a candle is
+640 seconds old and only the next five-minute candle arrives, that
+decision is at least 340 seconds old and remains historical. A successful
+same-bar retry can clear a feed failure if the candle has not expired.
+
+For same-tab reloads and history restores, the page saves three numbers
+in session storage under `monitor-clock-v1`. They are the estimated time
+and the two device clock readings. The token is stored separately.
+A malformed timing record hides the book. With storage blocked the
+estimate survives only in the current document and reopening requires
+the private URL. A new independent tab has no prior estimate. A large
+forward clock jump can conservatively expire several candles until the
+feed catches up. Restarting the server clears its own time checkpoint.
+Neither clock nor browser storage is authenticated by these checks.
 
 The monitor and recorder remember their last verified prefixes in memory.
 Restarting rotates the monitor access token. By default a new process
@@ -557,7 +570,12 @@ PYTHONPATH=.:tests python tests/paper_room_reconnect.py
 ```
 
 The second test exercises network loss during a candle change, late
-responses, resume, tab reload and monitor restart at 320 px. A separate
+responses, simulated freeze and history events, tab reload, clock
+changes, unavailable or damaged storage and monitor restart at 320 px.
+A separate local headless Chromium check switched tabs and used
+`Page.setWebLifecycleState` to freeze and resume the background page.
+At 320, 390 and 1280 px the book stayed hidden while frozen and one
+request loaded the new decision on returning to the tab. A separate
 local smoke test used an ephemeral OpenSSH forward between two loopback
 addresses. Disconnecting it hid the book on refresh. Reconnecting restored
 the same decision ID. This covers a local tunnel only. A physical phone,
