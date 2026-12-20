@@ -717,6 +717,36 @@ matches before scoring stored probabilities. These local consistency
 checks cannot authenticate wall clocks, prevent replacement of an entire
 database or prove independent out-of-sample performance.
 
+### Inspect the last recorded meeting
+
+Journal inspection and the private monitor now include `last_meeting`.
+The monitor's saved meeting section shows the rule proposal, three votes,
+the basis of each vote, peer support and opposition, and the panel's
+conclusion. It uses the original recorded signal bar, observation and
+issuance times. If a newer bar has arrived, the section labels the meeting
+as earlier. The separate current advisory section uses the latest bar.
+Neither view changes an existing receipt or the rule ledger.
+
+A second check re-derives each vote from its probabilities, checks its
+features against its own history window and validates the common cutoff.
+It groups votes by direction, then verifies all peer lists, veto precedence
+and the final decision. This runs before journal insertion, during journal
+verification and on the monitor's current advisory. The normal model
+replay remains responsible for reproducing the probabilities and training
+identity. The second check shares the feature functions and is not an
+independent estimate of predictive performance.
+
+Under the existing panel policy a risk veto, unavailable evidence or
+opposing directional votes prevents confirmation. A neutral vote supplies
+no directional support. Two matching votes can confirm a directional
+proposal only when no higher-priority restriction applies. The model
+review can withhold entries in the separate delayed simulation. It
+cannot create a new trade or cancel an exit. On model failure or a
+disputed result, the recorder cannot advance with that result. A failed
+journal verification clears the displayed minutes and scores. The
+separately audited rule ledger remains visible. This UI shows structured
+votes and cross-reviews, with no generated dialogue or external inference.
+
 ### Verify a session after restart
 
 Successful recorder events, journal inspections and monitor `--check`

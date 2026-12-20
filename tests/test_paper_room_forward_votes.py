@@ -357,3 +357,55 @@ class ForwardVotesTests(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 worker.join(5)
+
+    def test_persisted_minutes_stay_attached_to_recorded_bar(self):
+        self.save()
+        first=self.read()["last_meeting"]
+        self.assertEqual((first["proposal"],first["reason"],first["decision"]),("LONG","DISAGREEMENT","WAIT"))
+        self.assertEqual(first["participants"][0]["opposition"],["ORBIT"])
+        self.assertFalse(first["orders_enabled"])
+        self.assertFalse(first["used_for_book"])
+        self.poll(1)
+        self.assertEqual(self.read()["last_meeting"],first)
+        self.save()
+        self.assertGreater(self.read()["last_meeting"]["signal_ms"],first["signal_ms"])
+
+    def test_disagreement_survives_misreported_consensus_before_journal_write(self):
+        from agents.paper_room_advisors import Panel
+        original=Panel.discuss
+        def misreport(panel,*args):
+            result=original(panel,*args)
+            result.update(decision="LONG",reason="CONFIRMED")
+            return result
+        with patch.object(Panel,"discuss",misreport):
+            with self.assertRaisesRegex(ValueError,"INVALID_PANEL_VERDICT"):
+                self.save()
+            self.assertFalse(self.journal.exists())
+            view=snapshot(self.db,self.now.timestamp,self.advisor,self.log)
+            self.assertEqual(view["monitor"]["advisory"]["status"],"MODEL_UNAVAILABLE")
+            self.assertTrue(view["reconciled"])
+
+    def test_failed_local_model_cannot_change_rule_book_or_advance_journal(self):
+        from agents.paper_room_advisors import Advisor
+        self.save()
+        self.poll(1)
+        raw=self.journal.read_bytes()
+        baseline=snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        predict=Advisor.predict
+        def outage(model,window):
+            if model.name=="ORBIT":
+                raise RuntimeError("private diagnostic")
+            return predict(model,window)
+        with patch.object(Advisor,"predict",outage):
+            with self.assertRaisesRegex(ValueError,"INVALID_MODEL_REVIEW"):
+                self.save()
+            blocked=snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+            self.assertEqual(blocked["monitor"]["advisory"]["status"],"MODEL_UNAVAILABLE")
+            self.assertEqual(blocked["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+            self.assertEqual(blocked["readiness"]["evidence_screen"],"BLOCKED")
+            self.assertNotIn("private diagnostic",encode(blocked))
+            self.assertEqual(blocked["monitor"]["latest"],baseline["monitor"]["latest"])
+            self.assertEqual(blocked["summary"],baseline["summary"])
+        self.assertEqual(raw,self.journal.read_bytes())
+        self.assertTrue(self.save())
+        self.assertEqual(self.read()["recorded"],2)

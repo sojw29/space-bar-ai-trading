@@ -1,0 +1,73 @@
+from copy import deepcopy
+from itertools import product
+import unittest
+
+from agents.paper_room_minutes import verify_discussion
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_advisors import forced_panel
+else:
+    from test_paper_room import candles
+    from test_paper_room_advisors import forced_panel
+
+
+def meeting(proposal="LONG", risk=False):
+    return {"verdict":proposal,"analysis":{"commander":{"risk_veto":risk}}}
+
+
+class MinutesTests(unittest.TestCase):
+    def setUp(self):
+        self.window=candles()[-55:]
+        self.split=forced_panel(0,1,0).discuss(self.window,"LONG",False)
+
+    def test_all_directional_and_neutral_combinations_under_each_risk_state(self):
+        for choices in product(range(3),repeat=3):
+            panel=forced_panel(*choices)
+            for proposal,risk in product(("LONG","SHORT","WAIT"),(False,True)):
+                result=panel.discuss(self.window,proposal,risk)
+                verify_discussion(self.window,meeting(proposal,risk),result)
+                if risk or (0 in choices and 1 in choices):
+                    self.assertEqual(result["decision"],"WAIT")
+
+    def test_reject_missing_participant_false_support_or_suppressed_objection(self):
+        for change in (lambda d:d["votes"].pop(),
+                       lambda d:d["peer_reviews"].pop(),
+                       lambda d:d["votes"][1].update(agent="ECHO"),
+                       lambda d:d["peer_reviews"][0].update(support=["ORBIT"]),
+                       lambda d:d["peer_reviews"][2].update(opposition=[]),
+                       lambda d:d.update(reason="CONFIRMED",decision="LONG"),
+                       lambda d:d.update(orders_enabled=True)):
+            bad=deepcopy(self.split)
+            change(bad)
+            with self.assertRaises(ValueError):
+                verify_discussion(self.window,meeting(),bad)
+
+    def test_cannot_override_risk_or_turn_an_abstention_into_a_signal(self):
+        result=forced_panel(0,0,2).discuss(self.window,"LONG",False)
+        for original in (meeting(risk=True),meeting("WAIT"),meeting("SHORT")):
+            with self.assertRaisesRegex(ValueError,"INVALID_PANEL_VERDICT"):
+                verify_discussion(self.window,original,result)
+        result["votes"][2]["decision"]="LONG"
+        with self.assertRaisesRegex(ValueError,"MODEL_VOTE_MISMATCH"):
+            verify_discussion(self.window,meeting(),result)
+
+    def test_missing_evidence_has_priority_even_when_two_support_entry(self):
+        self.window[-1]["volume"]=0
+        result=forced_panel(0,0,0).discuss(self.window,"LONG",False)
+        verify_discussion(self.window,meeting(),result)
+        self.assertEqual(result["reason"],"INCOMPLETE_EVIDENCE")
+        result.update(reason="CONFIRMED",decision="LONG")
+        with self.assertRaisesRegex(ValueError,"INVALID_PANEL_VERDICT"):
+            verify_discussion(self.window,meeting(),result)
+
+    def test_feature_cutoff_distribution_and_margin_integrity(self):
+        for change in ({"features":(8,9,10)},{"training_samples":True},
+                       {"trained_through_ms":self.window[-1]["timestamp_ms"]},
+                       {"probabilities":{"LONG":True,"SHORT":0,"WAIT":0}},
+                       {"probabilities":{"LONG":.51,"SHORT":.46,"WAIT":.03}},
+                       {"probabilities":{"LONG":.55,"SHORT":.45,"WAIT":.2}},
+                       {"probabilities":{"LONG":float("nan"),"SHORT":.3,"WAIT":.1}}):
+            bad=deepcopy(self.split)
+            bad["votes"][0].update(change)
+            with self.assertRaises(ValueError):
+                verify_discussion(self.window,meeting(),bad)

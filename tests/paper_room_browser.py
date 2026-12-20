@@ -59,6 +59,11 @@ def run(path):
             assert "청산 표본 부족" in page.locator("#checks").inner_text()
             assert "다음 채점" in page.locator("#forward-next").inner_text()
             assert not page.locator("#forward-outcome").inner_text()
+            page.click("#minutes summary")
+            assert page.locator("#minutes-votes li").count()==3
+            assert "최신 관측 봉" in page.locator("#minutes-time").inner_text()
+            assert "규칙 원안 상승 → 모델 결론 관망" in page.locator("#minutes-result").inner_text()
+            initial_minutes=page.locator("#minutes-votes").inner_text()
             page.click("#panel-review summary")
             assert page.locator("#model-history li").count()==3
             assert "진입 후보 1건 중 모델 동의 0건" in page.locator("#panel-coverage").inner_text()
@@ -99,6 +104,8 @@ def run(path):
                 stream.write(encode(next_bar)+"\n")
             page.click("#refresh")
             page.get_by_text("모의 보유",exact=True).wait_for()
+            assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
+            assert page.locator("#minutes-votes").inner_text()==initial_minutes
             # The original ledger has filled. The delayed book must still wait.
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             assert not page.locator("#news-retry").is_visible()
@@ -138,6 +145,9 @@ def run(path):
             journal.write_bytes(b"unverified")
             page.click("#refresh")
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
+            assert not page.locator("#minutes").is_visible()
+            assert page.locator("#minutes-votes li").count()==0
+            assert not page.locator("#minutes-result").inner_text()
             assert page.locator("#forward-scores li").count()==0
             assert not page.locator("#forward-outcome").inner_text()
             assert not page.locator("#forward-reference").is_visible()
