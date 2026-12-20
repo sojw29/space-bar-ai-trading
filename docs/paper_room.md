@@ -362,6 +362,63 @@ All 119 model verdicts matched, though ORBIT's SHORT probability
 differed by up to 2.37 percentage points. This comparison measures
 agreement only. It has no effect on orders, risk checks or release gates.
 
+### Check continuous recording on both venues
+
+Use the same two journals and poll logs as above. Read **공통 연속 기록**
+in the private venue comparison or inspect
+`readiness.venue_comparison.recorded_panels.shared_day` with `--check`.
+The rolling price comparison keeps at most 288 pairs. Even 288 consecutive
+five-minute records span just 23 hours and 55 minutes between bar opens.
+The following check uses the full audited histories.
+
+- Align the latest directly observed bar on both venues. For each side,
+  count the current uninterrupted market and usable-news runs and work
+  backward through consecutive verified forecasts. The six counts share
+  the same end bar. Their minimum is `bars`. A failed poll or backfill
+  restarts market and news coverage. A same-bar retry without a usable
+  feed can reset news alone. An absent forecast ends the backward scan.
+- A fresh observer can be one bar ahead of either journal. Show which
+  venue lacks the current forecast with `latest_recorded`. In that case
+  report the suffix ending one bar earlier and withhold `covered`.
+  A newly broken feed still resets its run. Never skip a second missing
+  bar or borrow an earlier record. Missing or unverified journals, stale
+  books and different latest bars suppress this measurement.
+- The later forecast issuance on the first common bar starts the shared
+  interval. The earlier direct observation on the last common bar ends
+  it. Each forecast follows its own market and news observation. Floor
+  the overlap to whole seconds and use zero for a single bar or no
+  overlap. Duplicate polls, file modification times and time spent
+  looking at the page cannot extend the interval.
+- `covered` requires current forecasts on both sides, at least 289 bars
+  and 86,400 common seconds. A recorded abstention counts as a meeting.
+  `complete_probability_bars` separately counts bars with all three
+  probability vectors on both sides. A missing estimate on either side
+  excludes a bar from that count once.
+
+This optional diagnostic covers recording continuity only. The primary
+checks for supervision, model results, strategy and operational readiness
+remain separate. No coverage result enables an order.
+
+Through the 18:00 UTC poll on 2026-12-20, the rolling view contained
+174 common observations and 164 pairs of forecasts. The uninterrupted
+run was 61 bars following a Bybit poll failure. The later first issuance
+was 13:01:00.131016 UTC and the earlier last observation was
+18:00:16.107018 UTC, giving 17,955 common seconds. All 61 bars had
+complete probability vectors. Rebuilding the intersection from the
+two raw poll logs and journal copies reproduced the counts and duration
+in either venue order.
+
+Synthetic paired replays with a five-second delay from each receipt
+to its forecast illustrate the boundary. Reversing the venues and
+replaying from saved checkpoints with isolated traders gave identical
+results. The strategy screen stayed blocked throughout.
+
+| Consecutive records per venue | Rolling price pairs | Shared seconds | Day covered |
+| ---: | ---: | ---: | --- |
+| 288 | 288 | 86,095 | No |
+| 289 | 288 | 86,395 | No |
+| 290 | 288 | 86,695 | Yes |
+
 ### Compare the two paper portfolios
 
 Expand the venue comparison and read **모의 보유 비교**. The two

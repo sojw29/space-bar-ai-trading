@@ -225,6 +225,12 @@ header span{font-size:12px}
 #venue-check :is(#venue-news,#venue-positions,#venue-panels,.paired-opinions) dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}
 #venue-check :is(#venue-news,#venue-positions,#venue-panels,.paired-opinions) dl>div{display:block;padding:6px 0}
 #venue-check :is(#venue-news,#venue-positions,#venue-panels,.paired-opinions) dd{text-align:left;font-size:14px;font-weight:600}
+#venue-panels .shared-day{border-block:1px solid var(--line);margin:10px 0;padding:10px 0}
+.shared-day table{width:100%;max-width:460px;border-collapse:collapse;margin:6px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.shared-day :is(td,th){text-align:right;padding:3px 0}
+.shared-day th:first-child{text-align:left}
+.shared-day .shortest{color:#eff5ff;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.shared-day small{display:block;margin-top:5px}
 #venue-positions .intent-difference{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}
 #venue-positions b{color:#eff5ff;font-weight:600}
 #venue-disagreement .bar strong{font-size:14px;color:var(--gold)}

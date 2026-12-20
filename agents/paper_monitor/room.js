@@ -1318,6 +1318,47 @@ function showNews(news, summary, polls){
 const learnedNames = ['ATLAS','ORBIT','ECHO'];
 const targetLabels = {LONG:'상승',SHORT:'하락',WAIT:'중립'};
 
+function showSharedDay(box,data,stamp,primary,peer){
+  const day = data.shared_day;
+  if (day===undefined) return;
+  const {bars,elapsed_seconds:seconds,complete_probability_bars:complete,first_bar_ms:first,last_bar_ms:last} = day;
+  const streams = [[primary,day.primary],[peer,day.reference]];
+  const limits = streams.flatMap(([,r])=>[r.market,r.news,r.forecasts]);
+  const absent = streams.filter(([,r])=>!r.latest_recorded).map(([name])=>name);
+  const skip = absent.length ? 1 : 0;
+  if (day.required_bars!==289 || day.used_for_screen!==false ||
+      !streams.every(([,r])=>typeof r.latest_recorded==='boolean' && r.news<=r.market) ||
+      ![bars,seconds,complete,...limits].every(n=>Number.isSafeInteger(n) && n>=0) ||
+      bars!==Math.min(...limits) || complete>bars || Math.min(bars,288-skip)>data.paired ||
+      day.covered!==(!skip && bars>=289 && seconds>=86400)) throw Error();
+  if (bars){
+    if (last!==stamp-skip*300000 || first!==last-(bars-1)*300000 ||
+        seconds<(bars-2)*300 || seconds>=bars*300 || (bars===1 && seconds!==0)) throw Error();
+  } else if (first!==null || last!==null || seconds!==0) throw Error();
+
+  const card = node('div','','shared-day');
+  const status = skip?'최신 봉 기록 확인 필요':day.covered?'24시간 충족':'24시간 미충족';
+  card.append(node('strong','공통 연속 기록 · '+status,day.covered?'':'warning'));
+  if (skip) card.append(node('small',absent.join(' · ')+' 예측 기록 없음 · 직전 봉까지 집계'));
+  card.append(node('p',bars+'봉 / 최소 289봉 · '+elapsedTime(seconds)));
+  if (bars) card.append(node('small','대상 봉 '+utc(first)+' ~ '+utc(last)));
+  const table = node('table','');
+  table.setAttribute('aria-label','거래소별 연속 기록 봉 수');
+  const header = table.createTHead().insertRow();
+  for (const label of ['거래소','시세','뉴스','예측']) header.append(node('th',label));
+  const body = table.createTBody();
+  for (const [name,run] of streams){
+    const row = body.insertRow();
+    row.append(node('th',name));
+    for (const n of [run.market,run.news,run.forecasts]){
+      row.append(node('td',fmt(n,0)+'봉',n===bars?'shortest':''));
+    }
+  }
+  card.append(table,node('small','양쪽 세 모델의 확률이 모두 있는 봉 '+complete+'개'),
+    node('small','전체 기록에서 가장 짧은 연속 구간을 봅니다. 첫 봉의 늦은 예측 발행부터 마지막 봉의 이른 시세 수신까지 계산하며 운용 승인과 무관합니다.'));
+  box.append(card);
+}
+
 function showVenuePanels(c,primary,peer){
   const data = c.recorded_panels;
   if (!data) return;
@@ -1336,6 +1377,7 @@ function showVenuePanels(c,primary,peer){
     [primary+'만 저장',data.primary_only],[peer+'만 저장',data.reference_only]
   ]));
   box.append(node('p','양쪽 모두 기록 없음 '+data.neither+'봉 · 양쪽에 저장된 예측만 비교합니다.'));
+  showSharedDay(box,data,c.bar_open_ms,primary,peer);
   if (!data.paired) return;
   for (const name of learnedNames){
     const gap = data.probability_gaps[name];

@@ -28,7 +28,7 @@ from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_peer_read import start_peer_read
 from agents.paper_room_receipts import ReceiptIndex, reconcile, validate_session
 from agents.paper_room_forward_votes import settle_recording_window, summarize, verified_records
-from agents.paper_room_venues import cross_check, recorded_panels
+from agents.paper_room_venues import cross_check, recorded_panels, shared_day
 
 ASSETS = Path(__file__).with_name("paper_monitor")
 ROUTES = {
@@ -144,7 +144,9 @@ def _snapshot(database, clock, final_clock, advisory, poll_log, vote_journal, tr
                     model = isolated(model,peer["_evidence"][0])
                 _,peer_votes,head = verified_records(peer,journal,model,datetime.fromtimestamp(now,timezone.utc),
                                                     reference_prefix.vote_head if reference_prefix else None)
+                day = shared_day(report,recorded,peer,peer_votes)
                 panel_result = recorded_panels(comparison,report,recorded,peer,peer_votes)
+                panel_result["shared_day"] = day
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     ArithmeticError, AttributeError, OSError, RuntimeError):
                 panel_result = None

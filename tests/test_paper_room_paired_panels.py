@@ -12,22 +12,85 @@ from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_daily import load_advisory
 from agents.paper_room_forward_votes import record
-from agents.paper_room_observer import encode
+from agents.paper_room_observer import encode, observe
 
 if __package__:
     from . import test_paper_room_venues as venues
     from .test_paper_room_daily import seed_data
-    from .test_paper_room_observer import NOW
+    from .test_paper_room_observer import NOW, rss
 else:
     import test_paper_room_venues as venues
     from test_paper_room_daily import seed_data
-    from test_paper_room_observer import NOW
+    from test_paper_room_observer import NOW, rss
 
 
 def reference_seed():
     rows = seed_data()
     rows[-54:] = completed_bars("BTCUSDT",lambda _:venues.reference_market(0),provider="okx",now=NOW)[-55:-1]
     return rows
+
+
+class SharedDayTests(unittest.TestCase):
+    @staticmethod
+    def series(n, *, lag=0, issue=45, pad=0):
+        times = [NOW+timedelta(minutes=5*i,seconds=lag) for i in range(-pad,n)]
+        bars = [dict(timestamp_ms=int(t.timestamp()//300-1)*300000) for t in times]
+        receipts = {i:(t,None) for i,t in enumerate(times)}
+        runs = {k:{"bars":len(times)} for k in ("market","news")}
+        report = {"_evidence":(bars,None,receipts),"poll_health":{"coverage_runs":runs}}
+        forecasts = {i:(t+timedelta(seconds=issue),dict(votes=[
+            {"probabilities":{}} for _ in range(3)])) for i,t in enumerate(times)}
+        return report,forecasts
+
+    def test_intersection_uses_latest_first_issue_and_earliest_last_receipt(self):
+        a,b = self.series(289,pad=12),self.series(289,lag=10,issue=50)
+        day = monitor.shared_day(*a,*b)
+        self.assertEqual(day["bars"],289)
+        self.assertEqual(day["elapsed_seconds"],86340)
+        self.assertFalse(day["covered"] or day["used_for_screen"])
+        self.assertEqual(day["primary"]["forecasts"],301)
+        self.assertEqual(day["last_bar_ms"]-day["first_bar_ms"],86400000)
+        for report,votes in (a,b):
+            i = max(votes)
+            receipts = report["_evidence"][2]
+            t = NOW+timedelta(days=1,seconds=60)
+            receipts[i] = t,None
+            votes[i] = t+timedelta(seconds=2),votes[i][1]
+        self.assertTrue(monitor.shared_day(*b,*a)["covered"])
+        b[0]["_evidence"][2][288] = t-timedelta(microseconds=1),None
+        self.assertEqual(monitor.shared_day(*a,*b)["elapsed_seconds"],86399)
+        self.assertFalse(monitor.shared_day(*a,*b)["covered"])
+
+    def test_incomplete_probabilities_and_pending_record_are_distinct(self):
+        a,b = self.series(291),self.series(291)
+        for votes,index in ((a[1],5),(b[1],5),(a[1],7)):
+            votes[index][1]["votes"][1]["probabilities"] = None
+        day = monitor.shared_day(*a,*b)
+        self.assertEqual(day["complete_probability_bars"],289)
+        self.assertTrue(day["covered"])
+        del b[1][290]
+        pending = monitor.shared_day(*a,*b)
+        self.assertFalse(pending["covered"] or pending["reference"]["latest_recorded"])
+        self.assertTrue(pending["primary"]["latest_recorded"])
+        self.assertEqual(pending["last_bar_ms"],day["last_bar_ms"]-300000)
+        self.assertEqual(pending["bars"],290)
+        self.assertEqual(pending["complete_probability_bars"],288)
+        del a[1][289]
+        broken = monitor.shared_day(*a,*b)
+        self.assertEqual(broken["bars"],0)
+        self.assertIsNone(broken["first_bar_ms"])
+        self.assertIsNone(broken["last_bar_ms"])
+
+    def test_earlier_missing_vote_limits_coverage_outside_rolling_pairs(self):
+        a,b = self.series(305),self.series(305)
+        del b[1][16]
+        day = monitor.shared_day(*a,*b)
+        self.assertEqual(day["reference"]["forecasts"],288)
+        self.assertEqual(day["bars"],288)
+        self.assertFalse(day["covered"])
+        b[0]["_evidence"][0][-1]["timestamp_ms"] += 300000
+        with self.assertRaisesRegex(ValueError,"PANEL_WINDOW_MISMATCH"):
+            monitor.shared_day(*a,*b)
 
 
 class PairedPanelTests(unittest.TestCase):
@@ -107,6 +170,52 @@ class PairedPanelTests(unittest.TestCase):
         self.poll(3,peer=True)
         self.now+=timedelta(minutes=5)
         self.assertNotIn("recorded_panels",self.view()["readiness"]["venue_comparison"])
+
+    def test_news_failure_on_same_bar_retry_resets_the_shared_day(self):
+        self.save()
+        self.save(True)
+        self.advance(1)
+        self.save()
+        self.save(True)
+        self.assertEqual(self.panel()["shared_day"]["elapsed_seconds"],298)
+        self.now += timedelta(seconds=4)
+        event = observe(self.ref[0],provider="okx",clock=lambda:self.now,
+                        market_fetch=lambda _:venues.reference_market(1),news_fetch=lambda name:rss(name,count=0))
+        self.assertFalse(event["inserted"])
+        with self.ref[1].open("a") as log:
+            log.write(encode(event)+"\n")
+        day = self.panel()["shared_day"]
+        self.assertEqual(day["bars"],0)
+        self.assertEqual(day["reference"],dict(market=2,news=0,forecasts=2,latest_recorded=True))
+        self.assertEqual(self.panel(reverse=True)["shared_day"]["primary"],day["reference"])
+        self.advance(2)
+        self.save()
+        self.save(True)
+        self.assertEqual(self.panel()["shared_day"]["bars"],1)
+
+    def test_backfill_and_a_gap_without_a_record_reset_the_shared_run(self):
+        self.save()
+        self.save(True)
+        self.poll(1)
+        self.save()
+        self.advance(2)
+        self.save()
+        self.save(True)
+        day = self.panel()["shared_day"]
+        self.assertEqual(day["primary"]["market"],3)
+        self.assertEqual(day["reference"]["market"],1)
+        self.assertEqual(day["bars"],1)
+        self.advance(3)
+        self.save()
+        day = self.panel()["shared_day"]
+        self.assertFalse(day["reference"]["latest_recorded"])
+        self.assertEqual(day["bars"],1)
+        self.advance(4)
+        self.save()
+        self.save(True)
+        day = self.panel()["shared_day"]
+        self.assertEqual(day["reference"],dict(market=3,news=3,forecasts=1,latest_recorded=True))
+        self.assertEqual(day["bars"],1)
 
     def test_wrong_model_and_tampered_record_hide_only_the_model_comparison(self):
         self.save()
