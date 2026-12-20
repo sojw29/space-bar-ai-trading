@@ -16,6 +16,7 @@ from agents.paper_room_checkpoint import SessionPrefix as _SessionPrefix, encode
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode
 from agents.paper_room_forward_votes import summarize
+from agents.paper_room_venues import cross_check
 
 ASSETS = Path(__file__).with_name("paper_monitor")
 ROUTES = {
@@ -26,18 +27,21 @@ ROUTES = {
 
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
-             *, prefix=None):
+             *, prefix=None, reference=None, reference_prefix=None):
     if vote_journal is not None and (advisory is None or poll_log is None):
         raise ValueError("MISSING_VOTE_INPUTS")
+    if reference is not None and poll_log is None:
+        raise ValueError("REFERENCE_REQUIRES_POLL_LOG")
     with watch_inputs(database,poll_log) as ensure_current:
-        report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix)
+        report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
+                           reference,reference_prefix)
         ensure_current()
         return report
 
 
-def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix):
+def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix, reference, reference_prefix):
     report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log,
-                   with_evidence=vote_journal is not None, prefix=prefix)
+                   with_evidence=vote_journal is not None or reference is not None, prefix=prefix)
     now = clock()
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
     health = report.get("poll_health", {})
@@ -52,9 +56,12 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix):
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             votes = {"status":"UNVERIFIED"}
-        del report["_evidence"], report["_poll_timeline"]
         report["monitor"]["forward_votes"] = votes
-        # Journal replay and daily model fitting may span a bar boundary.
+    if reference is not None:
+        comparison = cross_check(report,reference,now,reference_prefix)
+    if "_evidence" in report:
+        del report["_evidence"], report["_poll_timeline"]
+        # Journal replay or a second audit may span a bar boundary.
         finished = clock()
         if finished < now:
             raise ValueError("CLOCK_ROLLBACK")
@@ -62,16 +69,21 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix):
     report["age_ms"] = int(now*1000) - close_ms
     report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     report["readiness"] = assess(report,trial)
+    if reference is not None:
+        if report["stale"] and comparison["status"] != "UNVERIFIED":
+            comparison = {"status":"PRIMARY_STALE","used_for_decisions":False,"orders_enabled":False}
+        report["readiness"]["venue_comparison"] = comparison
     return report
 
 
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
-           checkpoint=None):
+           checkpoint=None, reference=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
     if checkpoint is not None and vote_journal is None:
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
+    previous_reference = {}
     last_verified_ms = None
 
     class Handler(BaseHTTPRequestHandler):
@@ -91,7 +103,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
             self.wfile.write(body)
 
         def do_GET(self):
-            nonlocal previous, last_verified_ms
+            nonlocal previous, previous_reference, last_verified_ms
             host = self.headers.get("Host")
             allowed = {f"{addr}:{self.server.server_port}" for addr in ("localhost", "127.0.0.1")}
             if host not in allowed or self.headers.get("Origin") not in (None, "http://"+host):
@@ -108,8 +120,9 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 return self.respond(503)
             try:
                 prefix = _SessionPrefix(previous)
+                peer = _SessionPrefix(previous_reference)
                 report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
-                                  prefix=prefix)
+                                  prefix=prefix, reference=reference, reference_prefix=peer)
                 # Compare the actual snapshot clock, including when both reads
                 # are later than the latest observation. A newer bar has lower
                 # age but must not move the verified wall time backwards.
@@ -117,8 +130,11 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 if last_verified_ms is not None and current_ms < last_verified_ms:
                     raise ValueError("MONITOR_CLOCK_ROLLBACK")
                 body = encode(report).encode()
-                # Commit both checkpoints only after all verification succeeds.
-                previous, last_verified_ms = prefix.checkpoint(), current_ms
+                # Pin audited failures too. Removing the failed poll cannot restore a quote.
+                primary_state = prefix.checkpoint()
+                if reference and report["readiness"]["venue_comparison"]["status"] != "UNVERIFIED":
+                    previous_reference = peer.checkpoint()
+                previous, last_verified_ms = primary_state, current_ms
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
                 body = None
@@ -140,6 +156,8 @@ def main():
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--training-btc", type=Path, help="Optional same-source V244 history ending during warm-up")
     parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
+    parser.add_argument("--reference", nargs=2, type=Path, metavar=("DATABASE","POLL_LOG"),
+                        help="Compare a different audited local BTC venue without substituting prices")
     parser.add_argument("--vote-journal", type=Path, help="Read-only prospective advisory journal")
     parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
                         help="Recompute a registered trial offline once at startup")
@@ -147,6 +165,8 @@ def main():
     parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
     parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
+    if args.reference and not args.poll_log:
+        parser.error("--reference requires --poll-log")
     if args.expect_checkpoint is not None and not args.vote_journal:
         parser.error("--expect-checkpoint requires --vote-journal")
     if args.daily_refit and not args.training_btc:
@@ -161,14 +181,15 @@ def main():
     if args.check:
         prefix = _SessionPrefix(parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {})
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial,prefix=prefix)
+                          vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference)
         state = prefix.checkpoint()
         if report["monitor"].get("forward_votes",{}).get("status") == "VERIFIED":
             report["readiness"]["checkpoint"] = encode_checkpoint(state)
         print(encode(report["readiness"]))
         return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
-                          vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint)
+                          vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
+                          reference=args.reference)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

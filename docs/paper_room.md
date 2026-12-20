@@ -161,6 +161,51 @@ evidence only. They do not contribute independent strategy trials.
 | Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Three widths and loopback SSH reconnection tested. Physical device and cross-host recovery pending. |
 | Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Pending. |
 
+## Cross-check a second local venue
+
+Run two separate public shadow observers using the setup below. To
+compare completed BTCUSDT perpetual candles, provide the other venue's
+database and full poll log. Keep both sessions private.
+
+```sh
+python -m agents.paper_room_monitor ../bybit.sqlite --poll-log ../bybit.jsonl \
+  --reference ../okx.sqlite ../okx.jsonl
+```
+
+The optional comparison appears below the price and under
+`readiness.venue_comparison` in the API. Add `--check` for the same
+comparison in the CLI report. The monitor reads both local histories.
+It never requests market data, replaces a missing candle with a different
+venue's price or changes trading decisions or the primary release checks.
+
+- Compare the latest close only when both independently audited books
+  have a direct receipt at the same open timestamp and both latest polls
+  succeeded. The signed difference in basis points is
+  `10000 * (primary close / reference close − 1)`. Reversing venues
+  changes the denominator. This compares five-minute closing prices and
+  does not measure an executable spread.
+- Count matching timestamps over the common history up to 288 five-minute
+  slots. Start at the later first observation or the beginning of that
+  rolling window. Exclude a slot if either venue lacks a direct receipt.
+  Report the largest absolute closing difference and disagreements between
+  the two rule verdicts after volume review. These verdicts precede the
+  separate model panel and any portfolio constraints.
+- `DIFFERENT_BARS`, `REFERENCE_FAILED`, `UNVERIFIED` and `PRIMARY_STALE`
+  withhold price differences. The monitor hides comparisons when its
+  local age limit expires. A failed reference leaves the primary book
+  available. A second copy of the same venue cannot act as a reference.
+  The HTTP server retains a separate reference history checkpoint in
+  memory, including failed polls. The exported checkpoint continues to
+  cover the primary session only. A server restart resets the reference
+  checkpoint.
+
+At the 2026-12-20 06:05 UTC candle, 32 direct timestamps overlapped
+and all 32 rule verdicts agreed. With Bybit as primary and OKX as
+reference, the last difference was −0.6659 bp and the largest absolute
+difference was 1.5079 bp. A separate decimal calculation using the
+stored bars and direct observation timestamps reproduced both directions.
+The sample does not establish long-term feed reliability or profitability.
+
 ## Public shadow observer
 
 The observer uses the V225 read-only market transport and V128 headline
