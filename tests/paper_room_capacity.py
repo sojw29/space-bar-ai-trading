@@ -160,6 +160,10 @@ def paired(*, compare_audits=False):
                 missed = sum(len(call.args[0]) for call in fit.call_args_list)
             comparison = result["readiness"]["venue_comparison"]
             assert comparison["recorded_panels"]["paired"]==comparison["paired_bars"]==288
+            day = comparison["recorded_panels"]["shared_day"]
+            assert day["covered"] and day["bars"]==COUNT
+            assert day["elapsed_seconds"]==300*(COUNT-1)-5
+            assert 0<day["complete_probability_bars"]<COUNT
             assert not result["orders_enabled"] and not comparison["recorded_panels"]["used_for_decisions"]
             print("paired",label,COUNT,"records each",missed,"misses",len(raw),"bytes",
                   round(elapsed,3),"seconds",flush=True)

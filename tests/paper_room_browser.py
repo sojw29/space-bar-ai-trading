@@ -134,6 +134,10 @@ def run(path):
             assert not disagreement.locator("select").count()
             panels = page.locator("#venue-panels")
             assert panels.locator("dd").first.inner_text()=="1봉"
+            shared = panels.locator(".shared-day")
+            assert "공통 연속 기록 · 24시간 미충족" in shared.inner_text()
+            assert "1봉 / 최소 289봉" in shared.inner_text()
+            assert shared.locator("tbody td").all_text_contents()==["1봉"]*6
             opinions = disagreement.locator(".paired-opinions")
             assert "12:00:10 UTC 저장" in opinions.inner_text()
             assert opinions.locator("dt").count()==2
@@ -143,10 +147,11 @@ def run(path):
             peer_journal.write_bytes(b"damaged")
             page.click("#refresh")
             panels.get_by_text("예측 기록 검증 실패",exact=False).wait_for()
-            assert not opinions.count() and positions.is_visible()
+            assert not opinions.count() and positions.is_visible() and not shared.count()
             peer_journal.write_bytes(valid)
             page.click("#refresh")
             opinions.wait_for()
+            assert shared.is_visible()
             disagreement.locator("button").click()
             assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
             assert page.locator("#candle-reset").is_enabled()

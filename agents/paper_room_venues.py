@@ -1,5 +1,5 @@
 """Compare independently audited BTC perpetual closes. Never substitute a price."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 from math import isfinite
 import sqlite3
@@ -175,6 +175,57 @@ def _panel_summary(record):
             "reason":discussion["reason"],
             "votes":{v["agent"]:{"decision":v["decision"],"reason":v["reason"],
                                  "probabilities":v["probabilities"]} for v in discussion["votes"]}}
+
+
+def _runs(report, votes, skip):
+    # Only the latest, still-open issuance slot may be set aside. Poll
+    # failures, backfill and failed feed retries already reset coverage_runs.
+    end = len(report["_evidence"][0])-1-skip
+    runs = report["poll_health"]["coverage_runs"]
+    counts = {key:max(0,runs[key]["bars"]-skip) for key in ("market","news")}
+    n = 0
+    while end-n in votes:
+        n += 1
+    return dict(counts,forecasts=n)
+
+
+def shared_day(primary, votes, other, peer_votes):
+    """Intersect the current audited runs, independent of the 288-bar price view."""
+    books = ((primary,votes),(other,peer_votes))
+    latest = [len(report["_evidence"][0])-1 for report,_ in books]
+    stamp = primary["_evidence"][0][-1]["timestamp_ms"]
+    if other["_evidence"][0][-1]["timestamp_ms"] != stamp:
+        raise ValueError("PANEL_WINDOW_MISMATCH")
+    recorded = [index in journal for index,(_,journal) in zip(latest,books)]
+    skip = int(not all(recorded))
+    runs = [_runs(report,journal,skip) for report,journal in books]
+    bars = min(min(row.values()) for row in runs)
+    first = last = None
+    seconds = complete = 0
+    if bars:
+        # At the first shared bar, the later issuance is the last stream
+        # to start. At the last bar the earlier direct read ends the overlap.
+        starts, ends = [], []
+        missing = set()
+        for index,(report,journal) in zip(latest,books):
+            receipts = report["_evidence"][2]
+            end = index-skip
+            starts.append(journal[end-bars+1][0])
+            ends.append(receipts[end][0])
+            for offset in range(bars):
+                if any(v["probabilities"] is None for v in journal[end-offset][1]["votes"]):
+                    missing.add(offset)
+        complete = bars-len(missing)
+        seconds = max(0,(min(ends)-max(starts))//timedelta(seconds=1))
+        last = stamp-skip*INTERVAL_MS
+        first = last-(bars-1)*INTERVAL_MS
+    minimum = DAY//INTERVAL_MS+1
+    return {"bars":bars, "elapsed_seconds":seconds, "complete_probability_bars":complete,
+            "first_bar_ms":first, "last_bar_ms":last, "required_bars":minimum,
+            "primary":dict(runs[0],latest_recorded=recorded[0]),
+            "reference":dict(runs[1],latest_recorded=recorded[1]),
+            "covered":not skip and bars>=minimum and seconds>=DAY//1000,
+            "used_for_screen":False}
 
 
 def recorded_panels(comparison, primary, votes, other, peer_votes):
