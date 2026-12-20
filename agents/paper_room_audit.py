@@ -102,7 +102,10 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
 
     if poll_log is not None:
-        result["poll_health"] = reconcile_polls(poll_log, digests, prefix=prefix)
+        timeline = [] if with_evidence else None
+        result["poll_health"] = reconcile_polls(poll_log, digests, prefix=prefix, timeline=timeline)
+        if with_evidence:
+            result["_poll_timeline"] = timeline
     if with_evidence:
         # Local-only input for the separate forecast journal. Never serialize
         # the full history or trace in the monitor response.

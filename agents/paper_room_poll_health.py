@@ -35,7 +35,7 @@ def _polls(path, prefix):
             raise ValueError("TOO_MANY_POLLS")
 
 
-def reconcile_polls(path, digests, *, prefix=None):
+def reconcile_polls(path, digests, *, prefix=None, timeline=None):
     """One insertion per database row. Retries refer to the same immutable snapshot."""
     remaining = iter(digests)
     current = previous = last_failure = streak_start = None
@@ -51,6 +51,8 @@ def reconcile_polls(path, digests, *, prefix=None):
             raise ValueError("INVALID_POLL_CLOCK")
         previous = now
         attempts += 1
+        if timeline is not None:
+            timeline.append((now, "error" not in poll))
         if "error" in poll:
             if (set(poll) != {"poll_utc", "error", "orders_enabled", "strategy_approved"}
                     or not isinstance(poll["error"], str) or not poll["error"]
