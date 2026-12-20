@@ -169,6 +169,29 @@ function failureLabel(code){
   return labels[code] || code;
 }
 
+const checkLabels = {market:'현재 시세',continuity:'시세 24시간',news:'뉴스 출처',news_day:'뉴스 24시간',
+  risk:'리스크 통제',forecasts:'사전 예측',strategy:'등록 전략'};
+const checkValues = {
+  CURRENT:'최신 봉 확인',STALE:'과거 기록',NO_LOG:'수집 로그 없음',DAY_RECORDED:'기록 확보',IN_PROGRESS:'관측 중',
+  UNKNOWN:'상태 미확인',NO_COVERAGE:'정상 출처 없음',BACKUP:'예비 출처 사용',PARTIAL:'일부 제한',COVERED:'정상',
+  CHECKED:'장부 대조 완료',DAILY_STOP:'일일 손실 제한',DRAWDOWN_HALT:'누적 손실 제한',EXIT_PENDING:'청산 대기',
+  NO_JOURNAL:'기록 미연결',UNVERIFIED:'검증 실패',EXPIRED:'학습 기한 만료',GAPS:'기록 누락',
+  RECORDER_LATE:'예측 저장 지연',AWAITING_OUTCOME:'결과 대기',INCOMPLETE_SCORES:'일부 채점 불가',SCORED:'채점 기록 있음',
+  NO_TRIAL:'검증 미연결',WRONG_VENUE:'거래소 불일치',BLOCKED:'검증 미통과',HISTORICAL_ONLY:'과거 자료만 확인',
+  REVIEW_REQUIRED:'추가 검토 필요'
+};
+function showChecks(report){
+  if (report.unattended_approved!==false || report.orders_enabled!==false || report.strategy_approved!==false) throw Error();
+  const entries = Object.entries(checkLabels);
+  metrics('checks',entries.map(([key,label])=>[label,checkValues[report.checks[key]]||'상태 미확인']));
+  entries.forEach(([key],i)=>{
+    const warn = report.outstanding.includes(key) || (key==='news' && report.checks.news!=='COVERED');
+    $('checks').children[i].classList.toggle('warning',warn);
+  });
+  $('check-note').textContent = '확인한 봉 '+report.risk_checks.checked_bars+'개 · 손실 제한 적용 '+
+    report.risk_checks.guarded_bars+'개 · 모의 체결 거절 '+report.risk_checks.rejected+'회';
+}
+
 function showPolls(health){
   $('polls').hidden = !health;
   if (!health) return;
@@ -256,6 +279,7 @@ function render(data){
       node('strong',directions[v.decision],v.decision==='LONG'?'up':v.decision==='SHORT'?'down':''));
     return item;
   }));
+  showChecks(data.readiness);
   showPolls(data.poll_health);
   showNews(m.news, data.news_health, data.poll_health);
   $('fills').replaceChildren(...m.executions.map(e=>{
@@ -282,7 +306,10 @@ function status(){
   const label = failed?'시세 수집 실패 · 마지막 기록만 표시':stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료';
   if ($('status').textContent!==label) $('status').textContent = label;
   $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor((age+elapsed)/1000)+'초';
+  $('readiness').classList.toggle('historical',stale);
   if (stale) {
+    $('checks').querySelector('dd').textContent = '과거 기록';
+    $('check-note').textContent = '마지막 관측 당시의 점검 결과입니다.';
     $('decision').textContent = failed?'과거 판단 · 수집 실패':'과거 판단 · 시세 지연';
     $('reason').textContent = '현재 판단을 확인할 수 없습니다. 아래 수치와 뉴스는 마지막 관측 기록입니다.';
   }
