@@ -28,6 +28,7 @@ def monitor(path, clock, port=0):
 
 def slow_audit(page):
     """Hold a real response and trigger the two browser deadlines deterministically."""
+    button = page.locator("#refresh")
     page.evaluate("""() => {
         const fetchRoom = window.fetch;
         const schedule = window.setTimeout;
@@ -63,7 +64,11 @@ def slow_audit(page):
             new Promise((_,reject) => setTimeout(()=>reject(Error("slow response missing")),4000))
         ])""")
         assert page.locator("#content").is_visible()
+        assert button.is_disabled() and button.inner_text()=="검증 중…"
+        assert page.evaluate("document.documentElement.scrollWidth")<=320
+        page.evaluate("document.getElementById('refresh').click()")
         page.evaluate("window.deadline(12000)")
+        assert button.is_disabled()
         assert "검증이 길어져" in page.locator("#status").inner_text()
         assert not page.locator("#content").is_visible()
         assert not page.locator("#chart *").count()
@@ -72,6 +77,7 @@ def slow_audit(page):
         assert page.evaluate("active.signal===window.auditSignal")
         if timeout:
             page.evaluate("window.deadline(60000)")
+            assert button.is_enabled()
             assert page.evaluate("active===null && window.auditSignal.aborted")
             assert "초과" in page.locator("#status").inner_text()
         page.evaluate("window.releaseAudit()")
@@ -81,6 +87,7 @@ def slow_audit(page):
             assert "초과" in page.locator("#status").inner_text()
             page.evaluate("refresh()")
         page.locator("#content").wait_for()
+        assert button.is_enabled() and button.inner_text()=="새로고침"
         assert page.locator("#chart *").count()>0
 
     # The HTTP promise can resume before a suspended timeout callback.
@@ -313,6 +320,7 @@ def run(path):
             ])""")
             page.evaluate("window.dispatchEvent(new Event('pagehide'))")
             content.wait_for(state="hidden")
+            assert page.locator("#refresh").is_enabled()
             page.evaluate("refresh()")
             assert page.evaluate("active===null")
             page.evaluate("window.finishRequest()")

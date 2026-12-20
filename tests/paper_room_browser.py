@@ -60,6 +60,16 @@ def run(path):
             page.get_by_text("접근이 제한됩니다.",exact=False).wait_for()
             assert not page.locator("#content").is_visible()
             page.goto("about:blank")
+            # Drive the real 20 s callback only after all fixture files and
+            # the simulated clock agree. Leave the age and timeout timers live.
+            page.add_init_script("""{
+              const schedule=window.setInterval;
+              window.setInterval=(fn,ms,...args)=>{
+                if (ms!==20000) return schedule(fn,ms,...args);
+                window.pollRoom=()=>fn(...args);
+                return 0;
+              };
+            }""")
             page.goto(url+"#"+token)
             page.locator("#content").wait_for()
             assert "#" not in page.url
@@ -503,7 +513,9 @@ def run(path):
                     stream.write(encode(poll)+"\n")
                 if i == 13:
                     clock[0] = NOW.timestamp()+i*300
-                    page.click("#refresh")
+                    with page.expect_response("**/api/room") as result:
+                        page.evaluate("window.pollRoom()")
+                    assert result.value.status==200 and page.locator("#refresh").is_enabled()
                     page.locator("#delayed-books .exit-detail").first.wait_for()
                     assert receipts.count()==2
                     assert receipts.last.evaluate("el=>el.open")
@@ -640,6 +652,7 @@ def run(path):
             page.route("**/api/room",lambda route:route.fulfill(status=503,body=""))
             page.click("#refresh")
             page.locator("#content").wait_for(state="hidden")
+            assert page.locator("#refresh").is_enabled()
             assert not errors,errors
             browser.close()
     finally:
