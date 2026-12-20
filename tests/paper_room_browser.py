@@ -48,6 +48,10 @@ def run(path):
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
             assert "BTC · ETF" in page.locator("#news").inner_text()
+            page.click("#btc-study summary")
+            assert "누적 2건" in page.locator("#btc-count").inner_text()
+            assert "5분 대기" in page.locator("#btc-windows").inner_text()
+            assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
             assert page.locator("#delayed-books li").count()==4

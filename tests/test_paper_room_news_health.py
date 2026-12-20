@@ -146,3 +146,69 @@ class NewsHealthTests(unittest.TestCase):
         for host in (b'http://theblock.co', b'https://theblock.co.invalid', b'https://www.theblock.co:8888'):
             raw = backup().replace(b'https://www.theblock.co', host)
             self.assertEqual(parse_rss("theblock", raw, NOW)["status"], "INVALID")
+
+    def test_first_btc_mention_waits_for_a_full_future_bar_and_groups_same_poll(self):
+        self.poll(0,rss)
+        def study():
+            return self.report()["monitor"]["news"]["btc_windows"]
+        start=study()
+        self.assertEqual(start["distinct_urls"],2)
+        self.assertFalse(start["used_for_decisions"])
+        self.assertFalse(start["causal_effect_verified"])
+        self.assertEqual(len(start["groups"]),1)
+        group=start["groups"][0]
+        self.assertEqual(group["articles"],2)
+        self.assertEqual(group["start_ms"],int(NOW.timestamp()//300+1)*300000)
+        self.poll(1,rss)
+        self.assertEqual(study(),start)
+        self.poll(2,rss)
+        moves=study()["groups"][0]["moves"]
+        self.assertEqual([m["status"] for m in moves],["OBSERVED","PENDING","PENDING"])
+        self.assertAlmostEqual(moves[0]["move_pct"],100*(100.1/100.09-1))
+        for index in range(3,14):
+            self.poll(index,rss)
+        final=study()["groups"][0]["moves"]
+        self.assertEqual(final[0],moves[0])
+        self.assertEqual([m["minutes"] for m in final],[5,15,60])
+        for move,close in zip(final,[100.1,100.3,101.2]):
+            self.assertAlmostEqual(move["move_pct"],100*(close/100.09-1))
+
+    def test_revision_can_introduce_btc_without_backdating_or_recounting(self):
+        self.poll(0,lambda source:rss(source,title="Ethereum ETF"))
+        self.assertEqual(self.report()["monitor"]["news"]["btc_windows"]["groups"],[])
+        self.poll(1,lambda source:rss(source,title="Bitcoin ETF",published=NOW-timedelta(hours=8)))
+        self.poll(2,lambda source:rss(source,title="BTC climbs"))
+        data=self.report()["monitor"]["news"]["btc_windows"]
+        self.assertEqual(data["distinct_urls"],2)
+        self.assertEqual(len(data["groups"]),1)
+        group=data["groups"][0]
+        self.assertEqual(group["observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
+        self.assertEqual(group["sample_title"],"Bitcoin ETF")
+        self.assertTrue(all(m["status"]=="PENDING" for m in group["moves"]))
+
+    def test_backfilled_prices_never_complete_a_headline_window(self):
+        self.poll(0,rss)
+        self.poll(1,rss)
+        self.poll(2,rss)
+        self.poll(4,rss)
+        moves=self.report()["monitor"]["news"]["btc_windows"]["groups"][0]["moves"]
+        self.assertEqual([m["status"] for m in moves],["OBSERVED","GAP","GAP"])
+        self.assertEqual([m["move_pct"] for m in moves[1:]],[None,None])
+
+    def test_intervening_gap_excludes_all_horizons_even_when_open_is_observed(self):
+        self.poll(0,rss)
+        self.poll(2,rss)
+        moves=self.report()["monitor"]["news"]["btc_windows"]["groups"][0]["moves"]
+        self.assertTrue(all(m["status"]=="GAP" and m["move_pct"] is None for m in moves))
+
+    def test_monitor_shows_three_most_recent_groups_and_preserves_book(self):
+        first=self.poll(0,rss)
+        for i in range(1,5):
+            self.poll(i,lambda source:rss(source).replace(b"/article?",f"/article{i}?".encode()))
+        result=self.report()
+        data=result["monitor"]["news"]["btc_windows"]
+        self.assertEqual(data["distinct_urls"],10)
+        self.assertEqual([g["observed_utc"] for g in data["groups"]],
+                         [(NOW+timedelta(minutes=i*5)).isoformat() for i in (4,3,2)])
+        self.assertEqual(result["summary"],audit(self.db)["summary"])
+        self.assertNotIn("btc_windows",first["snapshot"]["news"])
