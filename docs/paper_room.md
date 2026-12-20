@@ -126,3 +126,21 @@ do not authenticate the provider or defend against a writer replacing both
 data and hashes. A continuous market day requires 24 hours of bar timestamps
 with no backfilled bars. Review the poll log and news degradation separately.
 Passing reconciliation does not approve a strategy.
+
+## Inspect a reconciled session
+
+Run `python -m agents.paper_room_monitor ../room.sqlite` on the observer host.
+Open the private session URL printed in your terminal. A restart changes the
+access token. Keep the terminal and link private. The page removes the
+fragment after loading and uses tab storage for subsequent requests. It
+refreshes every 20 seconds and labels results historical when the most
+recent candle close is five minutes old. The API rebuilds the ledger on
+each request and hides results on integrity, access or clock failures.
+
+The service binds to 127.0.0.1 only and serves three static assets and one
+authenticated read endpoint. It never serves the SQLite file. For mobile
+access use a private SSH tunnel on a trusted device with the same local port,
+for example `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@observer-host`.
+Open the session link on the device while the tunnel is active. Never
+publish the port, token, database or logs to a public web host. Responsive
+browser tests do not establish real-device tunnel connectivity.
