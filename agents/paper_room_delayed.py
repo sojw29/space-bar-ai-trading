@@ -5,6 +5,7 @@ from math import isclose
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK, POLICY, Intent, _Book
 from agents.paper_room_checks import Settlement
+from agents.paper_room_outcomes import ControlOutcomes
 from agents.paper_room_research import MIN_TRADES, _failures
 
 
@@ -25,6 +26,7 @@ def _simulate(evidence, votes, *, reviewed, stress):
     history, steps, receipts = evidence
     book = _Book(stress)
     ledger = Settlement(stress)
+    outcomes = None if reviewed else ControlOutcomes(receipts, votes)
     scheduled = last_execution = recovery = None
     candidates = vetoes = missed = recovered_prices = 0
     for i in range(min(votes),len(history)):
@@ -47,6 +49,10 @@ def _simulate(evidence, votes, *, reviewed, stress):
             if event["timestamp_ms"] != ts or due.evidence_ms >= ts:
                 raise ValueError("EARLY_PAPER_FILL")
             ledger.execute(event,vars(due.intent),bar["open"])
+            if outcomes and event["status"] == "FILLED":
+                if history[i-2]["timestamp_ms"] != due.signal_ms:
+                    raise ValueError("MISALIGNED_CONTROL_SIGNAL")
+                outcomes.fill(i, i-2, event)
             if i not in receipts:
                 recovered_prices += 1
             last_execution = {**due.describe(), "status":event["status"],
@@ -104,10 +110,11 @@ def _simulate(evidence, votes, *, reviewed, stress):
         failures.append("PENDING_ACTION")
     if step["guard"] and "RISK_HALT" not in failures:
         failures.append("ACTIVE_GUARD")
-    return {"summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
+    run = {"summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
             "model_vetoes":vetoes, "unrecorded_candidates":missed,
             "reconstructed_attempts":recovered_prices, "last_execution":last_execution,
             "pending":scheduled.describe() if scheduled else None, "failures":failures}
+    return run, outcomes.report(summary) if outcomes else None
 
 
 def compare(evidence,votes,now):
@@ -127,12 +134,14 @@ def compare(evidence,votes,now):
                 missing += 1
     cases = {}
     for scenario in ("base","double_cost"):
-        control, tested = (_simulate(evidence,votes,reviewed=reviewed,stress=scenario=="double_cost")
-                           for reviewed in (False,True))
+        stress = scenario == "double_cost"
+        control, outcomes = _simulate(evidence,votes,reviewed=False,stress=stress)
+        tested, _ = _simulate(evidence,votes,reviewed=True,stress=stress)
         increment = tested["summary"]["return_pct"] - control["summary"]["return_pct"]
         if increment <= 0:
             tested["failures"].append("NO_INCREMENTAL_RETURN")
-        cases[scenario] = {"rules":control,"reviewed":tested,"increment_pct_points":increment}
+        cases[scenario] = {"rules":control,"reviewed":tested,"increment_pct_points":increment,
+                           "control_outcomes":outcomes}
     blocked = gaps or missing or awaiting or any(c["reviewed"]["failures"] for c in cases.values())
     return {"first_signal_ms":history[first]["timestamp_ms"], "bars":len(history)-first,
             "market_gaps":gaps, "missing_records":missing, "awaiting_record":awaiting,

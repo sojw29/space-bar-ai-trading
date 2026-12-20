@@ -152,9 +152,37 @@ function showForward(votes,latestMs){
   }
 }
 
+function showControlOutcomes(label,stats){
+  const item = document.createElement('li');
+  const v = stats.vetoed;
+  item.append(node('b',label+' · 진입 보류 '+v.closed+'건'),
+    node('small','진입 동의 '+stats.confirmed.closed+'건 · 시세 누락으로 분류 제외 '+stats.gap.closed+'건'));
+  if (v.closed){
+    item.append(node('div','수익 '+v.wins+'건 · '+fmt(v.winning_pnl,3)+' USDT','up'),
+      node('div','손실 '+v.losses+'건 · '+fmt(v.losing_pnl,3)+' USDT','down'),
+      node('div','손익 없음 '+v.flat+'건 · 합계 '+fmt(v.realized_pnl,3)+' USDT'));
+    for (const [reason,group] of Object.entries(stats.veto_reasons)){
+      item.append(node('small',panelReason[reason]+' '+group.closed+'건'));
+    }
+    for (const [agent,choices] of Object.entries(stats.veto_votes)){
+      const votes = [];
+      for (const [direction,bases] of Object.entries(choices)){
+        for (const [basis,group] of Object.entries(bases)){
+          votes.push(directions[direction]+'('+voteBasis[basis]+') '+group.closed+'회');
+        }
+      }
+      item.append(node('small',agent+' · '+votes.join(' · ')));
+    }
+  } else {
+    item.append(node('small','보류 의견과 대조할 청산 거래가 없습니다.'));
+  }
+  $('control-outcomes').append(item);
+}
+
 function showDelayed(data){
   $('delayed').hidden = true;
   $('delayed-books').replaceChildren();
+  $('control-outcomes').replaceChildren();
   $('delayed-status').textContent = $('delayed-note').textContent = '';
   if (!data) return;
   if (data.orders_enabled!==false || data.paper_only!==true || data.used_for_book!==false ||
@@ -163,6 +191,7 @@ function showDelayed(data){
     '개 · 예측 미기록 '+data.missing_records+'개 · 저장 대기 '+data.awaiting_record+'개';
   for (const [scenario,label] of [['base','기본 비용'],['double_cost','비용 2배']]){
     const pair = data.scenarios[scenario];
+    showControlOutcomes(label,pair.control_outcomes);
     for (const [key,name] of [['rules','규칙'],['reviewed','모델 검토']]){
       const run = pair[key], s = run.summary;
       const item = document.createElement('li');

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY, replay
 from agents.paper_room_delayed import compare, historical
+from agents.paper_room_outcomes import ControlOutcomes
 
 if __package__:
     from .test_paper_room import candles
@@ -25,7 +26,12 @@ def sample(rows, *, decision="LONG", gaps=(), missing=()):
         close = datetime.fromtimestamp((rows[i]["timestamp_ms"]+INTERVAL_MS)/1000,timezone.utc)
         receipts[i] = close+timedelta(seconds=16), str(i)
         if i not in missing:
-            votes[i] = close+timedelta(seconds=60), {"decision":decision}
+            choices = [{"agent":name, "decision":decision,
+                        "reason":"DIRECTIONAL" if decision=="LONG" else "WEAK_MARGIN"}
+                       for name in ("ATLAS","ORBIT","ECHO")]
+            votes[i] = close+timedelta(seconds=60), {
+                "decision":decision, "reason":"CONFIRMED" if decision=="LONG" else "NO_CONFIRMATION",
+                "votes":choices}
     return (rows,steps,receipts),votes,close+timedelta(seconds=70)
 
 
@@ -128,6 +134,67 @@ class DelayedTests(unittest.TestCase):
         self.assertFalse(allowed["orders_enabled"])
         self.assertFalse(allowed["used_for_book"])
         self.assertEqual(allowed["screen"],"BLOCKED")
+
+    def test_count_closed_control_positions_once_using_signal_votes(self):
+        rows = candles(90)
+        rows[57]["volume"] = rows[72]["volume"] = 2000.
+        evidence, votes, now = sample(rows,decision="WAIT")
+        votes[54][1]["votes"][1]["reason"] = "NEUTRAL_CLASS"
+        result = compare(evidence,votes,now)
+        for pair in result["scenarios"].values():
+            stats = pair["control_outcomes"]
+            vetoed = stats["vetoed"]
+            self.assertEqual(pair["reviewed"]["model_vetoes"],3)
+            self.assertEqual(vetoed["closed"],2)
+            self.assertEqual(vetoed["wins"],2)
+            self.assertEqual(vetoed["losing_pnl"],0.)
+            self.assertEqual(vetoed["winning_pnl"],pair["rules"]["summary"]["realized_pnl"])
+            self.assertEqual(stats["veto_reasons"]["NO_CONFIRMATION"],vetoed)
+            self.assertEqual(stats["veto_votes"]["ORBIT"]["WAIT"]["NEUTRAL_CLASS"]["wins"],1)
+            self.assertEqual(stats["veto_votes"]["ECHO"]["WAIT"]["WEAK_MARGIN"],vetoed)
+        votes[54] = sample(rows)[1][54]
+        mixed = compare(evidence,votes,now)["scenarios"]["base"]["control_outcomes"]
+        self.assertEqual(mixed["confirmed"]["wins"],1)
+        self.assertEqual(mixed["vetoed"]["wins"],1)
+        self.assertNotIn("NEUTRAL_CLASS",mixed["veto_votes"]["ORBIT"]["WAIT"])
+
+    def test_rejected_exit_preserves_review_and_costs_on_realized_loss(self):
+        rows = candles(61)
+        rows[56].update(low=80.,close=80.,volume=0)
+        rows[60].update(low=80.,open=80.)
+        for n in (55,57,59,60,61):
+            evidence,votes,now = sample(rows[:n])
+            votes[54] = sample(rows[:n],decision="WAIT")[1][54]
+            pair = compare(evidence,votes,now)["scenarios"]["base"]
+            stats = pair["control_outcomes"]
+            self.assertEqual(stats["confirmed"]["closed"],0)
+            if n < 61:
+                self.assertEqual(stats["vetoed"]["closed"],0)
+                self.assertFalse(stats["veto_votes"])
+            else:
+                self.assertEqual(stats["vetoed"]["losses"],1)
+                self.assertEqual(stats["vetoed"]["losing_pnl"],pair["rules"]["summary"]["realized_pnl"])
+        rows[56].update(open=400.,high=400.)
+        pair = compare(*sample(rows,decision="WAIT"))["scenarios"]["base"]
+        self.assertEqual(pair["rules"]["summary"]["rejections"],1)
+        self.assertEqual(pair["control_outcomes"]["vetoed"]["closed"],0)
+
+    def test_missing_prices_from_signal_to_exit_are_isolated(self):
+        for gap in (55,56,57,68,69,70):
+            pair = compare(*sample(candles(71),decision="WAIT",gaps=(gap,)))["scenarios"]["base"]
+            stats = pair["control_outcomes"]
+            self.assertEqual(stats["gap"]["closed"],int(gap<=69))
+            self.assertEqual(stats["vetoed"]["closed"],int(gap>69))
+            if gap <= 69:
+                self.assertEqual(stats["gap"]["realized_pnl"],pair["rules"]["summary"]["realized_pnl"])
+                self.assertFalse(stats["veto_reasons"])
+                self.assertFalse(stats["veto_votes"])
+
+    def test_control_outcome_mismatch_blocks_the_comparison(self):
+        with patch.object(ControlOutcomes,"fill"):
+            for n in (57,70):
+                with self.assertRaisesRegex(ValueError,"CONTROL_OUTCOMES_MISMATCH"):
+                    compare(*sample(candles(n)))
 
     def test_missing_journal_entry_cannot_open_but_does_not_block_exit(self):
         rows=candles(71)
