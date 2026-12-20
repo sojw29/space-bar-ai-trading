@@ -12,6 +12,7 @@ from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_daily import DailyModels
+from agents.paper_room_minutes import verify_discussion
 from agents.paper_room_news_health import BitcoinWindows, NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
@@ -125,10 +126,13 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
                 model = advisory.bind(history) if daily else advisory
                 opinion = model.review(history, rebuilt["latest"]["meeting"])
                 if opinion["status"] == "OBSERVATION_ONLY":
+                    if opinion["used_for_book"] is not False:
+                        raise ValueError("INVALID_ADVISORY_SCOPE")
+                    verify_discussion(history[-LOOKBACK:],rebuilt["latest"]["meeting"],opinion["discussion"])
                     panel = model if daily else model.panel
                     opinion["history"] = review_window(history, rebuilt["timeline"], panel,
                                                        observed=observed_steps)
-            except (ValueError, ArithmeticError, TypeError, IndexError, KeyError):
+            except (ValueError, ArithmeticError, TypeError, IndexError, KeyError, RuntimeError, AttributeError, OSError):
                 opinion = {"status": "MODEL_UNAVAILABLE", "used_for_book": False}
             result["monitor"]["advisory"] = opinion
     return result

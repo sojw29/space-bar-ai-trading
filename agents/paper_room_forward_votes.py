@@ -17,6 +17,7 @@ from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse
 from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
+from agents.paper_room_minutes import minutes, verify_discussion
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
@@ -28,7 +29,12 @@ def _opinion(advisory, evidence, i):
     if i not in receipts:
         raise ValueError("NO_DIRECT_OBSERVATION")
     meeting = steps[i-LOOKBACK+1]["meeting"]
-    opinion = advisory.review(history[:i+1], meeting)
+    try:
+        opinion = advisory.review(history[:i+1], meeting)
+        if opinion["status"] == "OBSERVATION_ONLY":
+            verify_discussion(history[i-LOOKBACK+1:i+1],meeting,opinion["discussion"])
+    except (RuntimeError, ArithmeticError, AttributeError, IndexError, KeyError, TypeError, OSError) as exc:
+        raise ValueError("INVALID_MODEL_REVIEW") from exc
     if opinion["status"] != "OBSERVATION_ONLY" or opinion["used_for_book"] is not False:
         raise ValueError("ADVISORY_NOT_CURRENT")
     return opinion["discussion"]
@@ -220,6 +226,7 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
                 stats["correct_direction"] += int(vote["decision"] == target)
     agents = {name:_scores(stats) for name,stats in totals.items()}
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
+            "last_meeting":minutes(report["_evidence"],last,votes[last]),
             "head_sha256":head, "training_sha256":active.training_sha256,
             "daily_fits":len(advisory.panels) if daily else None,
             "delayed":compare(report["_evidence"],votes,now),

@@ -79,7 +79,37 @@ function chart(){
 }
 new ResizeObserver(chart).observe($('chart'));
 
-function showForward(votes){
+const panelReason = {RISK_VETO:'변동성 거부권 행사',INCOMPLETE_EVIDENCE:'입력 또는 학습 자료 부족',
+    DISAGREEMENT:'모델 간 반대 의견',NO_CONFIRMATION:'같은 방향 두 표 또는 원안 합의 부족',CONFIRMED:'원안과 두 모델 이상 일치'};
+const voteBasis = {DIRECTIONAL:'방향 기준 충족',NEUTRAL_CLASS:'중립 우세',WEAK_MARGIN:'확률 또는 격차 부족',
+    MISSING_FEATURE:'지표 산출 불가',INSUFFICIENT_TRAINING:'학습 표본 부족'};
+
+function showMinutes(meeting,latestMs){
+  $('minutes').hidden = true;
+  $('minutes-result').textContent = $('minutes-time').textContent = '';
+  $('minutes-votes').replaceChildren();
+  if(!meeting) return;
+  if(meeting.orders_enabled!==false || meeting.used_for_book!==false || meeting.signal_ms>latestMs) throw Error();
+  const current = meeting.signal_ms===latestMs;
+  $('minutes-time').textContent = (current?'최신 관측 봉':'이전 관측 봉')+' · '+utc(meeting.signal_ms)+
+    ' 시작 · '+utc(Date.parse(meeting.recorded_utc))+' 저장';
+  $('minutes-time').classList.toggle('warning',!current);
+  $('minutes-result').textContent = '규칙 원안 '+directions[meeting.proposal]+
+    ' → 모델 결론 '+directions[meeting.decision]+' · '+panelReason[meeting.reason];
+  for(const voter of meeting.participants){
+    const item = document.createElement('li');
+    const peers = [];
+    if(voter.support.length) peers.push('같은 방향 '+voter.support.join(', '));
+    if(voter.opposition.length) peers.push('반대 '+voter.opposition.join(', '));
+    item.append(node('b',voter.agent),node('strong',directions[voter.decision]),
+      node('span',[voteBasis[voter.reason],...peers].join(' · ')));
+    $('minutes-votes').append(item);
+  }
+  $('minutes').hidden = false;
+}
+
+function showForward(votes,latestMs){
+  showMinutes(null);
   $('forward').hidden = !votes;
   $('forward-counts').replaceChildren();
   $('forward-scores').replaceChildren();
@@ -92,6 +122,7 @@ function showForward(votes){
     $('forward-status').textContent = '예측 기록을 검증할 수 없어 점수를 숨겼습니다.';
     return;
   }
+  showMinutes(votes.last_meeting,latestMs);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
     (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 채점 '+votes.active_matured+'개':'')+
     (votes.expired?' · 모델 유효기간 만료':votes.awaiting_record?' · 다음 기록 대기':'');
@@ -193,11 +224,7 @@ function showAdvisory(advisory){
   }
   showReview(advisory.history);
   const panel = advisory.discussion;
-  const note = {RISK_VETO:'변동성 거부권 행사',INCOMPLETE_EVIDENCE:'입력 또는 학습 자료 부족',
-    DISAGREEMENT:'모델 간 반대 의견',NO_CONFIRMATION:'같은 방향 두 표 또는 원안 합의 부족',CONFIRMED:'원안과 두 모델 이상 일치'};
-  const basis = {DIRECTIONAL:'방향 기준 충족',NEUTRAL_CLASS:'중립 우세',WEAK_MARGIN:'확률 또는 격차 부족',
-    MISSING_FEATURE:'지표 산출 불가',INSUFFICIENT_TRAINING:'학습 표본 부족'};
-  $('panel-status').textContent = note[panel.reason]+(advisory.daily_fits?' · 일별 재학습 적용':'')+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);
+  $('panel-status').textContent = panelReason[panel.reason]+(advisory.daily_fits?' · 일별 재학습 적용':'')+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);
   for(const v of panel.votes){
     const item = document.createElement('li');
     const scores = v.probabilities;
@@ -205,7 +232,7 @@ function showAdvisory(advisory){
       ['상승','하락','중립'][i]+' '+fmt(scores[k]*100,1)+'%').join(' · ') : '';
     const opposition = panel.peer_reviews.find(r=>r.agent===v.agent).opposition;
     item.append(node('b',v.agent),node('span',values),
-      node('small',basis[v.reason]+(opposition.length?' · 반대 '+opposition.join(', '):'')),
+      node('small',voteBasis[v.reason]+(opposition.length?' · 반대 '+opposition.join(', '):'')),
       node('strong',directions[v.decision]));
     $('panel-votes').append(item);
   }
@@ -368,7 +395,7 @@ function render(data){
   }));
   if(!m.executions.length) $('fills').append(node('li','아직 체결이나 거절 기록이 없습니다.'));
   showAdvisory(m.advisory);
-  showForward(m.forward_votes);
+  showForward(m.forward_votes,m.latest.bar_open_ms);
   showDelayed(data.readiness.delayed);
   $('identity').textContent = '판단 ID · '+m.decision_id;
   $('content').hidden = false;

@@ -106,3 +106,12 @@ header span{font-size:12px}
 #btc-windows li div:last-child{display:flex;flex-wrap:wrap;gap:6px 12px;font-variant-numeric:tabular-nums}
 #btc-windows span{flex:none;font-size:13px}
 #btc-windows .warning{color:var(--gold)}
+
+#minutes{border-block:1px solid var(--line);margin:12px 0;padding:12px 0}
+#minutes summary{font-weight:600;cursor:pointer}
+#minutes p{margin-top:8px;word-break:keep-all}
+#minutes-time.warning{color:var(--gold)}
+#minutes-result{font-size:15px;color:inherit}
+#minutes-votes{margin-bottom:12px}
+#minutes-votes li{justify-content:flex-start}
+#minutes-votes span{flex:1 1 180px;color:var(--sub)}
