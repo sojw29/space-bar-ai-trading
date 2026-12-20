@@ -10,6 +10,7 @@ from agents.paper_room_advisors import CLASSES, FEATURES
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_minutes import rule_tally
 from agents.paper_room_news_health import news_overlap
+from agents.paper_room_peer_read import finish_peer_read
 
 DAY = 86_400_000
 
@@ -217,13 +218,17 @@ def recorded_panels(comparison, primary, votes, other, peer_votes):
             "orders_enabled":False,"used_for_decisions":False}
 
 
-def cross_check(primary, reference, now, prefix, primary_news=None, paired_evidence=None):
+def cross_check(primary, reference, now, prefix, primary_news=None, paired_evidence=None, job=None):
     """An optional second book must not break the independent primary audit."""
     try:
         book, log = reference
         with watch_inputs(book,log) as ensure_current:
-            peer_news = {} if primary_news is not None else None
-            other = audit(book,poll_log=log,with_evidence=True,prefix=prefix,news_window=peer_news)
+            ready = finish_peer_read(job,log,prefix) if job is not None else None
+            if ready is None:
+                peer_news = {} if primary_news is not None else None
+                other = audit(book,poll_log=log,with_evidence=True,prefix=prefix,news_window=peer_news)
+            else:
+                other,peer_news = ready
             if prefix is not None:
                 prefix.checkpoint()
             news = (primary_news,peer_news) if primary_news is not None else None

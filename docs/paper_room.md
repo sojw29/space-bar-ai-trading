@@ -2441,6 +2441,51 @@ with system load. The 12-second threshold still hides the old book
 on a slow read. The monitor keeps only one refresh in flight and stops
 waiting after 60 seconds.
 
+### Overlap the two monitor audits
+
+When both poll logs are at least 4 MiB, the monitor can audit the
+reference book in a separate local Python process while it checks
+the primary book. The size cutoff avoids process startup costs on
+small inputs. Single-book checks and small pairs keep the serial path.
+No prior audit result is reused.
+
+The helper receives only the reference database and poll-log paths
+on standard input. It starts with an empty environment and closed
+unrelated file descriptors. Both processes run trusted local code
+with the same OS permissions. The private JSON result includes the
+reference trace, receipt and poll times, and article fingerprints
+for the comparison window. The parent checks the observation digest
+sequence and exact local poll lines against the returned checkpoint
+and any prior prefixes. It still verifies the vote journals, compares
+the two venues and checks for concurrent writes before publication.
+
+If the helper cannot start, times out after 25 seconds of communication
+or fails to return a readable result, a serial audit can still verify
+stable inputs. An observed change during the read or a conflicting
+checkpoint withholds the comparison. A failed reference vote check
+withholds the model comparison while the verified book comparison
+remains available. The monitor's existing display deadlines still apply.
+
+Run this local benchmark to compare the two paths on one fixture.
+
+```sh
+PYTHONPATH=.:tests python tests/paper_room_capacity.py --compare-audits
+```
+
+After a cold read with overlapping audits, the benchmark measures
+serial, overlapping, overlapping and serial reads with the same daily
+fits. It requires identical encoded reports and both checkpoints
+across all five reads. Times include output encoding and exclude
+fixture creation, browser rendering and network transport.
+
+One two-CPU run with 9,946 forecasts per venue produced five identical
+108,669-byte reports. The cold read took 22.696 seconds. Repeat reads
+took 12.295 and 12.761 seconds in serial order, and 10.048 and 9.573
+seconds with overlapping audits. The mean fell from 12.528 to 9.811
+seconds (21.7%). The cold read still exceeded the threshold for hiding
+the previous view. These local timings depend on CPU load and data
+size and do not establish a response-time guarantee.
+
 ## Compare stored probabilities with historical class frequencies
 
 The recorder's existing opinion bytes, scoring grid and target remain
