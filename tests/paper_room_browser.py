@@ -169,6 +169,10 @@ def run(path):
             assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            skill = page.locator("#signal-skill")
+            skill.locator("summary").click()
+            assert "상승 원안 1건 · 채점 0건" in skill.inner_text()
+            assert "결과 대기 1건" in skill.inner_text() and not skill.locator("table").count()
             uncertainty = page.locator("#gain-uncertainty")
             uncertainty.locator("summary").click()
             assert "첫 결과 대기 중" in uncertainty.inner_text()
@@ -545,6 +549,11 @@ def run(path):
             assert "공통 채점 1개" in contributions.inner_text()
             assert uncertainty.inner_text().count("기대 개선폭 구간")==3
             assert uncertainty.inner_text().count("우열 판단 보류")==3
+            assert "채점 1건 · 적중 1건" in skill.inner_text()
+            assert skill.locator("tbody tr").count()==4
+            for row in skill.locator("tbody tr").all():
+                assert row.locator("td").first.inner_text()==row.locator("td").last.inner_text()
+            skill_text = skill.inner_text()
             intervals = uncertainty.inner_text()
             assert "세 모델 평균 확률의 브라이어 점수" in contributions.inner_text()
             assert "기여도 비교 대기" not in contributions.inner_text()
@@ -560,6 +569,7 @@ def run(path):
             selector.select_option(index=0)
             assert page.locator("#forward-scores").inner_text().count("최근 채점 당시")==3
             assert uncertainty.inner_text()==intervals
+            assert skill.inner_text()==skill_text
             for i in range(9,16):
                 poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
                                news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
@@ -691,6 +701,7 @@ def run(path):
             assert not profile.is_visible() and not profile.locator("table").count()
             assert not proposal.is_visible() and not page.locator("#proposal-report").text_content()
             assert not contributions.is_visible() and not page.locator("#contribution-report").text_content()
+            assert not skill.is_visible() and not page.locator("#signal-report").text_content()
             assert not uncertainty.is_visible() and not page.locator("#gain-bounds").text_content()
             assert not limits.text_content()
             assert not selector.locator("option").count()

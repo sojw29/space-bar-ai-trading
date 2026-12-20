@@ -22,6 +22,7 @@ from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_scoring import PairedScores, vote_limits
+from agents.paper_room_signal_skill import signal_skill
 from agents.paper_room_minutes import checked_review, minutes
 from agents.paper_room_timing import WindowTiming, slot_ms, wait_for_slot
 from agents.paper_room_uncertainty import gain_uncertainty
@@ -334,6 +335,7 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     latest = next((f["last_proposal"] for f in reversed(fit_scores) if f["last_proposal"]),None)
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "gain_uncertainty":gain_uncertainty(samples,expected,references),
+            "signal_skill":signal_skill(report["_evidence"],votes,limit,references),
             "contributions":contributions.report(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
             "forecast_timing":timing.report(),
