@@ -159,6 +159,7 @@ def historical(rows):
     from agents.paper_room import replay
     from agents.paper_room_advisors import TRAIN_BARS
     from agents.paper_room_daily import DailyModels
+    from agents.paper_room_scoring import timing_sensitivity
 
     validate_candles(rows,min_bars=TRAIN_BARS+1)
     sample = rows[TRAIN_BARS-LOOKBACK+1:]
@@ -177,6 +178,7 @@ def historical(rows):
     return {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,
             "input_sha256":sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest(),
             "daily_fits":len(panels.panels), "delayed":delayed,
+            "timing_sensitivity":timing_sensitivity(sample,votes,panels.references),
             "immediate_rules":{"base":baseline["summary"],
                                "double_cost":replay(sample,stress=True)["summary"]},
             "paper_only":True, "orders_enabled":False, "strategy_approved":False,

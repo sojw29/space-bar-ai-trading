@@ -1212,3 +1212,45 @@ opportunities and position sizes. Only the separate book comparison
 accounts for those differences. These historical totals do not establish
 selectivity, independent forward performance or a reason to relax the
 existing screen.
+
+### Sensitivity to the first scored bar
+
+The historical delay command also returns `timing_sensitivity`. A paper
+journal fixes its seven-bar scoring schedule at the first saved opinion.
+To test whether that start time changes the historical result, evaluate
+the daily fits separately at offsets zero through six from the first
+post-training bar. Keep the fit schedule, voting criteria and prices
+unchanged. Each forecast uses open i+2 through open i+8 and the delayed
+class frequencies of the training window in effect at signal i. The
+classifiers retain their original training labels at i+1 through i+7.
+The historical and prospective comparisons share the same Brier calculation.
+
+Each grid reports the number of completed windows, observed class counts,
+directional votes, accuracy counts and paired probability losses for
+each trader. A positive difference means a lower model loss than the
+training frequencies. Report the range and number of positive differences
+only when all seven grids have at least one outcome and full paired
+coverage for that trader. End-of-file windows without an exit price are
+excluded.
+
+| Previously inspected data | Windows per start | ATLAS positive | ORBIT positive | ECHO positive |
+| --- | ---: | ---: | ---: | ---: |
+| September | 862–863 | 3/7 | 4/7 | 1/7 |
+| October | 986–987 | 1/7 | 1/7 | 1/7 |
+| Development | 567–568 | 7/7 | 6/7 | 7/7 |
+
+In September all three models beat the frequency baseline at offset
+zero. In October all three beat it only at offset five. A conclusion
+based on a favorable starting point would therefore be misleading.
+Different grids reuse prices and training windows. These post hoc
+comparisons are dependent and provide no independent tests of profitability.
+The diagnostic selects no offset and has no effect on journal timing,
+the execution screen or the registered trial.
+
+For verification, seven synthetic journals with different first signals
+reproduced every count and trader score on their respective grids.
+On all three historical inputs, a separate calculation reconstructed
+each daily reference from its preceding 2,016 bars. Using the identity
+`1 − 2p(actual) + sum(p²)`, it matched all 63 model and frequency score
+pairs within 1e−12. All pre-existing historical result fields matched
+the prior implementation.
