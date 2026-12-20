@@ -2700,6 +2700,82 @@ and all 63 trader and offset combinations across the September,
 October and development histories. All three historical delayed
 execution screens remained blocked.
 
+### Repeated checks of the expected Brier improvement
+
+Expand **예측 개선폭의 불확실성 · 전체 기간** in the private monitor.
+The same `gain_uncertainty` field is available in the verified journal
+inspection. It covers the entire journal regardless of the fit selector.
+The target for each trader is the average of its conditional expected
+Brier gains given the information available at each issue time. A
+positive gain means lower probability error than the training frequency
+baseline in force at issuance. It gives no estimate of future returns.
+
+Keep the first recorded signal and the seven-bar stride fixed. Count
+every elapsed target, including ones with no corresponding forecast.
+A target for signal i requires the observation at i+8. Pending targets
+do not enter the calculation. An elapsed target with a missing forecast,
+a price gap or missing probabilities withholds all three intervals.
+The same applies when the reference is unavailable. A WAIT vote with
+probabilities still counts. No gap can shift the grid or restart the
+comparison. The separate descriptive scores retain their usual counts.
+
+#### Construction and assumptions
+
+1. Split the grid into alternating streams. The next forecast can arrive
+   before the previous target candle closes. Within each stream, require
+   the previous outcome receipt strictly before the next forecast, even
+   across refits. The order check also requires issue before resolution.
+2. For training frequencies q and trader probabilities p, the gain for
+   class y is `g(y) = sum(q² − p²) + 2(p[y] − q[y])`. Its minimum L and
+   maximum U over the three outcomes are known when the forecast is
+   issued. Hoeffding's lemma bounds the conditional exponential moment
+   of the centered gain by `exp(λ² v / 2)` with `v = (U − L)² / 4`.
+3. For each stream, let S be the cumulative gain minus the sum of
+   conditional means, and V the sum of v. Use a normal mixture over λ
+   with mean zero and precision ρ equal to the first nonzero v, floored
+   at 1e−12. The choice uses only the predictions before that outcome.
+   Until then the centered gains are identically zero. Integrating the
+   nonnegative exponential supermartingale gives
+   `sqrt(ρ/(ρ+V)) exp(S²/(2(ρ+V)))`.
+4. By Ville's inequality, the probability of ever reaching 240 is at
+   most 1/240 per stream. The two-sided radius on the sum is therefore
+   `sqrt((ρ+V) (2 log(240) + log(1+V/ρ)))`. Intersect the observed
+   sum plus or minus this radius with `[sum L, sum U]`. For a constant
+   stream use its exact sum. Add stream endpoints and divide by the
+   total observation count. The monitor rounds bounds outward.
+
+This gives at least 95% simultaneous coverage over repeated looks at
+two preselected venue journals, three traders and two streams each,
+by a union bound over 12 comparisons. Independence between streams,
+venues and traders is unnecessary. Conditional means can change over
+time. This requires genuine records made before outcomes, stable
+outcome definitions, and a comparison plan fixed before examining the
+results. It does not cover searching over journals, time offsets,
+model variants, fit subsets or repeated restarts with new baselines.
+The calculation cannot establish the provenance of the operator's files.
+It never changes votes, orders, the book or any strategy screen.
+
+#### Exploratory journal check
+
+Through the 2026-12-20 16:40 UTC poll, all six intervals included zero.
+The journals were already under inspection when this diagnostic was
+introduced. Treat these figures as a retrospective check only.
+
+| Venue | Windows | Trader | Observed gain | Lower | Upper |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Bybit | 21 | ATLAS | −0.002475 | −0.028299 | +0.027589 |
+| Bybit | 21 | ORBIT | −0.003519 | −0.025724 | +0.030492 |
+| Bybit | 21 | ECHO | +0.000343 | −0.023128 | +0.023762 |
+| OKX | 20 | ATLAS | −0.001217 | −0.028401 | +0.027035 |
+| OKX | 20 | ORBIT | −0.002037 | −0.026518 | +0.033353 |
+| OKX | 20 | ECHO | +0.001883 | −0.024687 | +0.023812 |
+
+An independent decimal calculation reconstructed labels from candle
+opens and frequencies from the training rows. It computed losses for
+each possible class and solved for the mixture threshold by bisection.
+All observed gains and endpoints agreed within 1e−12. All prior
+inspection fields matched commit `e66fa5d` byte for byte.
+
 ### Check whether a few outcomes change the ranking
 
 The monitor shows the range of improvements over the training-frequency

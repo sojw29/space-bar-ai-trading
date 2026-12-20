@@ -65,6 +65,12 @@ def run(folder):
             fits = votes["fit_scores"]
             assert len(fits)==votes["daily_fits"]
             pooled = votes["contributions"]
+            bands = votes["gain_uncertainty"]
+            assert bands["status"]=="AVAILABLE" and bands["elapsed_windows"]==votes["matured"]
+            assert not bands["used_for_book"] and not bands["used_for_screen"]
+            for name,band in bands["bounds"].items():
+                assert band["lower"]<=band["observed"]<=band["upper"]
+                assert abs(band["observed"]-votes["agents"][name]["frequency_minus_model"])<1e-12
             pieces = [fit["contributions"] for fit in fits]
             for scope in [votes,*fits]:
                 panel = scope["contributions"]

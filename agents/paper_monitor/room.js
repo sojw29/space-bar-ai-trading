@@ -217,6 +217,7 @@ function recordingLabel(parent,label){
 }
 
 function showForward(votes,latestMs){
+  showGainBounds(null);
   showMinutes(null);
   showTiming('forecast-timing',null);
   $('forward').hidden = !votes;
@@ -241,6 +242,7 @@ function showForward(votes,latestMs){
     return;
   }
   showMinutes(votes.last_meeting,latestMs);
+  showGainBounds(votes);
   showTiming('forecast-timing',votes.forecast_timing,votes.recorded,votes.latest_bar_open_ms);
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
     (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 결과 확정 '+votes.active_matured+'개':'')+
@@ -333,6 +335,40 @@ function showProfiles(agents){
     box.append(card);
   }
   $('forecast-profile').hidden = !box.childElementCount;
+}
+
+function showGainBounds(votes){
+  const box = $('gain-bounds'), data = votes?.gain_uncertainty;
+  box.replaceChildren();
+  $('gain-uncertainty').hidden = true;
+  if (!data) return;
+  const {status,bounds,elapsed_windows:n} = data;
+  if (data.used_for_book!==false || data.used_for_screen!==false ||
+      data.method!=='HOEFFDING_NORMAL_MIXTURE_1' || data.family_coverage!==0.95 ||
+      data.comparisons!==12 || data.streams!==2 || !Number.isSafeInteger(n) || n<0) throw Error();
+  if (status==='AVAILABLE'){
+    if (!n || n!==votes.matured) throw Error();
+    box.append(node('p','전체 기록 · 확정 구간 '+n+'개 · 학습 기간 선택과 무관'));
+    for (const name of ['ATLAS','ORBIT','ECHO']){
+      const {lower,observed,upper} = bounds[name];
+      const gain = votes.agents[name].frequency_minus_model;
+      if (![lower,observed,upper,gain].every(Number.isFinite) || lower>observed ||
+          upper<observed || Math.abs(gain-observed)>1e-10) throw Error();
+      const card = node('div','');
+      const low = Math.floor(lower*1e6)/1e6, high = Math.ceil(upper*1e6)/1e6;
+      card.append(node('b',name+' · 관측 개선폭 '+signedAmount(observed,6)),
+        node('small','기대 개선폭 구간 '+signedAmount(low,6)+' ~ '+signedAmount(high,6)));
+      if (low<=0 && high>=0) card.append(node('small','0 포함 · 우열 판단 보류','warning'));
+      box.append(card);
+    }
+  } else {
+    const reasons = {AWAITING_OUTCOME:'첫 결과 대기 중',NO_REFERENCE:'학습 빈도 기준 없음',
+      MISSING_WINDOWS:'확정 구간에 예측 또는 시세 누락',INCOMPLETE_PROBABILITIES:'모델 확률 누락',
+      UNORDERED_OUTCOMES:'예측과 결과의 시간 순서 확인 필요'};
+    if (!Object.hasOwn(reasons,status) || bounds!==null) throw Error();
+    box.append(node('p','구간 산출 보류 · '+reasons[status]));
+  }
+  $('gain-uncertainty').hidden = false;
 }
 
 function showContributions(scope){
@@ -1556,6 +1592,7 @@ function hideRoom(message){
 }
 
 function clearRoom(message){
+  showGainBounds(null);
   if (clockPoint && !$('content').hidden){
     const now = performance.now(), wall = Date.now();
     rememberClock(estimateClock(now,wall),now,wall);

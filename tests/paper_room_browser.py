@@ -162,6 +162,9 @@ def run(path):
             assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            uncertainty = page.locator("#gain-uncertainty")
+            uncertainty.locator("summary").click()
+            assert "첫 결과 대기 중" in uncertainty.inner_text()
             contributions = page.locator("#contributions")
             contributions.locator("summary").click()
             assert "저장 회의 1회" in contributions.inner_text()
@@ -515,6 +518,9 @@ def run(path):
             assert selector.input_value()==selected
             assert "실제 결과 · 상승 1개 · 하락 0개 · 중립 0개" in page.locator("#fit-targets").inner_text()
             assert "공통 채점 1개" in contributions.inner_text()
+            assert uncertainty.inner_text().count("기대 개선폭 구간")==3
+            assert uncertainty.inner_text().count("우열 판단 보류")==3
+            intervals = uncertainty.inner_text()
             assert "세 모델 평균 확률의 브라이어 점수" in contributions.inner_text()
             assert "기여도 비교 대기" not in contributions.inner_text()
             assert page.locator("#forward-scores").inner_text().count("개선폭")==3
@@ -528,6 +534,7 @@ def run(path):
             assert "최근 채점 당시" not in page.locator("#forward-scores").inner_text()
             selector.select_option(index=0)
             assert page.locator("#forward-scores").inner_text().count("최근 채점 당시")==3
+            assert uncertainty.inner_text()==intervals
             for i in range(9,16):
                 poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
                                news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
@@ -556,6 +563,8 @@ def run(path):
             clock[0] = NOW.timestamp()+15*300
             page.click("#refresh")
             page.locator("#control-outcomes").get_by_text("기본 비용 · 진입 보류 1건").wait_for()
+            assert "확정 구간에 예측 또는 시세 누락" in uncertainty.inner_text()
+            assert not uncertainty.locator("#gain-bounds>div").count()
             assert protection.count()==0
             assert held.count()==0
             assert "미청산 포지션" not in differences.first.inner_text()
@@ -656,6 +665,7 @@ def run(path):
             assert not page.locator("#fit-targets").text_content()
             assert not profile.is_visible() and not profile.locator("table").count()
             assert not contributions.is_visible() and not page.locator("#contribution-report").text_content()
+            assert not uncertainty.is_visible() and not page.locator("#gain-bounds").text_content()
             assert not limits.text_content()
             assert not selector.locator("option").count()
             assert not page.locator("#delayed").is_visible()

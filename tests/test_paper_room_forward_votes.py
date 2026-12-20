@@ -151,6 +151,7 @@ class ForwardVotesTests(unittest.TestCase):
         fit, = report["fit_scores"]
         self.assertEqual(fit["training_sha256"],report["training_sha256"])
         self.assertEqual(report["contributions"]["scored"],1)
+        self.assertEqual(report["gain_uncertainty"]["status"],"NO_REFERENCE")
         self.assertIsNone(report["contributions"]["frequency_brier"])
         for key in ("agents","matured","recorded","class_counts","pending","contributions"):
             self.assertEqual(fit[key],report[key])
@@ -170,6 +171,7 @@ class ForwardVotesTests(unittest.TestCase):
         report = self.read()
         self.assertEqual((report["gap"],report["missing"],report["matured"]),(1,1,0))
         self.assertEqual(report["contributions"]["scored"],0)
+        self.assertEqual(report["gain_uncertainty"]["status"],"MISSING_WINDOWS")
         self.assertEqual(sum(report["contributions"]["decisions"].values()),2)
         fit, = report["fit_scores"]
         self.assertEqual((fit["gap"],fit["missing"],fit["matured"]),(1,1,0))
