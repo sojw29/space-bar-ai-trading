@@ -23,6 +23,7 @@ from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
 from agents.paper_room_timing import WindowTiming, slot_ms, wait_for_slot
+from agents.paper_room_uncertainty import gain_uncertainty
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
@@ -281,6 +282,7 @@ def _summarize(report, journal, advisory, now, prior_head, records):
         fit.contributions.record(proposal,discussion)
         contributions.record(proposal,discussion)
     last_outcome = next_outcome = None
+    samples = []
     # Anchor once at the first record. Missing records cannot shift the scoring grid.
     for i in range(first,limit+1,EXIT_OFFSET):
         open_ms = history[i]["timestamp_ms"]
@@ -303,6 +305,7 @@ def _summarize(report, journal, advisory, now, prior_head, records):
             fit.counts["gap"] += 1
             continue
         target = label(history,i+1)
+        samples.append((votes[i][0],receipts[end][0],votes[i][1],target))
         fit.mature(votes[i][1],target)
         fit.contributions.score(votes[i][1],target,references)
         contributions.score(votes[i][1],target,references)
@@ -316,7 +319,11 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     outcomes = sum((fit.counts for fit in fits.values()),Counter())
     classes = sum((fit.classes for fit in fits.values()),Counter())
     active = fits[panels[-1].training_sha256]
+    # Count elapsed targets independently of the number of available votes.
+    stop = min(limit+1,len(history)-1-EXIT_OFFSET)
+    expected = len(range(first,stop,EXIT_OFFSET))
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
+            "gain_uncertainty":gain_uncertainty(samples,expected,references),
             "contributions":contributions.report(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
             "forecast_timing":timing.report(),

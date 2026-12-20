@@ -160,6 +160,8 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(report["monitor"]["advisory"]["daily_fits"],2)
         votes = report["monitor"]["forward_votes"]
         self.assertEqual((votes["matured"],votes["active_matured"],votes["missing"],votes["gap"]),(2,1,0,0))
+        self.assertEqual(votes["gain_uncertainty"]["elapsed_windows"],2)
+        self.assertTrue(all("gain_uncertainty" not in f for f in votes["fit_scores"]))
         self.assertEqual(report["readiness"]["checks"]["forecasts"],"SCORED")
         self.assertEqual(votes["class_counts"],{"LONG":2,"SHORT":0,"WAIT":0})
         self.assertEqual(votes["last_outcome"]["training_sha256"],votes["training_sha256"])
@@ -182,6 +184,8 @@ class DailyTests(unittest.TestCase):
             self.assertAlmostEqual(previous["agents"][name]["frequency_brier"],old_loss)
             self.assertAlmostEqual(current["agents"][name]["frequency_brier"],new_loss)
             self.assertAlmostEqual(agent["frequency_brier"],(old_loss+new_loss)/2)
+            band = votes["gain_uncertainty"]["bounds"][name]
+            self.assertAlmostEqual(band["observed"],agent["frequency_minus_model"])
             self.assertAlmostEqual(agent["frequency_minus_model"],agent["frequency_brier"]-agent["brier"])
             gains = [fit["agents"][name]["frequency_minus_model"] for fit in (previous,current)]
             self.assertEqual(previous["agents"][name]["omission_ranges"],[])

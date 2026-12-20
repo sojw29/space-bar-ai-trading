@@ -142,6 +142,12 @@
       <dl class="numbers" id="forward-counts"></dl>
       <p id="forward-outcome"></p>
       <p id="forward-next"></p>
+      <details id="gain-uncertainty" hidden>
+        <summary>예측 개선폭의 불확실성 · 전체 기간</summary>
+        <div id="gain-bounds"></div>
+        <small>학습 빈도 기준보다 브라이어 점수가 낮으면 개선폭이 양수입니다. 구간은 발행 당시 기대할 수 있었던 개선폭의 평균을 추정합니다. 0을 포함하면 우열을 판단하기 어렵습니다.</small>
+        <small>두 거래소에서 미리 정한 기록 한 개씩과 세 모델을 반복 확인하는 경우를 가정한 95% 동시 신뢰구간입니다. 기록을 사후에 골랐다면 탐색용으로만 보세요. 수익률이나 운용 승인 근거로 쓰지 않습니다.</small>
+      </details>
       <div id="fit-scope" hidden>
         <label for="fit-select">트레이더 성적 · 학습 종료 봉 기준</label>
         <select id="fit-select"></select>
