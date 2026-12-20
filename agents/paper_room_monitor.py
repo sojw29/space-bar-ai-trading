@@ -10,7 +10,8 @@ from threading import Lock
 import time
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
-from agents.paper_room_daily import load_advisory
+from agents.paper_room_daily import DailyModels, load_advisory
+from agents.paper_room_refits import MonitorDaily
 from agents.paper_room import LOOKBACK
 from agents.paper_room_audit import add_opinion, audit, watch_inputs
 from agents.paper_room_workers import isolated
@@ -65,6 +66,8 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
         raise ValueError("MISSING_VOTE_INPUTS")
     if reference is not None and poll_log is None:
         raise ValueError("REFERENCE_REQUIRES_POLL_LOG")
+    if type(advisory) is DailyModels:
+        advisory = MonitorDaily(advisory.seed)
     with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
         report = _snapshot(database,clock,advisory,poll_log,vote_journal,trial,prefix,
                            reference,reference_prefix,reads,isolate_traders,supervision)

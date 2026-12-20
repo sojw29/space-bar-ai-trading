@@ -6,12 +6,14 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from time import perf_counter
+from unittest.mock import patch
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room import LOOKBACK, replay
 from agents.paper_room_daily import DailyModels, _fit_window
 from agents.paper_room_forward_votes import _opinion, _payload
 from agents.paper_room_monitor import snapshot
+from agents.paper_room_refits import _CACHE
 from agents.paper_room_news import collect_news
 from agents.paper_room_observer import encode, observe
 from test_paper_room_daily import seed_data
@@ -81,8 +83,16 @@ def run():
         seed = seed_data()
         advisory = DailyModels.from_history(seed)
         now = build_fixture(book,log,journal,advisory,seed)
+        # Time a true cold serial replay on the same inputs. Clear both
+        # caches before measuring the monitor, including on repeated runs.
         _fit_window.cache_clear()
-        previous = None
+        with patch("agents.paper_room_monitor.MonitorDaily",DailyModels):
+            start = perf_counter()
+            expected = encode(snapshot(book,clock=now.timestamp,advisory=advisory,
+                                       poll_log=log,vote_journal=journal)).encode()
+            print("synthetic serial",COUNT,"records",round(perf_counter()-start,3),"seconds",flush=True)
+        _fit_window.cache_clear()
+        _CACHE.clear()
         for label in ("cold","warm"):
             start = perf_counter()
             result = snapshot(book,clock=now.timestamp,advisory=advisory,poll_log=log,vote_journal=journal)
@@ -102,8 +112,7 @@ def run():
                        for row in fits[-1]["agents"].values())
             assert result["bars"] == MAX_BARS and result["observations"] == COUNT
             assert not result["orders_enabled"] and result["readiness"]["evidence_screen"] == "BLOCKED"
-            assert previous is None or raw == previous
-            previous = raw
+            assert raw == expected
             print("synthetic",label,COUNT,"records",votes["daily_fits"],"fits",
                   len(raw),"bytes",round(elapsed,3),"seconds",flush=True)
 
