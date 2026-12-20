@@ -2864,3 +2864,47 @@ exposure and improvement over the paired rules. No fitting or screening
 parameter is selected from the results. Exit 2 is blocked and exit 0
 only warrants further research. The three previously inspected histories
 provide no independent validation.
+
+#### Net-outcome results on inspected histories
+
+The method and review gates were frozen in `9fbf9ef` before running
+the three files. All 59 rolling fits had 49–109 complete proposals.
+No forecast input or target was missing on these histories. Each
+probe starts from the same flat account, so its outcome is an example
+for prediction. Overlapping probes are not portfolio trades.
+
+| History | Proposals | Positive probes | Mean net USDT | Positive estimates, ATLAS / ORBIT / ECHO | Positive probes among ORBIT selections |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 234 | 35 | −3.875 | 0 / 8 / 0 | 0 of 8 |
+| October | 224 | 27 | −3.924 | 0 / 0 / 0 | None selected |
+| Development | 167 | 41 | −3.082 | 0 / 17 / 0 | 3 of 17 |
+
+The following gains subtract each trader's mean squared error from that
+of the rolling training mean. Positive values favor the trader. Units
+are USDT² per prediction, rounded after averaging.
+
+| History | Scoring set | Cases | ATLAS | ORBIT | ECHO |
+| --- | --- | ---: | ---: | ---: | ---: |
+| September | All | 234 | +0.076 | −3.291 | −0.098 |
+| September | Disjoint | 96 | +0.513 | −3.907 | +0.314 |
+| October | All | 224 | −0.296 | −1.516 | +0.011 |
+| October | Disjoint | 111 | −0.068 | −3.184 | −0.341 |
+| Development | All | 167 | −0.758 | −8.431 | −0.657 |
+| Development | Disjoint | 80 | −1.678 | −7.588 | −0.866 |
+
+Only 103 of 625 isolated probes were profitable, including 43 of the
+287 disjoint probes. ORBIT's 25 positive estimates corresponded to a
+mean loss of 5.405 USDT per probe. No proposal obtained a second vote.
+The continuous reviewed books closed zero trades at either cost level.
+All six rule controls matched the earlier delayed simulation. All three
+screens returned `BLOCKED`. Retain the current field models and veto
+criteria. This experiment did not demonstrate a profitable selection rule.
+
+A separate calculation from the CSV columns reconstructed the signal
+set, entry and exit prices, fees and exit reasons. It used an augmented
+least-squares fit, a distance partition including ties and a pooled
+group average. All 625 exit timestamps, reasons and vote signs matched.
+The maximum absolute discrepancy across outcomes, predictions and mean
+squared errors was below 3e−13. Replaying four truncated inputs per
+history, including both sides of the first refit, reproduced all earlier
+fits and estimates. Unfinished targets remained unavailable.
