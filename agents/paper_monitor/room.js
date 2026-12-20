@@ -121,6 +121,38 @@ function showForward(votes){
   }
 }
 
+function showDelayed(data){
+  $('delayed').hidden = true;
+  $('delayed-books').replaceChildren();
+  $('delayed-status').textContent = $('delayed-note').textContent = '';
+  if (!data) return;
+  if (data.orders_enabled!==false || data.paper_only!==true || data.used_for_book!==false ||
+      data.validated_edge!==false) throw Error();
+  $('delayed-status').textContent = '첫 예측 봉 '+utc(data.first_signal_ms)+' · 시세 누락 '+data.market_gaps+
+    '개 · 예측 미기록 '+data.missing_records+'개 · 저장 대기 '+data.awaiting_record+'개';
+  for (const [scenario,label] of [['base','기본 비용'],['double_cost','비용 2배']]){
+    const pair = data.scenarios[scenario];
+    for (const [key,name] of [['rules','규칙'],['reviewed','모델 검토']]){
+      const run = pair[key], s = run.summary;
+      const item = document.createElement('li');
+      const state = run.pending ? (run.pending.side==='BUY'?'진입':'청산')+' 가격 대기' :
+        s.open_quantity?'보유 중':'미보유';
+      item.append(node('b',name+' · '+label),
+        node('span','청산 '+s.closed_trades+'회 · '+state),
+        node('strong',fmt(s.return_pct,3)+'%',s.return_pct>0?'up':s.return_pct<0?'down':''));
+      if (run.guard || s.rejections || run.reconstructed_attempts){
+        item.append(node('small',(run.guard?checkValues[run.guard]+' · ':'')+
+          '거절 '+s.rejections+'회 · 복구 시가 사용 '+run.reconstructed_attempts+'회','warning'));
+      }
+      $('delayed-books').append(item);
+    }
+  }
+  const model = data.scenarios.base.reviewed;
+  $('delayed-note').textContent = '기본 비용 기준 진입 후보 '+model.candidates+'건 중 모델 보류 '+
+    model.model_vetoes+'건 · 비용 조건별 검토 기준 청산 '+data.minimum_closed_trades+'회 이상';
+  $('delayed').hidden = false;
+}
+
 function showReview(history){
   $('panel-review').hidden = true;
   $('model-history').replaceChildren();
@@ -191,14 +223,14 @@ function failureLabel(code){
 }
 
 const checkLabels = {market:'현재 시세',continuity:'시세 24시간',news:'뉴스 출처',news_day:'뉴스 24시간',
-  risk:'리스크 통제',forecasts:'사전 예측',strategy:'등록 전략'};
+  risk:'리스크 통제',forecasts:'사전 예측',execution:'기록 후 모의 체결',strategy:'등록 전략'};
 const checkValues = {
   CURRENT:'최신 봉 확인',STALE:'과거 기록',NO_LOG:'수집 로그 없음',DAY_RECORDED:'기록 확보',IN_PROGRESS:'관측 중',
   UNKNOWN:'상태 미확인',NO_COVERAGE:'정상 출처 없음',BACKUP:'예비 출처 사용',PARTIAL:'일부 제한',COVERED:'정상',
   CHECKED:'장부 대조 완료',DAILY_STOP:'일일 손실 제한',DRAWDOWN_HALT:'누적 손실 제한',EXIT_PENDING:'청산 대기',
   NO_JOURNAL:'기록 미연결',UNVERIFIED:'검증 실패',EXPIRED:'학습 기한 만료',GAPS:'기록 누락',
   RECORDER_LATE:'예측 저장 지연',AWAITING_OUTCOME:'결과 대기',INCOMPLETE_SCORES:'일부 채점 불가',SCORED:'채점 기록 있음',
-  NO_TRIAL:'검증 미연결',WRONG_VENUE:'거래소 불일치',BLOCKED:'검증 미통과',HISTORICAL_ONLY:'과거 자료만 확인',
+  AWAITING_RECORD:'예측 저장 대기',LOW_SAMPLE:'청산 표본 부족',NO_TRIAL:'검증 미연결',WRONG_VENUE:'거래소 불일치',BLOCKED:'검증 미통과',HISTORICAL_ONLY:'과거 자료만 확인',
   REVIEW_REQUIRED:'추가 검토 필요'
 };
 function showChecks(report){
@@ -313,6 +345,7 @@ function render(data){
   if(!m.executions.length) $('fills').append(node('li','아직 체결이나 거절 기록이 없습니다.'));
   showAdvisory(m.advisory);
   showForward(m.forward_votes);
+  showDelayed(data.readiness.delayed);
   $('identity').textContent = '판단 ID · '+m.decision_id;
   $('content').hidden = false;
   chart();

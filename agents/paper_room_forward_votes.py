@@ -14,6 +14,7 @@ from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, label
 from agents.paper_room_audit import audit
 from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
+from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 
 MAX_AGE_MS = DAY_MS
@@ -213,6 +214,7 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "head_sha256":head, "training_sha256":active.training_sha256,
             "daily_fits":len(advisory.panels) if daily else None,
+            "delayed":compare(report["_evidence"],votes,now),
             "last_outcome":last_outcome, "next_outcome":next_outcome,
             "class_counts":{k:classes[k] for k in CLASSES},
             "reference":"TRAINING_DELAYED_FREQUENCY" if references is not None else None,

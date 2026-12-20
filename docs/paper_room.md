@@ -817,3 +817,69 @@ calculation from stored probabilities and open prices matched the fixed
 and daily readers. The dashboard displayed the same rounded figures.
 One outcome checks the pipeline and cannot establish an edge. A separate
 OKX journal began after its own capture. No earlier votes were inferred.
+
+## Compare paper fills after evidence arrives
+
+The historical rule ledger fills a signal at the next candle's open.
+In an observer session, the completed signal candle is received after
+that open. The monitor labels this original assumption explicitly.
+Its separate delayed comparison is available with a verified journal
+through `paper_room_forward_votes inspect`, the monitor and `--check`.
+It never rewrites an existing decision, forecast, book or registered trial.
+
+Both comparison books start flat at the first saved forecast. Only a
+directly observed rule entry with a verified forecast can open either
+book. This controls for when the recorder was available. The reviewed
+book additionally requires the panel to confirm LONG. The panel cannot
+initiate a trade, veto an exit or override a loss limit.
+
+- For a signal at index i, use the saved forecast time for entry eligibility
+  and the direct market receipt time for exit eligibility. Use the first
+  subsequent opening price at i+2. Retain i's position size and base
+  volume for capacity checks. The open is a price proxy observed later.
+  No quotes, actual fill reports or exchange transactions are involved.
+- Keep one scheduled action. The i+1 receipt comes after the i+2 open
+  and cannot cancel the earlier action. Show a pending price until the
+  corresponding bar is available. Do not liquidate at the end of the file.
+- Reuse the rule engine's risk stops, V145 costs, rejection handling
+  and V149 session. Check fill eligibility and reconcile cash plus marked
+  positions on each bar. Rejected exits retry from later observations.
+  Compare continuous books under both standard and doubled costs.
+- Do not initiate actions on backfilled bars. Report a reconstructed
+  attempt separately if a previously scheduled action used a recovered
+  price. If an unobserved bar leaves an open position without an exit
+  in flight, schedule a protective exit on the next direct observation.
+- Assess every bar since the first forecast, including intervening bars
+  outside the probability scoring grid. Gaps, missing or still pending
+  records keep this check open. Expiry and forecast scores remain
+  separate checks.
+
+The `PAPER_SESSION_CHECKS_2` execution check uses the existing minimum
+of 30 closed trades per scenario, positive realized and marked results,
+no residual position, rejections, active loss guard or pending action,
+and a positive return difference versus the same delayed rules. It
+applies these conditions to each reviewed book. All earlier conditions
+still apply. The best possible result remains review only. A stored
+forecast timestamps the input to this reconstruction. It does not prove
+that a delayed fill or a separate trading decision was recorded live.
+
+### Historical delay sensitivity
+
+Run `python -m agents.paper_room_delayed ../btc.csv` for an offline
+comparison. The first 2,016 bars are the initial training window.
+Remaining decisions use daily fits, continuous accounting, assumed
+market receipt 15 seconds after each close and assumed model availability
+60 seconds after each close. The immediate and delayed rule books use
+identical test dates. These are hypothetical timings on previously
+inspected files. They do not supply field observations or scores to
+the operational checklist. Exit 2 means the screen is blocked.
+
+| Data | Test bars | Immediate / delayed rule closes | Base return, immediate / delayed | Double-cost return, immediate / delayed | Reviewed closes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 6,048 | 102 / 96 | −2.244% / −2.061% | −4.130% / −3.848% | 0 |
+| October | 6,912 | 113 / 111 | −2.632% / −2.128% | −4.701% / −4.170% | 0 |
+| Development | 3,983 | 87 / 81 | −1.882% / −0.959% | −3.367% / −2.450% | 0 |
+
+All six delayed rule scenarios lost money. The three daily model panels
+withheld all 234, 224 and 167 entry candidates respectively under both
+cost settings. The resulting flat equity cannot demonstrate an edge.

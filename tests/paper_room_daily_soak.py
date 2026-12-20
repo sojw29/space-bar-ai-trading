@@ -37,7 +37,8 @@ def run(folder):
             assert status["evidence_screen"] == "BLOCKED"
             assert not report["orders_enabled"] and not status["unattended_approved"]
             print(i, votes["recorded"], votes["matured"], votes["active_matured"], status["outstanding"],flush=True)
-    assert status["outstanding"] == ["strategy"]
+    assert status["outstanding"] == ["execution","strategy"]
+    assert status["checks"]["execution"] == "LOW_SAMPLE"
 
 
 if __name__ == "__main__":

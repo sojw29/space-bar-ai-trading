@@ -195,6 +195,10 @@ class SessionCheckTests(unittest.TestCase):
             "recorded":50,"matured":6, "agents":{n:{"scored":6} for n in ("ATLAS","ORBIT","ECHO")}}
         trial = {"source":report["source"],"timing":"FUTURE_TEST_WINDOW","screen":"REVIEW_REQUIRED",
                  "plan_sha256":"a"*64,"capture_sha256":"b"*64}
+        self.assertEqual(assess(report,trial)["outstanding"],["execution"])
+        report["monitor"]["forward_votes"]["delayed"] = {
+            "market_gaps":0, "missing_records":0, "awaiting_record":0, "screen":"REVIEW_REQUIRED",
+            "scenarios":{key:{"reviewed":{"failures":[]}} for key in ("base","double_cost")}}
         result = assess(report,trial)
         self.assertEqual(result["evidence_screen"],"REVIEW_REQUIRED")
         self.assertEqual(result["outstanding"],[])

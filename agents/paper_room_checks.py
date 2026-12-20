@@ -153,6 +153,17 @@ def assess(report, trial=None):
         checks["forecasts"] = "INCOMPLETE_SCORES"
     else:
         checks["forecasts"] = "SCORED"
+    delayed = votes.get("delayed") if votes and votes["status"]=="VERIFIED" else None
+    if not delayed:
+        checks["execution"] = "NO_JOURNAL" if votes is None else "UNVERIFIED"
+    elif delayed["market_gaps"] or delayed["missing_records"]:
+        checks["execution"] = "GAPS"
+    elif delayed["awaiting_record"]:
+        checks["execution"] = "AWAITING_RECORD"
+    elif any("LOW_SAMPLE" in c["reviewed"]["failures"] for c in delayed["scenarios"].values()):
+        checks["execution"] = "LOW_SAMPLE"
+    else:
+        checks["execution"] = delayed["screen"]
     if trial is None:
         checks["strategy"] = "NO_TRIAL"
     elif trial["source"] != report["source"]:
@@ -164,12 +175,12 @@ def assess(report, trial=None):
     else:
         checks["strategy"] = "REVIEW_REQUIRED"
     gates = {"market":"CURRENT", "continuity":"DAY_RECORDED", "news_day":"DAY_RECORDED",
-             "risk":"CHECKED", "forecasts":"SCORED", "strategy":"REVIEW_REQUIRED"}
+             "risk":"CHECKED", "forecasts":"SCORED", "execution":"REVIEW_REQUIRED", "strategy":"REVIEW_REQUIRED"}
     outstanding = [key for key, expected in gates.items() if checks[key] != expected]
     trial_summary = None
     if trial:
         trial_summary = {k: trial[k] for k in ("source","timing","screen","plan_sha256","capture_sha256")}
-    return {"version":"PAPER_SESSION_CHECKS_1","checks":checks,
+    return {"version":"PAPER_SESSION_CHECKS_2","checks":checks,
             "trial":trial_summary, "observations":report["observations"], "backfilled":report["backfilled"],
             "failures":health["failures"] if health else None,
             "last_failure_code":health["last_failure_code"] if health else None,
@@ -177,7 +188,7 @@ def assess(report, trial=None):
                                if votes and votes["status"]=="VERIFIED" else None),
             "outstanding":outstanding, "evidence_screen":"BLOCKED" if outstanding else "REVIEW_REQUIRED",
             "decision_id":report["monitor"]["decision_id"],"source":report["source"],
-            "last_observation_utc":report["latest_utc"],"risk_checks":risk,
+            "last_observation_utc":report["latest_utc"],"risk_checks":risk,"delayed":delayed,
             "seconds_to_market_day":max(0,86400-health["uninterrupted_seconds"]) if health else None,
             "seconds_to_news_day":max(0,86400-health["news_covered_seconds"]) if health else None,
             "unverified":["INDEPENDENT_EDGE","PHYSICAL_DEVICE_RECOVERY","OPERATOR_REVIEW"],
