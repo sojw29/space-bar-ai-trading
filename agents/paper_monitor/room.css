@@ -97,3 +97,12 @@ header span{font-size:12px}
 #delayed-books b{min-width:146px}
 #delayed-books span{min-width:125px}
 #delayed-books .warning{flex-basis:100%;color:var(--gold)}
+
+#btc-study{margin:14px 0}
+#btc-study summary{cursor:pointer;font-size:14px;font-weight:600}
+#btc-study p{margin:10px 0;word-break:keep-all}
+#btc-windows li{display:block;overflow-wrap:anywhere}
+#btc-windows li div{margin:5px 0}
+#btc-windows li div:last-child{display:flex;flex-wrap:wrap;gap:6px 12px;font-variant-numeric:tabular-nums}
+#btc-windows span{flex:none;font-size:13px}
+#btc-windows .warning{color:var(--gold)}

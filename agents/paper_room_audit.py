@@ -12,7 +12,7 @@ from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_daily import DailyModels
-from agents.paper_room_news_health import NewsHistory
+from agents.paper_room_news_health import BitcoinWindows, NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
 from agents.paper_room_outbox import require_complete
@@ -38,6 +38,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         observed_steps = set()
         receipts = {}
         headlines = NewsHistory()
+        windows = BitcoinWindows() if with_monitor else None
         prior_count = count = backfilled = degraded = 0
         previous_time = None
         # Incrementally reproduce encode(stored[:n]) without quadratic hashing.
@@ -74,6 +75,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
                 raise ValueError("INVALID_OBSERVATION_TIME")
             close = datetime.fromtimestamp((stamp + INTERVAL_MS)/1000, timezone.utc)
             headlines.append(row["news"], close, observed)
+            if windows is not None:
+                windows.observe(n-LOOKBACK,observed,headlines.latest)
             missed = n-prior_count-1 if count else 0
             if (type(row["backfilled_bars"]) is not int or row["backfilled_bars"] != missed
                     or encode(row["latest"]) != encode(rebuilt["timeline"][n-LOOKBACK])
@@ -110,7 +113,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
             "decision_id": f'{source}-BTCUSDT-{stamp}',
             "latest": rebuilt["latest"], "candles": history[-48:],
             "news": {"sources": row["news"]["sources"],
-                     "articles": headlines.latest[:5]},
+                     "articles": headlines.latest[:5],
+                     "btc_windows":windows.report(history[LOOKBACK-1:],observed_steps)},
             "executions": rebuilt["executions"][-8:][::-1],
             "model_inference_performed": False,
         }

@@ -214,6 +214,38 @@ metadata pass. Raw publisher responses and original links are not stored,
 so the audit cannot independently verify the publisher or recompute a URL
 from its digest.
 
+### BTC price changes after observed headlines
+
+Open the BTC section under news in the private monitor. It lists the
+three latest groups of first explicit Bitcoin or BTC mentions, grouped
+by committed observation. The count covers distinct canonical URLs over
+the whole session. A title revision can introduce the first mention.
+Later revisions or a reappearing URL cannot restart the measurement.
+Each group shows one original sample headline, its source, the number
+of URLs and the UTC observation and measurement times. Stories already
+on the feed at startup or newly visible through a backup count as first
+sightings in this session. The publication claim is never the start time.
+
+The display uses V129's 5, 15 and 60 minute horizons. For a snapshot of
+closed bar i, the measurement starts at the open of i+2, the first full
+bar after receipt. For h five-minute bars, the change in percent is
+`100 * (close[i+1+h] / open[i+2] - 1)`. Each horizon waits for its final
+closed candle. A missing direct observation anywhere from i through
+that close excludes the entire horizon, even if a later poll reconstructs
+the price. Shorter completed measurements survive a later gap. A failed
+attempt with a successful same-bar retry still has a direct observation.
+
+The prices belong to the observed venue. Groups can overlap and the
+same story can appear under different URLs. The display makes no causal
+claim, estimates no trade return and has no effect on votes or execution.
+
+On 2026-12-20 at 05:05 UTC, the first Bybit group showed two completed
+horizons and one excluded 60-minute window. The next group showed one
+completed and two pending windows. OKX had all three horizons for its
+initial group. Local Chromium checks compared the rendered values and
+statuses with the audited session and checked layout at 320, 390 and
+1280 pixels. These checks did not exercise a physical phone.
+
 ## Inspect a reconciled session
 
 Run `python -m agents.paper_room_monitor ../room.sqlite` on the observer host.

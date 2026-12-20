@@ -269,7 +269,31 @@ const outlet = {coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The 
 const category = {MONETARY_POLICY:'통화정책',INFLATION:'인플레이션',REGULATION:'규제',
   ETF:'ETF',EXCHANGE_SECURITY:'보안',TOKEN_SUPPLY:'토큰 공급',NETWORK:'네트워크',OTHER_UNCLASSIFIED:'기타'};
 
+function showBitcoinWindows(study){
+  if(study.used_for_decisions!==false || study.causal_effect_verified!==false) throw Error();
+  $('btc-count').textContent = '누적 '+study.distinct_urls+'건';
+  const rows = study.groups.map(group=>{
+    const row = document.createElement('li');
+    row.append(node('small',utc(Date.parse(group.observed_utc))+' 관측 · '+group.articles+'건'),
+      node('div',outlet[group.sample_source]+' · '+group.sample_title),
+      node('small',utc(group.start_ms)+' 시가 기준'));
+    const moves = document.createElement('div');
+    for(const move of group.moves){
+      const observed = move.status==='OBSERVED';
+      if(observed && !Number.isFinite(move.move_pct)) throw Error();
+      const value = observed ? (move.move_pct>0?'+':'')+fmt(move.move_pct,3)+'%' :
+        move.status==='GAP' ? '관측 누락' : '대기';
+      moves.append(node('span',move.minutes+'분 '+value,move.status==='GAP'?'warning':''));
+    }
+    row.append(moves);
+    return row;
+  });
+  $('btc-windows').replaceChildren(...rows);
+  if(!rows.length) $('btc-windows').append(node('li','BTC를 언급한 기사가 아직 없습니다.'));
+}
+
 function showNews(news, summary, polls){
+  showBitcoinWindows(news.btc_windows);
   if (summary.used_for_decisions!==false) throw Error();
   $('news-coverage').textContent = '기록 '+summary.latest_articles+'건 · 신규 '+summary.latest_new+
     '건 · 제목 변경 '+summary.latest_revised+'건';

@@ -112,3 +112,54 @@ class NewsHistory:
                 "latest_new": sum(a["change"] == "NEW" for a in self.latest),
                 "latest_revised": sum(a["change"] == "REVISED" for a in self.latest),
                 "used_for_decisions": False}
+
+
+class BitcoinWindows:
+    """Descriptive BTC moves after the first explicit mention per URL."""
+
+    def __init__(self):
+        self.mentioned = set()
+        self.groups = []
+
+    def observe(self, index, observed, articles):
+        fresh = []
+        for article in articles:
+            uid = article["article_id"]
+            if "BTC" in article["assets"] and uid not in self.mentioned:
+                self.mentioned.add(uid)
+                fresh.append(article)
+        if fresh:
+            self.groups.append((index, observed, len(fresh), fresh[0]))
+            self.groups = self.groups[-3:]
+
+    def report(self, bars, direct):
+        from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+        from agents.news_market_event_study_v129 import HORIZONS_MIN
+
+        groups = []
+        for index, observed, count, article in reversed(self.groups):
+            # At receipt of closed bar i, the open at i+1 has already passed.
+            start = index + 2
+            start_ms = bars[index]["timestamp_ms"] + 2*INTERVAL_MS
+            if index not in direct or observed.timestamp()*1000 >= start_ms:
+                raise ValueError("INVALID_HEADLINE_WINDOW")
+            moves = []
+            for minutes in HORIZONS_MIN:
+                length, remainder = divmod(minutes*60_000,INTERVAL_MS)
+                if not length or remainder:
+                    raise ValueError("INVALID_HEADLINE_HORIZON")
+                end = start + length - 1
+                change = None
+                if any(i not in direct for i in range(index+1,min(end+1,len(bars)))):
+                    status = "GAP"
+                elif end >= len(bars):
+                    status = "PENDING"
+                else:
+                    status = "OBSERVED"
+                    change = 100*(bars[end]["close"]/bars[start]["open"]-1)
+                moves.append({"minutes":minutes,"status":status,"move_pct":change})
+            groups.append({"observed_utc":observed.isoformat(),"start_ms":start_ms,
+                           "articles":count,"sample_title":article["title"],
+                           "sample_source":article["source"],"moves":moves})
+        return {"groups":groups, "distinct_urls":len(self.mentioned),
+                "used_for_decisions":False, "causal_effect_verified":False}
