@@ -14,20 +14,42 @@ from agents.paper_room_observer import encode
 from agents.paper_room_receipts import PERIOD, VERSION, ReceiptIndex, reconcile, validate_session
 
 
+def _ordered_clock(clock):
+    """Compare the raw readings across both replay and the final receipt check."""
+    last = None
+
+    def read():
+        nonlocal last
+        now = clock()
+        if last is not None and now < last:
+            raise ValueError("CLOCK_ROLLBACK")
+        last = now
+        return now
+
+    return read
+
+
 def sample(database, poll_log, journal, advisory, *, session, checkpoint=None, clock=time.time):
     """Produce one private receipt. Never turn an old snapshot into a new check."""
+    validate_session(session)
+    clock = _ordered_clock(clock)
     prefix = SessionPrefix(parse_checkpoint(checkpoint) if checkpoint is not None else {})
-    report = snapshot(database,clock=clock,advisory=advisory,poll_log=poll_log,
-                      vote_journal=journal,prefix=prefix)
-    checked = datetime.fromtimestamp(clock(),timezone.utc)
+    # A poll or WAL commit after snapshot returns but before 'checked' would
+    # invalidate the receipt's exact historical prefix on the next replay.
+    with watch_inputs(database,poll_log) as market_ok, \
+         watch_inputs(journal,changed="VOTE_INPUT_CHANGED") as votes_ok:
+        report = snapshot(database,clock=clock,advisory=advisory,poll_log=poll_log,
+                          vote_journal=journal,prefix=prefix)
+        checked = datetime.fromtimestamp(clock(),timezone.utc)
+        votes_ok()
+        market_ok()
     slot = int(checked.timestamp())//PERIOD*PERIOD
     row = {"session":session,"version":VERSION,"slot":slot,"checked":checked.isoformat(),
            "status":"UNVERIFIED"}
     stamp = report["monitor"]["latest"]["bar_open_ms"]
     votes = report["monitor"]["forward_votes"]
     if (report["stale"] or votes["status"]!="VERIFIED" or votes["expired"]
-            or votes["latest_bar_open_ms"]!=stamp or stamp!=(slot-PERIOD)*1000
-            or int(checked.timestamp()*1000)<stamp+INTERVAL_MS+report["age_ms"]):
+            or votes["latest_bar_open_ms"]!=stamp or stamp!=(slot-PERIOD)*1000):
         return row
     return {**row,"status":"VERIFIED","decision":report["monitor"]["decision_id"],
             "checkpoint":encode_checkpoint(prefix.checkpoint())}
@@ -47,6 +69,8 @@ def archive(database, poll_log, journal, advisory, log, *, session, log_sha256,
 
 
 def _review(database, poll_log, journal, advisory, log, session, checkpoint, clock, log_sha256):
+    validate_session(session)
+    clock = _ordered_clock(clock)
     index = ReceiptIndex(parse_checkpoint(checkpoint) if checkpoint is not None else {})
     with watch_inputs(database,poll_log) as market_ok, \
          watch_inputs(journal,log,changed="SUPERVISION_INPUT_CHANGED") as evidence_ok:
@@ -57,8 +81,6 @@ def _review(database, poll_log, journal, advisory, log, session, checkpoint, clo
                                 log_sha256=log_sha256)
         stamp = report["monitor"]["latest"]["bar_open_ms"]
         elapsed = int(now*1000)-stamp-INTERVAL_MS
-        if elapsed<report["age_ms"]:
-            raise ValueError("CLOCK_ROLLBACK")
         health = report["poll_health"]
         requirements = {"cadence":cadence["supervised_day"],
                         "market":health["uninterrupted_day"],"news":health["news_covered_day"]}

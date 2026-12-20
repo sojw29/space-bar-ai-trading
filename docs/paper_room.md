@@ -676,6 +676,16 @@ leaves no sample on stdout when inputs cannot be read or validated.
 Preserve failures and gaps. Do not append another receipt for the same
 slot or reconstruct missing supervision from later observations.
 
+The sampler watches the book, poll log and forecast journal until it
+has taken the receipt timestamp. A poll retry, a collection failure
+appended to the log or a database commit during this read can change
+which records existed at that instant. In that case the command exits
+1 without emitting a receipt. Retry with stable inputs only if the same
+slot is still open and has no receipt. An exit 2 already produced one.
+Sampling, checking and archive replay reject clock reversals even within
+one millisecond. These checks cannot detect a later backdated write at
+issuance. Reconcile the receipts again against the completed logs.
+
 `check` replays the current session once. For each successful receipt it
 checks the decision ID and the three history prefixes at the recorded
 UTC time, including failed polls and retries. It also reads the earlier
