@@ -920,6 +920,71 @@ rename. Only the last case left a published room. All six reserved names
 rejected a second startup. These process interruptions do not simulate
 physical storage failure.
 
+### Reopen a stopped room from saved results
+
+For rooms created with `paper_room_start`, keep the original single
+JSON line outside the startup directory. Save the output of **each**
+subsequent writer invocation in a new private file. The commands below
+assume an existing trusted results directory, a new startup destination
+and unused filenames. Shell noclobber protects earlier results from
+accidental truncation.
+
+```sh
+umask 077
+set -C
+python -m agents.paper_room_start ../day-two --public --provider okx \
+  --session primary > ../results/start.json
+python -m agents.paper_room_reopen ../day-two --initial ../results/start.json --first
+```
+
+The second command is a local read-only inspection. It issues no public
+requests. It checks the exact startup result, CSV digest and cutoff,
+first observation, first vote and first receipt. It derives the venue
+and session label from those records and replays the full journals.
+Its output omits paths, labels and checkpoint values. The check
+normally exits 2 because no registered strategy trial is attached.
+A blocked strategy or stale book remains blocked even when the
+histories agree. This command cannot grant trading approval.
+
+To continue one stopped writer after the first inspection and then
+inspect the new results, run these commands separately.
+
+```sh
+python -m agents.paper_room_reopen ../day-two --initial ../results/start.json \
+  --first --public --cycles 12 > ../results/cycles-01.jsonl
+python -m agents.paper_room_reopen ../day-two --initial ../results/start.json \
+  --latest ../results/cycles-01.jsonl
+```
+
+For the next continuation add `--public --cycles 12` to the last
+command and redirect to a **new** file. The default public run is one
+cycle. The normal limit of 289 cycles and optional `--retry-once`
+apply. Keep any other writers stopped. The existing session runner
+locks and rechecks the reconciled prefixes before continuing. Its
+output includes private checkpoints. Exit 2 in public mode means a
+new poll failed or a receipt was unsuccessful. Exit 1 can follow a
+partial run. Inspect both the stored histories and the retained output.
+
+Use `--first` only when the initial result is the latest trusted record.
+Otherwise pass `--latest` with one intact batch from `paper_room_session`
+or a public `paper_room_reopen` invocation. Every supplied pair of
+checkpoints must match the histories available at its receipt time.
+Receipt slots must match in order, including unsuccessful checks. This
+protects against rollback to an older internally valid directory.
+A committed tail can exist after the last printed result. It is replayed
+and included in the writer's starting checkpoints. No check can detect
+a rollback that removes only an independently unrecorded tail or a
+replacement of all trusted records. Keep the latest results separately.
+A torn or empty batch is refused. Preserve the original for diagnosis.
+
+If a poll committed before its JSON line was fully appended, inspection
+reconstructs a temporary candidate from the saved pending row. The
+reported checks then describe that candidate. `pending_poll_bytes` is
+null for a clean handoff, zero for a full line awaiting acknowledgement
+or the number of missing bytes. Only explicit continuation can append
+the missing suffix or acknowledge it, after the locked writer repeats
+validation. A conflicting tail stops the run before any new poll.
+
 ### Run observation, voting and supervision together
 
 `paper_room_session` continues one **stopped** daily-refit session on a

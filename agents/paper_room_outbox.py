@@ -1,5 +1,5 @@
 """One durable, unacknowledged poll, bound to an exact private log prefix."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -79,20 +79,21 @@ def append_synced(fd, data):
     os.fsync(fd)
 
 
-def restore_locked(book,log,fd,validate):
-    """Only the resume command calls this, holding both writer locks."""
+@contextmanager
+def recovery_candidate(book,log,*,directory=None):
+    """Read a complete candidate without modifying or acknowledging the pending row."""
     from agents.paper_room_observer import file_identity
 
-    expected = file_identity(book),file_identity(log)
-    with closing(connect(book)) as db:
+    with closing(sqlite3.connect(Path(book).resolve().as_uri()+"?mode=ro",uri=True)) as db:
         row = pending(db)
     if not row:
-        return None
+        yield log,None,None
+        return
     size, prior, line, complete = row
-    if not size <= expected[1][2] <= size+len(line):
+    if not size <= file_identity(log)[2] <= size+len(line):
         raise ValueError("PENDING_LOG_SIZE_MISMATCH")
     # Build a separate candidate for full reconciliation before touching the log.
-    with tempfile.TemporaryDirectory(dir=log.parent) as folder:
+    with tempfile.TemporaryDirectory(dir=directory) as folder:
         candidate = Path(folder)/"polls.jsonl"
         digest = sha256()
         with log.open("rb") as source, candidate.open("xb") as output:
@@ -108,10 +109,20 @@ def restore_locked(book,log,fd,validate):
             if digest.digest()!=prior or not line.startswith(partial):
                 raise ValueError("PENDING_LOG_CONFLICT")
             output.write(line)
+        yield candidate,line[len(partial):],complete
+
+
+def restore_locked(book,log,fd,validate):
+    """The resume and session writers hold both locks through acknowledgement."""
+    from agents.paper_room_observer import file_identity
+
+    expected = file_identity(book),file_identity(log)
+    with recovery_candidate(book,log,directory=log.parent) as (candidate,tail,complete):
+        if tail is None:
+            return None
         validate(candidate)
         if (file_identity(book),file_identity(log))!=expected:
             raise RuntimeError("SESSION_FILE_CHANGED")
-        tail = line[len(partial):]
         append_synced(fd,tail)
         if prefix_digest(log).digest()!=complete:
             raise RuntimeError("PENDING_LOG_CONFLICT")
