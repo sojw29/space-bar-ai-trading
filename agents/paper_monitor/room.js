@@ -179,6 +179,26 @@ function showControlOutcomes(label,stats){
   $('control-outcomes').append(item);
 }
 
+function showProtection(item,run){
+  const p = run.protection;
+  if (Boolean(run.summary.open_quantity)!==Boolean(p)) throw Error();
+  if (p){
+    const text = node('div','','protection');
+    text.append(node('small','진입 '+fmt(p.entry_price)+' USDT · '+utc(p.entry_ms)),
+      node('small','종가 기준 손절 '+fmt(p.stop_close)+' · 익절 '+fmt(p.take_close)+' USDT'),
+      node('small','보유 '+p.held_bars+'봉 · '+p.limit_bars+'봉 기한 '+utc(p.limit_close_ms)));
+    item.append(text);
+  }
+  const pending = run.pending?.side==='SELL' ? run.pending : null;
+  const last = run.last_execution;
+  const exit = pending || (last?.side==='SELL' && last.status==='FILLED' ? last : null);
+  if (!exit) return;
+  const reason = exit.reason==='OBSERVATION_GAP' ? '관측 누락 후 보호 청산' : reasons[exit.reason];
+  const state = pending ? (last?.status==='CAPACITY_REJECTED'?'청산 재시도':'청산 가격 대기') : '모의 청산 완료';
+  item.append(node('small',state+' · '+reason+' · 기준 시가 '+utc(exit.open_ms),
+    pending?'exit-detail warning':'exit-detail'));
+}
+
 function showDelayed(data){
   $('delayed').hidden = true;
   $('delayed-books').replaceChildren();
@@ -203,6 +223,7 @@ function showDelayed(data){
       const costs = run.settlement;
       item.append(node('small','총비용 '+fmt(costs.total,3)+' · 실현 '+fmt(costs.realized,3)+
         ' · 미실현 '+fmt(costs.unrealized,3)+' USDT','cash-flow'));
+      showProtection(item,run);
       if (run.guard || s.rejections || run.reconstructed_attempts){
         item.append(node('small',(run.guard?checkValues[run.guard]+' · ':'')+
           '거절 '+s.rejections+'회 · 복구 시가 사용 '+run.reconstructed_attempts+'회','warning'));

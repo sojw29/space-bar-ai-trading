@@ -137,3 +137,6 @@ header span{font-size:12px}
 #venue-status.warning{color:var(--gold)}
 #venue-note{margin-top:8px}
 #venue-metrics dd{font-size:14px;overflow-wrap:anywhere}
+
+#delayed-books .protection,#delayed-books .exit-detail{flex-basis:100%;word-break:keep-all;overflow-wrap:anywhere}
+#delayed-books .protection{display:grid;gap:4px;border-left:2px solid var(--line);padding-left:10px}

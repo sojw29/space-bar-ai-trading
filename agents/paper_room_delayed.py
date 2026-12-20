@@ -39,15 +39,20 @@ def _simulate(evidence, votes, *, reviewed, stress):
         # The frozen engine checks the execution slot in decided_at_ms.
         # Keep the true evidence time separate and never expose this adapter
         # timestamp as an issued forecast.
-        book.pending = replace(due.intent,decided_at_ms=ts) if due else None
+        execution_slot = replace(due.intent,decided_at_ms=ts) if due else None
+        book.pending = execution_slot
         step = book.close_bar(bar,meeting)
         event = step["execution"]
         candidate = book.pending
+        if step["bar_open_ms"] != ts or step["meeting"] != meeting:
+            raise ValueError("DELAYED_TRACE_MISMATCH")
         if bool(event) != bool(due):
             raise ValueError("DELAYED_EXECUTION_MISMATCH")
         if due:
             if event["timestamp_ms"] != ts or due.evidence_ms >= ts:
                 raise ValueError("EARLY_PAPER_FILL")
+            if event["intent"] != vars(execution_slot):
+                raise ValueError("DELAYED_EXECUTION_MISMATCH")
             ledger.execute(event,vars(due.intent),bar["open"])
             if outcomes and event["status"] == "FILLED":
                 if history[i-2]["timestamp_ms"] != due.signal_ms:
@@ -60,6 +65,10 @@ def _simulate(evidence, votes, *, reviewed, stress):
                               "backfilled":i not in receipts}
             scheduled = None
         ledger.close(step,bar["close"])
+        if step["next_intent"] != (vars(candidate) if candidate else None):
+            raise ValueError("DELAYED_INTENT_MISMATCH")
+        if candidate and (candidate.decided_at_ms != ts+INTERVAL_MS or candidate.volume != bar["volume"]):
+            raise ValueError("INVALID_DELAYED_EVIDENCE")
         quantity = ledger.quantity
 
         # Decisions on the intervening candle arrive after the scheduled
@@ -110,7 +119,7 @@ def _simulate(evidence, votes, *, reviewed, stress):
         failures.append("PENDING_ACTION")
     if step["guard"] and "RISK_HALT" not in failures:
         failures.append("ACTIVE_GUARD")
-    run = {"summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
+    run = {"protection":ledger.protection(), "summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
             "model_vetoes":vetoes, "unrecorded_candidates":missed,
             "reconstructed_attempts":recovered_prices, "last_execution":last_execution,
             "pending":scheduled.describe() if scheduled else None, "failures":failures}
