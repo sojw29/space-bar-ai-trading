@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agents.paper_room_audit import audit
+from agents.paper_room_checkpoint import SessionPrefix, encode_reference_checkpoint
 from agents.paper_room_observer import encode,observe,main,writer_lock
 from agents.paper_room_monitor import snapshot
 from agents.paper_room_resume import main as resume_main, recover_only, resume
@@ -270,6 +271,128 @@ class ResumeTests(unittest.TestCase):
 
     def recover(self,provider="bybit"):
         return recover_only(self.book,self.log,provider=provider,clock=lambda:self.now)
+
+    def checkpoint(self):
+        prefix = SessionPrefix({})
+        audit(self.book,poll_log=self.log,prefix=prefix)
+        return encode_reference_checkpoint(prefix.checkpoint())
+
+    def test_rollback_of_consistent_pair_rejected_before_fetch_or_repair(self):
+        original = self.book.read_bytes()
+        old = self.checkpoint()
+        status = self.run_session(observer_checkpoint=old,emit_checkpoint=True)
+        new = status["observer_checkpoint"]
+        self.assertEqual(new,self.checkpoint())
+        self.assertNotEqual(old,new)
+        self.assertEqual(audit(self.book,poll_log=self.log)["risk_checks"]["buys"],1)
+        self.book.write_bytes(original)
+        self.log.write_bytes(self.initial)
+        self.assertEqual(self.checkpoint(),old)
+        self.waits.clear()
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_SHORTENED"):
+            self.run_session(observer_checkpoint=new,collect=Mock(side_effect=AssertionError()))
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_SHORTENED"):
+            recover_only(self.book,self.log,provider="bybit",observer_checkpoint=new)
+        self.assertEqual(self.waits,[])
+        self.assertEqual((self.book.read_bytes(),self.log.read_bytes()),(original,self.initial))
+
+    def test_pin_includes_failed_attempt_even_without_another_observation(self):
+        old = self.checkpoint()
+        failure = self.run_session(observer_checkpoint=old,emit_checkpoint=True,
+                                   collect=Mock(side_effect=TimeoutError()))
+        current = failure["observer_checkpoint"]
+        self.assertEqual(current,self.checkpoint())
+        self.assertEqual(old.split(".")[:3],current.split(".")[:3])
+        self.assertEqual(failure["failures"],1)
+        full = self.log.read_bytes()
+        self.log.write_bytes(self.initial)
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_SHORTENED"):
+            self.run_session(observer_checkpoint=current)
+        self.log.write_bytes(full.replace(b"NETWORK_TIMEOUT",b"CONNECTION_FAILED"))
+        self.assertEqual(audit(self.book,poll_log=self.log)["poll_health"]["failures"],1)
+        with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_CHANGED"):
+            self.run_session(observer_checkpoint=current)
+        self.log.write_bytes(full)
+        self.assertNotIn("observer_checkpoint",self.run_session(observer_checkpoint=current))
+
+    def test_checkpoint_checked_before_repair_and_before_acknowledgement(self):
+        old = self.checkpoint()
+        with patch("agents.paper_room_resume.acknowledge",side_effect=OSError("crash")):
+            with self.assertRaises(OSError):
+                self.run_session(observer_checkpoint=old)
+        complete = self.log.read_bytes()
+        expected = self.checkpoint()
+        staged = self.book.read_bytes()
+        for size in (len(complete),len(self.initial)+11):
+            self.log.write_bytes(complete[:size])
+            for field in (2,4):
+                parts = expected.split(".")
+                parts[field] = "0"*64
+                wrong = ".".join(parts)
+                with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_CHANGED"):
+                    recover_only(self.book,self.log,provider="bybit",observer_checkpoint=wrong)
+                with self.assertRaisesRegex(ValueError,"SESSION_HISTORY_CHANGED"):
+                    self.run_session(observer_checkpoint=wrong,collect=Mock(side_effect=AssertionError()))
+                self.assertEqual(self.book.read_bytes(),staged)
+                self.assertEqual(self.log.read_bytes(),complete[:size])
+        result = recover_only(self.book,self.log,provider="bybit",observer_checkpoint=expected,emit_checkpoint=True)
+        self.assertEqual(result["recovery"],"RESTORED")
+        self.assertEqual(result["observer_checkpoint"],expected)
+        self.assertEqual(self.log.read_bytes(),complete)
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
+    def test_silent_short_append_preserves_pending_row_and_original_buy(self):
+        old = self.checkpoint()
+        with patch("agents.paper_room_resume.append_synced",side_effect=lambda fd,data:os.write(fd,data[:19])):
+            with self.assertRaisesRegex(RuntimeError,"PENDING_LOG_CONFLICT"):
+                self.run_session(observer_checkpoint=old)
+        partial = self.log.read_bytes()
+        self.assertEqual(len(partial),len(self.initial)+19)
+        result = recover_only(self.book,self.log,provider="bybit",observer_checkpoint=old,emit_checkpoint=True)
+        self.assertEqual(result["recovery"],"RESTORED")
+        self.assertEqual(result["observer_checkpoint"],self.checkpoint())
+        self.assertTrue(self.log.read_bytes().startswith(partial))
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+        self.run_session(observer_checkpoint=result["observer_checkpoint"])
+        report = audit(self.book,poll_log=self.log)
+        self.assertEqual(report["risk_checks"]["buys"],1)
+        self.assertEqual(report["poll_health"]["duplicates"],0)
+
+    def test_resume_cli_opt_in_checkpoint_is_interoperable_and_scoped(self):
+        import io
+        base = ["resume",str(self.book),str(self.log),"--provider","bybit","--recover-only"]
+        pin = self.checkpoint()
+        with patch("sys.argv",base+["--emit-observer-checkpoint"]),patch("builtins.print") as output:
+            self.assertEqual(resume_main(),0)
+            self.assertEqual(json.loads(output.call_args.args[0])["observer_checkpoint"],pin)
+        with patch("sys.argv",base+["--expect-observer-checkpoint",pin]),patch("builtins.print") as output:
+            self.assertEqual(resume_main(),0)
+            self.assertNotIn("ref1.",output.call_args.args[0])
+        for invalid in ("",pin.replace("ref1","sb1"),pin+".extra"):
+            with self.assertRaisesRegex(ValueError,"INVALID_REFERENCE_CHECKPOINT"):
+                self.run_session(observer_checkpoint=invalid)
+        changed = pin.rsplit(".",1)[0]+"."+"0"*64
+        with patch("sys.argv",base+["--expect-observer-checkpoint",changed,"--emit-observer-checkpoint"]), \
+             patch("sys.stderr",new_callable=io.StringIO) as errors,patch("builtins.print") as output:
+            with self.assertRaises(SystemExit) as stop:
+                resume_main()
+            self.assertEqual(stop.exception.code,1)
+            output.assert_not_called()
+            self.assertIn("SESSION_HISTORY_CHANGED",errors.getvalue())
+            self.assertNotIn("ref1.",errors.getvalue())
+        self.assertFalse(self.waits)
+
+    def test_final_verification_rejects_rewritten_bytes_even_with_same_poll_count(self):
+        from agents.paper_room_outbox import acknowledge
+        def rewrite(book,digest):
+            acknowledge(book,digest)
+            # Same logical event, different bytes after the read-back.
+            raw = self.log.read_bytes()
+            self.log.write_bytes(raw[:-1]+b" \n")
+        with patch("agents.paper_room_resume.acknowledge",rewrite):
+            with self.assertRaisesRegex(RuntimeError,"SESSION_HISTORY_CHANGED"):
+                self.run_session(emit_checkpoint=True)
+        self.assertEqual(audit(self.book,poll_log=self.log)["poll_health"]["attempts"],2)
 
     def test_offline_repair_at_capacity_releases_last_commit_without_another_poll(self):
         with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
