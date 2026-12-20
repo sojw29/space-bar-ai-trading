@@ -1,4 +1,5 @@
 """Optional browser check. Run from the repository root with PYTHONPATH=.:tests."""
+from datetime import timedelta
 from pathlib import Path
 import os
 import tempfile
@@ -7,15 +8,17 @@ from threading import Thread
 from playwright.sync_api import sync_playwright
 
 from agents.paper_room_monitor import server
-from agents.paper_room_observer import observe
+from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
 
 
 def run(path):
     clock = [NOW.timestamp()]
-    observe(path,provider="bybit",market_fetch=lambda _:market(),
-            news_fetch=rss,clock=lambda:NOW)
-    httpd,token = server(path,clock=lambda:clock[0])
+    first = observe(path,provider="bybit",market_fetch=lambda _:market(),
+                    news_fetch=rss,clock=lambda:NOW)
+    log = path.with_suffix(".jsonl")
+    log.write_text(encode(first)+"\n",encoding="utf-8")
+    httpd,token = server(path,clock=lambda:clock[0],poll_log=log)
     thread = Thread(target=httpd.serve_forever,daemon=True)
     thread.start()
     url = f"http://127.0.0.1:{httpd.server_port}/"
@@ -35,10 +38,27 @@ def run(path):
             assert "#" not in page.url
             assert page.locator("#votes li").count()==6
             assert page.locator("#decision").inner_text()=="모의 진입 대기"
+            page.click("#polls summary")
+            page.get_by_text("최근 수집 성공",exact=False).wait_for()
             for width in (1280,390,320):
                 page.set_viewport_size({"width":width,"height":940})
                 page.wait_for_function("document.querySelector('#chart').clientWidth > 0")
                 assert page.evaluate("document.documentElement.scrollWidth")<=width
+            clock[0]+=1
+            with log.open("a",encoding="utf-8") as stream:
+                stream.write(encode({"error":"OSError","orders_enabled":False,
+                                     "strategy_approved":False,
+                                     "poll_utc":(NOW+timedelta(seconds=1)).isoformat()})+"\n")
+            page.click("#refresh")
+            page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
+            clock[0]+=1
+            retry = observe(path,provider="bybit",market_fetch=lambda _:market(),
+                            news_fetch=rss,clock=lambda:NOW+timedelta(seconds=2))
+            with log.open("a",encoding="utf-8") as stream:
+                stream.write(encode(retry)+"\n")
+            page.click("#refresh")
+            page.get_by_text("모의 진입 대기",exact=True).wait_for()
+            assert page.locator("#polls").get_attribute("open") is not None
             clock[0]+=600
             page.click("#refresh")
             page.get_by_text("과거 판단 · 시세 지연",exact=True).wait_for()

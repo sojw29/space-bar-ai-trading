@@ -54,10 +54,22 @@ class _Book:
                       for k in ("spread_bps", "slippage_bps", "fee_bps")}
         self.pending = None
         self.held = 0
+        self.rejections = 0
         self.peak = self.mark = self.day_open = INITIAL_EQUITY
         self.max_drawdown = 0.0
         self.day = None
         self.daily_stop = self.halted = False
+
+    def summary(self):
+        ledger = self.session.ledger
+        return {
+            "closed_trades": len(self.session.performance.records),
+            "realized_pnl": ledger.realized_pnl, "total_fees": ledger.total_fees,
+            "open_quantity": ledger.signed_qty, "marked_equity": self.mark,
+            "max_drawdown_pct": 100 * self.max_drawdown,
+            "return_pct": 100 * (self.mark / INITIAL_EQUITY - 1),
+            "halted": self.halted, "rejections": self.rejections,
+        }
 
     def _execute(self, timestamp, opening):
         pending = self.pending
@@ -99,6 +111,8 @@ class _Book:
     def close_bar(self, bar, review):
         ts, price = bar["timestamp_ms"], bar["close"]
         execution = self._execute(ts, bar["open"])
+        if execution and execution["status"] != "FILLED":
+            self.rejections += 1
         guard = self._risk(ts, price)
         ledger = self.session.ledger
         verdict = review["verdict"]
@@ -151,7 +165,7 @@ def replay(rows, *, stress=False, trace=False, panel=None):
              **{key: row[key] for key in ("open", "high", "low", "close", "volume")}}
             for row in rows]
     book = _Book(stress)
-    events, timeline = [], []
+    events, timeline, summaries = [], [], []
     decisions = Counter()
     inference = False
     for i in range(LOOKBACK-1, len(rows)):
@@ -171,20 +185,13 @@ def replay(rows, *, stress=False, trace=False, panel=None):
             events.append(step["execution"])
         if trace:
             timeline.append(step)
-    ledger = book.session.ledger
-    perf = book.session.performance
+            summaries.append(book.summary())
     return {
         "paper_only": True, "orders_enabled": False, "live_trading_approved": False,
         "model_inference_performed": inference, "validated_edge": False,
         "first_decision_bar_ms": rows[LOOKBACK-1]["timestamp_ms"],
         "last_bar_ms": rows[-1]["timestamp_ms"], "costs": book.costs,
         "decisions": dict(decisions), "latest": step, "executions": events,
-        "summary": {
-            "closed_trades": len(perf.records), "realized_pnl": ledger.realized_pnl,
-            "total_fees": ledger.total_fees, "open_quantity": ledger.signed_qty,
-            "marked_equity": book.mark, "max_drawdown_pct": 100 * book.max_drawdown,
-            "return_pct": 100 * (book.mark / INITIAL_EQUITY - 1),
-            "halted": book.halted, "rejections": sum(e["status"] != "FILLED" for e in events),
-        },
-        **({"timeline": timeline} if trace else {}),
+        "summary": book.summary(),
+        **({"timeline": timeline, "summaries": summaries} if trace else {}),
     }
