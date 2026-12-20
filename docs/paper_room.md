@@ -2793,3 +2793,118 @@ Recomputing the objective and gradient maximum at the returned weights
 agreed within 4e−15 on all 177 fits. Standalone delayed replay reproduced
 the original reports. Both arms had identical rule books. The breakdown
 of vetoes by trader changed for ECHO and ORBIT on the development set.
+
+### Predict the net result of delayed rule entries
+
+Run `python -m agents.paper_room_net_outcomes history.csv` offline.
+Test one alternative veto panel. The earlier classifiers predict price
+direction over a fixed horizon. Here the target is realized USDT after a
+simulated purchase and the existing tactical exit, with **doubled** spread,
+slippage and fees. Keep the rule signals, position sizing, execution
+schedule, account protection and exits unchanged. No output is passed to
+the field recorder, registered trial or operating book.
+
+#### Observation and training protocol
+
+- Use only candles where V26, including the volume and volatility checks,
+  proposes LONG. Independently verify every underlying rule ballot.
+- Measure each proposal separately from a flat 10,000 USDT account with
+  the existing 10% allocation. Use the delayed simulator for one entry,
+  without further purchases. Assume observation 15 seconds after candle
+  close and a decision 60 seconds after close. A signal at i enters at
+  open i+2. Stops, takes, risk exits, opposite consensus and the 12-bar
+  holding limit all use the existing delayed exit logic.
+- Require the full span through i+15, including for early exits. A
+  rejection or an unsettled probe is unusable and blocks review. The
+  last 15 bars can still generate decisions for the continuous replay.
+  Report their incomplete targets as pending and exclude them from
+  prediction scores.
+- Refit every 288 bars on the previous 2,016 bars, starting after the
+  first training week. Both the complete 55-bar feature history and
+  the full outcome span must lie within that training window. Use all
+  qualified proposals. These can overlap, so their count is not an
+  effective independent sample size. Require at least 30 complete
+  training examples in every fit. Missing required features or fewer
+  than 30 examples produce no estimate for the affected prediction.
+
+#### Three independent estimates and one veto rule
+
+For n complete training cases let k be the ceiling of the square root
+of n. Each trader estimates the conditional mean of the same net result
+from its existing features alone.
+
+| Trader | Fixed estimator |
+| --- | --- |
+| ATLAS | Fit a straight line on the 20 versus 50 moving-average spread. Clip the prediction input to the observed range. Shrink the slope by multiplying by n/(n+k). A constant input returns the training mean. |
+| ORBIT | Average the k nearest volume expansion and candle body pairs by squared Euclidean distance on the original scaled features. Include every tie at the boundary. |
+| ECHO | Average outcomes with the same breakout flags, adding k observations at the overall training mean. An unseen state uses that mean. |
+
+Issue LONG for a strictly positive estimated net result and WAIT
+otherwise. A nonpositive net estimate does not predict a price decline.
+Require all inputs and at least two LONG votes to confirm a rule entry.
+The same decisions govern both cost scenarios. A missing estimate
+withholds the entry. No vote can create a new proposal or block an exit.
+
+#### Fixed review conditions
+
+Require all three estimates to improve on the applicable training mean
+by more than 1e−12 USDT² in mean squared error. Apply this test twice,
+on all scored cases and on the chronological subset that takes the first
+proposal and skips the next 15 bars. The subset is chosen before checking
+outcomes, with no reset when a fit changes. Each score needs at least
+30 cases. A missing estimate blocks review. The disjoint spans still
+share training data and market conditions.
+
+The actual performance comparison runs a separate continuous book, with
+the normal capital, exposure, cooldown and drawdown checks. Isolated
+probe returns cannot be summed to estimate portfolio returns. Require
+the complete delayed execution screen under both cost settings, including
+at least 30 closed trades, positive realized and marked results, no open
+exposure and improvement over the paired rules. No fitting or screening
+parameter is selected from the results. Exit 2 is blocked and exit 0
+only warrants further research. The three previously inspected histories
+provide no independent validation.
+
+#### Net-outcome results on inspected histories
+
+The method and review gates were frozen in `9fbf9ef` before running
+the three files. All 59 rolling fits had 49–109 complete proposals.
+No forecast input or target was missing on these histories. Each
+probe starts from the same flat account, so its outcome is an example
+for prediction. Overlapping probes are not portfolio trades.
+
+| History | Proposals | Positive probes | Mean net USDT | Positive estimates, ATLAS / ORBIT / ECHO | Positive probes among ORBIT selections |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| September | 234 | 35 | −3.875 | 0 / 8 / 0 | 0 of 8 |
+| October | 224 | 27 | −3.924 | 0 / 0 / 0 | None selected |
+| Development | 167 | 41 | −3.082 | 0 / 17 / 0 | 3 of 17 |
+
+The following gains subtract each trader's mean squared error from that
+of the rolling training mean. Positive values favor the trader. Units
+are USDT² per prediction, rounded after averaging.
+
+| History | Scoring set | Cases | ATLAS | ORBIT | ECHO |
+| --- | --- | ---: | ---: | ---: | ---: |
+| September | All | 234 | +0.076 | −3.291 | −0.098 |
+| September | Disjoint | 96 | +0.513 | −3.907 | +0.314 |
+| October | All | 224 | −0.296 | −1.516 | +0.011 |
+| October | Disjoint | 111 | −0.068 | −3.184 | −0.341 |
+| Development | All | 167 | −0.758 | −8.431 | −0.657 |
+| Development | Disjoint | 80 | −1.678 | −7.588 | −0.866 |
+
+Only 103 of 625 isolated probes were profitable, including 43 of the
+287 disjoint probes. ORBIT's 25 positive estimates corresponded to a
+mean loss of 5.405 USDT per probe. No proposal obtained a second vote.
+The continuous reviewed books closed zero trades at either cost level.
+All six rule controls matched the earlier delayed simulation. All three
+screens returned `BLOCKED`. Retain the current field models and veto
+criteria. This experiment did not demonstrate a profitable selection rule.
+
+A separate calculation from the CSV columns reconstructed the signal
+set, entry and exit prices, fees and exit reasons. It used an augmented
+least-squares fit, a distance partition including ties and a pooled
+group average. All 625 exit timestamps, reasons and vote signs matched.
+The maximum absolute discrepancy across outcomes, predictions and mean
+squared errors was below 3e−13. Replaying four truncated inputs per
+history, including both sides of the first refit, reproduced all earlier
+fits and estimates. Unfinished targets remained unavailable.
