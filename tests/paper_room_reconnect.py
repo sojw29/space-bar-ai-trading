@@ -48,9 +48,21 @@ def run(path):
             page.goto(url+"#"+original)
             page.locator("#identity").get_by_text(str(first),exact=False).wait_for()
             assert page.url == url
+            slider = page.locator("#candle-range")
+            assert "직접 관측" in slider.get_attribute("aria-valuetext")
+            assert "초기 계산용 47봉" in page.locator("#candle-legend").inner_text()
+            plot = page.locator("#chart").bounding_box()
+            assert 0 < slider.bounding_box()["width"] < plot["width"]
+            assert page.locator("#last").inner_text()=="11:55 UTC"
+            page.touchscreen.tap(plot["x"]+8,plot["y"]+50)
+            assert "초기 계산용" in slider.get_attribute("aria-valuetext")
+            page.locator("#candle-reset").tap()
+            assert "직접 관측" in slider.get_attribute("aria-valuetext")
             context.set_offline(True)
             content.wait_for(state="hidden")
             assert "연결" in page.locator("#status").inner_text()
+            assert not page.locator("#candle-values dd").count()
+            assert not page.locator("#chart *").count()
             second = add(1)
             context.set_offline(False)
             page.locator("#identity").get_by_text(str(second),exact=False).wait_for()
@@ -121,6 +133,29 @@ def run(path):
             content.wait_for()
             page.reload()
             content.wait_for()
+            # The next two candles are reconstructed at the same later receipt.
+            last = add(5)
+            page.click("#refresh")
+            page.locator("#identity").get_by_text(str(last),exact=False).wait_for()
+            assert page.locator("#chart [data-recovered]").count()==2
+            slider.press("ArrowLeft")
+            origin = page.locator("#candle-origin").inner_text()
+            assert "누락 후 복구" in origin and "12:25:10 UTC 수신" in origin
+            selected = slider.get_attribute("aria-valuetext")
+            assert "12:15 UTC 시작" in selected
+            assert page.locator("#candle-values dd").all_text_contents()==["100.29","100.32","100.28","100.30"]
+            next_stamp = add(6)
+            page.click("#refresh")
+            page.locator("#identity").get_by_text(str(next_stamp),exact=False).wait_for()
+            assert slider.get_attribute("aria-valuetext")==selected
+            assert slider.input_value()=="45"
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
+            third = add(55)
+            page.click("#refresh")
+            page.locator("#identity").get_by_text(str(third),exact=False).wait_for()
+            assert slider.input_value()=="47"
+            assert "직접 관측" in slider.get_attribute("aria-valuetext")
+            assert page.locator("#candle-reset").is_disabled()
 
         # New process, same local address, old access token must be rejected.
         with monitor(path,clock,port) as (_, fresh):

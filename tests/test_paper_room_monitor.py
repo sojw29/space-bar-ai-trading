@@ -220,3 +220,33 @@ class MonitorTests(unittest.TestCase):
                 code,_,body = self.request()
                 self.assertEqual((code,body),(503,b""))
             self.assertEqual(self.request()[0],200)
+
+    def test_chart_keeps_actual_receipt_time_for_warmup_recovery_and_retry(self):
+        def chart():
+            report = json.loads(self.request()[2])["monitor"]
+            sources = report["candle_sources"]
+            self.assertEqual(len(sources),48)
+            self.assertEqual([s["bar_open_ms"] for s in sources],
+                             [c["timestamp_ms"] for c in report["candles"]])
+            return sources
+
+        def poll(i, late=0):
+            now = NOW+timedelta(minutes=5*i,seconds=late)
+            self.now = now.timestamp()
+            observe(self.path,provider="bybit",market_fetch=lambda _:market(i),
+                    clock=lambda:now,news_fetch=rss)
+            return now.isoformat()
+
+        initial = chart()
+        self.assertEqual([s["kind"] for s in initial],["WARMUP"]*47+["DIRECT"])
+        self.assertTrue(all(s["received_utc"]==NOW.isoformat() for s in initial))
+        received = poll(3)
+        after = chart()
+        self.assertEqual(after[:-3],initial[3:])
+        self.assertEqual([s["kind"] for s in after[-3:]],["BACKFILLED","BACKFILLED","DIRECT"])
+        self.assertTrue(all(s["received_utc"]==received for s in after[-3:]))
+        poll(3,5)
+        self.assertEqual(chart(),after)
+        later = poll(60)
+        self.assertEqual([s["kind"] for s in chart()],["BACKFILLED"]*47+["DIRECT"])
+        self.assertTrue(all(s["received_utc"]==later for s in chart()))

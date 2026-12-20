@@ -57,6 +57,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         rebuilt = replay(history,trace=True)
         digests = []
         observed_steps = set()
+        chart_start = max(0,len(history)-48)
+        candle_sources = []
         receipts = {}
         headlines = NewsHistory()
         windows = BitcoinWindows() if with_monitor else None
@@ -97,6 +99,12 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
             close = datetime.fromtimestamp((stamp + INTERVAL_MS)/1000, timezone.utc)
             headlines.append(row["news"], close, observed)
             if windows is not None:
+                # One receipt can include warm-up history or recover several
+                # missing bars. Only its final close was observed directly.
+                for i in range(max(prior_count,chart_start),n):
+                    kind = "DIRECT" if i == n-1 else "BACKFILLED" if count else "WARMUP"
+                    candle_sources.append({"bar_open_ms":stored[i][0], "kind":kind,
+                                           "received_utc":observed.isoformat()})
                 windows.observe(n-LOOKBACK,observed,headlines.latest)
             missed = n-prior_count-1 if count else 0
             if (type(row["backfilled_bars"]) is not int or row["backfilled_bars"] != missed
@@ -135,7 +143,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         # database between reconciliation and selecting the displayed decision.
         result["monitor"] = {
             "decision_id": f'{source}-BTCUSDT-{stamp}',
-            "latest": rebuilt["latest"], "candles": history[-48:],
+            "latest": rebuilt["latest"], "candles": history[chart_start:],
+            "candle_sources": candle_sources,
             "news": {"sources": row["news"]["sources"],
                      "articles": headlines.latest[:5],
                      "btc_windows":windows.report(history[LOOKBACK-1:],observed_steps)},

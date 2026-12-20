@@ -31,14 +31,24 @@
     <div class="grid">
       <section>
         <div class="bar"><h2>BTC / USDT <small>5분봉</small></h2><small id="venue"></small></div>
-        <div id="price"></div>
+        <div class="quote"><div id="price"></div><small>최근 종가</small></div>
         <details id="venue-check" hidden>
           <summary id="venue-status"></summary>
           <dl id="venue-metrics"></dl>
           <p id="venue-note"></p>
         </details>
         <svg id="chart" role="img" aria-label="최근 48개 확정 봉의 가격 흐름"></svg>
-        <div class="bar"><small id="first"></small><small id="last"></small></div>
+        <div class="bar" id="chart-times"><small id="first"></small><small id="last"></small></div>
+        <input id="candle-range" type="range" min="0" step="1" aria-label="5분봉 선택" aria-describedby="candle-origin">
+        <div id="candle-detail">
+          <div class="bar">
+            <strong id="candle-at"></strong>
+            <button type="button" id="candle-reset">최근 봉</button>
+          </div>
+          <p id="candle-origin"></p>
+          <dl id="candle-values"></dl>
+        </div>
+        <p id="candle-legend"></p>
       </section>
       <section>
         <div class="bar"><h2>최종 모의 판단</h2><small>규칙 기반</small></div>
