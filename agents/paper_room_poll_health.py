@@ -5,11 +5,10 @@ import json
 from pathlib import Path
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
-from agents.paper_room_news import FEEDS
+from agents.paper_room_news_health import source_states
 from agents.paper_room_observer import encode
 
 MAX_LINE = 2 * 1024 * 1024
-STATUSES = {"OK", "PARTIAL", "INVALID", "STALE", "EMPTY", "UNAVAILABLE"}
 
 
 def _unique_object(fields):
@@ -33,17 +32,6 @@ def _polls(path):
             yield poll
         if stream.read(1):
             raise ValueError("TOO_MANY_POLLS")
-
-
-def _news_status(raw):
-    if not isinstance(raw, dict) or set(raw) != set(FEEDS):
-        raise ValueError("INVALID_POLL_SOURCES")
-    result = {}
-    for feed, record in raw.items():
-        if not isinstance(record, dict) or record.get("status") not in STATUSES:
-            raise ValueError("INVALID_POLL_NEWS")
-        result[feed] = record["status"]
-    return result
 
 
 def reconcile_polls(path, digests):
@@ -86,7 +74,7 @@ def reconcile_polls(path, digests):
                 raise ValueError("POLL_OBSERVATION_MISMATCH")
             if row["backfilled_bars"] or streak_start is None:
                 streak_start = now
-        states = _news_status(poll["news_status"])
+        states = source_states(poll["news_status"])
         degraded += int(any(value != "OK" for value in states.values()))
 
     if current is None or next(remaining, None) is not None:
