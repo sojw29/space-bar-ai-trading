@@ -1071,6 +1071,69 @@ or the number of missing bytes. Only explicit continuation can append
 the missing suffix or acknowledge it, after the locked writer repeats
 validation. A conflicting tail stops the run before any new poll.
 
+### Back up and restore a stopped room offline
+
+Stop all writers and use trusted private directories on a local Unix
+filesystem. Keep the original startup result and latest intact batch
+separate from both the room and the backup. Use fresh destination
+names with existing parents. The commands below continue the example
+above. If startup is still the latest trusted result, replace
+`--latest ../results/cycles-01.jsonl` with `--first` throughout.
+
+```sh
+umask 077
+set -C
+python -m agents.paper_room_backup backup ../day-two ../backup-01 \
+  --initial ../results/start.json --latest ../results/cycles-01.jsonl \
+  > ../results/backup-01.json
+```
+
+Check for exit 0 and `BACKED_UP`. Retain this receipt separately.
+The backup is private plaintext. The command locks the six room files,
+copies committed SQLite state including WAL transactions into two
+standalone databases, and copies the training CSV, initial record,
+polls and supervision log. It compares source and staged replays at
+the same instant, checks for changed inputs and publishes the set in
+`../backup-01/backup` by renaming a synced directory. Keep it offline.
+Other files in the original room are outside this backup.
+
+To restore, use the digest from the trusted receipt. Never regenerate
+it from the backup under review.
+
+```sh
+BACKUP_SHA=$(python -c 'import json, sys
+print(json.load(sys.stdin)["backup_sha256"])' < ../results/backup-01.json)
+python -m agents.paper_room_backup restore ../backup-01 ../replacement \
+  --expect-sha256 "$BACKUP_SHA" --initial ../results/start.json \
+  --latest ../results/cycles-01.jsonl
+```
+
+Restore checks the exact names, sizes and contents against the digest
+before opening the copied databases. Replay against the latest retained
+results rejects a snapshot that predates those results. As with reopen,
+protection depends on retaining trustworthy records outside the backup.
+The digest cannot detect replacement of both copies of the evidence.
+
+After exit 0 and `RESTORED`, inspect the replacement offline.
+
+```sh
+python -m agents.paper_room_reopen ../replacement --initial ../results/start.json \
+  --latest ../results/cycles-01.jsonl
+```
+
+Transfer success confirms the copy only. The freshness, strategy and
+supervision checks still apply. A torn poll stays torn until explicit
+continuation repairs it. Continue only one copy using the preceding
+procedure. Neither transfer command starts a writer or requests data.
+
+On transfer errors (exit 1) or invalid arguments (exit 2), stop and
+inspect the inputs. An interruption can leave a reserved directory,
+partial staging files or a published directory without a receipt. Keep
+the original, retry with fresh names and use only confirmed results.
+These checks assume cooperative locking and trusted parent directories.
+Local process interruption tests do not cover device loss, power cuts,
+network filesystems or recovery on another host.
+
 ### Run observation, voting and supervision together
 
 `paper_room_session` continues one **stopped** daily-refit session on a
