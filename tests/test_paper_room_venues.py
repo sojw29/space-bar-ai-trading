@@ -72,16 +72,77 @@ class VenueTests(unittest.TestCase):
         unmatched = self.comparison()
         self.assertEqual(unmatched["status"],"DIFFERENT_BARS")
         self.assertNotIn("news_overlap",unmatched)
+        self.assertNotIn("paper_positions",unmatched)
         self.assertNotIn("difference_bps",unmatched)
         self.poll(2)
         self.poll(2,peer=True)
         paired = self.comparison()
         self.assertEqual((paired["paired_bars"],paired["excluded_bars"]),(2,1))
+        self.assertEqual(paired["paper_positions"]["primary_only"],1)
         self.assertEqual(paired["news_overlap"]["matching_lists"],2)
         self.now += timedelta(minutes=5)
         self.assertEqual(self.comparison()["status"],"PRIMARY_STALE")
         self.assertNotIn("reference_close",self.comparison())
         self.assertNotIn("news_overlap",self.comparison())
+        self.assertNotIn("paper_positions",self.comparison())
+
+    def test_pending_entry_is_flat_until_fill_and_earlier_difference_is_retained(self):
+        initial = self.comparison()
+        book = initial["paper_positions"]
+        self.assertEqual(book["both_flat"],1)
+        self.assertEqual(book["different_intents"],1)
+        self.assertEqual(book["different_intents_on_agreement"],0)
+        self.assertEqual(book["last_intent_difference"],dict(bar_open_ms=initial["bar_open_ms"],
+                                                            **book["latest"]))
+        self.assertEqual(book["latest"]["primary"],dict(holding=False,next_side="BUY",
+                         verdict="LONG",reason="CONFIRMED_LONG"))
+        self.assertIsNone(book["latest"]["reference"]["next_side"])
+        self.poll(1)
+        self.poll(1,peer=True)
+        later = self.comparison()["paper_positions"]
+        self.assertEqual(later["primary_only"],1)
+        self.assertEqual(later["last_intent_difference"],book["last_intent_difference"])
+        self.assertEqual(later["latest"]["primary"],dict(holding=True,next_side=None,
+                         verdict="WAIT",reason="HOLD"))
+        self.assertFalse(later["latest"]["reference"]["holding"])
+
+    def test_same_verdict_can_produce_a_time_exit_in_only_one_book(self):
+        for i in range(1,14):
+            self.poll(i)
+            self.poll(i,peer=True)
+        data = self.comparison()
+        book = data["paper_positions"]
+        self.assertEqual((book["both_flat"],book["both_long"],book["primary_only"],
+                          book["reference_only"]),(2,0,12,0))
+        self.assertEqual((book["different_intents"],book["different_intents_on_agreement"]),(2,1))
+        last = book["last_intent_difference"]
+        self.assertEqual(last["bar_open_ms"],data["bar_open_ms"]-300000)
+        self.assertNotEqual(last["bar_open_ms"],data["last_disagreement"]["bar_open_ms"])
+        self.assertEqual(last["primary"],dict(holding=True,next_side="SELL",
+                         verdict="WAIT",reason="TIME_LIMIT"))
+        self.assertEqual(last["reference"]["verdict"],"WAIT")
+        self.assertIsNone(last["reference"]["next_side"])
+        self.assertFalse(book["latest"]["primary"]["holding"])
+        reverse = snapshot(self.ref[0],self.now.timestamp,poll_log=self.ref[1],reference=self.primary)
+        other = reverse["readiness"]["venue_comparison"]["paper_positions"]
+        self.assertEqual((other["primary_only"],other["reference_only"]),(0,12))
+        self.assertEqual(other["last_intent_difference"],dict(bar_open_ms=last["bar_open_ms"],
+                         primary=last["reference"],reference=last["primary"]))
+
+    def test_different_quantities_and_exit_reasons_with_the_same_side_still_agree(self):
+        from agents.paper_room import LOOKBACK
+        bars = [{"timestamp_ms":i*300000,"close":100.} for i in range(LOOKBACK)]
+        def report(name,quantity,reason):
+            step = dict(meeting={"verdict":"WAIT"},quantity=quantity,reason=reason,
+                        next_intent={"side":"SELL","quantity":quantity})
+            return {"source":name,"_evidence":(bars,[step],{LOOKBACK-1:None}),
+                    "poll_health":{"last_poll_utc":NOW.isoformat(),"market_status":"OK"}}
+        paired = _paired(report("a",1,"STOP"),report("b",2,"TIME_LIMIT"),NOW.timestamp())
+        book = paired["paper_positions"]
+        self.assertEqual(book["both_long"],1)
+        self.assertEqual(book["different_intents"],0)
+        self.assertIsNone(book["last_intent_difference"])
+        self.assertNotIn("quantity",encode(book))
 
     def test_compare_committed_headlines_without_order_or_publication_claim(self):
         def changed_time(source):
@@ -399,12 +460,13 @@ class VenueTests(unittest.TestCase):
         bars = [{"timestamp_ms":i*INTERVAL_MS,"close":100.} for i in range(first+290)]
         peer = [dict(bar) for bar in bars]
         peer[first]["close"] = peer[first+17]["close"] = 120.
-        steps = [{"meeting":{"verdict":"WAIT"}}]*290
+        steps = [{"meeting":{"verdict":"WAIT"},"quantity":0,"next_intent":None,"reason":"NO_CONSENSUS"}]*290
         receipts = dict.fromkeys(range(first,len(bars)))
         direct = dict(receipts)
         del direct[first+17]
         other_steps = steps.copy()
-        other_steps[0] = other_steps[17] = {"meeting":{"verdict":"SHORT"}}
+        other_steps[0] = other_steps[17] = dict(steps[0],meeting={"verdict":"SHORT"},
+                                              quantity=1,next_intent={"side":"SELL"})
         sample = (frozenset({"coindesk"}),{1:"title"},set())
         left = {bar["timestamp_ms"]:sample for bar in bars[first+2:]}
         right = dict(left)
@@ -419,3 +481,5 @@ class VenueTests(unittest.TestCase):
         self.assertEqual(report["max_absolute_bps"],0.)
         self.assertEqual(report["different_verdicts"],0)
         self.assertIsNone(report["last_disagreement"])
+        self.assertEqual(report["paper_positions"]["both_flat"],287)
+        self.assertIsNone(report["paper_positions"]["last_intent_difference"])

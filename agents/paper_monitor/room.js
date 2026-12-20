@@ -947,6 +947,62 @@ function showDisagreement(c,primary,peer){
   box.hidden = false;
 }
 
+function venueGrid(rows){
+  const grid = node('dl','');
+  for (const [label,value] of rows){
+    const cell = node('div','');
+    cell.append(node('dt',label),node('dd',typeof value==='number'?value+'봉':value));
+    grid.append(cell);
+  }
+  return grid;
+}
+
+function showVenuePositions(c,primary,peer){
+  const book = c.paper_positions;
+  if (!book) return;
+  const box = $('venue-positions'), last = book.last_intent_difference;
+  const current = book.latest;
+  const counts = [book.both_long,book.both_flat,book.primary_only,book.reference_only];
+  if (![...counts,book.different_intents,book.different_intents_on_agreement]
+        .every(n=>Number.isInteger(n) && n>=0 && n<=c.paired_bars) ||
+      counts.reduce((a,b)=>a+b)!==c.paired_bars ||
+      book.different_intents_on_agreement>book.different_intents ||
+      Boolean(last)!==Boolean(book.different_intents)) throw Error();
+  function position(state){
+    if (typeof state.holding!=='boolean' ||
+        (state.next_side!==null && state.next_side!==(state.holding?'SELL':'BUY'))) throw Error();
+    const held = state.holding?'보유':'미보유';
+    return state.next_side===null ? held : held+(state.holding?' · 청산 대기':' · 진입 대기');
+  }
+  const heading = node('div','','bar');
+  heading.append(node('strong','모의 보유 비교'),node('small','공통 관측 '+c.paired_bars+'봉'));
+  box.append(heading,venueGrid([
+    [primary+' 현재',position(current.primary)],[peer+' 현재',position(current.reference)],
+    ['양쪽 보유',book.both_long],['양쪽 미보유',book.both_flat],
+    [primary+'만 보유',book.primary_only],[peer+'만 보유',book.reference_only],
+    ['다음 행동 차이',book.different_intents],['그중 판단 일치',book.different_intents_on_agreement]
+  ]));
+  if (last){
+    const stamp = last.bar_open_ms;
+    if (!Number.isInteger(stamp) || stamp<c.window_start_ms || stamp>c.bar_open_ms ||
+        (c.bar_open_ms-stamp)%300000!==0 || last.primary.next_side===last.reference.next_side) throw Error();
+    const line = node('div','','bar intent-difference');
+    line.append(node('strong','최근 행동 차이','warning'));
+    const index = receiptBar(line,'봉 시작',stamp);
+    if (index>=0 && candleSources[index].kind!=='DIRECT') throw Error();
+    box.append(line);
+    for (const [name,state] of [[primary,last.primary],[peer,last.reference]]){
+      const row = node('p','');
+      row.append(node('b',name+' · '+directions[state.verdict]+' · '+position(state)),
+        node('br',''),reasons[state.reason] || state.reason);
+      box.append(row);
+    }
+    if (index<0) box.append(node('p','이 봉은 현재 차트 범위를 벗어났습니다.'));
+  }
+  box.append(node('p','각 장부의 시작 시점과 체결 이력이 다를 수 있습니다. 진입·청산 대기는 다음 봉의 모의 계획이며 체결 전입니다.'));
+  box.hidden = false;
+}
+
 function showVenueNews(c,primary,peer){
   const overlap = c.news_overlap;
   if (!overlap) return;
@@ -955,19 +1011,14 @@ function showVenueNews(c,primary,peer){
       overlap.both_backup_only>overlap.both_covered || overlap.both_covered>c.paired_bars) throw Error();
   const heading = node('div','','bar');
   heading.append(node('strong','뉴스 수집 비교'),node('small','공통 관측 '+c.paired_bars+'봉'));
-  const grid = node('dl','');
-  for (const [label,count] of [
+  const grid = venueGrid([
     ['양쪽 모두 정상 출처 확보',overlap.both_covered],
     ['양쪽 모두 예비 출처만 정상',overlap.both_backup_only],
     ['정상 출처 구성 차이',overlap.different_healthy_sources],
     ['BTC 기사 목록 차이',overlap.different_btc_lists],
     ['기사 목록 일치',overlap.matching_lists],
     ['기사 목록 차이',overlap.different_lists]
-  ]){
-    const cell = node('div','');
-    cell.append(node('dt',label),node('dd',count+'봉'));
-    grid.append(cell);
-  }
+  ]);
   box.append(heading,grid);
   if (overlap.both_empty) box.append(node('p','양쪽 모두 기사 없음 '+overlap.both_empty+'봉','warning'));
   if (overlap.last_difference_ms!==null){
@@ -984,10 +1035,10 @@ function showVenueNews(c,primary,peer){
 function showVenueCheck(comparison,stamp,source){
   $('venue-check').hidden = !comparison;
   $('venue-metrics').replaceChildren();
-  $('venue-news').hidden = true;
-  $('venue-news').replaceChildren();
-  $('venue-disagreement').hidden = true;
-  $('venue-disagreement').replaceChildren();
+  for (const id of ['venue-positions','venue-news','venue-disagreement']){
+    $(id).hidden = true;
+    $(id).replaceChildren();
+  }
   $('venue-note').textContent = $('venue-status').textContent = '';
   if (!comparison) return;
   const c = comparison;
@@ -1014,6 +1065,7 @@ function showVenueCheck(comparison,stamp,source){
     ['최대 종가 차이',fmt(c.max_absolute_bps,2)+' bp']
   ]);
   const primary = source.split('_')[0];
+  showVenuePositions(c,primary,peer);
   showVenueNews(c,primary,peer);
   showDisagreement(c,primary,peer);
   $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';

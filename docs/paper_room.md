@@ -276,6 +276,48 @@ met the 1.3 volume threshold and brought the OKX count to three long
 votes. The Bybit rule book waited. The separately recorded learned
 reviews both waited. This comparison does not assess profitability.
 
+### Compare the two paper portfolios
+
+Expand the venue comparison and read **모의 보유 비교**. The two
+independently replayed rule books may start at different times. At each
+paired close, the current position includes any simulated fill at the
+open. An entry or exit marked as pending can first fill at the next
+open and can still be rejected. The panel never submits an order.
+
+`readiness.venue_comparison.paper_positions` uses the same direct pairs
+as the price comparison. The four counts `both_flat`, `both_long`,
+`primary_only` and `reference_only` sum to `paired_bars`. A backfilled
+candle can affect a book's replay but cannot add a comparison slot.
+`different_intents` counts differing next sides (buy, sell or none).
+`different_intents_on_agreement` counts the subset where the two rule
+verdicts agreed. The same side with a different size or reason counts
+as agreement on the next action. No quantities leave the reference book.
+
+`latest` shows both books at the newest paired close. The separate
+`last_intent_difference` includes the bar open, verdict, position flag,
+next side and reason on each venue. It is null when the next sides always
+matched. The chart button selects the primary candle if still visible.
+A stale or unpaired view clears these details. Neither the learned panel
+nor the delayed execution experiment contributes to these fields.
+
+On 2026-12-20 from 03:30 through 11:40 UTC by bar open, 99 direct pairs
+included 67 with both books flat, 18 with both long and 14 with only
+OKX long. The verdicts differed twice. Four next actions differed,
+including two on matching verdicts. Summing the stored simulated fills
+and checking each pending side reproduced the counts in both directions.
+
+- Following the 07:45 volume disagreement, only OKX held BTC from
+  07:50 through 08:45. At 08:45 both verdicts were WAIT. The OKX book
+  requested a time exit, filled at 08:50.
+- At 10:05 the five-bar returns were −30.7475 bp on Bybit and −29.6964 bp
+  on OKX. PULSE voted short only on Bybit. Bybit's opposing consensus
+  triggered an exit at 10:10. At 10:15 both verdicts were SHORT. Bybit
+  was already flat and OKX requested a stop exit, filled at 10:20.
+
+These diagnostics describe how the recorded paths differed. They
+cannot establish an advantage for either venue or isolate an effect
+of venue choice from differences in prices, volumes and prior positions.
+
 ### Verify a reference after restarting the monitor
 
 Use the local `--check` command before shutdown and retain the
