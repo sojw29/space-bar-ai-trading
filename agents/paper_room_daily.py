@@ -41,6 +41,9 @@ class DailyModels:
         validate_candles(rows, min_bars=TRAIN_BARS)
         return cls(json.dumps(rows[-TRAIN_BARS:],sort_keys=True,allow_nan=False))
 
+    def _fits(self, windows):
+        return [_fit_window(encoded) for encoded in windows]
+
     def bind(self, history):
         """Fit only closed windows ending strictly before their first forecast."""
         validate_candles(history, min_bars=HISTORY)
@@ -52,11 +55,12 @@ class DailyModels:
         combined = seed + history[offset+1:]
         # A signal exactly 24h from cutoff still belongs to the original panel.
         last = (len(combined) - TRAIN_BARS - 1) // DAY_BARS
-        fits = [_fit_window(self.seed)]
+        windows = [self.seed]
         for day in range(1,last+1):
             start = day * DAY_BARS
             window = combined[start:start+TRAIN_BARS]
-            fits.append(_fit_window(json.dumps(window,sort_keys=True,allow_nan=False)))
+            windows.append(json.dumps(window,sort_keys=True,allow_nan=False))
+        fits = self._fits(windows)
         return _DailyReview(cutoff, tuple(panel for panel,_ in fits),
                             {panel.training_sha256: freq for panel,freq in fits})
 

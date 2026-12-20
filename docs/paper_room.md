@@ -1524,7 +1524,7 @@ python -m agents.paper_room_forward_votes inspect ../room.sqlite ../room.jsonl .
 python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite --daily-refit --isolate-traders --expect-checkpoint "$PIN" --check
 ```
 
-One request starts three local Python processes concurrently. Each
+The prediction phase starts three local Python processes concurrently. Each
 receives its own models and the audited BTC candle series via stdin.
 For each signal the worker selects the fit available at that time and
 passes a read-only 55-bar window ending on the signal to the predictor.
@@ -1540,10 +1540,11 @@ deadlines and checks for concurrent book changes still apply.
 
 Use only trusted local code. The processes share the user's OS permissions.
 The timeout applies to communication and execution after child creation.
-Fitting, audit, input encoding and independent verification still run in the
-parent. The full request can take longer than five seconds. The optional
-Chromium test uses `PAPER_TEST_WORKERS=1` to exercise the timeout display
-and recovery.
+The parent audits inputs and checks predictions independently. A long
+daily monitor replay may also use the separate fitting helper described
+below before prediction starts. The full request can take longer than five
+seconds. The optional Chromium test uses `PAPER_TEST_WORKERS=1` to exercise
+the timeout display and recovery.
 
 ### Verify a session after restart
 
@@ -1769,15 +1770,66 @@ At observation 303, 43 intervals had matured including one for the new
 fit. The strategy check remained open. This fixture does not count as
 elapsed real-world observation or evidence of a profitable strategy.
 
+### Rebuild daily fits for the read-only monitor
+
+When four or more daily fits are missing from the monitor cache, the
+monitor alternates windows between the ordinary trainer and one local
+Python helper. Each fit uses the same seven days, feature extraction,
+labels and training order as the recorder. The parent restores signal
+order. This applies to snapshots including supervision and monitor
+`--check`. Fixed models, the recorder, standalone journal inspection and
+the registered strategy trial retain their existing training paths.
+
+The helper runs trusted repository code in an isolated interpreter with
+an empty environment and closed inherited descriptors. It receives
+compressed OHLCV windows through standard input. It gets no access tokens,
+database handles or journal contents from the parent. Like the prediction
+workers, it runs with the user's OS permissions. The parent checks the
+window digest, model order, cutoff, eligible sample counts, class support,
+coefficient dimensions and finite values. It computes the frequency
+benchmark locally. Correct coefficients still depend on the trusted
+trainer. Each stored forecast must independently match its full
+reconstructed payload and chain.
+
+A failed launch, 25-second helper timeout or malformed batch discards
+the helper results and runs those windows through the ordinary trainer.
+A slow fallback may still exceed the UI timeout. This fallback applies
+only to rebuilding historical fits. Failed prediction workers cannot
+vote through this path.
+
+The separate monitor cache retains at most 36 fits indexed by full
+window content. Helper results never populate the ordinary trainer's
+cache. Every read rechecks the observation ledger, journal and any
+attached supervision log. No prior readiness decision is reused.
+
 ### Monitor at the history limit
 
 Run `PYTHONPATH=.:tests python tests/paper_room_capacity.py` locally.
 The fixture uses a temporary directory, a single synthetic replay and
 bulk inserts for 10,000 candles including 54 initialization bars. It
 checks real read paths for 9,946 observations and forecasts across 35
-model fits. Both cold and cached reads must verify every forecast and
-produce identical encoded reports. This measures read latency, excludes
-collection and write throughput, and produces no field evidence.
+model fits. The benchmark runs the serial trainer first, clears the fit
+caches and then runs cold and cached monitor reads. Each read must
+verify every forecast and produce an identical encoded report. This
+measures read latency, excludes collection and write throughput, and
+produces no field evidence.
+
+A separate run used one set of inputs and a two-CPU quota. It measured
+a cold read followed by a warm read for each row in the order shown.
+
+| Training path | Cold seconds | Warm seconds |
+| --- | ---: | ---: |
+| Serial | 15.572 | 6.700 |
+| Split | 12.320 | 7.103 |
+| Split | 12.211 | 6.641 |
+| Serial | 14.983 | 6.760 |
+
+All eight 85,060-byte reports matched. The split path used 18 ordinary
+fits and 17 helper fits on each cold read. Mean cold time decreased by
+19.7% on this fixture. Warm times were similar. Both split cold reads
+still exceeded the 12-second UI threshold for hiding old data. A host
+with less CPU capacity or a different class mix can give different
+results.
 
 On one development run, rebuilding the 31,508-byte report took 15.41
 seconds after clearing the fit cache and 5.99 seconds on a repeat read.
