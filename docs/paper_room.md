@@ -1978,8 +1978,41 @@ For every bar, the check recounts the six distinct V26 participants.
 QUANT and APEX must abstain. A direction needs three or more votes,
 no opposing vote and no risk veto. An upward proposal needs a LONG
 vote from ORBIT. The declared totals, proposal, review and verdict
-must agree. This checks aggregation of the recorded votes. It does
-not independently estimate volatility or prove forecasting skill.
+must agree. A recount alone can miss two traders exchanging their votes.
+
+The observer now runs the settlement and evidence checks before writing
+a new snapshot. The audit repeats them on the rebuilt history, including
+recovered bars. The delayed comparison checks the rule evidence from its
+first recorded forecast through the end, even on bars without a forecast.
+It checks once before the four simulations share these inputs.
+
+`verify_rule_evidence` derives each vote from the 55 completed candles
+ending at the decision without calling the V26 producer. It checks the
+name, direction, explanation and confidence for each role, the reported
+metrics, the veto, the instrument and the paper-only flags. The V26
+`last_closed_candle_utc` field identifies the completed bar by its open.
+
+| Role | Evidence used in the check |
+| --- | --- |
+| ATLAS | Close and 20- and 50-bar means through the current close |
+| ORBIT | Candle direction and volume of at least 1.3 times the positive mean of the prior 20 volumes |
+| ECHO | Strict break of the high or low of the prior 20 bars |
+| PULSE | Absolute five-bar return above 0.3% and its direction |
+| QUANT | Abstention under the fixed V26 policy |
+| APEX | Veto when the root mean square of the last 20 simple returns exceeds 2% |
+
+Thresholds use unrounded values. The verifier preserves the producer's
+chronological floating-point summation and checks the displayed rounding
+separately. It shares the stored candles and rule definitions. It cannot
+verify the original feed independently or establish forecasting skill.
+
+In a local fault injection, the old recount accepted an ATLAS and ECHO
+vote swap with the same totals and portfolio. Separate changes to
+reported volume, volatility, explanation, confidence and the paper-only
+flag also passed. All six now fail. Replaying five inspected histories
+at both cost levels gave identical settlement and risk reports on
+53,506 decision steps across the ten runs. These include overlapping
+periods and repeated bars across scenarios.
 
 When flat, a loss guard takes priority, followed by the one-bar
 cooldown after a filled sale. A rejection does not start a cooldown.

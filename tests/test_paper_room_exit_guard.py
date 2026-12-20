@@ -42,14 +42,17 @@ class ExitGuardTests(TestCase):
         original = _Book.close_bar
         for reason in ("STOP","TAKE","VOLATILITY_VETO","OPPOSING_CONSENSUS","DAILY_STOP",
                        "DRAWDOWN_HALT","TIME_LIMIT"):
-            rows = candles(68)
-            if reason in ("STOP","TAKE","DAILY_STOP","DRAWDOWN_HALT"):
-                price = {"STOP":103.,"TAKE":111.,"DAILY_STOP":80.,"DRAWDOWN_HALT":10.}[reason]
+            rows = candles(70)
+            if reason != "TIME_LIMIT":
+                price = {"STOP":103.,"TAKE":111.,"DAILY_STOP":80.,"DRAWDOWN_HALT":10.,
+                         "VOLATILITY_VETO":90.,"OPPOSING_CONSENSUS":103.}[reason]
                 rows[56].update(close=price,low=min(price,rows[56]["low"]),high=max(price,rows[56]["high"]))
+            if reason == "OPPOSING_CONSENSUS":
+                # Open near the new low so the short vote, not a price stop,
+                # is responsible for the exit.
+                rows[56].update(open=103.1,volume=2500.)
             args = sample(rows)
-            meeting = args[0][1][2]["meeting"]
-            meeting["analysis"]["commander"]["risk_veto"] = reason == "VOLATILITY_VETO"
-            meeting["verdict"] = "SHORT" if reason == "OPPOSING_CONSENSUS" else "WAIT"
+            self.assertEqual(compare(*args)["scenarios"]["base"]["rules"]["last_execution"]["reason"],reason)
 
             def suppress(book,*inputs):
                 step = original(book,*inputs)

@@ -6,6 +6,7 @@ from agents.paper_room import LOOKBACK, Intent, _Book
 from agents.paper_room_checks import Settlement
 from agents.paper_room_outcomes import ControlOutcomes, DelayedAttribution, signal_overlap
 from agents.paper_room_research import MIN_TRADES, _failures
+from agents.paper_room_rule_evidence import verify_rule_evidence
 
 
 @dataclass(frozen=True)
@@ -124,12 +125,16 @@ def _simulate(evidence, votes, *, reviewed, stress):
 
 def compare(evidence,votes,now):
     """Use the same entry receipts for the rule control and the model-veto book."""
-    history, _, receipts = evidence
+    history, steps, receipts = evidence
     if not votes or not votes.keys() <= receipts.keys():
         raise ValueError("INVALID_DELAYED_INPUT")
     first = min(votes)
     gaps = missing = awaiting = 0
     for i in range(first,len(history)):
+        # The same rule inputs feed all four simulations, including exits
+        # during gaps and bars without a learned forecast.
+        start = i-LOOKBACK+1
+        verify_rule_evidence(steps[start]["meeting"]["analysis"],history[start:i+1])
         if i not in receipts:
             gaps += 1
         elif i not in votes:
