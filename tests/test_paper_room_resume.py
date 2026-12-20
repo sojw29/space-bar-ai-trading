@@ -1,4 +1,5 @@
 from datetime import timedelta
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -7,7 +8,8 @@ from unittest.mock import Mock, patch
 
 from agents.paper_room_audit import audit
 from agents.paper_room_observer import encode,observe,main,writer_lock
-from agents.paper_room_resume import resume
+from agents.paper_room_monitor import snapshot
+from agents.paper_room_resume import main as resume_main, recover_only, resume
 if __package__:
     from .test_paper_room_observer import NOW,market,rss
     from .test_paper_room_news_health import partial
@@ -265,6 +267,131 @@ class ResumeTests(unittest.TestCase):
             self.run_session(collect=changed)
         self.assertEqual(self.log.read_bytes(),self.initial)
         self.assertGreater(self.run_session()["restored_bytes"],0)
+
+    def recover(self,provider="bybit"):
+        return recover_only(self.book,self.log,provider=provider,clock=lambda:self.now)
+
+    def test_offline_repair_at_capacity_releases_last_commit_without_another_poll(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session()
+        # Limit this fixture to the 55 warmup / decision bars plus one.
+        with patch("agents.paper_room_resume.MAX_BARS",56), \
+             patch("agents.paper_room_resume.monitor",side_effect=AssertionError("unexpected collection")):
+            with self.assertRaisesRegex(ValueError,"SESSION_CAPACITY_REACHED"):
+                self.run_session()
+            self.assertEqual(self.log.read_bytes(),self.initial)
+            restored=self.recover()
+            self.assertEqual(restored["recovery"],"RESTORED")
+            self.assertEqual(restored["restored_bytes"],len(self.log.read_bytes())-len(self.initial))
+            self.assertEqual((restored["new_polls"],restored["bars"],restored["observations"]),(0,56,2))
+            self.assertEqual(restored["attempts"],2)
+            self.assertFalse(restored["orders_enabled"])
+            self.assertFalse(restored["strategy_approved"])
+            self.assertTrue(restored["paper_only"])
+            before=self.book.read_bytes(),self.log.read_bytes()
+            again=self.recover()
+            self.assertEqual(again["recovery"],"NO_PENDING")
+            self.assertIsNone(again["restored_bytes"])
+            self.assertEqual(before,(self.book.read_bytes(),self.log.read_bytes()))
+            self.assertEqual(self.waits,[305])
+            self.assertEqual(audit(self.book,poll_log=self.log)["risk_checks"]["buys"],1)
+        self.assertEqual(self.run_session()["prior_attempts"],2)
+        self.assertEqual(audit(self.book,poll_log=self.log)["risk_checks"]["buys"],1)
+
+    def test_repair_can_itself_be_interrupted_and_restarted(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session()
+        write=os.write
+        with patch("agents.paper_room_outbox.os.write",side_effect=lambda fd,data:write(fd,data[:31])):
+            with self.assertRaisesRegex(OSError,"INCOMPLETE_POLL_WRITE"):
+                self.recover()
+        torn=self.log.read_bytes()
+        self.assertEqual(len(torn),len(self.initial)+31)
+        restored=self.recover()
+        final=self.log.read_bytes()
+        self.assertTrue(final.startswith(torn))
+        self.assertEqual(restored["restored_bytes"],len(final)-len(torn))
+        self.assertEqual(len(final.splitlines()),2)
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
+    def test_copy_substituted_during_preflight_cannot_inherit_a_writer_lock(self):
+        def swap(book,log,fd,validate):
+            log.rename(log.with_suffix(".old"))
+            log.write_bytes(self.initial)
+        with patch("agents.paper_room_resume.restore_locked",side_effect=swap):
+            with self.assertRaisesRegex(RuntimeError,"SESSION_FILE_CHANGED"):
+                self.run_session(collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        self.assertEqual(self.waits,[])
+
+    def test_offline_repair_after_sync_only_acknowledges_once(self):
+        with patch("agents.paper_room_resume.acknowledge",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session()
+        complete=self.log.read_bytes()
+        recovered=self.recover()
+        self.assertEqual((recovered["recovery"],recovered["restored_bytes"]),("ACKNOWLEDGED",0))
+        self.assertEqual(self.log.read_bytes(),complete)
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
+    def test_offline_repair_preserves_failure_and_resets_coverage(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session(collect=Mock(side_effect=TimeoutError("private")))
+        args=["resume",str(self.book),str(self.log),"--provider","bybit","--recover-only"]
+        with patch("agents.paper_room_resume.monitor",side_effect=AssertionError()), \
+             patch("sys.argv",args),patch("builtins.print") as output:
+            self.assertEqual(resume_main(),2)
+        data=json.loads(output.call_args.args[0])
+        self.assertEqual((data["last_poll_status"],data["last_failure_code"]),("FAILED","NETWORK_TIMEOUT"))
+        self.assertEqual((data["failures"],data["attempts"],data["observations"]),(1,2,1))
+        self.assertNotIn("private",encode(data))
+        self.assertNotIn(str(self.book),encode(data))
+        view=snapshot(self.book,clock=self.now.timestamp,poll_log=self.log)
+        self.assertTrue(view["stale"])
+        self.assertEqual(view["readiness"]["checks"]["market"],"STALE")
+        for key in ("uninterrupted_bars","news_covered_bars"):
+            self.assertEqual(view["poll_health"][key],0)
+
+    def test_offline_repair_checks_locks_clock_provider_and_partial_tail(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session()
+        with writer_lock(self.log,os.O_RDONLY):
+            with self.assertRaisesRegex(ValueError,"SESSION_WRITER_BUSY"):
+                self.recover()
+        with self.assertRaisesRegex(ValueError,"CONFIGURATION"):
+            self.recover(provider="okx")
+        self.now-=timedelta(seconds=1)
+        with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):
+            self.recover()
+        self.now+=timedelta(seconds=1)
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        self.log.write_bytes(self.initial+b"wrong")
+        before=self.book.read_bytes(),self.log.read_bytes()
+        with self.assertRaisesRegex(ValueError,"PENDING_LOG_CONFLICT"):
+            self.recover()
+        self.assertEqual((self.book.read_bytes(),self.log.read_bytes()),before)
+
+    def test_repair_cli_has_no_implicit_network_mode_or_collection_options(self):
+        base=["resume",str(self.book),str(self.log),"--provider","bybit"]
+        with patch("agents.paper_room_resume.monitor",side_effect=AssertionError()), \
+             patch("sys.stderr"):
+            for extra in ([],["--public","--recover-only"],["--recover-only","--retry-once"],
+                          ["--recover-only","--polls","1"]):
+                with self.subTest(extra=extra),patch("sys.argv",base+extra):
+                    with self.assertRaises(SystemExit):
+                        resume_main()
+        with patch("sys.argv",base+["--recover-only"]),patch("builtins.print") as out:
+            self.assertEqual(resume_main(),0)
+            self.assertEqual(json.loads(out.call_args.args[0])["recovery"],"NO_PENDING")
+        with patch("sys.argv",base+["--public"]),patch("builtins.print"), \
+             patch("agents.paper_room_resume.resume",return_value={"failures":0}) as poll:
+            self.assertEqual(resume_main(),0)
+            self.assertEqual(poll.call_args.kwargs["polls"],1)
+            self.assertFalse(poll.call_args.kwargs["retry_once"])
 
     def test_process_exit_mid_write_recovers_with_locks_released(self):
         import subprocess
