@@ -15,7 +15,10 @@ from agents.paper_room import LOOKBACK
 from agents.paper_room_audit import add_opinion, audit, watch_inputs
 from agents.paper_room_workers import isolated
 from agents.paper_room_checks import assess
-from agents.paper_room_checkpoint import SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint
+from agents.paper_room_checkpoint import (
+    SessionPrefix as _SessionPrefix, encode_checkpoint, parse_checkpoint,
+    encode_reference_checkpoint, parse_reference_checkpoint,
+)
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode
 from agents.paper_room_forward_votes import summarize
@@ -116,14 +119,30 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
     return report
 
 
+def _reference_state(reference, checkpoint):
+    if checkpoint is None:
+        return {}
+    if reference is None:
+        raise ValueError("REFERENCE_CHECKPOINT_REQUIRES_REFERENCE")
+    return parse_reference_checkpoint(checkpoint)
+
+
+def _verified_reference(report):
+    # A verified failure still advances the poll history. A failed audit must
+    # never replace a previously trusted prefix, even after a partial read.
+    comparison = report["readiness"].get("venue_comparison")
+    return comparison is not None and comparison["status"] in (
+        "PAIRED","REFERENCE_FAILED","DIFFERENT_BARS","PRIMARY_STALE")
+
+
 def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
-           checkpoint=None, reference=None, isolate_traders=False):
+           checkpoint=None, reference=None, reference_checkpoint=None, isolate_traders=False):
     token = secrets.token_urlsafe(32)
     reading = Lock()
     if checkpoint is not None and vote_journal is None:
         raise ValueError("CHECKPOINT_REQUIRES_JOURNAL")
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
-    previous_reference = {}
+    previous_reference = _reference_state(reference,reference_checkpoint)
     last_verified_ms = None
 
     class Handler(BaseHTTPRequestHandler):
@@ -173,7 +192,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 body = encode(report).encode()
                 # Pin audited failures too. Removing the failed poll cannot restore a quote.
                 primary_state = prefix.checkpoint()
-                if reference and report["readiness"]["venue_comparison"]["status"] != "UNVERIFIED":
+                if _verified_reference(report):
                     previous_reference = peer.checkpoint()
                 previous, last_verified_ms = primary_state, current_ms
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
@@ -206,9 +225,15 @@ def main():
     parser.add_argument("--isolate-traders",action="store_true",help="Run each local trader prediction batch in a separate process")
     parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
     parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
+    parser.add_argument("--expect-reference-checkpoint",
+                        help="Check the other venue against a saved observation and poll history")
     args = parser.parse_args()
     if args.reference and not args.poll_log:
         parser.error("--reference requires --poll-log")
+    try:
+        peer_state = _reference_state(args.reference,args.expect_reference_checkpoint)
+    except ValueError:
+        parser.error("--expect-reference-checkpoint requires --reference and a valid reference checkpoint")
     if args.expect_checkpoint is not None and not args.vote_journal:
         parser.error("--expect-checkpoint requires --vote-journal")
     if args.isolate_traders and not args.training_btc:
@@ -224,17 +249,21 @@ def main():
         trial = score(Path(plan),digest,Path(archive),archive_digest)
     if args.check:
         prefix = _SessionPrefix(parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {})
+        peer = _SessionPrefix(peer_state)
         report = snapshot(args.database,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,prefix=prefix,reference=args.reference,
-                          isolate_traders=args.isolate_traders)
+                          reference_prefix=peer,isolate_traders=args.isolate_traders)
         state = prefix.checkpoint()
         if report["monitor"].get("forward_votes",{}).get("status") == "VERIFIED":
             report["readiness"]["checkpoint"] = encode_checkpoint(state)
+        if _verified_reference(report):
+            report["readiness"]["reference_checkpoint"] = encode_reference_checkpoint(peer.checkpoint())
         print(encode(report["readiness"]))
         return 2 if report["readiness"]["outstanding"] else 0
     httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log,
                           vote_journal=args.vote_journal,trial=trial,checkpoint=args.expect_checkpoint,
-                          reference=args.reference,isolate_traders=args.isolate_traders)
+                          reference=args.reference,reference_checkpoint=args.expect_reference_checkpoint,
+                          isolate_traders=args.isolate_traders)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

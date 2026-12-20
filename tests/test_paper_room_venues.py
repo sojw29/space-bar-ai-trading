@@ -1,4 +1,5 @@
 from datetime import timedelta
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -7,6 +8,8 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
+from agents import paper_room_monitor as cli
+from agents.paper_room_checkpoint import parse_checkpoint, parse_reference_checkpoint
 from agents.paper_room_monitor import server, snapshot
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_venues import _paired
@@ -119,9 +122,9 @@ class VenueTests(unittest.TestCase):
                          {"status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False})
         self.assertEqual(self.comparison()["status"],"REFERENCE_FAILED")
 
-    def test_failed_reference_poll_stays_pinned_across_http_retries(self):
-        self.now += timedelta(seconds=1)
-        httpd,token = server(self.primary[0],poll_log=self.primary[1],reference=self.ref,clock=self.now.timestamp)
+    def reader(self, pin=None):
+        httpd,token = server(self.primary[0],poll_log=self.primary[1],reference=self.ref,
+                             clock=lambda:self.now.timestamp(),reference_checkpoint=pin)
         thread = Thread(target=httpd.serve_forever,daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
@@ -136,9 +139,19 @@ class VenueTests(unittest.TestCase):
                 raw = response.read()
                 self.assertNotIn(b"_evidence",raw)
                 self.assertNotIn(b"_poll_timeline",raw)
-                return json.loads(raw)["readiness"]["venue_comparison"]
+                self.assertNotIn(b"ref1.",raw)
+                self.assertNotIn(b"reference_checkpoint",raw)
+                result = json.loads(raw)
+                self.assertTrue(result["reconciled"])
+                self.assertFalse(result["orders_enabled"])
+                return result["readiness"]["venue_comparison"]
             finally:
                 client.close()
+        return read
+
+    def test_failed_reference_poll_stays_pinned_across_http_retries(self):
+        self.now += timedelta(seconds=1)
+        read = self.reader()
         self.assertEqual(read()["status"],"PAIRED")
         log = self.ref[1]
         old = log.read_bytes()
@@ -150,6 +163,109 @@ class VenueTests(unittest.TestCase):
         self.assertEqual(read()["status"],"UNVERIFIED")
         log.write_bytes(old+failure.encode()+b"\n")
         self.assertEqual(read()["status"],"REFERENCE_FAILED")
+
+    def check(self, pin=None):
+        argv = ["monitor",str(self.primary[0]),"--check","--poll-log",str(self.primary[1]),
+                "--reference",*map(str,self.ref)]
+        if pin is not None:
+            argv.extend(["--expect-reference-checkpoint",pin])
+        def review(*args,**kwargs):
+            return snapshot(*args,clock=self.now.timestamp,**kwargs)
+        with patch("sys.argv",argv),patch.object(cli,"snapshot",review),patch("builtins.print") as out:
+            self.assertEqual(cli.main(),2)
+            return json.loads(out.call_args.args[0])
+
+    def test_reference_pin_covers_only_audited_market_histories(self):
+        report = self.check()
+        self.assertNotIn("checkpoint",report)
+        pin = report.pop("reference_checkpoint")
+        self.assertEqual(report,self.view()["readiness"])
+        state = parse_reference_checkpoint(pin)
+        line = self.ref[1].read_bytes()
+        digest = sha256(encode(json.loads(line)["snapshot"]).encode()).hexdigest()
+        self.assertEqual(state,{"polls":(1,sha256(line).digest()),
+                                "observations":(1,sha256(digest.encode()).digest())})
+        self.poll(1)
+        different = self.check(pin)
+        self.assertEqual(different["venue_comparison"]["status"],"DIFFERENT_BARS")
+        self.assertEqual(different["reference_checkpoint"],pin)
+        self.poll(1,peer=True)
+        extended = self.check(pin)
+        self.assertEqual(extended["venue_comparison"]["status"],"PAIRED")
+        self.assertNotEqual(extended["reference_checkpoint"],pin)
+        self.now += timedelta(minutes=5)
+        stale = self.check(pin)
+        self.assertEqual(stale["venue_comparison"]["status"],"PRIMARY_STALE")
+        self.assertEqual(stale["reference_checkpoint"],extended["reference_checkpoint"])
+
+    def test_reference_restart_withholds_removed_failure_and_recovers(self):
+        old = self.ref[1].read_bytes()
+        original = self.check()
+        self.now += timedelta(seconds=1)
+        failed = encode(dict(poll_utc=self.now.isoformat(),error="NETWORK_TIMEOUT",
+                             orders_enabled=False,strategy_approved=False))
+        full = old+failed.encode()+b"\n"
+        self.ref[1].write_bytes(full)
+        report = self.check(original["reference_checkpoint"])
+        self.assertEqual(report["venue_comparison"]["status"],"REFERENCE_FAILED")
+        pin = report["reference_checkpoint"]
+        self.assertEqual(parse_reference_checkpoint(pin)["polls"],(2,sha256(full).digest()))
+        self.ref[1].write_bytes(old)
+        read = self.reader(pin)
+        self.assertEqual(read()["status"],"UNVERIFIED")
+        self.ref[1].write_bytes(full.replace(b"NETWORK_TIMEOUT",b"CONNECTION_FAILED"))
+        rejected = self.check(pin)
+        self.assertEqual(rejected.pop("venue_comparison")["status"],"UNVERIFIED")
+        self.assertNotIn("reference_checkpoint",rejected)
+        self.assertEqual(rejected,snapshot(self.primary[0],self.now.timestamp,poll_log=self.primary[1])["readiness"])
+        self.assertEqual(read()["status"],"UNVERIFIED")
+        self.ref[1].write_bytes(full)
+        self.assertEqual(read()["status"],"REFERENCE_FAILED")
+        self.now += timedelta(seconds=1)
+        retry = dict(json.loads(old),inserted=False,poll_utc=self.now.isoformat())
+        self.ref[1].write_bytes(full+encode(retry).encode()+b"\n")
+        self.assertEqual(read()["status"],"PAIRED")
+        self.ref[1].write_bytes(full)
+        self.assertEqual(read()["status"],"UNVERIFIED")
+
+    def test_changed_reference_root_withholds_only_the_comparison(self):
+        baseline = self.check()
+        pin = baseline.pop("reference_checkpoint")
+        baseline.pop("venue_comparison")
+        for field in (2,4):
+            parts = pin.split(".")
+            parts[field] = ("1" if parts[field][0]=="0" else "0")+parts[field][1:]
+            result = self.check(".".join(parts))
+            self.assertEqual(result.pop("venue_comparison")["status"],"UNVERIFIED")
+            self.assertEqual(result,baseline)
+
+    def test_invalid_reference_pins_never_start_unpinned(self):
+        pin = self.check()["reference_checkpoint"]
+        with self.assertRaisesRegex(ValueError,"INVALID_SESSION_CHECKPOINT"):
+            parse_checkpoint(pin)
+        for bad in ("",pin+"\n",pin.upper(),pin.replace("ref1.","sb1."),pin+".1."+"0"*64,
+                    pin.replace(".1.",".0.",1),pin.replace(".1.",".2.",1),
+                    pin.replace(".1.",".10001."),".40001.".join(pin.rsplit(".1.",1))):
+            with self.subTest(length=len(bad)),self.assertRaisesRegex(ValueError,"INVALID_REFERENCE_CHECKPOINT"):
+                server(self.primary[0],poll_log=self.primary[1],reference=self.ref,reference_checkpoint=bad)
+        with self.assertRaisesRegex(ValueError,"REFERENCE_CHECKPOINT_REQUIRES_REFERENCE"):
+            server(self.primary[0],poll_log=self.primary[1],reference_checkpoint=pin)
+        with patch("sys.argv",["monitor",str(self.primary[0]),"--expect-reference-checkpoint",pin]), \
+             patch("sys.stderr"),patch.object(cli,"server") as start,self.assertRaises(SystemExit):
+            cli.main()
+        start.assert_not_called()
+
+    def test_failed_final_watch_cannot_export_a_reference_checkpoint(self):
+        from agents.paper_room_checks import assess
+        pin = self.check()["reference_checkpoint"]
+        def change(*args):
+            with self.ref[1].open("ab") as out:
+                out.write(b"partial")
+            return assess(*args)
+        with patch.object(cli,"assess",change):
+            changed = self.check(pin)
+        self.assertEqual(changed["venue_comparison"]["status"],"UNVERIFIED")
+        self.assertNotIn("reference_checkpoint",changed)
 
     def test_last_day_limits_history_and_excludes_unobserved_candles(self):
         from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
