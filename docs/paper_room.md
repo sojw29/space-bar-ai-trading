@@ -77,8 +77,52 @@ the continuous book. All three segments lost money under both cost scenarios.
 | Area | Acceptance evidence for paper operation | Current gap |
 | --- | --- | --- |
 | Trader isolation and meeting | Independent inputs and attributable statements, recorded cross-review, reproducible final decision, veto survives a failed or missing participant | V26 rule votes and volume check only. The separate model meeting has no verified integration with this book. |
-| Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Historical input only. Public feeds need integration and outage tests. |
+| Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Public shadow feeds and outage tests available. Sustained feed health pending. |
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
-| Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Offline risk checks available. Persistent restart evidence pending. |
+| Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
 | Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Integrated read-only monitor pending. |
 | Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Pending. |
+
+## Public shadow observer
+
+The observer uses the V225 read-only market transport and V128 headline
+classification. It works independently of publication workflows. Store the
+database and poll logs outside the repository and outside any web directory.
+
+```sh
+python -m agents.paper_room_observer ../room.sqlite --provider bybit --public
+python -m agents.paper_room_audit ../room.sqlite
+```
+
+Choose `okx` for a separate OKX database. The CLI requires explicit public
+access and does one poll by default. For a bounded observation run add
+`--polls 289` and capture stdout as private JSON Lines. Subsequent polls
+target 15 seconds after a new five-minute boundary. Market failures emit an
+error record without a stale snapshot, and a failed poll makes the process
+exit nonzero after the last attempt. A service interruption can shorten the run.
+Resume with the same database and provider. There is no order transport.
+
+The first poll seeds 54 bars and records one decision. Each poll accepts
+only a current completed candle. A duplicate returns the first snapshot and
+separate current news health. Once a bar has been stored its values cannot
+change. If previous bars overlap, missed intervals are replayed from price
+data and counted as backfill. A larger gap, a changed provider or risk policy,
+or a 10,000-bar capacity breach requires investigation. Use another database
+for a separate experiment. Do not discard the original to clear a risk stop.
+
+The collector only requests fixed public CoinDesk and Cointelegraph RSS
+feeds. It never follows article links. It retains headlines from the most
+recent 24 hours, marks source failures and stale feeds, and treats publisher
+timestamps as unverified claims. News is stored with its observation time,
+never retroactively attached to missed decisions. It does not drive simulated
+actions. A simulated next-open fill reconstructed after bar completion is a
+historical approximation. It makes no latency or liquidity guarantee.
+
+Each new observation and its associated candles commit in one SQLite
+transaction. The read-only audit compares stored observations with the
+reconstructed decision stream, checks content digests, verifies news timing
+and reconciles the final ledger. Checksums detect accidental changes. They
+do not authenticate the provider or defend against a writer replacing both
+data and hashes. A continuous market day requires 24 hours of bar timestamps
+with no backfilled bars. Review the poll log and news degradation separately.
+Passing reconciliation does not approve a strategy.

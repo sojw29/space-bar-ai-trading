@@ -10,7 +10,10 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
-from market_source_provenance import SOURCES, validate_candle_batch
+if __package__:
+    from .market_source_provenance import SOURCES, validate_candle_batch
+else:
+    from market_source_provenance import SOURCES, validate_candle_batch
 
 SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
 API="https://api.bybit.com/v5/market/kline?"
@@ -39,7 +42,8 @@ def fetch_public(symbol, provider):
     if len(raw)>262144: raise ValueError('OHLCV_RESPONSE_TOO_LARGE')
     return json.loads(raw)
 
-def indicators(symbol, fetch=None, *, provider='bybit', now=None):
+def completed_bars(symbol, fetch=None, *, provider='bybit', now=None, strict=False):
+    """Normalize confirmed five-minute bars to V244 fields and base volume."""
     if provider not in PROVIDERS or symbol not in SYMBOLS:
         raise ValueError('UNSUPPORTED_MARKET_SOURCE')
     if fetch is None:
@@ -48,8 +52,15 @@ def indicators(symbol, fetch=None, *, provider='bybit', now=None):
     if not isinstance(response,dict):
         raise ValueError("OHLCV_SOURCE_UNAVAILABLE")
     if provider == 'bybit':
-        if response.get('retCode') != 0: raise ValueError('OHLCV_SOURCE_UNAVAILABLE')
-        rows=response.get('result',{}).get('list',[])
+        if type(response.get('retCode')) is not int or response['retCode'] != 0:
+            raise ValueError('OHLCV_SOURCE_UNAVAILABLE')
+        result=response.get('result')
+        if (not isinstance(result, dict) or result.get('symbol',symbol)!=symbol
+                or result.get('category','linear')!='linear'):
+            raise ValueError('INVALID_MARKET_IDENTITY')
+        if strict and ("symbol" not in result or "category" not in result or "time" not in response):
+            raise ValueError("MISSING_MARKET_METADATA")
+        rows=result.get('list',[])
     else:
         if response.get('code') != '0': raise ValueError('OHLCV_SOURCE_UNAVAILABLE')
         rows=response.get('data',[])
@@ -73,11 +84,13 @@ def indicators(symbol, fetch=None, *, provider='bybit', now=None):
         ts=int(stamp)
         if ts<=0 or ts%300000!=0:
             raise ValueError('INVALID_CANDLE_TIMESTAMP')
+        if any(type(value) not in (str,int,float) for value in row[1:6]):
+            raise ValueError("INVALID_OHLCV_VALUE")
         o,h,l,c,v=map(float,row[1:6])
         if (not all(math.isfinite(x) for x in (o,h,l,c,v)) or
             min(o,h,l,c)<=0 or v<0 or h<max(o,c,l) or l>min(o,c,h)):
             raise ValueError("INVALID_OHLCV_VALUE")
-        bars.append((ts,c,v))
+        bars.append((ts,o,h,l,c,v))
     bars.sort(key=lambda x:x[0])
     if len(set(x[0] for x in bars))!=len(bars):
         raise ValueError("DUPLICATE_CANDLE")
@@ -86,15 +99,28 @@ def indicators(symbol, fetch=None, *, provider='bybit', now=None):
     cutoff = now or datetime.now(timezone.utc)
     if cutoff.tzinfo is None: raise ValueError('NAIVE_CANDLE_CUTOFF')
     now_ms=int(cutoff.timestamp()*1000)
-    completed=[x for x in bars if x[0]+300000<=now_ms]
+    # A cached Bybit payload may still contain the candle that was open at
+    # response time. A later local clock cannot make that partial bar final.
+    cutoff_ms = now_ms
+    if provider == "bybit" and "time" in response:
+        if type(response["time"]) is not int or response["time"] <= 0:
+            raise ValueError("INVALID_MARKET_CLOCK")
+        cutoff_ms = min(now_ms, response["time"])
+    completed=[x for x in bars if x[0]+300000<=cutoff_ms]
     if len(completed)<200 or now_ms-(completed[-1][0]+300000)>3600000:
         raise ValueError("STALE_OR_INSUFFICIENT_CANDLES")
-    closes=[x[1] for x in completed];volumes=[x[2] for x in completed]
+    return [dict(timestamp_ms=t,open=o,high=h,low=l,close=c,volume=v)
+            for t,o,h,l,c,v in completed]
+
+
+def indicators(symbol, fetch=None, *, provider='bybit', now=None):
+    completed=completed_bars(symbol,fetch,provider=provider,now=now)
+    closes=[x["close"] for x in completed];volumes=[x["volume"] for x in completed]
     sma50=sum(closes[-50:])/50
     sma200=sum(closes[-200:])/200
     volume20=sum(volumes[-20:])/20
     return {"symbol":symbol,"last_completed_candle_utc":datetime.fromtimestamp(
-        completed[-1][0]/1000,timezone.utc).isoformat(),
+        completed[-1]["timestamp_ms"]/1000,timezone.utc).isoformat(),
         "close":round(closes[-1],8),"sma50":round(sma50,8),
         "sma200":round(sma200,8),"volume20":round(volume20,8),
         "volume_latest":round(volumes[-1],8),

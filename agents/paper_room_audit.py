@@ -1,0 +1,85 @@
+"""Reconcile one local observer database with an offline rebuild. Never writes."""
+import argparse
+from contextlib import closing
+from datetime import datetime
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
+from agents.ohlcv_indicators_v225 import PROVIDERS
+from agents.paper_room import LOOKBACK, POLICY, replay
+from agents.paper_room_observer import encode
+
+
+def audit(path):
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri,uri=True)) as db:
+        db.execute("BEGIN")
+        config = json.loads(db.execute("SELECT value FROM room_config WHERE id=1").fetchone()[0])
+        source = config["source"]
+        if source not in PROVIDERS.values() or config != {
+                "source": source, "symbol":"BTCUSDT", "policy": POLICY, "version": 1}:
+            raise ValueError("SESSION_CONFIGURATION_CHANGED")
+        stored = db.execute("SELECT stamp, value FROM bars ORDER BY stamp LIMIT ?",(MAX_BARS+1,)).fetchall()
+        history = [json.loads(value) for _,value in stored]
+        if any(bar["timestamp_ms"] != stamp for bar,(stamp,_) in zip(history,stored)):
+            raise ValueError("STORED_TIMESTAMP_MISMATCH")
+        rebuilt = replay(history,trace=True)
+        prior_count = count = backfilled = degraded = 0
+        previous_time = None
+        # Incrementally reproduce encode(stored[:n]) without quadratic hashing.
+        prefix = sha256(b"[")
+        for stamp,payload,digest in db.execute("SELECT stamp,value,digest FROM observations ORDER BY stamp"):
+            if sha256(payload.encode()).hexdigest() != digest:
+                raise ValueError("OBSERVATION_MISMATCH")
+            row = json.loads(payload)
+            n = row["history_bars"]
+            if (type(n) is not int or n < LOOKBACK or n <= prior_count or n > len(history)
+                    or (not count and n != LOOKBACK) or stored[n-1][0] != stamp
+                    or row["bar_open_ms"] != stamp or row["source"] != source
+                    or row["symbol"] != "BTCUSDT" or row["mode"] != "SHADOW_REPLAY"):
+                raise ValueError("INVALID_OBSERVATION")
+            for i in range(prior_count,n):
+                if i:
+                    prefix.update(b",")
+                prefix.update(encode(stored[i]).encode())
+            checkpoint = prefix.copy()
+            checkpoint.update(b"]")
+            if row["history_sha256"] != checkpoint.hexdigest():
+                raise ValueError("HISTORY_MISMATCH")
+            if (row["paper_only"] is not True or row["orders_enabled"] is not False
+                    or row["strategy_approved"] is not False or row["live_trading_approved"] is not False
+                    or row["model_inference_performed"] is not False
+                    or row["news"]["used_for_decisions"] is not False):
+                raise ValueError("UNSAFE_OBSERVATION")
+            observed = datetime.fromisoformat(row["observed_at_utc"])
+            if (observed.tzinfo is None or (previous_time and observed <= previous_time)
+                    or not INTERVAL_MS <= observed.timestamp()*1000-stamp < 2*INTERVAL_MS):
+                raise ValueError("INVALID_OBSERVATION_TIME")
+            for article in row["news"]["articles"]:
+                if not (datetime.fromisoformat(article["published_claim_utc"])
+                        <= datetime.fromisoformat(article["observed_at_utc"]) <= observed):
+                    raise ValueError("INVALID_NEWS_TIME")
+            missed = n-prior_count-1 if count else 0
+            if row["backfilled_bars"] != missed or row["latest"] != rebuilt["timeline"][n-LOOKBACK]:
+                raise ValueError("REPLAY_DIVERGENCE")
+            backfilled += missed
+            degraded += int(row["news"]["degraded"])
+            count += 1
+            prior_count,previous_time = n,observed
+        if not count or prior_count != len(history) or row["summary"] != rebuilt["summary"]:
+            raise ValueError("INCOMPLETE_LEDGER")
+    elapsed = (stored[-1][0]-stored[LOOKBACK-1][0]) // 1000
+    return {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
+            "observation_span_seconds":elapsed,"degraded_news_observations":degraded,
+            "continuous_market_day":elapsed >= 86400 and backfilled == 0,
+            "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
+            "paper_only":True,"orders_enabled":False,"strategy_approved":False}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Check local shadow book and observation consistency")
+    parser.add_argument("database",type=Path)
+    print(encode(audit(parser.parse_args().database)))
