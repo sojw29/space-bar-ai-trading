@@ -81,6 +81,29 @@ class DailyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"UNMATCHED_HISTORY"):
             models.bind(session)
 
+    def test_last_directional_vote_keeps_its_original_fit_across_rollover(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db,log,journal = (Path(folder)/name for name in ("room.sqlite","polls.jsonl","votes.sqlite"))
+            args = db,log,journal,self.daily
+            for i in (0,140,281,288):
+                now = NOW + timedelta(minutes=i*5)
+                event = observe(db,provider="bybit",market_fetch=lambda _:market(i),
+                                clock=lambda:now,news_fetch=lambda name:rss(name,published=now))
+                with log.open("a",encoding="utf-8") as out:
+                    out.write(encode(event)+"\n")
+                if i in (0,288):
+                    record(*args,clock=lambda:now)
+                    report = inspect(*args,clock=lambda:now,isolate_traders=True)
+                    if i==0:
+                        first = report["last_proposal"]
+                        self.assertEqual(first["proposal"],"LONG")
+            old,current = report["fit_scores"]
+            self.assertEqual(report["last_meeting"]["proposal"],"WAIT")
+            self.assertEqual(report["last_proposal"],first)
+            self.assertEqual(old["last_proposal"],first)
+            self.assertNotEqual(first["training_sha256"],current["training_sha256"])
+            self.assertIsNone(current["last_proposal"])
+
     def test_existing_journal_rolls_without_rewriting_scores_or_resetting_the_book(self):
         with tempfile.TemporaryDirectory() as folder:
             self.exercise(Path(folder))

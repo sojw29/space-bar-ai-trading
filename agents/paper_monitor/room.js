@@ -234,6 +234,7 @@ function showForward(votes,latestMs){
   $('forward-reference').hidden = true;
   showProfiles(null);
   showContributions(null);
+  showProposal(null);
   if (!votes) return;
   const valid = votes.status==='VERIFIED' && votes.orders_enabled===false && votes.used_for_book===false;
   $('forward-status').classList.toggle('warning',!valid || votes.expired);
@@ -277,6 +278,7 @@ function showForward(votes,latestMs){
   const renderScores = ()=>{
     const chosen = fits.get(select.value);
     showScores(chosen || votes);
+    showProposal((chosen || votes).last_proposal,chosen,fits,votes.latest_bar_open_ms);
     showVoteLimits(chosen || fits.get(votes.training_sha256),
       chosen?'선택한 모델':votes.expired?'마지막 만료 모델':'현재 모델');
   };
@@ -369,6 +371,54 @@ function showGainBounds(votes){
     box.append(node('p','구간 산출 보류 · '+reasons[status]));
   }
   $('gain-uncertainty').hidden = false;
+}
+
+const proposalTerms = {
+  ATLAS:{return_5:'5봉 수익률',close_vs_sma20:'종가와 20봉 이평 차이',sma20_vs_sma50:'20봉과 50봉 이평 차이'},
+  ORBIT:{volume_ratio_minus_one:'평균 대비 거래량 변화',body:'시가 대비 종가 변화',body_times_volume_ratio:'가격 변화 × 거래량 비율'},
+  ECHO:{range_position:'직전 20봉 범위 내외 위치',above_high:'고점 돌파',below_low:'저점 이탈'}
+};
+
+function showProposal(record,chosen,fits,latest){
+  const box = $('proposal-report');
+  box.replaceChildren();
+  $('proposal').hidden = true;
+  if (!record) return;
+  const {signal_ms:stamp,proposal,training_sha256:id,traders} = record;
+  const fit = fits.get(id);
+  if (!fit || (chosen && chosen!==fit) || !Number.isSafeInteger(stamp) ||
+      stamp<=fit.trained_through_ms || stamp>latest || !['LONG','SHORT'].includes(proposal) ||
+      record.orders_enabled!==false || record.used_for_book!==false || record.used_for_screen!==false ||
+      traders.map(t=>t.agent).join()!=='ATLAS,ORBIT,ECHO') throw Error();
+  receiptBar(box,'과거 원안 · 시작 봉',stamp);
+  box.append(node('p',utc(fit.trained_through_ms)+' 학습 종료 · '+utc(Date.parse(record.recorded_utc),true)+' 저장'),
+    node('strong','원안 '+directions[proposal]+' → 모델 결론 '+directions[record.decision]+' · '+panelReason[record.reason]));
+  const cards = node('div','');
+  cards.id = 'proposal-traders';
+  const deficit = n => n===0?'충족':(n<.005?'0.005%p 미만':fmt(n)+'%p')+' 부족';
+  for (const {agent,decision,reason,contrast:c} of traders){
+    const card = node('div','');
+    cards.append(card);
+    card.append(node('b',agent+' · '+directions[decision]+' · '+voteBasis[reason]));
+    if (!c) continue;
+    const rival = c.rival==='WAIT'?'중립':directions[c.rival];
+    card.append(node('p','원안 '+fmt(100*c.probability)+'% · 대안 '+rival+' '+fmt(100*c.rival_probability)+'%'),
+      node('p','확률 '+deficit(c.probability_shortfall_pp)+' · 격차 '+deficit(c.margin_shortfall_pp)));
+    if (!c.terms){
+      card.append(node('small','로그 확률비 계산 불가'));
+      continue;
+    }
+    const list = node('dl','');
+    const labels = {intercept:'기본값',...proposalTerms[agent],total:'로그 확률비 합계'};
+    for (const [key,label] of Object.entries(labels)){
+      const row = node('div','');
+      row.append(node('dt',label),node('dd',signedAmount(key==='total'?c.log_ratio:c.terms[key])));
+      list.append(row);
+    }
+    card.append(list);
+  }
+  box.append(cards);
+  $('proposal').hidden = false;
 }
 
 function showContributions(scope){
@@ -1602,6 +1652,7 @@ function clearRoom(message){
   showDelayTrial(null);
   showProfiles(null);
   showContributions(null);
+  showProposal(null);
   showSupervision(null);
   showTiming('forecast-timing',null);
   bars = [];

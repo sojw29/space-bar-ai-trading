@@ -568,9 +568,22 @@ class ForwardVotesTests(unittest.TestCase):
                 httpd.shutdown()
                 worker.join(5)
 
+    def test_last_proposal_ignores_wait_and_unrecorded_meetings(self):
+        self.poll(1)
+        self.save()
+        report = self.read()
+        self.assertEqual(report["last_meeting"]["proposal"],"WAIT")
+        self.assertIsNone(report["last_proposal"])
+        self.assertIsNone(report["fit_scores"][0]["last_proposal"])
+
     def test_persisted_minutes_stay_attached_to_recorded_bar(self):
         self.save()
         first=self.read()["last_meeting"]
+        proposal=self.read()["last_proposal"]
+        for key in ("signal_ms","recorded_utc","proposal","decision","reason","orders_enabled","used_for_book"):
+            self.assertEqual(proposal[key],first[key])
+        self.assertFalse(proposal["used_for_screen"])
+        self.assertEqual([row["contrast"]["log_ratio"] for row in proposal["traders"]],[10.,-10.,-10.])
         self.assertEqual((first["proposal"],first["reason"],first["decision"]),("LONG","DISAGREEMENT","WAIT"))
         self.assertEqual(first["participants"][0]["opposition"],["ORBIT"])
         self.assertFalse(first["orders_enabled"])
@@ -578,7 +591,11 @@ class ForwardVotesTests(unittest.TestCase):
         self.poll(1)
         self.assertEqual(self.read()["last_meeting"],first)
         self.save()
-        self.assertGreater(self.read()["last_meeting"]["signal_ms"],first["signal_ms"])
+        report = self.read()
+        self.assertGreater(report["last_meeting"]["signal_ms"],first["signal_ms"])
+        self.assertEqual(report["last_meeting"]["proposal"],"WAIT")
+        self.assertEqual(report["last_proposal"],proposal)
+        self.assertEqual(report["fit_scores"][0]["last_proposal"],proposal)
 
     def test_disagreement_survives_misreported_consensus_before_journal_write(self):
         from agents.paper_room_advisors import Panel

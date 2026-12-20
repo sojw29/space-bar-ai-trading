@@ -20,6 +20,7 @@ from agents.paper_room_daily import DAY_MS, DailyModels, _DailyReview, load_advi
 from agents.paper_room_workers import isolated
 from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
+from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
 from agents.paper_room_timing import WindowTiming, slot_ms, wait_for_slot
@@ -223,6 +224,7 @@ class _FitScores:
         self.classes = Counter()
         self.scores = PairedScores(references)
         self.contributions = Contributions()
+        self.latest_directional = None
 
     def mature(self, discussion, target):
         if discussion["training_sha256"] != self.digest:
@@ -231,8 +233,9 @@ class _FitScores:
         self.classes[target] += 1
         self.scores.add(discussion,target)
 
-    def report(self):
-        return {"training_sha256":self.digest, "trained_through_ms":self.cutoff,
+    def report(self, panel):
+        last = explain_proposal(panel,*self.latest_directional) if self.latest_directional else None
+        return {"last_proposal":last, "training_sha256":self.digest, "trained_through_ms":self.cutoff,
                 "vote_limits":self.limits,
                 **{k:self.counts[k] for k in ("recorded","matured","pending","gap","missing","awaiting_record")},
                 "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report(),
@@ -279,6 +282,10 @@ def _summarize(report, journal, advisory, now, prior_head, records):
         fit = fits[discussion["training_sha256"]]
         fit.counts["recorded"] += 1
         proposal = steps[i-LOOKBACK+1]["meeting"]["verdict"]
+        if proposal != "WAIT":
+            # Verified votes arrive in bar order. Keep at most one per fit,
+            # independent of the delayed scoring schedule and outcome.
+            fit.latest_directional = history[i]["timestamp_ms"],issued,proposal,discussion
         fit.contributions.record(proposal,discussion)
         contributions.record(proposal,discussion)
     last_outcome = next_outcome = None
@@ -322,13 +329,15 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     # Count elapsed targets independently of the number of available votes.
     stop = min(limit+1,len(history)-1-EXIT_OFFSET)
     expected = len(range(first,stop,EXIT_OFFSET))
+    fit_scores = [fits[panel.training_sha256].report(panel) for panel in panels]
+    latest = next((f["last_proposal"] for f in reversed(fit_scores) if f["last_proposal"]),None)
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "gain_uncertainty":gain_uncertainty(samples,expected,references),
             "contributions":contributions.report(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
             "forecast_timing":timing.report(),
             "head_sha256":head, "training_sha256":active.digest,
-            "fit_scores":[fit.report() for fit in fits.values()],
+            "last_proposal":latest, "fit_scores":fit_scores,
             "daily_fits":len(advisory.panels) if daily else None,
             "delayed":compare(report["_evidence"],votes,now),
             "last_outcome":last_outcome, "next_outcome":next_outcome,

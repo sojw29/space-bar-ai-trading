@@ -171,6 +171,18 @@ def run(path):
             assert "공통 채점 0개" in contributions.inner_text()
             assert contributions.inner_text().count("기여도 비교 대기")==3
             assert "모델 간 반대 의견 1회" in contributions.inner_text()
+            proposal = page.locator("#proposal")
+            proposal.locator("summary").click()
+            cards = page.locator("#proposal-traders")
+            assert "원안 상승 → 모델 결론 관망 · 모델 간 반대 의견" in proposal.inner_text()
+            assert "01-01 11:50 UTC 학습 종료 · 01-01 12:00:10 UTC 저장" in proposal.inner_text()
+            assert cards.locator("dd").count()==15
+            assert cards.inner_text().count("로그 확률비 합계")==3
+            assert all(name in cards.inner_text() for name in ("5봉 수익률","거래량 비율","고점 돌파","%p 부족"))
+            first_proposal = proposal.inner_text()
+            proposal.locator("button").click()
+            assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
+            page.click("#candle-reset")
             profile = page.locator("#forecast-profile")
             assert not profile.is_visible() and not page.locator("#profile-traders").text_content()
             selector = page.locator("#fit-select")
@@ -182,6 +194,7 @@ def run(path):
             assert "합의 불가" not in limits.inner_text()
             selector.select_option(index=1)
             assert "선택한 모델" in limits.inner_text()
+            assert proposal.inner_text()==first_proposal
             assert "저장 회의 1회" in contributions.inner_text()
             assert "저장 1회 · 결과 확정 0개 · 결과 대기 1개" in page.locator("#fit-counts").inner_text()
             assert page.locator("#delayed-books li").count()==4
@@ -276,6 +289,7 @@ def run(path):
                 assert not limits.text_content()
                 assert not selector.locator("option").count()
                 assert not page.locator("#minutes").is_visible()
+                assert not proposal.is_visible() and not page.locator("#proposal-report").text_content()
                 assert not page.locator("#delayed").is_visible()
                 assert not signals.text_content()
                 assert page.locator("#decision").inner_text()=="모의 진입 대기"
@@ -664,6 +678,7 @@ def run(path):
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#fit-targets").text_content()
             assert not profile.is_visible() and not profile.locator("table").count()
+            assert not proposal.is_visible() and not page.locator("#proposal-report").text_content()
             assert not contributions.is_visible() and not page.locator("#contribution-report").text_content()
             assert not uncertainty.is_visible() and not page.locator("#gain-bounds").text_content()
             assert not limits.text_content()

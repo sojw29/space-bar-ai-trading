@@ -161,6 +161,12 @@
         <div id="contribution-report"></div>
         <small>세 모델이 모두 확률을 남긴 채점 구간에서만 비교합니다. 기여도는 해당 트레이더를 뺀 두 모델의 평균 확률로 계산한 브라이어 점수에서 세 모델의 평균 확률로 계산한 점수를 뺀 값입니다. 양수면 포함했을 때 오차가 줄었습니다. 매매 판단과 운용 심사에는 쓰지 않습니다.</small>
       </details>
+      <details id="proposal" hidden>
+        <summary>마지막 상승·하락 원안의 판단 근거</summary>
+        <div id="proposal-report"></div>
+        <small>저장된 회의 중 선택한 기간의 마지막 방향 원안입니다. 원안 확률 50%와 가장 강한 대안 대비 10%p 격차를 각각 확인합니다. 두 부족분은 더하지 않습니다.</small>
+        <small>기본값과 지표별 값을 더하면 원안 확률을 대안 확률로 나눈 값의 자연로그가 됩니다. 양수는 원안, 음수는 대안에 유리합니다. 인과관계나 예상 수익률을 뜻하지 않습니다.</small>
+      </details>
       <details id="forecast-profile" hidden>
         <summary>평균 확률과 시점별 예측 비교</summary>
         <p>트레이더별로 확률을 낸 구간만 비교합니다. 중립은 가격 변동 범위이며 관망은 투표 결과입니다.</p>
