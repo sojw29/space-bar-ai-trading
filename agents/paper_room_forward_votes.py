@@ -15,6 +15,7 @@ from agents.paper_room import LOOKBACK
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, label
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
+from agents.paper_room_contributions import Contributions
 from agents.paper_room_daily import DAY_MS, DailyModels, _DailyReview, load_advisory
 from agents.paper_room_workers import isolated
 from agents.paper_room_delayed import compare
@@ -220,6 +221,7 @@ class _FitScores:
         self.counts = Counter()
         self.classes = Counter()
         self.scores = PairedScores(references)
+        self.contributions = Contributions()
 
     def mature(self, discussion, target):
         if discussion["training_sha256"] != self.digest:
@@ -232,7 +234,8 @@ class _FitScores:
         return {"training_sha256":self.digest, "trained_through_ms":self.cutoff,
                 "vote_limits":self.limits,
                 **{k:self.counts[k] for k in ("recorded","matured","pending","gap","missing","awaiting_record")},
-                "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report()}
+                "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report(),
+                "contributions":self.contributions.report()}
 
 
 def verified_records(report, journal, advisory, now, prior_head):
@@ -252,7 +255,7 @@ def verified_records(report, journal, advisory, now, prior_head):
 
 
 def _summarize(report, journal, advisory, now, prior_head, records):
-    history, _, receipts = report["_evidence"]
+    history, steps, receipts = report["_evidence"]
     advisory,votes,head = verified_records(report,journal,advisory,now,prior_head)
     daily = isinstance(advisory,_DailyReview)
     if records is not None:
@@ -264,6 +267,7 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     limit = min(len(history)-1,(cutoff-history[0]["timestamp_ms"])//INTERVAL_MS)
     references = getattr(advisory,"references",None)
     scores = PairedScores(references)
+    contributions = Contributions()
     fits = {panel.training_sha256:_FitScores(panel,start+day*DAY_MS,references)
             for day,panel in enumerate(panels)}
     if len(fits) != len(panels):
@@ -271,7 +275,11 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     timing = WindowTiming("close_to_observation_us","observation_to_issue_us")
     for i,(issued,discussion) in votes.items():
         timing.add(history[i]["timestamp_ms"],receipts[i][0],issued)
-        fits[discussion["training_sha256"]].counts["recorded"] += 1
+        fit = fits[discussion["training_sha256"]]
+        fit.counts["recorded"] += 1
+        proposal = steps[i-LOOKBACK+1]["meeting"]["verdict"]
+        fit.contributions.record(proposal,discussion)
+        contributions.record(proposal,discussion)
     last_outcome = next_outcome = None
     # Anchor once at the first record. Missing records cannot shift the scoring grid.
     for i in range(first,limit+1,EXIT_OFFSET):
@@ -296,6 +304,8 @@ def _summarize(report, journal, advisory, now, prior_head, records):
             continue
         target = label(history,i+1)
         fit.mature(votes[i][1],target)
+        fit.contributions.score(votes[i][1],target,references)
+        contributions.score(votes[i][1],target,references)
         last_outcome = _window(history,i,votes[i])
         last_outcome.update(target=target, observed_utc=receipts[end][0].isoformat(),
                             move_pct=100*(history[end]["open"]/history[i+2]["open"]-1),
@@ -307,6 +317,7 @@ def _summarize(report, journal, advisory, now, prior_head, records):
     classes = sum((fit.classes for fit in fits.values()),Counter())
     active = fits[panels[-1].training_sha256]
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
+            "contributions":contributions.report(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
             "forecast_timing":timing.report(),
             "head_sha256":head, "training_sha256":active.digest,

@@ -156,6 +156,12 @@ def run(path):
             assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            contributions = page.locator("#contributions")
+            contributions.locator("summary").click()
+            assert "저장 회의 1회" in contributions.inner_text()
+            assert "공통 채점 0개" in contributions.inner_text()
+            assert contributions.inner_text().count("기여도 비교 대기")==3
+            assert "모델 간 반대 의견 1회" in contributions.inner_text()
             profile = page.locator("#forecast-profile")
             assert not profile.is_visible() and not page.locator("#profile-traders").text_content()
             selector = page.locator("#fit-select")
@@ -167,6 +173,7 @@ def run(path):
             assert "합의 불가" not in limits.inner_text()
             selector.select_option(index=1)
             assert "선택한 모델" in limits.inner_text()
+            assert "저장 회의 1회" in contributions.inner_text()
             assert "저장 1회 · 결과 확정 0개 · 결과 대기 1개" in page.locator("#fit-counts").inner_text()
             assert page.locator("#delayed-books li").count()==4
             differences = page.locator("#book-differences>div")
@@ -501,6 +508,9 @@ def run(path):
             assert page.locator("#forward-reference").is_visible()
             assert selector.input_value()==selected
             assert "실제 결과 · 상승 1개 · 하락 0개 · 중립 0개" in page.locator("#fit-targets").inner_text()
+            assert "공통 채점 1개" in contributions.inner_text()
+            assert "세 모델 평균 확률의 브라이어 점수" in contributions.inner_text()
+            assert "기여도 비교 대기" not in contributions.inner_text()
             assert page.locator("#forward-scores").inner_text().count("개선폭")==3
             profile.locator("summary").click()
             assert profile.locator("table").count()==3
@@ -639,6 +649,7 @@ def run(path):
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#fit-targets").text_content()
             assert not profile.is_visible() and not profile.locator("table").count()
+            assert not contributions.is_visible() and not page.locator("#contribution-report").text_content()
             assert not limits.text_content()
             assert not selector.locator("option").count()
             assert not page.locator("#delayed").is_visible()

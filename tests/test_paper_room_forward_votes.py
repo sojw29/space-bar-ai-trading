@@ -137,6 +137,8 @@ class ForwardVotesTests(unittest.TestCase):
             self.save()
         report = self.read()
         self.assertEqual((report["pending"],report["matured"]),(2,0))
+        self.assertEqual(report["contributions"]["decisions"],{"DISAGREEMENT":8})
+        self.assertIsNone(report["contributions"]["mean_probability_brier"])
         self.assertIsNone(report["agents"]["ATLAS"]["brier"])
         self.poll(8)
         report = self.read()
@@ -148,7 +150,9 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertIsNone(report["reference"])
         fit, = report["fit_scores"]
         self.assertEqual(fit["training_sha256"],report["training_sha256"])
-        for key in ("agents","matured","recorded","class_counts","pending"):
+        self.assertEqual(report["contributions"]["scored"],1)
+        self.assertIsNone(report["contributions"]["frequency_brier"])
+        for key in ("agents","matured","recorded","class_counts","pending","contributions"):
             self.assertEqual(fit[key],report[key])
         self.assertEqual(report["last_outcome"]["decisions"],{"ATLAS":"LONG","ORBIT":"SHORT","ECHO":"WAIT"})
         self.assertFalse(report["used_for_book"])
@@ -165,6 +169,8 @@ class ForwardVotesTests(unittest.TestCase):
         self.save()
         report = self.read()
         self.assertEqual((report["gap"],report["missing"],report["matured"]),(1,1,0))
+        self.assertEqual(report["contributions"]["scored"],0)
+        self.assertEqual(sum(report["contributions"]["decisions"].values()),2)
         fit, = report["fit_scores"]
         self.assertEqual((fit["gap"],fit["missing"],fit["matured"]),(1,1,0))
         self.assertIsNone(fit["agents"]["ATLAS"]["brier"])
