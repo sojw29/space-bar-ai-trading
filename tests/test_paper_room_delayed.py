@@ -1,6 +1,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY, replay
@@ -80,6 +81,35 @@ class DelayedTests(unittest.TestCase):
             (exit_event["price"]*.99945-entry["price"]*1.00055)*entry["quantity"])
         self.assertLess(case(rows,cost="double_cost")["summary"]["return_pct"],result["summary"]["return_pct"])
         self.assertIsNone(result["pending"])
+
+    def test_delayed_costs_apply_only_to_fills_and_reconcile_with_net_cash(self):
+        for scenario in ("base","double_cost"):
+            rows=candles(70)
+            control=case(rows,mode="rules",cost=scenario,decision="WAIT")
+            reviewed=case(rows,cost=scenario,decision="WAIT")
+            self.assertEqual(reviewed["settlement"]["total"],0.)
+            self.assertGreater(control["settlement"]["total"],0.)
+            self.assertEqual(control["settlement"]["unrealized"],0.)
+            self.assertAlmostEqual(control["settlement"]["realized"],control["summary"]["realized_pnl"])
+            self.assertAlmostEqual(control["settlement"]["fees"],control["summary"]["total_fees"])
+
+    def test_delayed_screen_rejects_inconsistent_engine_results(self):
+        from agents.paper_room import _Book
+        args=sample(candles(70))
+        close_bar,summary=_Book.close_bar,_Book.summary
+        def corrupt(book,*args):
+            step=close_bar(book,*args)
+            if step["execution"]:
+                step["execution"]["realized_pnl"]+=1.
+            return step
+        def corrupt_summary(book):
+            return {**summary(book),"realized_pnl":1000.}
+        with patch.object(_Book,"close_bar",corrupt):
+            with self.assertRaisesRegex(ValueError,"PAPER_REALIZED_MISMATCH"):
+                compare(*args)
+        with patch.object(_Book,"summary",corrupt_summary):
+            with self.assertRaisesRegex(ValueError,"PAPER_SUMMARY_MISMATCH"):
+                compare(*args)
 
     def test_veto_cannot_create_an_entry_and_never_changes_control(self):
         rows=candles(71)

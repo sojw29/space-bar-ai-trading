@@ -1,5 +1,5 @@
 """Operational checks derived from an audited local observation, never a trading approval."""
-from math import isclose
+from math import isclose, isfinite
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
@@ -22,27 +22,98 @@ def _verify_execution(event, pending, opening, mark, multiplier):
     if event["status"] != expected or ("fill" in event) != (expected == "FILLED"):
         raise ValueError("INVALID_PAPER_FILL_STATUS")
     if expected != "FILLED":
+        if "realized_pnl" in event:
+            raise ValueError("UNFILLED_PAPER_PNL")
         return 0.
     fill = event["fill"]
     if (fill["side"] != pending["side"] or fill["quantity"] != size
             or fill["reference_price"] != opening or fill["fill_price"] != price
-            or fill["notional"] != gross or fill["fee"] != fee):
+            or fill["notional"] != gross or fill["fee"] != fee
+            or fill.get("spread_cost") != size*opening*(multiplier*POLICY["spread_bps"]/2)/10000
+            or fill.get("slippage_cost") != size*opening*(multiplier*POLICY["slippage_bps"])/10000):
         raise ValueError("INVALID_PAPER_FILL_COST")
     return (-gross if buying else gross) - fee
 
 
-def verify_risk(steps, history, *, stress=False):
+def _matches(actual, expected):
+    return (type(actual) in (int,float) and isfinite(actual)
+            and isclose(actual,expected,rel_tol=1e-12,abs_tol=1e-8))
+
+
+class Settlement:
+    """Independently balance flat-to-long cash flows for either paper fill schedule."""
+
+    def __init__(self, stress):
+        self.multiplier = 2 if stress else 1
+        self.cash = self.flat_cash = self.mark = self.peak = INITIAL_EQUITY
+        self.quantity = self.drawdown = 0.
+        self.fees = self.spread = self.slippage = 0.
+        self.closed = self.rejections = 0
+
+    def execute(self, event, pending, opening):
+        delta = _verify_execution(event,pending,opening,self.mark,self.multiplier)
+        if event["status"] != "FILLED":
+            self.rejections += 1
+            return
+        buying = pending["side"] == "BUY"
+        if (buying and self.quantity) or (not buying and self.quantity != pending["quantity"]):
+            raise ValueError("PAPER_POSITION_MISMATCH")
+        # Entry fees reduce cash at entry. The reported realized amount is
+        # zero until the full exit, then includes the costs of both legs.
+        cash = self.cash + delta
+        if not _matches(event.get("realized_pnl"), 0. if buying else cash-self.flat_cash):
+            raise ValueError("PAPER_REALIZED_MISMATCH")
+        self.cash = cash
+        self.quantity = pending["quantity"] if buying else 0.
+        if not buying:
+            self.flat_cash = cash
+            self.closed += 1
+        fill = event["fill"]
+        self.fees += fill["fee"]
+        self.spread += fill["spread_cost"]
+        self.slippage += fill["slippage_cost"]
+
+    def close(self, step, close):
+        if self.quantity != step["quantity"]:
+            raise ValueError("PAPER_POSITION_MISMATCH")
+        if not _matches(step["equity"], self.cash + self.quantity*close):
+            raise ValueError("PAPER_EQUITY_MISMATCH")
+        self.mark = step["equity"]
+        self.peak = max(self.peak,self.mark)
+        self.drawdown = max(self.drawdown,1-self.mark/self.peak)
+
+    def reconcile(self, summary):
+        amounts = {"realized_pnl":self.flat_cash-INITIAL_EQUITY, "total_fees":self.fees,
+                   "marked_equity":self.mark, "return_pct":100*(self.mark/INITIAL_EQUITY-1),
+                   "max_drawdown_pct":100*self.drawdown}
+        if (summary.get("halted") is not (self.drawdown >= POLICY["drawdown"])
+                or summary.get("open_quantity") != self.quantity
+                or any(type(summary.get(k)) is not int or summary[k] != value for k,value in
+                       (("closed_trades",self.closed),("rejections",self.rejections)))
+                or any(not _matches(summary.get(k),v) for k,v in amounts.items())):
+            raise ValueError("PAPER_SUMMARY_MISMATCH")
+
+    def costs(self):
+        return {"fees":self.fees,"spread":self.spread,"slippage":self.slippage,
+                "total":self.fees+self.spread+self.slippage,
+                "realized":self.flat_cash-INITIAL_EQUITY,
+                "unrealized":self.mark-self.flat_cash if self.quantity else 0.}
+
+
+def verify_risk(steps, history, *, stress=False, summaries=None):
     """Check the reconstructed trace against policy independently of decision labels."""
     pending = None
-    quantity = 0.
-    cash = mark = peak = day_open = INITIAL_EQUITY
+    ledger = Settlement(stress)
+    mark = day_open = INITIAL_EQUITY
     held = entry = 0
     day = None
     stopped = halted = False
-    buys = sells = rejected = guarded = 0
+    buys = guarded = 0
     if not steps or len(steps) != len(history)-LOOKBACK+1:
         raise ValueError("INCOMPLETE_RISK_TRACE")
-    for step, bar in zip(steps,history[LOOKBACK-1:],strict=True):
+    if summaries is not None and len(summaries) != len(steps):
+        raise ValueError("INCOMPLETE_SUMMARIES")
+    for i,(step,bar) in enumerate(zip(steps,history[LOOKBACK-1:],strict=True)):
         ts = step["bar_open_ms"]
         if ts != bar["timestamp_ms"]:
             raise ValueError("RISK_TIMESTAMP_MISMATCH")
@@ -53,27 +124,23 @@ def verify_risk(steps, history, *, stress=False):
             if (event["intent"] != pending or event["timestamp_ms"] != ts
                     or pending["decided_at_ms"] != ts):
                 raise ValueError("MISALIGNED_PAPER_EXECUTION")
-            cash += _verify_execution(event, pending, bar["open"], mark, 2 if stress else 1)
-            if event["status"] != "FILLED":
-                rejected += 1
-            elif pending["side"] == "BUY":
-                buys += 1
-                quantity = pending["quantity"]
-                entry = event["fill"]["fill_price"]
-            else:
-                sells += 1
-                quantity = held = 0
-        if quantity != step["quantity"]:
-            raise ValueError("PAPER_POSITION_MISMATCH")
+            ledger.execute(event,pending,bar["open"])
+            if event["status"] == "FILLED":
+                if pending["side"] == "BUY":
+                    buys += 1
+                    entry = event["fill"]["fill_price"]
+                else:
+                    held = 0
+        ledger.close(step,bar["close"])
+        if summaries is not None:
+            ledger.reconcile(summaries[i])
+        quantity = ledger.quantity
         today = ts // 86400000
         if day != today:
             day, day_open, stopped = today, mark, False
-        mark = step["equity"]
-        if not isclose(mark, cash + quantity * bar["close"], rel_tol=1e-12, abs_tol=1e-8):
-            raise ValueError("PAPER_EQUITY_MISMATCH")
-        peak = max(peak,mark)
+        mark = ledger.mark
         stopped |= mark <= day_open*(1-POLICY["daily_loss"])
-        halted |= 1-mark/peak >= POLICY["drawdown"]
+        halted |= ledger.drawdown >= POLICY["drawdown"]
         guard = "DRAWDOWN_HALT" if halted else "DAILY_STOP" if stopped else None
         if guard != step["guard"]:
             raise ValueError("PAPER_GUARD_MISMATCH")
@@ -103,7 +170,8 @@ def verify_risk(steps, history, *, stress=False):
             elif intent["side"] != "SELL" or not must_exit or intent["quantity"] != quantity:
                 raise ValueError("INVALID_PAPER_EXIT")
         pending = intent
-    return {"checked_bars":len(steps), "buys":buys,"sells":sells,"rejected":rejected,
+    return {"checked_bars":len(steps), "buys":buys,"sells":ledger.closed,"rejected":ledger.rejections,
+            "settlement":ledger.costs(),
             "guarded_bars":guarded,"active_guard":guard,"exits_pending":bool(
                 pending and pending["side"]=="SELL")}
 

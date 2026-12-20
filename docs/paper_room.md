@@ -111,6 +111,45 @@ October walk-forward check the rules lagged passive by 1.044, 0.734 and
 throughout. Ten downtrend trades in the development sample cannot justify
 selecting a regime. Both datasets have now been inspected.
 
+### Reconcile cash and execution costs
+
+The private ledger shows an expandable USDT breakdown. The four delayed
+books also report total costs and the split between realized and unrealized
+P&L. These are cumulative figures for each book. Spread and slippage are
+already in the fill price. Fees are already in cash. Do not subtract the
+displayed total again. Rejected intents cannot produce realized P&L or
+costs. Only actual simulated fills count.
+
+The audit prices each leg from the reference open and the original
+intent, checks spread and slippage separately and balances cash after
+fees. While a long is open, its unrealized result is marked equity less
+the last flat cash balance, including costs already paid. A full exit
+must report the change in cash from the previous flat balance. Each
+rule-book summary and the final summary of each delayed scenario must
+match the independent cash, fee, trade count, rejection, exposure, return,
+drawdown and halt checks. A disagreement blocks that report. An invalid
+optional delayed comparison also withholds its journal view. The rule
+ledger retains its own independent checks.
+
+For an accounting regression we replayed each previously inspected file
+as **one continuous rule book**, starting flat with 10,000 USDT. This
+uses every bar after the 54-bar warm-up. Results differ from the shorter
+evaluation windows and reset books in the registered experiments.
+
+| Input bars | Cost scenario | Closed trades | Total costs (USDT) | Realized P&L (USDT) |
+| --- | --- | ---: | ---: | ---: |
+| September, 8,064 | Base | 138 | 258.0455 | −310.3498 |
+| September, 8,064 | Double | 125 | 462.6458 | −501.5850 |
+| October, 8,928 | Base | 147 | 274.5939 | −328.4941 |
+| October, 8,928 | Double | 118 | 437.4675 | −501.8146 |
+| Development, 5,999 | Base | 133 | 248.9786 | −304.0996 |
+| Development, 5,999 | Double | 126 | 466.7123 | −500.0202 |
+
+All six ended flat. The 45,658 bar checks and 787 round trips across
+scenarios reconciled against the existing execution attribution totals.
+All six books lost money. These repeated histories supply accounting
+evidence only. They do not contribute independent strategy trials.
+
 ## Release evidence still required
 
 | Area | Acceptance evidence for paper operation | Current gap |

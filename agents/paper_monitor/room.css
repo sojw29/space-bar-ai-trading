@@ -115,3 +115,8 @@ header span{font-size:12px}
 #minutes-votes{margin-bottom:12px}
 #minutes-votes li{justify-content:flex-start}
 #minutes-votes span{flex:1 1 180px;color:var(--sub)}
+
+#cost-details{margin:12px 0}
+#cost-details summary{font-weight:600;cursor:pointer;font-size:14px}
+#settlement dd{font-size:16px}
+#delayed-books .cash-flow{flex-basis:100%;word-break:keep-all}

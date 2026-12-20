@@ -75,6 +75,70 @@ class RiskTraceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"PAPER_EQUITY_MISMATCH"):
             verify_risk(original,rows)
 
+    def test_check_each_leg_even_when_total_costs_and_equity_are_unchanged(self):
+        rows=candles(68)
+        trace=replay(rows,trace=True)["timeline"]
+        for index in (1,-1):
+            with self.subTest(index=index):
+                altered=deepcopy(trace)
+                fill=altered[index]["execution"]["fill"]
+                fill["spread_cost"]+=.01
+                fill["slippage_cost"]-=.01
+                with self.assertRaisesRegex(ValueError,"INVALID_PAPER_FILL_COST"):
+                    verify_risk(altered,rows)
+                altered=deepcopy(trace)
+                altered[index]["execution"]["realized_pnl"]+=1
+                with self.assertRaisesRegex(ValueError,"PAPER_REALIZED_MISMATCH"):
+                    verify_risk(altered,rows)
+
+    def test_no_cash_flow_or_realized_pnl_on_capacity_rejection(self):
+        rows=candles(56)
+        # Use a liquid signal but a capacity limit below the intended size.
+        from unittest.mock import patch
+        from agents.paper_room import POLICY
+        rows[54]["volume"]=2000.
+        with patch.dict(POLICY,max_participation=1e-9):
+            result=replay(rows,trace=True)
+            steps=result["timeline"]
+            self.assertEqual(steps[-1]["execution"]["status"],"CAPACITY_REJECTED")
+            checked=verify_risk(steps,rows,summaries=result["summaries"])
+            self.assertEqual(checked["rejected"],1)
+            self.assertEqual(checked["settlement"]["total"],0.)
+            steps[-1]["execution"]["realized_pnl"]=0.
+            with self.assertRaisesRegex(ValueError,"UNFILLED_PAPER_PNL"):
+                verify_risk(steps,rows)
+
+    def test_verify_every_summary_including_intermediate_marks(self):
+        rows=candles(68)
+        result=replay(rows,trace=True)
+        for field in result["summary"]:
+            with self.subTest(field=field):
+                summaries=deepcopy(result["summaries"])
+                summaries[3][field]+=1
+                with self.assertRaisesRegex(ValueError,"PAPER_SUMMARY_MISMATCH"):
+                    verify_risk(result["timeline"],rows,summaries=summaries)
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_SUMMARIES"):
+            verify_risk(result["timeline"],rows,summaries=result["summaries"][:-1])
+
+    def test_open_entry_cost_is_deferred_until_close_in_both_scenarios(self):
+        for stress in (False,True):
+            rows=candles(68)
+            result=replay(rows,trace=True,stress=stress)
+            buy,sell=[ev["fill"] for ev in result["executions"]]
+            def check(n):
+                return verify_risk(result["timeline"][:n],rows[:54+n],stress=stress,
+                                   summaries=result["summaries"][:n])["settlement"]
+            entry=check(2)
+            self.assertEqual(entry["realized"],0.)
+            self.assertAlmostEqual(entry["unrealized"],buy["quantity"]*(rows[55]["close"]-buy["fill_price"])-buy["fee"])
+            self.assertAlmostEqual(entry["total"],buy["fee"]+buy["spread_cost"]+buy["slippage_cost"])
+            done=check(14)
+            self.assertEqual(done["unrealized"],0.)
+            self.assertAlmostEqual(done["fees"],buy["fee"]+sell["fee"])
+            gross=(sell["reference_price"]-buy["reference_price"])*buy["quantity"]
+            self.assertAlmostEqual(done["realized"],gross-done["total"])
+            self.assertAlmostEqual(done["realized"],result["summary"]["realized_pnl"])
+
     def test_fake_capacity_rejection_and_missing_timeout_exit(self):
         rows = candles(68)
         steps = replay(rows,trace=True)["timeline"]
