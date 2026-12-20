@@ -1254,3 +1254,37 @@ each daily reference from its preceding 2,016 bars. Using the identity
 `1 − 2p(actual) + sum(p²)`, it matched all 63 model and frequency score
 pairs within 1e−12. All pre-existing historical result fields matched
 the prior implementation.
+
+### Matched training labels for delayed paper forecasts
+
+Run `python -m agents.paper_room_alignment history.csv` offline. This
+exploratory experiment follows the timing analysis above and leaves
+the observer, recorder and registered trial unchanged. It evaluates
+one candidate, the panel trained on delayed labels.
+
+- Every 288 signals, train both arms on the preceding 2,016 completed
+  candles. Use the same signals at indices 54 through 2,007, identical
+  features and matching feature exclusions per trader. Both arms
+  withhold the final eight signals. This deliberately removes the
+  immediate trainer's extra eligible example.
+- The matched control labels the move from open i+1 to open i+7. The
+  candidate labels open i+2 to open i+8. Both forecast the delayed
+  move on the same seven grids. Keep the 0.19% band, softmax objective,
+  optimizer settings, vote thresholds, peer review and risk limits.
+  Compare the shared optimizer with the frozen implementation in tests.
+- Count training label changes separately for each overlapping fit.
+  Bind each arm to a separate model identifier and the same delayed
+  training frequencies. Compute model differences only on fully paired
+  grids. Positive differences favor the aligned candidate.
+- Before running the comparison on the previously inspected histories,
+  fix the screen. Require all three traders to beat both the matched
+  control and the training frequencies by more than 1e−12 in mean Brier
+  loss at every offset. Require the aligned panel to pass the existing
+  delayed paper execution screen under both costs. A missing comparison
+  blocks the screen. Exit 2 indicates a block. Exit 0 permits review only.
+
+The two arms share the same hypothetical receipt times and trading
+opportunities in the rule control. A change to the training labels can
+alter votes, so their reviewed positions may diverge. Neither arm can
+write a forecast or authorize a trade. These histories were already
+inspected. No result can qualify as independent release evidence.
