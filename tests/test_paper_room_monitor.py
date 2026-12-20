@@ -260,6 +260,68 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(current["stale"])
         self.assertEqual(current["age_ms"],15000)
 
+    def test_new_readers_cannot_renew_a_candle_under_a_frozen_clock(self):
+        with patch.object(monitor,"_elapsed_ns",return_value=0) as timer:
+            self.assertFalse(json.loads(self.request()[2])["stale"])
+            for ns in (100_000_400_000,200_000_800_000,289_999_999_999):
+                timer.return_value = ns
+                self.assertFalse(json.loads(self.request()[2])["stale"])
+            timer.return_value = 290_000_000_000
+            result = json.loads(self.request()[2])
+            self.assertTrue(result["stale"])
+            self.assertEqual(result["readiness"]["checks"]["market"],"STALE")
+            self.assertEqual((result["age_ms"],result["freshness_age_ms"]),(10000,300000))
+            self.assertIn("market",result["readiness"]["outstanding"])
+
+    def test_elapsed_time_cannot_validate_future_receipts_or_reset_at_new_bar(self):
+        with patch.object(monitor,"_elapsed_ns",return_value=1) as timer:
+            self.assertEqual(self.request()[0],200)
+            timer.return_value += 620_000_000_000
+            later = NOW+timedelta(minutes=5)
+            observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                    news_fetch=rss,clock=lambda:later)
+            self.assertEqual(self.request()[0],503)
+            self.now = later.timestamp()
+            report = json.loads(self.request()[2])
+            self.assertEqual((report["age_ms"],report["freshness_age_ms"]),(10000,330000))
+            self.assertTrue(report["stale"])
+            later += timedelta(minutes=5)
+            observe(self.path,provider="bybit",market_fetch=lambda _:market(2),
+                    news_fetch=rss,clock=lambda:later)
+            self.now = later.timestamp()+30
+            current = json.loads(self.request()[2])
+            self.assertFalse(current["stale"])
+            self.assertEqual(current["freshness_age_ms"],40000)
+            self.now -= 1
+            timer.return_value += 5_000_000_000
+            self.assertEqual(self.request()[0],503)
+
+    def test_invalid_elapsed_clock_and_failed_audit_do_not_pin(self):
+        with patch.object(monitor,"_elapsed_ns",return_value=1000) as timer:
+            self.assertEqual(self.request()[0],200)
+            self.now += 310
+            for invalid in (999, -1, None, True, float("nan")):
+                timer.return_value = invalid
+                self.assertEqual(self.request()[0],503)
+            timer.return_value = 2000
+            with patch.object(monitor,"encode",side_effect=ValueError("failed serialization")):
+                self.assertEqual(self.request()[0],503)
+            self.now -= 310
+            report = json.loads(self.request()[2])
+            self.assertFalse(report["stale"])
+            self.assertEqual(report["freshness_age_ms"],10000)
+
+    def test_shared_batch_samples_one_clock_after_admission(self):
+        with patch.object(monitor,"_elapsed_ns",return_value=0) as timer:
+            self.assertEqual(self.request()[0],200)
+            with self.overlap(4):
+                timer.return_value = 290_000_000_000
+            self.assertEqual(timer.call_count,2)
+            for code,_,body in self.replies:
+                self.assertEqual(code,200)
+                self.assertTrue(json.loads(body)["stale"])
+                self.assertEqual(self.replies[0][2],body)
+
     def test_clock_guard_separates_server_time_from_bar_age(self):
         self.now+=350
         self.assertTrue(json.loads(self.request()[2])["stale"])

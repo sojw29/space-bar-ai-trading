@@ -2,6 +2,7 @@
 import argparse
 import csv
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,7 +57,7 @@ def _supervision_state(supervision, checkpoint):
 
 def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journal=None, trial=None,
              *, prefix=None, reference=None, reference_prefix=None, isolate_traders=False,
-             supervision=None, reference_panel=None, _final_clock=None):
+             supervision=None, reference_panel=None, _final_clock=None, _freshness_ms=None):
     if reference_panel is not None and (reference is None or vote_journal is None):
         raise ValueError("REFERENCE_PANEL_REQUIRES_BOTH_BOOKS")
     _validate_supervision(supervision,vote_journal)
@@ -76,7 +77,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
     with watch_inputs(database,poll_log) as ensure_current, ExitStack() as reads:
         report = _snapshot(database,clock,clock if _final_clock is None else _final_clock,
                            advisory,poll_log,vote_journal,trial,prefix,
-                           reference,reference_prefix,reads,isolate_traders,supervision,reference_panel)
+                           reference,reference_prefix,reads,isolate_traders,supervision,reference_panel,_freshness_ms)
         ensure_current()
     if prefix is not None and vote_journal is not None:
         votes = report["monitor"]["forward_votes"]
@@ -86,7 +87,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
 
 
 def _snapshot(database, clock, final_clock, advisory, poll_log, vote_journal, trial, prefix,
-              reference, reference_prefix, reads, isolate_traders, supervision, reference_panel):
+              reference, reference_prefix, reads, isolate_traders, supervision, reference_panel, freshness_ms):
     identity = None
     if supervision is not None:
         path,session = supervision
@@ -176,7 +177,13 @@ def _snapshot(database, clock, final_clock, advisory, poll_log, vote_journal, tr
             raise ValueError("CLOCK_ROLLBACK")
         now = finished
     report["age_ms"] = int(now*1000) - close_ms
-    report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
+    # Elapsed time may expire a decision. Only wall time can validate
+    # observations, votes or supervision receipts and close issuance slots.
+    age = report["age_ms"]
+    if freshness_ms is not None:
+        age = freshness_ms(int(now*1000)) - close_ms
+        report["freshness_age_ms"] = age
+    report["stale"] = age >= INTERVAL_MS or health.get("market_status") == "FAILED"
     if vote_journal is not None and votes["status"]=="VERIFIED":
         settle_recording_window(votes,report["monitor"]["latest"]["bar_open_ms"],int(now*1000))
     report["readiness"] = assess(report,trial)
@@ -293,6 +300,34 @@ def _verified_reference(report):
         "PAIRED","REFERENCE_FAILED","DIFFERENT_BARS","PRIMARY_STALE")
 
 
+def _elapsed_ns():
+    # On Linux include time spent suspended. Never switch clock domains
+    # midway through a session if the selected clock fails.
+    if hasattr(time,"CLOCK_BOOTTIME"):
+        return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    return time.monotonic_ns()
+
+
+@dataclass(frozen=True)
+class _VerifiedTime:
+    wall_ms: int
+    tick_ns: int
+    estimate_ns: int
+
+    @classmethod
+    def sample(cls, wall_ms, previous):
+        tick = _elapsed_ns()
+        if type(tick) is not int or tick < 0:
+            raise ValueError("INVALID_ELAPSED_CLOCK")
+        estimate = wall_ms * 1_000_000
+        if previous is not None:
+            if wall_ms < previous.wall_ms or tick < previous.tick_ns:
+                raise ValueError("MONITOR_CLOCK_ROLLBACK")
+            # Carry sub-millisecond changes through arbitrarily many reads.
+            estimate = max(estimate, previous.estimate_ns + (tick - previous.tick_ns))
+        return cls(wall_ms,tick,estimate)
+
+
 class _SharedAudit:
     """Only authenticated requests arriving before the freshness sample can join."""
 
@@ -323,21 +358,27 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
     previous = parse_checkpoint(checkpoint) if checkpoint is not None else {}
     previous_reference = _reference_state(reference,reference_checkpoint,reference_panel)
     previous_receipts = _supervision_state(supervision,supervision_checkpoint)
-    last_verified_ms = None
+    last_verified = None
 
     def verified_body(final_clock):
-        nonlocal previous, previous_reference, previous_receipts, last_verified_ms
+        nonlocal previous, previous_reference, previous_receipts, last_verified
+        candidate = None
+
+        def freshness_ms(wall_ms):
+            nonlocal candidate
+            candidate = _VerifiedTime.sample(wall_ms,last_verified)
+            return candidate.estimate_ns // 1_000_000
+
         prefix = (ReceiptIndex(previous,previous_receipts) if supervision is not None
                   else _SessionPrefix(previous))
         peer = _SessionPrefix(previous_reference)
         report = snapshot(database, clock, advisory, poll_log, vote_journal, trial,
                           prefix=prefix, reference=reference, reference_prefix=peer,
                           isolate_traders=isolate_traders,supervision=supervision,
-                          reference_panel=reference_panel,_final_clock=final_clock)
-        # Compare wall time across candles even when the new bar has a lower age.
-        current_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS + report["age_ms"]
-        if last_verified_ms is not None and current_ms < last_verified_ms:
-            raise ValueError("MONITOR_CLOCK_ROLLBACK")
+                          reference_panel=reference_panel,_final_clock=final_clock,
+                          _freshness_ms=freshness_ms)
+        if candidate is None:
+            raise ValueError("MISSING_CLOCK_SAMPLE")
         body = encode(report).encode()
         # Commit all checkpoints together, including any verified failed polls.
         primary = prefix.checkpoint()
@@ -345,7 +386,7 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
         receipts = (prefix.receipts.checkpoint() if report["readiness"].get("supervision") is not None
                     else previous_receipts)
         previous, previous_reference, previous_receipts = primary, other, receipts
-        last_verified_ms = current_ms
+        last_verified = candidate
         return body
 
     def read():
