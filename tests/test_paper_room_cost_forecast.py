@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.paper_room_cost_forecast import (
-    TARGETS, _indices, _scores, evaluate, fit, forecast, outcome,
+    TARGETS, _day_sensitivity, _indices, _scores, evaluate, fit, forecast, outcome,
 )
 if __package__:
     from .test_paper_room_advisors import history
@@ -105,6 +105,23 @@ class CostForecastTests(unittest.TestCase):
             self.assertIsNone(fold["training_rates"])
             self.assertEqual(fold["scores"]["equal_weight"],{"scored":0,"targets":None})
         self.assertEqual(result["screen"],"BLOCKED")
+
+    def test_omit_whole_utc_days_without_changing_the_benchmark(self):
+        prior = dict.fromkeys(TARGETS,.5)
+        high = dict.fromkeys(TARGETS,.75)
+        correct = (high,dict.fromkeys(TARGETS,1))
+        wrong = (high,dict.fromkeys(TARGETS,0))
+        records = [correct,correct,wrong]
+        self.assertGreater(_scores(records,prior)["up"]["improvement"],0.)
+        result = _day_sensitivity(records,["day1","day1","day2"],prior)
+        self.assertEqual(result["utc_days"],2)
+        for metric in result["targets"].values():
+            self.assertEqual(metric["weakest_when_omitting"],"day1")
+            self.assertEqual(metric["nonpositive_count"],1)
+            self.assertEqual(metric["min_improvement"],-.3125)
+            self.assertEqual(metric["max_improvement"],.1875)
+        self.assertIsNone(_day_sensitivity(records,["day1"]*3,prior)["targets"])
+        self.assertIsNone(_day_sensitivity([],[],prior)["targets"])
 
     def test_reference_scores_use_same_realizations_and_no_lookahead(self):
         p = dict.fromkeys(TARGETS,.25)

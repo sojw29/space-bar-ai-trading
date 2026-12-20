@@ -494,3 +494,32 @@ same realized outcomes for the forecast and benchmark within each score.
 Exit 2 indicates a blocked screen. Exit 0 permits further research only.
 Previously inspected September, October and development inputs remain
 development evidence. No thresholds are selected on the test windows.
+
+### Cost forecast development results
+
+The estimator and screen were committed as `89f6d81` before running the
+three previously inspected datasets. There were 2,415 scored windows
+with no test or training fill exclusions. Counts below refer to folds
+with a strictly better binary Brier score than the training frequency.
+Each column has three comparisons per dataset.
+
+| Data | Windows | Price rise | Base net positive | Double-cost net positive | Screen |
+| --- | ---: | ---: | ---: | ---: | --- |
+| September | 861 | 3/3 | 3/3 | 3/3 | Review required |
+| October | 987 | 2/3 | 3/3 | 3/3 | Blocked |
+| Development | 567 | 2/3 | 2/3 | 2/3 | Blocked |
+
+**Post hoc sensitivity check.** After seeing these scores, we added
+`day_sensitivity` to omit each UTC decision day in turn, retaining the
+original probabilities and training baseline. All earlier result fields
+were identical on rerun. Of 27 target-by-fold comparisons, 23 favored the
+panel. Only 19 remained positive after every single-day omission. For
+example, in the third September fold the price-rise improvement was
+0.001510 before omission and fell to −0.000567 in the weakest omission.
+This diagnostic is undefined with fewer than two scored days. It does
+not affect the screen or provide a statistical confidence interval.
+
+The three targets share prices, and adjacent folds reuse past observations
+for training. Do not interpret the counts as independent trials, trading
+win rates or profitability. The candidate remains offline and blocked
+from promotion. No new thresholds were selected from these results.

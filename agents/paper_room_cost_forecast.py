@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from math import fsum
@@ -166,6 +167,29 @@ def _scores(records, prior):
     return result
 
 
+def _day_sensitivity(records, days, prior):
+    """Omit each UTC forecast day in turn. Never refit or change the screen."""
+    groups = defaultdict(list)
+    for day, record in zip(days, records, strict=True):
+        groups[day].append(record)
+    result = {"utc_days": len(groups), "targets": None}
+    if len(groups) < 2 or prior is None:
+        return result
+    scores = {}
+    for omitted in groups:
+        retained = [record for day, group in groups.items() if day != omitted for record in group]
+        scores[omitted] = _scores(retained, prior)
+    result["targets"] = {}
+    for key in TARGETS:
+        deltas = {day:score[key]["improvement"] for day,score in scores.items()}
+        weakest = min(deltas, key=deltas.get)
+        result["targets"][key] = {"min_improvement": deltas[weakest],
+                                  "max_improvement": max(deltas.values()),
+                                  "weakest_when_omitting": weakest,
+                                  "nonpositive_count": sum(v <= 0 for v in deltas.values())}
+    return result
+
+
 def evaluate(rows):
     validate_candles(rows, min_bars=TRAIN_BARS+FOLDS*MIN_TEST_BARS)
     edges = [TRAIN_BARS+(len(rows)-TRAIN_BARS)*i//FOLDS for i in range(FOLDS+1)]
@@ -175,6 +199,7 @@ def evaluate(rows):
         models, prior, excluded = fit(training)
         records = {name: [] for name in (*FEATURES, "equal_weight")}
         skipped = Counter()
+        days = []
         indices = _indices(start,end)
         for i in indices:
             prediction = forecast(models, rows[i-LOOKBACK+1:i+1])
@@ -187,6 +212,8 @@ def evaluate(rows):
                     records[key].append((agent["probabilities"],target))
             if prediction["equal_weight"] is not None:
                 records["equal_weight"].append((prediction["equal_weight"],target))
+                stamp = datetime.fromtimestamp(prediction["decision_close_ms"]/1000, timezone.utc)
+                days.append(stamp.date().isoformat())
         scores = {key: {"scored": len(items), "targets": _scores(items,prior)}
                   for key,items in records.items()}
         combined = scores["equal_weight"]
@@ -199,7 +226,8 @@ def evaluate(rows):
                       "training_last_ms":training[-1]["timestamp_ms"],
                       "test_first_ms":rows[start]["timestamp_ms"], "test_last_ms":rows[end-1]["timestamp_ms"],
                       "windows":len(indices),"training_exclusions":excluded,"test_exclusions":skipped,
-                      "training_rates":prior,"scores":scores})
+                      "training_rates":prior,"scores":scores,
+                      "day_sensitivity": _day_sensitivity(records["equal_weight"],days,prior)})
     return {"version":"PAPER_COST_FORECAST_1","input_sha256":_digest(rows), "folds":folds,
             "candidate":"equal_weight", "failures":failures, "screen":"BLOCKED" if failures else "REVIEW_REQUIRED",
             "paper_only":True,"orders_enabled":False,"live_trading_approved":False,
