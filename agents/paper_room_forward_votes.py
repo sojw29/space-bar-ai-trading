@@ -9,13 +9,14 @@ from pathlib import Path
 import sqlite3
 import time
 
-from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, read_history
 from agents.paper_room import LOOKBACK
-from agents.paper_room_advisors import Advisory, CLASSES, EXIT_OFFSET, FEATURES, label
+from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, label
 from agents.paper_room_audit import audit
+from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_observer import encode, utc_now
 
-MAX_AGE_MS = 86_400_000
+MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
 VERSION = "PAPER_FORWARD_VOTES_1"
 
@@ -44,13 +45,13 @@ def _payload(evidence, i, source, recorded, discussion, previous):
                    "orders_enabled":False,"used_for_book":False})
 
 
-def _verify(db, report, advisory, now, prior_head=None):
+def _verify(db, report, advisory, now, prior_head=None, *, capacity=MAX_RECORDS):
     if now.tzinfo is None or now < datetime.fromisoformat(report["poll_health"]["last_poll_utc"]):
         raise ValueError("FORECAST_CLOCK_ROLLBACK")
     evidence = report["_evidence"]
     history, _, receipts = evidence
     head = db.execute("SELECT n,digest FROM vote_head WHERE id=1").fetchone()
-    if head is None or not 0 <= head[0] <= MAX_RECORDS:
+    if head is None or not 0 <= head[0] <= capacity:
         raise ValueError("INVALID_VOTE_HEAD")
     if prior_head is not None and head[0] < prior_head[0]:
         raise ValueError("VOTE_HISTORY_SHORTENED")
@@ -59,7 +60,7 @@ def _verify(db, report, advisory, now, prior_head=None):
     for stamp, recorded, payload in db.execute("SELECT stamp,recorded,payload FROM votes ORDER BY stamp"):
         i, remainder = divmod(stamp-history[0]["timestamp_ms"], INTERVAL_MS)
         issued = datetime.fromisoformat(recorded)
-        if (len(votes) >= MAX_RECORDS or remainder or i not in receipts
+        if (len(votes) >= capacity or remainder or i not in receipts
                 or issued.tzinfo is None or issued > now):
             raise ValueError("INVALID_VOTE_RECORD")
         discussion = _opinion(advisory, evidence, i)
@@ -87,6 +88,9 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
     history, _, _ = evidence
     i = len(history)-1
     stamp = history[i]["timestamp_ms"]
+    daily = isinstance(advisory, DailyModels)
+    if daily:
+        advisory = advisory.bind(history)
     discussion = _opinion(advisory, evidence, i)
     if Path(journal).is_symlink():
         raise ValueError("INVALID_JOURNAL_PATH")
@@ -96,13 +100,16 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
             db.execute("CREATE TABLE votes (stamp INTEGER PRIMARY KEY, recorded TEXT NOT NULL, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE vote_head (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, digest TEXT NOT NULL)")
             db.execute("INSERT INTO vote_head VALUES (1,0,'')")
-        votes, previous = _verify(db,report,advisory,clock())
+        capacity = MAX_BARS - LOOKBACK + 1 if daily else MAX_RECORDS
+        votes, previous = _verify(db,report,advisory,clock(),capacity=capacity)
         issued = clock()
         if issued.tzinfo is None or issued < datetime.fromisoformat(health["last_poll_utc"]):
             raise ValueError("FORECAST_CLOCK_ROLLBACK")
         payload = _payload(evidence,i,report["source"],issued,discussion,previous)
         if i in votes:
             return False
+        if len(votes) >= capacity:
+            raise ValueError("VOTE_JOURNAL_FULL")
         db.execute("INSERT INTO votes VALUES (?,?,?)", (stamp,issued.isoformat(),payload))
         db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",
                    (len(votes)+1,sha256(payload.encode()).hexdigest()))
@@ -115,15 +122,22 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now):
 
 def summarize(report, journal, advisory, now, *, prior_head=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
+    history, _, receipts = report["_evidence"]
+    daily = isinstance(advisory, DailyModels)
+    if daily:
+        advisory = advisory.bind(history)
+    capacity = MAX_BARS - LOOKBACK + 1 if daily else MAX_RECORDS
     uri = Path(journal).resolve().as_uri()+"?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
-        votes, head = _verify(db,report,advisory,now,prior_head)
+        votes, head = _verify(db,report,advisory,now,prior_head,capacity=capacity)
     if not votes:
         raise ValueError("EMPTY_VOTE_JOURNAL")
-    history, _, receipts = report["_evidence"]
     first, last = min(votes), max(votes)
-    cutoff = advisory.tail[-1]["timestamp_ms"]+MAX_AGE_MS
+    active = advisory.active if daily else advisory.panel
+    cutoff = (advisory.cutoff + len(advisory.panels)*DAY_MS if daily
+              else advisory.tail[-1]["timestamp_ms"]+MAX_AGE_MS)
+    active_records = sum(v[1]["training_sha256"] == active.training_sha256 for v in votes.values())
     limit = min(len(history)-1,(cutoff-history[0]["timestamp_ms"])//INTERVAL_MS)
     outcomes = Counter()
     totals = {name: Counter() for name in FEATURES}
@@ -146,6 +160,8 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
             continue
         target = label(history,i+1)
         outcomes["matured"] += 1
+        if votes[i][1]["training_sha256"] == active.training_sha256:
+            outcomes["active_matured"] += 1
         for vote in votes[i][1]["votes"]:
             probabilities = vote["probabilities"]
             if probabilities is None:
@@ -161,7 +177,9 @@ def summarize(report, journal, advisory, now, *, prior_head=None):
                     "brier":s["loss"]/s["scored"] if s["scored"] else None}
               for name,s in totals.items()}
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
-            "head_sha256":head, "training_sha256":advisory.panel.training_sha256,
+            "head_sha256":head, "training_sha256":active.training_sha256,
+            "daily_fits":len(advisory.panels) if daily else None,
+            "active_records":active_records, "active_matured":outcomes["active_matured"],
             "latest_bar_open_ms":history[last]["timestamp_ms"], "expired":limit<len(history)-1,
             "awaiting_record":outcomes["awaiting_record"],
             "matured":outcomes["matured"], "pending":outcomes["pending"], "gap":outcomes["gap"],
@@ -182,10 +200,11 @@ def main():
     parser.add_argument("journal",type=Path)
     parser.add_argument("training_btc",type=Path)
     parser.add_argument("--samples",type=int,default=1)
+    parser.add_argument("--daily-refit",action="store_true",help="Refit on the last seven completed days at each expiry")
     args = parser.parse_args()
     if not 1 <= args.samples <= MAX_RECORDS or (args.mode=="inspect" and args.samples!=1):
         parser.error("Invalid sample count")
-    advisory = Advisory.from_history(read_history(args.training_btc))
+    advisory = load_advisory(read_history(args.training_btc),args.daily_refit)
     inputs = (args.database,args.poll_log,args.journal,advisory)
     if args.mode == "inspect":
         print(encode(inspect(*inputs)))

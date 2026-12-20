@@ -11,6 +11,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
+from agents.paper_room_daily import DailyModels
 from agents.paper_room_news_health import NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
@@ -114,9 +115,12 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         if advisory is not None:
             # Optional inference runs after reconciliation, outside the book.
             try:
-                opinion = advisory.review(history, rebuilt["latest"]["meeting"])
+                daily = isinstance(advisory, DailyModels)
+                model = advisory.bind(history) if daily else advisory
+                opinion = model.review(history, rebuilt["latest"]["meeting"])
                 if opinion["status"] == "OBSERVATION_ONLY":
-                    opinion["history"] = review_window(history, rebuilt["timeline"], advisory.panel,
+                    panel = model if daily else model.panel
+                    opinion["history"] = review_window(history, rebuilt["timeline"], panel,
                                                        observed=observed_steps)
             except (ValueError, ArithmeticError, TypeError, IndexError, KeyError):
                 opinion = {"status": "MODEL_UNAVAILABLE", "used_for_book": False}

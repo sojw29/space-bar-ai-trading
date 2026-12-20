@@ -10,7 +10,7 @@ from threading import Lock
 import time
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
-from agents.paper_room_advisors import Advisory
+from agents.paper_room_daily import load_advisory
 from agents.paper_room_audit import audit
 from agents.paper_room_checks import assess
 from agents.paper_room_trial import score
@@ -152,10 +152,13 @@ def main():
     parser.add_argument("--trial", nargs=4, metavar=("PLAN","PLAN_SHA","ARCHIVE","ARCHIVE_SHA"),
                         help="Recompute a registered trial offline once at startup")
     parser.add_argument("--check", action="store_true", help="Print session evidence and exit without serving")
+    parser.add_argument("--daily-refit",action="store_true",help="Replay daily advisory fits from the original training CSV")
     args = parser.parse_args()
+    if args.daily_refit and not args.training_btc:
+        parser.error("--daily-refit requires --training-btc")
     if args.vote_journal and not (args.poll_log and args.training_btc):
         parser.error("--vote-journal requires --poll-log and --training-btc")
-    advisory = Advisory.from_history(read_history(args.training_btc)) if args.training_btc else None
+    advisory = load_advisory(read_history(args.training_btc),args.daily_refit) if args.training_btc else None
     trial = None
     if args.trial:
         plan, digest, archive, archive_digest = args.trial

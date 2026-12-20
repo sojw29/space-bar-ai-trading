@@ -673,3 +673,57 @@ All six cash and position traces reconciled. None of the base runs halted.
 All three doubled-cost runs latched the 5% drawdown stop, generated no
 further entry intents and finished flat. The threshold acts on a completed
 bar and cannot guarantee a loss ceiling. All six net returns were negative.
+
+## Refit advisory models across a day boundary
+
+The initial training cutoff must precede the first observer decision.
+A single 24-hour model therefore expires before a full uninterrupted day
+can be demonstrated. To continue recording on the same book, opt into
+`--daily-refit` on the recorder, inspector and monitor. Use the original
+training CSV throughout. Wait for any existing recorder to finish before
+starting another one on the same journal.
+
+```sh
+python -m agents.paper_room_forward_votes record ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit --samples 12
+python -m agents.paper_room_forward_votes inspect ../room.sqlite ../room.jsonl ../votes.sqlite ../btc.csv --daily-refit
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite --daily-refit
+```
+
+Each fit uses the most recent 2,016 completed candles through the fixed
+cutoff. Cutoffs advance by 288 bars from the original training end,
+regardless of outcomes, collection times or restarts. The signal one day
+after the prior cutoff still uses that prior fit. The following signal
+uses a fresh fit trained through the previous candle. Training still
+excludes labels crossing the cutoff. Fit inputs may include reconciled
+historical backfill. Forecasts require an actual observation and scoring
+skips intervals with missing observations.
+
+The first fit reproduces the original training digest. Each later
+discussion retains its own training digest and per-agent cutoff. Reading
+the journal replays each prediction with the fit available at that time.
+The retrospective view selects the same chronological fits. A retrospective
+spanning multiple fits has no single training digest. After the first new
+fit is recorded, the fixed-only reader cannot verify the whole journal.
+
+The invocation limit remains 288 attempts. A daily journal can extend
+to the observer's finite history capacity of 10,000 candles including
+54 warm-up bars. Full verification cost grows with the session. Cold
+reconstruction of long sessions can exceed the browser timeout. Model
+caching is process-local and keyed by the entire training window.
+
+The score grid stays anchored to the first saved prediction. Aggregate
+scores cover all valid windows across fits. The monitor also reports
+the number of completed outcomes from the current fit. Until the new fit
+has a stored prediction and a mature score, prior scores alone cannot
+satisfy the recording check. Refits neither reset the paper book nor
+change the registered weekly strategy evaluation.
+
+### Accelerated boundary test
+
+Run `PYTHONPATH=.:tests python tests/paper_room_daily_soak.py` for a local
+fixture with 303 consecutive observations and forecasts. At observation
+289 both simulated 24-hour checks passed. All 41 completed intervals
+belonged to the previous fit and the forecast check remained outstanding.
+At observation 303, 43 intervals had matured including one for the new
+fit. The strategy check remained open. This fixture does not count as
+elapsed real-world observation or evidence of a profitable strategy.

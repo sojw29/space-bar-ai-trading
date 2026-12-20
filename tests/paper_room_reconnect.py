@@ -60,17 +60,22 @@ def run(path):
             # Simulate a late successful response racing with page suspension.
             page.evaluate("""() => {
               const actual = window.fetch;
+              let received;
+              window.responseReady = new Promise(resolve => { received = resolve; });
               window.fetch = async (url,init) => {
                 window.fetch = actual;
                 const result = await actual(url,init);
                 const body = await result.text();
                 return new Promise(resolve => {
                   window.finishRequest = () => resolve(new Response(body));
+                  received();
                 });
               };
             }""")
             page.click("#refresh")
-            page.wait_for_function("typeof window.finishRequest === 'function'")
+            page.evaluate("""() => Promise.race([window.responseReady,
+                new Promise((_,reject) => setTimeout(()=>reject(Error("no response")),4000))
+            ])""")
             page.evaluate("window.dispatchEvent(new Event('pagehide'))")
             content.wait_for(state="hidden")
             page.evaluate("window.finishRequest()")

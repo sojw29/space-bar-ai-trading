@@ -1,0 +1,45 @@
+"""Optional accelerated full-day integration check, local fixtures only."""
+from datetime import timedelta
+from pathlib import Path
+import tempfile
+
+from agents.paper_room_daily import DAY_BARS, DailyModels
+from agents.paper_room_forward_votes import record
+from agents.paper_room_monitor import snapshot
+from agents.paper_room_observer import observe, encode
+from test_paper_room_daily import seed_data
+from test_paper_room_observer import NOW, market, rss
+
+
+def run(folder):
+    db, log, journal = (folder / name for name in ("room.sqlite","polls.jsonl","votes.sqlite"))
+    model = DailyModels.from_history(seed_data())
+    # The first scoring slot after the 288-bar rollover is 294. Its outcome
+    # becomes available eight candles later, at index 302.
+    for i in range(DAY_BARS+15):
+        now = NOW + timedelta(minutes=5*i)
+        event = observe(db,provider="bybit",market_fetch=lambda _:market(i),
+                        news_fetch=lambda name:rss(name,published=now),clock=lambda:now)
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(encode(event)+"\n")
+        inserted = record(db,log,journal,model,clock=lambda:now)
+        assert inserted
+        if i in (287,288,301,302):
+            report = snapshot(db,clock=now.timestamp,advisory=model,poll_log=log,vote_journal=journal)
+            status = report["readiness"]
+            votes = report["monitor"]["forward_votes"]
+            assert report["summary"] == event["snapshot"]["summary"]
+            assert votes["recorded"] == i+1 and votes["gap"] == votes["missing"] == 0
+            assert votes["daily_fits"] == (1 if i<288 else 2)
+            assert report["poll_health"]["uninterrupted_day"] == (i>=288)
+            assert report["poll_health"]["news_covered_day"] == (i>=288)
+            assert status["checks"]["forecasts"] == ("AWAITING_OUTCOME" if 288<=i<302 else "SCORED")
+            assert status["evidence_screen"] == "BLOCKED"
+            assert not report["orders_enabled"] and not status["unattended_approved"]
+            print(i, votes["recorded"], votes["matured"], votes["active_matured"], status["outstanding"],flush=True)
+    assert status["outstanding"] == ["strategy"]
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        run(Path(folder))

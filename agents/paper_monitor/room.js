@@ -91,6 +91,7 @@ function showForward(votes){
     return;
   }
   $('forward-status').textContent = '마지막 저장 '+utc(Date.parse(votes.latest_record_utc))+
+    (votes.daily_fits?' · 일별 학습 '+votes.daily_fits+'회 · 현재 모델 채점 '+votes.active_matured+'개':'')+
     (votes.expired?' · 모델 유효기간 만료':votes.awaiting_record?' · 다음 기록 대기':'');
   metrics('forward-counts',[
     ['저장한 예측',votes.recorded+'회'], ['평가 완료',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
@@ -149,7 +150,7 @@ function showAdvisory(advisory){
     DISAGREEMENT:'모델 간 반대 의견',NO_CONFIRMATION:'같은 방향 두 표 또는 원안 합의 부족',CONFIRMED:'원안과 두 모델 이상 일치'};
   const basis = {DIRECTIONAL:'방향 기준 충족',NEUTRAL_CLASS:'중립 우세',WEAK_MARGIN:'확률 또는 격차 부족',
     MISSING_FEATURE:'지표 산출 불가',INSUFFICIENT_TRAINING:'학습 표본 부족'};
-  $('panel-status').textContent = note[panel.reason]+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);
+  $('panel-status').textContent = note[panel.reason]+(advisory.daily_fits?' · 일별 재학습 적용':'')+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);
   for(const v of panel.votes){
     const item = document.createElement('li');
     const scores = v.probabilities;

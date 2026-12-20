@@ -1,0 +1,127 @@
+from datetime import timedelta
+from pathlib import Path
+import tempfile
+import unittest
+
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.ohlcv_indicators_v225 import completed_bars
+from agents.paper_room_advisors import TRAIN_BARS, train
+from agents.paper_room_daily import DailyModels, DAY_BARS, load_advisory
+from agents.paper_room_forward_votes import inspect, record
+from agents.paper_room_monitor import snapshot
+from agents.paper_room_observer import observe, encode
+
+if __package__:
+    from .test_paper_room_advisors import history
+    from .test_paper_room_observer import NOW, market, rss
+else:
+    from test_paper_room_advisors import history
+    from test_paper_room_observer import NOW, market, rss
+
+
+def seed_data():
+    tail = completed_bars("BTCUSDT",lambda _:market(),now=NOW)[-55:-1]
+    rows = history(TRAIN_BARS)
+    for i, row in enumerate(rows):
+        row["timestamp_ms"] = tail[-1]["timestamp_ms"] - (TRAIN_BARS-1-i)*INTERVAL_MS
+    rows[-54:] = tail
+    return rows
+
+
+class DailyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = seed_data()
+        cls.fixed = load_advisory(cls.rows,False)
+        cls.daily = load_advisory(cls.rows,True)
+
+    def test_completed_windows_are_identical_to_independent_seven_day_fits(self):
+        data = history(TRAIN_BARS + 2*DAY_BARS + 1)
+        seed = data[:TRAIN_BARS]
+        models = DailyModels.from_history(seed)
+        session = data[TRAIN_BARS-54:]
+        before = models.bind(session[:54+DAY_BARS])
+        self.assertEqual(len(before.panels),1)
+        full = models.bind(session)
+        self.assertEqual(len(full.panels),3)
+        self.assertEqual(before.active,full.panels[0])
+        self.assertIsNone(full.training_sha256)
+        for day,panel in enumerate(full.panels):
+            offset = day*DAY_BARS
+            self.assertEqual(panel,train(data[offset:offset+TRAIN_BARS]))
+            for i in (offset+54,min(offset+54+DAY_BARS-1,len(session)-1)):
+                window = session[i-54:i+1]
+                self.assertEqual(full.discuss(window,"WAIT",False),panel.discuss(window,"WAIT",False))
+        # Price changes on and after a new panel's first signal cannot affect its fit.
+        last = session[-1]
+        last.update(close=200.,high=200.)
+        self.assertEqual(models.bind(session).panels,full.panels)
+        session[-2].update(volume=81234.)
+        changed = models.bind(session)
+        self.assertNotEqual(changed.active.training_sha256,full.active.training_sha256)
+        self.assertEqual(changed.panels[:-1],full.panels[:-1])
+
+    def test_reject_gaps_and_mismatched_seed_overlap(self):
+        rows = history(TRAIN_BARS + 55)
+        models = DailyModels.from_history(rows[:TRAIN_BARS])
+        session = rows[TRAIN_BARS-54:]
+        with self.assertRaisesRegex(ValueError,"NONCONTIGUOUS"):
+            models.bind(session[:60]+session[61:])
+        session[0]["volume"] += 1
+        with self.assertRaisesRegex(ValueError,"UNMATCHED_HISTORY"):
+            models.bind(session)
+
+    def test_existing_journal_rolls_without_rewriting_scores_or_resetting_the_book(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.exercise(Path(folder))
+
+    def exercise(self,root):
+        db,log,journal = (root/name for name in ("room.sqlite","polls.jsonl","votes.sqlite"))
+        def poll(i):
+            now = NOW + timedelta(minutes=i*5)
+            event = observe(db,provider="bybit",market_fetch=lambda _: market(i),
+                            clock=lambda:now,news_fetch=lambda name:rss(name,published=now))
+            with log.open("a",encoding="utf-8") as out:
+                out.write(encode(event)+"\n")
+            return now
+
+        def view():
+            return snapshot(db,clock=now.timestamp,advisory=self.daily,poll_log=log,vote_journal=journal)
+
+        for i in (0,140,281):
+            now = poll(i)
+        args = db,log,journal
+        self.assertTrue(record(*args,self.fixed,clock=lambda:now))
+        original = journal.read_bytes()
+        first = inspect(*args,self.fixed,clock=lambda:now)
+        daily = inspect(*args,self.daily,clock=lambda:now)
+        self.assertEqual(first["head_sha256"],daily["head_sha256"])
+        self.assertEqual(journal.read_bytes(),original)
+        for i in range(282,288):
+            now = poll(i)
+        self.assertEqual(view()["monitor"]["advisory"]["daily_fits"],1)
+        now = poll(288)
+        self.assertTrue(inspect(*args,self.fixed,clock=lambda:now)["expired"])
+        with self.assertRaisesRegex(ValueError,"ADVISORY_NOT_CURRENT"):
+            record(*args,self.fixed,clock=lambda:now)
+        self.assertEqual(view()["readiness"]["checks"]["forecasts"],"RECORDER_LATE")
+        for i in range(288,297):
+            if i>288:
+                now = poll(i)
+            self.assertTrue(record(*args,self.daily,clock=lambda:now))
+            if i == 289:
+                status = view()
+                journal_status = status["monitor"]["forward_votes"]
+                self.assertEqual((journal_status["matured"],journal_status["active_matured"]),(1,0))
+                self.assertEqual(status["readiness"]["checks"]["forecasts"],"AWAITING_OUTCOME")
+        report = view()
+        self.assertEqual(report["monitor"]["advisory"]["daily_fits"],2)
+        votes = report["monitor"]["forward_votes"]
+        self.assertEqual((votes["matured"],votes["active_matured"],votes["missing"],votes["gap"]),(2,1,0,0))
+        self.assertEqual(report["readiness"]["checks"]["forecasts"],"SCORED")
+        self.assertFalse(report["orders_enabled"])
+        self.assertEqual(snapshot(db,clock=now.timestamp)["summary"],report["summary"])
+        self.assertFalse(report["poll_health"]["uninterrupted_day"])
+        self.assertEqual(report["readiness"]["evidence_screen"],"BLOCKED")
+        with self.assertRaisesRegex(ValueError,"ADVISORY_NOT_CURRENT"):
+            inspect(*args,self.fixed,clock=lambda:now)
