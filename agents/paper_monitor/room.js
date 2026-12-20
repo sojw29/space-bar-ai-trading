@@ -83,6 +83,8 @@ function showForward(votes){
   $('forward').hidden = !votes;
   $('forward-counts').replaceChildren();
   $('forward-scores').replaceChildren();
+  $('forward-outcome').textContent = $('forward-next').textContent = '';
+  $('forward-reference').hidden = true;
   if (!votes) return;
   const valid = votes.status==='VERIFIED' && votes.orders_enabled===false && votes.used_for_book===false;
   $('forward-status').classList.toggle('warning',!valid || votes.expired);
@@ -97,11 +99,24 @@ function showForward(votes){
     ['저장한 예측',votes.recorded+'회'], ['평가 완료',votes.matured+'개'], ['결과 대기',votes.pending+'개'],
     ['시세 누락',votes.gap+'개'], ['예측 미기록',votes.missing+'개']
   ]);
+  const result = votes.last_outcome;
+  if (result){
+    const target = result.target==='WAIT'?'중립':directions[result.target];
+    $('forward-outcome').textContent = '최근 채점 '+utc(result.start_ms)+' → '+utc(result.end_ms)+
+      ' · '+target+' ('+(result.move_pct>0?'+':'')+fmt(result.move_pct,3)+'%)';
+  }
+  const next = votes.next_outcome;
+  if (next) $('forward-next').textContent = '다음 채점은 '+utc(next.available_after_ms)+' 이후 확정 봉 수집 시 가능합니다.';
+  $('forward-reference').hidden = votes.reference!=='TRAINING_DELAYED_FREQUENCY';
   for(const [name,stats] of Object.entries(votes.agents)){
     const item = document.createElement('li');
     item.append(node('b',name),
       node('span',stats.brier===null?'채점 대기':'브라이어 '+fmt(stats.brier,4)+' · '+stats.scored+'개'),
       node('small',stats.directional?'방향 적중 '+stats.correct_direction+' / '+stats.directional:'방향 의견 없음'));
+    if (Number.isFinite(stats.frequency_brier)){
+      item.append(node('small','학습 빈도 기준 '+fmt(stats.frequency_brier,4)));
+    }
+    if (result) item.append(node('small','최근 채점 당시 의견 · '+directions[result.decisions[name]]));
     $('forward-scores').append(item);
   }
 }

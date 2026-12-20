@@ -5,7 +5,7 @@ import unittest
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import completed_bars
-from agents.paper_room_advisors import TRAIN_BARS, train
+from agents.paper_room_advisors import CLASSES, TRAIN_BARS, train
 from agents.paper_room_daily import DailyModels, DAY_BARS, load_advisory
 from agents.paper_room_forward_votes import inspect, record
 from agents.paper_room_monitor import snapshot
@@ -34,6 +34,15 @@ class DailyTests(unittest.TestCase):
         cls.rows = seed_data()
         cls.fixed = load_advisory(cls.rows,False)
         cls.daily = load_advisory(cls.rows,True)
+
+    def test_benchmark_uses_only_delayed_prices_in_the_seed(self):
+        frequencies = self.fixed.references[self.fixed.panel.training_sha256]
+        targets = []
+        for i in range(54,2016-8):
+            move = self.rows[i+8]["open"]/self.rows[i+2]["open"] - 1
+            targets.append("LONG" if move > 0.0019 else "SHORT" if move < -0.0019 else "WAIT")
+        self.assertEqual(len(targets),1954)
+        self.assertEqual(frequencies,tuple(targets.count(k)/1954 for k in CLASSES))
 
     def test_completed_windows_are_identical_to_independent_seven_day_fits(self):
         data = history(TRAIN_BARS + 2*DAY_BARS + 1)
@@ -97,6 +106,11 @@ class DailyTests(unittest.TestCase):
         daily = inspect(*args,self.daily,clock=lambda:now)
         self.assertEqual(first["head_sha256"],daily["head_sha256"])
         self.assertEqual(journal.read_bytes(),original)
+        self.assertIsNone(first["last_outcome"])
+        self.assertEqual(first["next_outcome"],daily["next_outcome"])
+        self.assertIsNone(first["agents"]["ATLAS"]["frequency_brier"])
+        next_window = first["next_outcome"]
+        self.assertEqual(next_window["available_after_ms"]-next_window["signal_ms"],9*INTERVAL_MS)
         for i in range(282,288):
             now = poll(i)
         self.assertEqual(view()["monitor"]["advisory"]["daily_fits"],1)
@@ -114,11 +128,33 @@ class DailyTests(unittest.TestCase):
                 journal_status = status["monitor"]["forward_votes"]
                 self.assertEqual((journal_status["matured"],journal_status["active_matured"]),(1,0))
                 self.assertEqual(status["readiness"]["checks"]["forecasts"],"AWAITING_OUTCOME")
+                latest = journal_status["last_outcome"]
+                self.assertEqual({k:latest[k] for k in next_window},next_window)
+                self.assertEqual(latest["target"],"LONG")
+                self.assertNotEqual(latest["training_sha256"],journal_status["training_sha256"])
+                freq = self.fixed.references[latest["training_sha256"]]
+                old_loss = sum((p-int(k=="LONG"))**2 for k,p in zip(CLASSES,freq))
+                for agent in journal_status["agents"].values():
+                    self.assertAlmostEqual(agent["frequency_brier"],old_loss)
         report = view()
         self.assertEqual(report["monitor"]["advisory"]["daily_fits"],2)
         votes = report["monitor"]["forward_votes"]
         self.assertEqual((votes["matured"],votes["active_matured"],votes["missing"],votes["gap"]),(2,1,0,0))
         self.assertEqual(report["readiness"]["checks"]["forecasts"],"SCORED")
+        self.assertEqual(votes["class_counts"],{"LONG":2,"SHORT":0,"WAIT":0})
+        self.assertEqual(votes["last_outcome"]["training_sha256"],votes["training_sha256"])
+        second = completed_bars("BTCUSDT",lambda _:market(288),now=NOW+timedelta(days=1))
+        # Rebuild the new seed using a pair of overlapping 219-bar public fixture pages.
+        first_page = completed_bars("BTCUSDT",lambda _:market(),now=NOW)
+        bridge = completed_bars("BTCUSDT",lambda _:market(140),now=NOW+timedelta(minutes=700))
+        joined = first_page[-55:] + bridge[-140:] + second[-148:]
+        active = self.daily.bind(joined)
+        freq = active.references[votes["training_sha256"]]
+        new_loss = sum((p-int(k=="LONG"))**2 for k,p in zip(CLASSES,freq))
+        self.assertNotAlmostEqual(old_loss,new_loss)
+        for agent in votes["agents"].values():
+            self.assertAlmostEqual(agent["frequency_brier"],(old_loss+new_loss)/2)
+            self.assertAlmostEqual(agent["frequency_minus_model"],agent["frequency_brier"]-agent["brier"])
         self.assertFalse(report["orders_enabled"])
         self.assertEqual(snapshot(db,clock=now.timestamp)["summary"],report["summary"])
         self.assertFalse(report["poll_health"]["uninterrupted_day"])

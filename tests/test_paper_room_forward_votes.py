@@ -102,6 +102,9 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual(report["agents"]["ATLAS"]["correct_direction"],1)
         self.assertEqual(report["agents"]["ORBIT"]["correct_direction"],0)
         self.assertEqual(report["agents"]["ECHO"]["directional"],0)
+        self.assertIsNone(report["agents"]["ATLAS"]["frequency_brier"])
+        self.assertIsNone(report["reference"])
+        self.assertEqual(report["last_outcome"]["decisions"],{"ATLAS":"LONG","ORBIT":"SHORT","ECHO":"WAIT"})
         self.assertFalse(report["used_for_book"])
         self.assertFalse(report["orders_enabled"])
         with patch("agents.paper_room_forward_votes.label",return_value="WAIT") as outcome:
@@ -118,6 +121,8 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual((report["gap"],report["missing"],report["matured"]),(1,1,0))
         self.assertEqual(report["recorded"],2)
         self.assertEqual(report["agents"]["ATLAS"]["scored"],0)
+        self.assertIsNone(report["last_outcome"])
+        self.assertEqual(sum(report["class_counts"].values()),0)
 
     def test_failed_market_stale_bar_and_clock_rollback_block_writes(self):
         self.now = NOW + timedelta(seconds=290)

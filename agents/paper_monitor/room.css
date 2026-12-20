@@ -87,3 +87,7 @@ header span{font-size:12px}
 #checks dd{text-align:left;font-size:14px;font-weight:600;word-break:keep-all}
 #check-note{margin-top:10px}
 @media(max-width:740px){#checks{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}}
+
+#forward-outcome,#forward-next{overflow-wrap:anywhere;word-break:keep-all}
+#forward-outcome:not(:empty),#forward-next:not(:empty){margin-top:10px}
+#forward-reference:not([hidden]){display:block;margin-bottom:6px}

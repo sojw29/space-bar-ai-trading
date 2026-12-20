@@ -727,3 +727,40 @@ belonged to the previous fit and the forecast check remained outstanding.
 At observation 303, 43 intervals had matured including one for the new
 fit. The strategy check remained open. This fixture does not count as
 elapsed real-world observation or evidence of a profitable strategy.
+
+## Compare stored probabilities with historical class frequencies
+
+The recorder's existing opinion bytes, scoring grid and target remain
+unchanged. The CLI and monitor also compute a frequency-only prediction
+from each model's own 2,016 training candles. Use the same delayed move
+as the recorded forecast, from open i+2 to open i+8. Count labels at
+signal indices 54 through 2,007 inclusive. All 1,954 training outcomes
+end inside the training window. A rise over 0.19% is LONG, a fall over
+0.19% is SHORT and the remainder are neutral. These overlapping training
+labels estimate the class distribution. They do not increase the number
+of scored forward observations.
+
+For each eligible outcome and trader with probabilities, compute the sum
+of squared probability errors across the three classes twice, once with
+the saved probabilities and once with the training frequencies. Include
+the same intervals in both averages. Look up the frequencies by the
+training digest in the original discussion, even if a new fit is active
+by the time the outcome arrives. No score is assigned to a missing
+forecast, an unfinished outcome or a window with missing market receipts.
+
+- `frequency_brier` is the mean reference loss for that trader.
+- `frequency_minus_model` is positive when the model has lower mean loss.
+- `class_counts` describes the completed outcomes, including neutral moves.
+- `last_outcome` identifies the most recent valid interval, when it was
+  recorded and observed, its price move and the original individual votes.
+  WAIT as a vote is an abstention. WAIT as a price outcome means neutral.
+- `next_outcome` gives the earliest pending interval and the earliest time
+  at which its final candle may be observed. A delay or outage may prevent
+  scoring then.
+
+The reference and paired scores are unavailable when the caller only has
+a fitted panel and short overlap, without the training distribution.
+Smaller Brier losses indicate better probability estimates on the measured
+sample. They do not demonstrate profitability or change the risk, readiness
+or strategy rules. This is an additional diagnostic for the local journal.
+The frozen weekly trial retains its own original target and comparator.
