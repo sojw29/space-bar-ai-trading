@@ -142,7 +142,7 @@ class _Book:
                 "meeting": review}
 
 
-def replay(rows, *, stress=False, trace=False):
+def replay(rows, *, stress=False, trace=False, panel=None):
     """Start flat. The first 54 bars are observations only, never a source of fills."""
     validate_candles(rows, min_bars=LOOKBACK)
     if type(stress) is not bool:
@@ -153,8 +153,18 @@ def replay(rows, *, stress=False, trace=False):
     book = _Book(stress)
     events, timeline = [], []
     decisions = Counter()
+    inference = False
     for i in range(LOOKBACK-1, len(rows)):
         review = meeting(bars[i-LOOKBACK+1:i+1])
+        if panel is not None:
+            discussion = panel.discuss(rows[i-LOOKBACK+1:i+1], review["verdict"],
+                                       review["analysis"]["commander"]["risk_veto"])
+            review["local_panel"] = discussion
+            inference |= any(v["probabilities"] is not None for v in discussion["votes"])
+            # Classifiers may veto entries only. Never suppress a protective
+            # exit, create an entry, or override the deterministic risk gate.
+            if review["verdict"] == "LONG" and discussion["decision"] != "LONG":
+                review["verdict"], review["review"] = "WAIT", "MODEL_ABSTENTION"
         step = book.close_bar(rows[i], review)
         decisions[step["reason"]] += 1
         if step["execution"]:
@@ -165,7 +175,7 @@ def replay(rows, *, stress=False, trace=False):
     perf = book.session.performance
     return {
         "paper_only": True, "orders_enabled": False, "live_trading_approved": False,
-        "model_inference_performed": False, "validated_edge": False,
+        "model_inference_performed": inference, "validated_edge": False,
         "first_decision_bar_ms": rows[LOOKBACK-1]["timestamp_ms"],
         "last_bar_ms": rows[-1]["timestamp_ms"], "costs": book.costs,
         "decisions": dict(decisions), "latest": step, "executions": events,
