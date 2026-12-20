@@ -33,6 +33,7 @@ class ReceiptIndex(SessionPrefix):
         self.poll_times = []
         self.latest = []
         self.inserted = 0
+        self.last_checked = None
 
     def append(self, name, content):
         super().append(name,content)
@@ -171,6 +172,8 @@ def _cadence(rows, index, source, clock, terminal=False):
     current = age==0 and streak>0
     seconds = int((last-first).total_seconds()) if first else 0
     day = current and streak>=DAY//PERIOD+1 and seconds>=DAY
+    # A failed check also consumes its slot when a writer restarts.
+    index.last_checked = checked
     return now, {"checks":total,"verified":verified,"unsuccessful":total-verified,
             "check_timing":timing.report(),
             "missing_slots":missing,"consecutive_checks":streak,"elapsed_seconds":seconds,
