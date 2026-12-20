@@ -152,6 +152,36 @@ class ResumeTests(unittest.TestCase):
                 self.run_session(retry_once=True,collect=Mock(side_effect=AssertionError()))
             self.assertEqual(self.run_session()["failures"],0)
 
+    def test_late_dispatch_after_reservation_cannot_write_a_later_candle(self):
+        before = self.book.read_bytes(),self.log.read_bytes()
+        fetch = Mock(return_value=market(2))
+        def late(path,**kw):
+            self.now += timedelta(seconds=285)
+            return observe(path,market_fetch=fetch,news_fetch=rss,**kw)
+        with self.assertRaisesRegex(RuntimeError,"MISSED_POLL_SLOT"):
+            self.run_session(collect=late)
+        fetch.assert_not_called()
+        self.assertEqual((self.book.read_bytes(),self.log.read_bytes()),before)
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
+    def test_delayed_retry_cannot_take_a_second_reserved_candle(self):
+        attempts = []
+        def collect(path,**kw):
+            attempts.append(self.now)
+            if len(attempts)==1:
+                raise TimeoutError()
+            if len(attempts)==2:
+                self.now += timedelta(seconds=275)
+            return self.poll(path,**kw)
+        with patch("agents.paper_room_resume.MAX_BARS",57):
+            result = self.run_session(polls=2,retry_once=True,collect=collect)
+        self.assertEqual((result["appended"],result["failures"]),(2,1))
+        self.assertEqual(self.waits,[305,10,15])
+        report = audit(self.book,poll_log=self.log)
+        self.assertEqual((report["bars"],report["backfilled"]),(57,1))
+        self.assertEqual(report["poll_health"]["failure_runs"]["later_slot"],1)
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
     def test_bounded_retry_preserves_the_failed_attempt(self):
         def fail_once(*args,**kwargs):
             if len(self.waits)==1:

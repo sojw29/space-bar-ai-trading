@@ -193,6 +193,24 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(recovered["consecutive_checks"],1)
         self.assertEqual(audit(self.book,poll_log=self.polls)["backfilled"],2)
 
+    def test_suspended_retry_keeps_failure_and_does_not_invent_a_receipt(self):
+        first, = self.cycles()
+        fetch = Mock(side_effect=TimeoutError())
+        def stalled(path,**kwargs):
+            if fetch.called:
+                self.sleep(275)
+            return observe(path,market_fetch=fetch,news_fetch=rss,**kwargs)
+        with self.assertRaisesRegex(RuntimeError,"MISSED_SESSION_PHASE"):
+            self.cycles(collect=stalled,retry_once=True)
+        fetch.assert_called_once_with("BTCUSDT")
+        self.assertEqual(len(self.log.read_bytes().splitlines()),1)
+        health = audit(self.book,poll_log=self.polls)["poll_health"]
+        self.assertEqual((health["attempts"],health["failures"]),(2,1))
+        self.assertEqual(health["last_failure_code"],"NETWORK_TIMEOUT")
+        row, = self.cycles(**self.pins(first))
+        self.assertEqual((row["missing_slots"],row["new_polls"],row["status"]),(1,1,"VERIFIED"))
+        self.assertEqual(self.review()["consecutive_checks"],1)
+
     def test_recovered_timeout_does_not_clear_health_failure(self):
         self.cycles()
         calls = []

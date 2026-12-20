@@ -1,7 +1,7 @@
 """Explicitly opt-in public observation and local recovery of a shadow paper book."""
 import argparse
 from contextlib import closing, contextmanager, ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import json
@@ -19,7 +19,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import collect_news, fetch_rss
 from agents.paper_room_outbox import pending
-from agents.paper_room_timing import slot_ms, wait_for_slot
+from agents.paper_room_timing import MissedPollSlot, PollClock, slot_ms, wait_for_slot
 
 
 def utc_now():
@@ -149,6 +149,10 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
         return before
 
     cutoff = checked_time()
+    # Once dispatched, a late response is an actual failed attempt. The
+    # market and news deadline checks below must see the unwrapped clock.
+    if isinstance(clock,PollClock):
+        clock = clock.read
     try:
         bars = completed_bars("BTCUSDT",lambda symbol:_market_response(symbol,provider,market_fetch),
                               provider=provider,now=cutoff,strict=True)
@@ -231,10 +235,17 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
     previous = None
     for _ in range(polls):
         started = clock() if previous is None else wait_for_slot(previous,POLL_OFFSET,clock,sleep)
-        start = started.timestamp()
+        admitted = started
         for attempt in range(2 if retry_once else 1):
+            dispatch = PollClock(clock, admitted)
             try:
-                poll = collect(path, provider=provider, clock=clock)
+                poll = collect(path, provider=provider, clock=dispatch)
+            except MissedPollSlot:
+                if attempt:
+                    # The original failure already occupies this slot.
+                    # The next scheduled poll still owns its reservation.
+                    break
+                raise
             except (OSError, HTTPException, ValueError) as exc:
                 code = failure_code(exc)
                 failed_at = previous = clock()
@@ -244,12 +255,13 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
                     break
                 # The consumer may pause while persisting the failure. Never
                 # initiate the retry in a new bar or after a clock regression.
-                before = clock().timestamp()
-                boundary = (start // 300 + 1) * 300
-                if not start <= failed_at.timestamp() <= before < boundary - RETRY_DELAY:
+                before = clock()
+                due = before + timedelta(seconds=RETRY_DELAY)
+                if not started <= failed_at <= before or slot_ms(due) != slot_ms(started):
                     break
                 sleep(RETRY_DELAY)
-                if not before + RETRY_DELAY <= clock().timestamp() < boundary:
+                admitted = clock()
+                if admitted < due or slot_ms(admitted) != slot_ms(started):
                     break
             else:
                 previous = datetime.fromisoformat(poll["poll_utc"])

@@ -15,6 +15,32 @@ def slot_ms(when):
     return ((when-_EPOCH)//_INTERVAL)*INTERVAL_MS
 
 
+class MissedPollSlot(RuntimeError):
+    """The scheduled slot ended before the market request."""
+
+
+class PollClock:
+    """Keep preflight checks and the observer cutoff in the admitted slot."""
+
+    def __init__(self, read, admitted):
+        self.read = read
+        self.slot = slot_ms(admitted)
+        self.last = admitted.astimezone(timezone.utc)
+
+    def __call__(self):
+        try:
+            now = self.read()
+        except (ValueError, OSError) as error:
+            # Keep local clock failures out of the transport retry handler.
+            raise RuntimeError("POLL_CLOCK_UNAVAILABLE") from error
+        if now.tzinfo is None or now.astimezone(timezone.utc) < self.last:
+            raise RuntimeError("CLOCK_ROLLBACK")
+        if slot_ms(now) != self.slot:
+            raise MissedPollSlot("MISSED_POLL_SLOT")
+        self.last = now.astimezone(timezone.utc)
+        return now
+
+
 def wait_for_slot(previous, offset_seconds, clock, sleep, *, not_before=None):
     """Wait for the earliest still available slot after the last attempt."""
     earliest = slot_ms(previous)+INTERVAL_MS

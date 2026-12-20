@@ -58,6 +58,47 @@ class FeedFailureTests(TestCase):
         self.assertEqual(report["poll_health"]["uninterrupted_bars"],1)
         self.assertFalse(report["stale"] or report["orders_enabled"])
 
+    def test_retry_paused_before_market_read_does_not_consume_next_slot(self):
+        for provider in ("bybit","okx"):
+            with self.subTest(provider=provider):
+                self.now = NOW
+                self.waits.clear()
+                db = self.db.with_suffix("."+provider)
+                def response(i):
+                    data = market(i)
+                    return data if provider=="bybit" else okx(data["result"]["list"])
+                fetch = Mock(side_effect=[TimeoutError(),response(1),response(2)])
+                def collect(path, **kw):
+                    if self.now==NOW+timedelta(seconds=10):
+                        # Retry sleep ended on time. Suspend just before
+                        # the observer reads the market request cutoff.
+                        self.now = NOW.replace(minute=5,second=0)
+                    return observe(path,market_fetch=fetch,news_fetch=rss,**kw)
+                rows = list(monitor(db,provider=provider,polls=2,collect=collect,
+                                    clock=lambda:self.now,sleep=self.sleep,retry_once=True))
+                self.assertEqual(fetch.call_count,2)
+                self.assertEqual(self.waits,[10,15])
+                self.assertEqual(len(rows),2)
+                self.assertEqual(rows[0]["error"],"NETWORK_TIMEOUT")
+                self.assertEqual(rows[1]["poll_utc"],NOW.replace(minute=5,second=15).isoformat())
+                self.log.write_text("".join(encode(r)+"\n" for r in rows))
+                health = audit(db,poll_log=self.log)["poll_health"]
+                self.assertEqual(health["failure_runs"]["later_slot"],1)
+                self.assertEqual(health["attempts"],2)
+
+    def test_retry_admitted_one_microsecond_before_close_still_checks_response(self):
+        self.now = NOW.replace(minute=4,second=49,microsecond=999999)
+        def receive(symbol):
+            if self.now.second==49:
+                raise TimeoutError()
+            self.now += timedelta(microseconds=1)
+            return market()
+        fetch = Mock(side_effect=receive)
+        rows = self.polls("bybit",fetch,news=Mock(side_effect=AssertionError()))
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual([row["error"] for row in rows],["NETWORK_TIMEOUT","MARKET_WINDOW_EXPIRED"])
+        self.assertFalse(self.db.exists())
+
     def test_current_response_returning_at_next_close_skips_all_feeds(self):
         def late(symbol):
             self.now += timedelta(seconds=290)

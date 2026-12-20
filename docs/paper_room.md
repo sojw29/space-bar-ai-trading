@@ -529,6 +529,33 @@ check, candle conflict, rate limit, credential requirement or failed ledger
 verification. A request can still finish after the interval. The ordinary
 freshness checks remain in effect.
 
+The observer rechecks the scheduled UTC slot at the market cutoff,
+after any file checks or pause between waking and dispatch. If a
+retry misses its slot, only the original failed request appears in
+the log. The next scheduled poll keeps its own slot and capacity.
+A missed initial request raises `MISSED_POLL_SLOT` before transport.
+A backward clock step during dispatch raises `CLOCK_ROLLBACK`. A
+failed clock read at the cutoff raises `POLL_CLOCK_UNAVAILABLE`.
+These local scheduling errors leave the poll log untouched. Inspect
+the last committed poll before resuming. A supervised writer that
+misses its check cannot fill it later.
+
+For example, a timeout at 12:00:10 UTC permits a retry at 12:00:20.
+If execution resumes at 12:05:00 just before the retry reads its cutoff,
+the observer skips the retry. With another poll scheduled it waits until
+12:05:15. The audit counts a successful recovery then as `LATER_SLOT`.
+A request already dispatched at 12:04:59.999999 that returns across
+the boundary still counts as an attempt and its result must pass the
+existing response deadline checks.
+
+In an offline test on private copies of both venues, a simulated
+timeout at 18:05:15 UTC was followed by a pause before retry dispatch.
+The next market read occurred at 18:10:15. Each session kept one
+failed poll, one missed supervision slot and one extra backfilled bar.
+With the same historical prices, both final account summaries and
+decision IDs matched their uninterrupted replays. The simulated
+recovery contributed no field time.
+
 Each failure is flushed before recovery, counts as an attempt and resets
 the uninterrupted timer. A successful retry cannot erase that failure or
 restore a successful CLI exit status for the run. The schedule still counts
