@@ -1482,9 +1482,16 @@ const checking = '장부 대조 중…';
 const timedOut = '장부 검증 시간이 초과됐습니다. 다음 갱신 때 다시 확인합니다.';
 const requestLimit = 60000;
 
+function setActiveRequest(request){
+  active = request;
+  const button = $('refresh');
+  button.disabled = Boolean(request);
+  button.textContent = request ? '검증 중…' : '새로고침';
+}
+
 function hideRoom(message){
   const previous = active;
-  active = null;
+  setActiveRequest(null);
   previous?.abort();
   clearRoom(message);
 }
@@ -1517,7 +1524,7 @@ async function refresh(){
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return hideRoom(denied);
   if (!navigator.onLine) return hideRoom(offline);
   const request = new AbortController();
-  active = request;
+  setActiveRequest(request);
   // Never leave the old book visible past the original timeout. A cold
   // replay may still be computing, so keep one bounded request in flight.
   const slow = setTimeout(()=>{
@@ -1568,7 +1575,7 @@ async function refresh(){
   } finally {
     clearTimeout(slow);
     clearTimeout(timeout);
-    if (active===request) active = null;
+    if (active===request) setActiveRequest(null);
   }
 }
 $('refresh').onclick = refresh;

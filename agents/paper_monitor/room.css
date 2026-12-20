@@ -18,6 +18,8 @@ h2 small{margin-left:6px;font-weight:500}
 h3,#price{font-size:30px;letter-spacing:-.03em;margin:10px 0 6px;font-weight:700}
 button{font:inherit;font-size:14px;background:#1a2739;border:1px solid #405370;border-radius:8px;color:inherit;padding:10px 15px;cursor:pointer}
 button:hover{border-color:var(--mint)}
+#refresh{min-width:6.5em}
+#refresh:disabled{cursor:progress;color:var(--mint);border-color:var(--line)}
 #health{margin:8px 0 16px;gap:4px}
 #polls{padding:12px 16px;margin-bottom:16px;background:#101b29;border:1px solid var(--line);border-radius:12px}
 #polls summary{cursor:pointer;font-size:14px;font-weight:600}
