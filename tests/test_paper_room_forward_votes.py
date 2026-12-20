@@ -12,7 +12,7 @@ from unittest.mock import patch
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_advisors import Advisory
 from agents.paper_room_forward_votes import inspect, record
-from agents.paper_room_monitor import snapshot
+from agents.paper_room_monitor import _SessionPrefix, snapshot
 from agents.paper_room_observer import encode, observe
 if __package__:
     from .test_paper_room_advisors import forced_panel
@@ -61,6 +61,32 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual(len(stored["discussion"]["votes"]),3)
         self.assertEqual(len(stored["discussion"]["peer_reviews"]),3)
         self.assertNotIn("outcome",stored)
+
+    def test_monitor_pins_vote_history_across_disconnection_without_blocking_the_book(self):
+        prior = {}
+        def check():
+            nonlocal prior
+            prefix = _SessionPrefix(prior)
+            report = snapshot(self.db,clock=self.now.timestamp,advisory=self.advisor,
+                              poll_log=self.log,vote_journal=self.journal,prefix=prefix)
+            prior = prefix.checkpoint()
+            self.assertTrue(report["reconciled"])
+            return report["monitor"]["forward_votes"]["status"]
+
+        self.save()
+        earlier = self.journal.read_bytes()
+        self.assertEqual(check(),"VERIFIED")
+        self.poll(1)
+        self.save()
+        current = self.journal.read_bytes()
+        self.assertEqual(check(),"VERIFIED")
+        self.journal.write_bytes(earlier)
+        self.assertEqual(check(),"UNVERIFIED")
+        self.now += timedelta(seconds=1)
+        self.save()
+        self.assertEqual(check(),"UNVERIFIED")
+        self.journal.write_bytes(current)
+        self.assertEqual(check(),"VERIFIED")
 
     def test_no_early_scoring_and_fixed_nonoverlapping_grid(self):
         self.save()

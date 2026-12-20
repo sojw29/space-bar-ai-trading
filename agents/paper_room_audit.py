@@ -17,7 +17,7 @@ from agents.paper_room_poll_health import reconcile_polls
 from agents.paper_room_review import review_window
 
 
-def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False):
+def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -38,11 +38,13 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         prior_count = count = backfilled = degraded = 0
         previous_time = None
         # Incrementally reproduce encode(stored[:n]) without quadratic hashing.
-        prefix = sha256(b"[")
+        history_hash = sha256(b"[")
         for stamp,payload,digest in db.execute("SELECT stamp,value,digest FROM observations ORDER BY stamp"):
             if sha256(payload.encode()).hexdigest() != digest:
                 raise ValueError("OBSERVATION_MISMATCH")
             digests.append(digest)
+            if prefix is not None:
+                prefix.append("observations", digest.encode("ascii"))
             row = json.loads(payload)
             n = row["history_bars"]
             if (type(n) is not int or n < LOOKBACK or n <= prior_count or n > len(history)
@@ -52,9 +54,9 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
                 raise ValueError("INVALID_OBSERVATION")
             for i in range(prior_count,n):
                 if i:
-                    prefix.update(b",")
-                prefix.update(encode(stored[i]).encode())
-            checkpoint = prefix.copy()
+                    history_hash.update(b",")
+                history_hash.update(encode(stored[i]).encode())
+            checkpoint = history_hash.copy()
             checkpoint.update(b"]")
             if row["history_sha256"] != checkpoint.hexdigest():
                 raise ValueError("HISTORY_MISMATCH")
@@ -93,7 +95,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
 
     if poll_log is not None:
-        result["poll_health"] = reconcile_polls(poll_log, digests)
+        result["poll_health"] = reconcile_polls(poll_log, digests, prefix=prefix)
     if with_evidence:
         # Local-only input for the separate forecast journal. Never serialize
         # the full history or trace in the monitor response.
