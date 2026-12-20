@@ -24,6 +24,7 @@ from agents.paper_room_checkpoint import (
 )
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
+from agents.paper_room_peer_read import start_peer_read
 from agents.paper_room_receipts import ReceiptIndex, reconcile, validate_session
 from agents.paper_room_forward_votes import settle_recording_window, summarize, verified_records
 from agents.paper_room_venues import cross_check, recorded_panels
@@ -93,6 +94,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         except (OSError,ValueError):
             pass
     news_window = {} if reference is not None else None
+    job = start_peer_read(reads,poll_log,reference) if reference is not None else None
     report = audit(database, with_monitor=True, advisory=None if isolate_traders else advisory,
                    poll_log=poll_log, prefix=prefix, news_window=news_window,
                    with_evidence=isolate_traders or vote_journal is not None or reference is not None)
@@ -127,7 +129,7 @@ def _snapshot(database, clock, advisory, poll_log, vote_journal, trial, prefix,
         peer = {} if reference_panel is not None else None
         try:
             check_peer = reads.enter_context(watch_inputs(*reference))
-            comparison = cross_check(report,reference,now,reference_prefix,news_window,peer)
+            comparison = cross_check(report,reference,now,reference_prefix,news_window,peer,job)
         except (sqlite3.Error, ValueError, OSError):
             comparison = {"status":"UNVERIFIED","used_for_decisions":False,"orders_enabled":False}
         if reference_panel is not None and comparison["status"]=="PAIRED" and votes["status"]=="VERIFIED":

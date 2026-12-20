@@ -124,7 +124,9 @@ def run():
                   len(raw),"bytes",round(elapsed,3),"seconds",flush=True)
 
 
-def paired():
+def paired(*, compare_audits=False):
+    from agents import paper_room_peer_read as worker
+    from agents.paper_room_checkpoint import SessionPrefix
     from test_paper_room_paired_panels import reference_seed
 
     with tempfile.TemporaryDirectory() as folder:
@@ -140,14 +142,21 @@ def paired():
         _fit_window.cache_clear()
         _CACHE.clear()
         baseline = None
-        for label in ("cold","warm"):
-            with patch.object(refits,"_train_missing",wraps=refits._train_missing) as fit:
+        pins = {},{}
+        modes = ("cold","serial","warm","warm","serial") if compare_audits else ("cold","warm")
+        for label in modes:
+            left,right = (SessionPrefix(pin) for pin in pins)
+            threshold = primary[1].stat().st_size+1 if label=="serial" else worker._MIN_LOG
+            with patch.object(refits,"_train_missing",wraps=refits._train_missing) as fit, \
+                 patch.object(worker,"_MIN_LOG",threshold), \
+                 patch("agents.paper_room_venues.audit",wraps=worker.audit) as local:
                 start = perf_counter()
                 result = snapshot(primary[0],clock=now.timestamp,poll_log=primary[1],advisory=model,
                                   vote_journal=primary[2],reference=reference[:2],
-                                  reference_panel=(reference[2],other))
+                                  reference_panel=(reference[2],other),prefix=left,reference_prefix=right)
                 raw = encode(result).encode()
                 elapsed = perf_counter()-start
+                assert local.call_count==int(label=="serial")
                 missed = sum(len(call.args[0]) for call in fit.call_args_list)
             comparison = result["readiness"]["venue_comparison"]
             assert comparison["recorded_panels"]["paired"]==comparison["paired_bars"]==288
@@ -157,14 +166,19 @@ def paired():
             if baseline is None:
                 assert missed==70
                 baseline = raw
+                pins = left.checkpoint(),right.checkpoint()
+                assert all(pin["votes"][0]==COUNT for pin in pins)
             else:
                 assert missed==0 and raw==baseline
+                assert pins==(left.checkpoint(),right.checkpoint())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired",action="store_true",help="Verify two full books and both model caches")
-    if parser.parse_args().paired:
-        paired()
+    parser.add_argument("--compare-audits",action="store_true",help="Time serial and overlapping reads on identical paired inputs")
+    args = parser.parse_args()
+    if args.paired or args.compare_audits:
+        paired(compare_audits=args.compare_audits)
     else:
         run()
