@@ -1,5 +1,5 @@
 """Score delayed probability forecasts against the training distribution at issuance."""
-from collections import Counter
+from collections import Counter, defaultdict
 from heapq import nlargest, nsmallest
 from itertools import chain
 from math import ceil, exp, fsum, isfinite
@@ -73,11 +73,50 @@ def _scores(stats, gains, windows):
             "omission_ranges":_omission_ranges(gains,windows)}
 
 
+def _forecast_profile(groups, references):
+    """Retrospective only. Replace each forecast by its own fit's sample mean."""
+    if not groups:
+        return None
+    count = sum(map(len,groups.values()))
+    observed = Counter()
+    model_totals = Counter()
+    reference_totals = Counter()
+    losses,levels,changes = [],[],[]
+    comparable = 0
+    for digest,samples in groups.items():
+        n = len(samples)
+        if n>1:
+            comparable += n
+        for key,ref in zip(CLASSES,references[digest],strict=True):
+            total = fsum(probs[key] for _,probs in samples)
+            avg = total/n
+            model_totals[key] += total
+            reference_totals[key] += ref*n
+            for target,probs in samples:
+                y = int(key==target)
+                observed[key] += y
+                # Subtract losses on identical windows. A singleton fit
+                # contributes exactly zero to the within-fit difference.
+                fixed_loss = (avg-y)**2
+                losses.append(fixed_loss)
+                levels.append((ref-y)**2-fixed_loss)
+                changes.append(fixed_loss-(probs[key]-y)**2)
+
+    def means(totals):
+        return {key:totals[key]/count for key in CLASSES}
+
+    return {"fits":len(groups),"within_fit_samples":comparable,
+            "mean_reference":means(reference_totals),"mean_probabilities":means(model_totals),
+            "observed_frequencies":means(observed),"fit_mean_brier":fsum(losses)/count,
+            "frequency_minus_fit_mean":fsum(levels)/count,"fit_mean_minus_model":fsum(changes)/count}
+
+
 class PairedScores:
     def __init__(self, references):
         self.references = references
         self.totals = {name: Counter() for name in FEATURES}
         self.gains = {name: [] for name in FEATURES}
+        self.samples = {name: defaultdict(list) for name in FEATURES}
         self.windows = 0
 
     def add(self, discussion, target):
@@ -99,12 +138,16 @@ class PairedScores:
                 stats["paired"] += 1
                 stats["frequency_loss"] += frequency_loss
                 self.gains[vote["agent"]].append(frequency_loss-loss)
+                group = self.samples[vote["agent"]][discussion["training_sha256"]]
+                group.append((target,dict(probabilities)))
             if vote["decision"] != "WAIT":
                 stats["directional"] += 1
                 stats["correct_direction"] += int(vote["decision"] == target)
 
     def report(self):
-        return {name:_scores(stats,self.gains[name],self.windows) for name,stats in self.totals.items()}
+        return {name:{**_scores(stats,self.gains[name],self.windows),
+                      "forecast_profile":_forecast_profile(self.samples[name],self.references)}
+                for name,stats in self.totals.items()}
 
 
 def timing_sensitivity(history, votes, references):

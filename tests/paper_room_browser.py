@@ -145,6 +145,8 @@ def run(path):
             assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            profile = page.locator("#forecast-profile")
+            assert not profile.is_visible() and not page.locator("#profile-traders").text_content()
             selector = page.locator("#fit-select")
             assert selector.locator("option").all_text_contents()==["전체 기간","현재 · 01-01 11:50 UTC"]
             assert not page.locator("#fit-counts").is_visible()
@@ -484,6 +486,13 @@ def run(path):
             assert selector.input_value()==selected
             assert "실제 결과 · 상승 1개 · 하락 0개 · 중립 0개" in page.locator("#fit-targets").inner_text()
             assert page.locator("#forward-scores").inner_text().count("개선폭")==3
+            profile.locator("summary").click()
+            assert profile.locator("table").count()==3
+            assert profile.locator(".profile-total").count()==3
+            assert profile.inner_text().count("시점별 비교 대기")==3
+            assert profile.locator("table").first.locator("tbody td:last-child").all_text_contents()==[
+                "100.0%","0.0%","0.0%"]
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
             assert "최근 채점 당시" not in page.locator("#forward-scores").inner_text()
             selector.select_option(index=0)
             assert page.locator("#forward-scores").inner_text().count("최근 채점 당시")==3
@@ -570,6 +579,10 @@ def run(path):
                     count = 1 if i==29 else 2
                     page.locator("#forward-scores").get_by_text(str(count)+"건 제외 시",exact=False).first.wait_for()
                     assert ranges.count()==count*3
+                    assert profile.evaluate("el=>el.open")
+                    assert profile.locator("strong").first.inner_text()=="ATLAS · 채점 "+str(count+1)+"개"
+                    assert "시점별 비교 대기" not in profile.inner_text()
+                    assert profile.locator("#profile-traders").inner_text().count("시점별 효과")==3
                     assert page.evaluate("document.documentElement.scrollWidth")<=320
                 if i==36:
                     choices = details.first.locator(".closed-select")
@@ -607,6 +620,7 @@ def run(path):
             assert not page.locator("#forward-outcome").inner_text()
             assert not page.locator("#forward-reference").is_visible()
             assert not page.locator("#fit-targets").text_content()
+            assert not profile.is_visible() and not profile.locator("table").count()
             assert not limits.text_content()
             assert not selector.locator("option").count()
             assert not page.locator("#delayed").is_visible()
