@@ -253,8 +253,19 @@ function showScores(scope){
       node('small',stats.directional?'방향 적중 '+stats.correct_direction+' / '+stats.directional:'방향 의견 없음'));
     if (Number.isFinite(stats.frequency_brier)){
       const delta = stats.frequency_minus_model;
-      const change = Math.abs(delta)<.00005 ? '0.0000' : (delta>0?'+':'')+fmt(delta,4);
-      item.append(node('small','학습 빈도 기준 '+fmt(stats.frequency_brier,4)+' · 개선폭 '+change));
+      item.append(node('small','학습 빈도 기준 '+fmt(stats.frequency_brier,4)+' · 개선폭 '+signedAmount(delta,6)));
+      const ranges = node('div','','score-ranges');
+      for (const range of stats.omission_ranges){
+        const {omitted,retained,min_improvement:low,max_improvement:high} = range;
+        if (stats.scored!==scope.matured || ![1,2].includes(omitted) ||
+            retained!==stats.scored-omitted || retained<1 || low>high) throw Error();
+        const flips = low<=-.0000005 && high>=.0000005;
+        const band = node('small',omitted+'건 제외 시 개선폭 '+signedAmount(low,6)+' ~ '+signedAmount(high,6),
+          flips?'score-range warning':'score-range');
+        if (flips) band.append(node('strong','우열 변동 가능'));
+        ranges.append(band);
+      }
+      if (ranges.childElementCount) item.append(ranges);
     }
     if (stats.scored<scope.matured) item.append(node('small','확률 미산출 '+(scope.matured-stats.scored)+'개','warning'));
     if (scope.last_outcome) item.append(node('small','최근 채점 당시 의견 · '+directions[scope.last_outcome.decisions[name]]));
@@ -371,9 +382,9 @@ function showReceipt(item,event,pending,book,expanded){
   item.append(box);
 }
 
-function signedAmount(value){
+function signedAmount(value,digits=4){
   if (!Number.isFinite(value)) throw Error();
-  return Math.abs(value)<.00005?'0.0000':(value>0?'+':'')+fmt(value,4);
+  return Math.abs(value)<.5*10**(-digits)?fmt(0,digits):(value>0?'+':'')+fmt(value,digits);
 }
 
 function pnlColumn(title,parts,closed){

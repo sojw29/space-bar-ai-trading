@@ -400,6 +400,30 @@ def run(path):
             assert outcomes.count("수익 1건")==2
             assert all(outcomes.count(agent)==2 for agent in ("ATLAS","ORBIT","ECHO"))
             assert page.evaluate("document.documentElement.scrollWidth")<=320
+            ranges = page.locator("#forward-scores .score-range")
+            assert ranges.count()==0
+            # Keep the original scoring grid. Only the two newly saved
+            # forecasts can join the first scored window.
+            for i in range(16,37):
+                at = NOW+timedelta(minutes=i*5)
+                poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
+                               news_fetch=rss,clock=lambda:at)
+                with log.open("a",encoding="utf-8") as stream:
+                    stream.write(encode(poll)+"\n")
+                if i in (21,28):
+                    assert record(path,log,journal,advisory,clock=lambda:at)
+                if i in (29,36):
+                    clock[0] = at.timestamp()
+                    page.click("#refresh")
+                    count = 1 if i==29 else 2
+                    page.locator("#forward-scores").get_by_text(str(count)+"건 제외 시",exact=False).first.wait_for()
+                    assert ranges.count()==count*3
+                    assert page.evaluate("document.documentElement.scrollWidth")<=320
+            pooled = ranges.all_text_contents()
+            selector.select_option(index=1)
+            assert ranges.all_text_contents()==pooled
+            selector.select_option(index=0)
+            assert ranges.all_text_contents()==pooled
             journal.write_bytes(b"unverified")
             page.click("#refresh")
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()

@@ -1571,6 +1571,45 @@ sample. They do not demonstrate profitability or change the risk, readiness
 or strategy rules. This is an additional diagnostic for the local journal.
 The frozen weekly trial retains its own original target and comparator.
 
+### Check whether a few outcomes change the ranking
+
+The monitor shows the range of improvements over the training-frequency
+baseline after omitting one or two scored windows. A gold **우열 변동 가능**
+label means the displayed range contains both positive and negative
+improvements at six decimal places. Read the sample count and missing
+observations alongside the range. The selected fit and the pooled history
+are calculated separately.
+
+Each trader's `omission_ranges` uses only completed, directly observed
+outcomes on the existing seven-bar grid. Each result first pairs the
+forecast with its own training reference. Keep both predictions fixed.
+For each omission count, removing the largest individual improvements
+gives the smallest remaining mean. Removing the smallest gives the
+largest. This covers every combination without refitting, shifting
+signals or enumerating all pairs. Equal values from different windows
+count separately. The output includes the number omitted and retained.
+
+At least one window must remain. An unavailable reference or any missing
+probability among that trader's completed outcomes suppresses the ranges
+for that trader. Missing, pending and gapped windows never supply an
+imputed gain. Each historical timing grid also has its own ranges.
+These are descriptive sensitivity checks. They cannot measure sampling
+uncertainty, account for dependence, or establish profitability. No
+book, strategy screen, order permission or trial criterion uses them.
+
+At 10:06 UTC on 2026-12-20 there were ten scored windows on Bybit and
+nine on OKX. The following ECHO improvements are rounded to six decimals.
+
+| Venue | All scored windows | Omit one | Omit two |
+| --- | ---: | ---: | ---: |
+| Bybit | −0.002550 | −0.006195 to +0.000473 | −0.010442 to +0.003686 |
+| OKX | +0.000637 | −0.002913 to +0.003849 | −0.007255 to +0.007486 |
+
+An independent decimal calculation enumerated all 300 trader and
+omission combinations across the two venues. All bounds matched within
+1e-12. All three traders on both venues could change rank against their
+own reference after two omissions. The two venues shared market periods.
+
 ## Build the initial training CSV for an existing observer
 
 Use the observer's own database and complete poll log. Select a new,
