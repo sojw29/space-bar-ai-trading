@@ -194,12 +194,12 @@ def settle_recording_window(summary, bar_open_ms, finished_ms):
     delayed["awaiting_record"] = 0
 
 
-def summarize(report, journal, advisory, now, *, prior_head=None, finish_clock=None):
+def summarize(report, journal, advisory, now, *, prior_head=None, finish_clock=None, records=None):
     """Read only. Never generate records for missed bars or modify a stored vote."""
     if not Path(journal).exists():
         raise sqlite3.OperationalError("MISSING_VOTE_JOURNAL")
     with watch_inputs(journal,changed="VOTE_INPUT_CHANGED") as ensure_current:
-        result = _summarize(report,journal,advisory,now,prior_head)
+        result = _summarize(report,journal,advisory,now,prior_head,records)
         if finish_clock is not None:
             finished = finish_clock()
             if finished.tzinfo is None or finished < now:
@@ -235,8 +235,9 @@ class _FitScores:
                 "class_counts":{k:self.classes[k] for k in CLASSES}, "agents":self.scores.report()}
 
 
-def _summarize(report, journal, advisory, now, prior_head):
-    history, _, receipts = report["_evidence"]
+def verified_records(report, journal, advisory, now, prior_head):
+    """Return only recorded votes after full model replay. The caller watches the journal."""
+    history = report["_evidence"][0]
     daily = isinstance(advisory, (DailyModels,_DailyReview))
     if isinstance(advisory, DailyModels):
         advisory = advisory.bind(history)
@@ -247,6 +248,15 @@ def _summarize(report, journal, advisory, now, prior_head):
         votes, head = _verify(db,report,advisory,now,prior_head,capacity=capacity)
     if not votes:
         raise ValueError("EMPTY_VOTE_JOURNAL")
+    return advisory,votes,head
+
+
+def _summarize(report, journal, advisory, now, prior_head, records):
+    history, _, receipts = report["_evidence"]
+    advisory,votes,head = verified_records(report,journal,advisory,now,prior_head)
+    daily = isinstance(advisory,_DailyReview)
+    if records is not None:
+        records.update(votes)
     first, last = min(votes), max(votes)
     panels = advisory.panels if daily else (advisory.panel,)
     start = advisory.cutoff if daily else advisory.tail[-1]["timestamp_ms"]

@@ -990,6 +990,70 @@ function showNews(news, summary, polls){
   if (!summary.latest_articles) $('news').append(node('li','해당 관측에서 확인한 기사가 없습니다.'));
 }
 
+const learnedNames = ['ATLAS','ORBIT','ECHO'];
+const targetLabels = {LONG:'상승',SHORT:'하락',WAIT:'중립'};
+
+function showVenuePanels(c,primary,peer){
+  const data = c.recorded_panels;
+  if (!data) return;
+  const box = $('venue-panels');
+  box.hidden = false;
+  box.append(node('strong','저장된 모델 판단 비교'));
+  if (data.status!=='VERIFIED'){
+    box.append(node('p','예측 기록 검증 실패 · 모델 비교 보류','warning'));
+    return;
+  }
+  if (data.orders_enabled!==false || data.used_for_decisions!==false ||
+      data.paired+data.primary_only+data.reference_only+data.neither!==c.paired_bars ||
+      data.rule_disagreements.length!==c.different_verdicts) throw Error();
+  box.append(venueGrid([
+    ['양쪽 저장',data.paired],['최종 판단 불일치',data.paired?data.different_decisions:'비교 불가'],
+    [primary+'만 저장',data.primary_only],[peer+'만 저장',data.reference_only]
+  ]));
+  box.append(node('p','양쪽 모두 기록 없음 '+data.neither+'봉 · 양쪽에 저장된 예측만 비교합니다.'));
+  if (!data.paired) return;
+  for (const name of learnedNames){
+    const gap = data.probability_gaps[name];
+    const text = gap.samples ? targetLabels[gap.direction]+' 확률 차이 최대 '+fmt(gap.max_pp,2)+'%p · '+
+      utc(gap.signal_ms)+' · '+gap.samples+'봉 비교' : '확률 비교 불가';
+    box.append(node('p',name+' · 투표 불일치 '+data.different_votes[name]+'봉 · '+text,'gap-summary'));
+  }
+}
+
+function showRecordedOpinions(box,data,stamp,primary,peer){
+  if (data?.status!=='VERIFIED') return;
+  const item = data.rule_disagreements.find(row=>row.bar_open_ms===stamp);
+  if (!item) throw Error();
+  const area = node('div','','paired-opinions');
+  box.append(area);
+  area.append(node('strong','당시 저장된 모델 의견'));
+  if (!item.primary_recorded || !item.reference_recorded){
+    const missing = [!item.primary_recorded && primary,!item.reference_recorded && peer].filter(Boolean);
+    area.append(node('p',missing.join(' · ')+' 예측 기록 없음 · 이 봉은 비교에서 제외했습니다.'));
+    return;
+  }
+  const grid = node('dl','');
+  for (const [venue,record] of [[primary,item.primary],[peer,item.reference]]){
+    const col = node('div','');
+    const stampText = utc(Date.parse(record.recorded_utc),true).slice(6);
+    col.append(node('dt',venue+' · '+directions[record.decision]),node('dd',stampText+' 저장'));
+    for (const name of learnedNames){
+      const v = record.votes[name];
+      const vote = node('dd',name+' · '+directions[v.decision]);
+      vote.append(node('small',voteBasis[v.reason]));
+      if (v.probabilities){
+        for (const [key,label] of Object.entries(targetLabels)){
+          vote.append(node('small',label+' '+fmt(v.probabilities[key]*100,2)+'%'));
+        }
+      }
+      col.append(vote);
+    }
+    col.append(node('dd',panelReason[record.reason]));
+    grid.append(col);
+  }
+  area.append(grid,node('p','중립은 가격 변동 구간이고 관망은 투표 결과입니다. 모델 의견은 모의 장부에 반영되지 않습니다.'));
+}
+
 function showDisagreement(c,primary,peer,previous){
   const latest = c.last_disagreement;
   const items = [...c.earlier_disagreements];
@@ -1012,6 +1076,7 @@ function showDisagreement(c,primary,peer,previous){
   const render = detail=>{
     panel.replaceChildren();
     showVoteTable(panel,detail,primary,peer,detail===latest);
+    showRecordedOpinions(panel,c.recorded_panels,detail.bar_open_ms,primary,peer);
   };
   let selected = latest;
   if (items.length>1){
@@ -1192,7 +1257,7 @@ function showVenueCheck(comparison,stamp,source){
   const previous = $('venue-difference-select')?.value;
   $('venue-check').hidden = !comparison;
   $('venue-metrics').replaceChildren();
-  for (const id of ['venue-positions','venue-news','venue-disagreement']){
+  for (const id of ['venue-positions','venue-news','venue-panels','venue-disagreement']){
     $(id).hidden = true;
     $(id).replaceChildren();
   }
@@ -1224,6 +1289,7 @@ function showVenueCheck(comparison,stamp,source){
   const primary = source.split('_')[0];
   showVenuePositions(c,primary,peer);
   showVenueNews(c,primary,peer);
+  showVenuePanels(c,primary,peer);
   showDisagreement(c,primary,peer,previous);
   $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';
 }

@@ -6,6 +6,7 @@ import sqlite3
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK
+from agents.paper_room_advisors import CLASSES, FEATURES
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_minutes import rule_tally
 from agents.paper_room_news_health import news_overlap
@@ -162,7 +163,61 @@ def _paired(primary, other, now, news=None):
     return result
 
 
-def cross_check(primary, reference, now, prefix, primary_news=None):
+def _by_signal(report, votes):
+    history = report["_evidence"][0]
+    return {history[i]["timestamp_ms"]:value for i,value in votes.items()}
+
+
+def _panel_summary(record):
+    issued,discussion = record
+    return {"recorded_utc":issued.isoformat(),"decision":discussion["decision"],
+            "reason":discussion["reason"],
+            "votes":{v["agent"]:{"decision":v["decision"],"reason":v["reason"],
+                                 "probabilities":v["probabilities"]} for v in discussion["votes"]}}
+
+
+def recorded_panels(comparison, primary, votes, other, peer_votes):
+    """Compare only contemporaneous journal entries on directly observed pairs."""
+    left,right = _by_signal(primary,votes),_by_signal(other,peer_votes)
+    observed = _observations(primary).keys() & _observations(other).keys()
+    start,end = comparison["window_start_ms"],comparison["bar_open_ms"]
+    stamps = {t for t in observed if start<=t<=end}
+    if len(stamps)!=comparison["paired_bars"]:
+        raise ValueError("PANEL_WINDOW_MISMATCH")
+    paired = stamps & left.keys() & right.keys()
+    counts = {name:0 for name in FEATURES}
+    gaps = {name:{"samples":0,"max_pp":None,"signal_ms":None,"direction":None} for name in FEATURES}
+    decisions = 0
+    details = []
+    for stamp in sorted(paired):
+        a,b = _panel_summary(left[stamp]),_panel_summary(right[stamp])
+        decisions += int(a["decision"]!=b["decision"])
+        for name in counts:
+            x,y = a["votes"][name],b["votes"][name]
+            counts[name] += int(x["decision"]!=y["decision"])
+            if x["probabilities"] is None or y["probabilities"] is None:
+                continue
+            gap = gaps[name]
+            gap["samples"] += 1
+            for direction in CLASSES:
+                pp = abs(x["probabilities"][direction]-y["probabilities"][direction])*100
+                if gap["max_pp"] is None or pp>gap["max_pp"]:
+                    gap.update(max_pp=pp,signal_ms=stamp,direction=direction)
+    if comparison["last_disagreement"]:
+        for item in comparison["earlier_disagreements"]+[comparison["last_disagreement"]]:
+            stamp = item["bar_open_ms"]
+            row = {"bar_open_ms":stamp,"primary_recorded":stamp in left,"reference_recorded":stamp in right}
+            if stamp in paired:
+                row.update(primary=_panel_summary(left[stamp]),reference=_panel_summary(right[stamp]))
+            details.append(row)
+    return {"status":"VERIFIED","paired":len(paired),"probability_gaps":gaps,
+            "primary_only":len((stamps & left.keys())-right.keys()),
+            "reference_only":len((stamps & right.keys())-left.keys()),"neither":len(stamps-left.keys()-right.keys()),
+            "different_decisions":decisions,"different_votes":counts,"rule_disagreements":details,
+            "orders_enabled":False,"used_for_decisions":False}
+
+
+def cross_check(primary, reference, now, prefix, primary_news=None, paired_evidence=None):
     """An optional second book must not break the independent primary audit."""
     try:
         book, log = reference
@@ -174,6 +229,8 @@ def cross_check(primary, reference, now, prefix, primary_news=None):
             news = (primary_news,peer_news) if primary_news is not None else None
             result = _paired(primary,other,now,news)
             ensure_current()
+            if paired_evidence is not None and result["status"]=="PAIRED":
+                paired_evidence.update(other)
     except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
             ArithmeticError, AttributeError, OSError, RecursionError):
         result = {"status":"UNVERIFIED"}
