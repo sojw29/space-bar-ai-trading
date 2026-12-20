@@ -2289,6 +2289,62 @@ sample. They do not demonstrate profitability or change the risk, readiness
 or strategy rules. This is an additional diagnostic for the local journal.
 The frozen weekly trial retains its own original target and comparator.
 
+### Separate average probability levels from changes between forecasts
+
+Open **평균 확률과 시점별 예측 비교** under recorded predictions.
+Select a fit or use the full history. For each trader and outcome,
+compare the average training frequency, mean predicted probability and
+fraction of actual outcomes. Neutral describes a price interval. A WAIT
+vote can still supply three probabilities for scoring.
+
+Each trader's `forecast_profile` uses only its own scored windows with
+a reference. Missing probabilities never supply a neutral forecast.
+With no usable pairs the profile is absent (null). In the historical
+delay study each of the seven starting offsets gets a separate profile.
+
+For each fit in force at issuance, replace each probability vector by
+the mean of that trader's scored vectors within that fit. Compute the
+Brier loss of these constant predictions on the same outcomes. Pool by
+window count across fits. This gives `fit_mean_brier`. Two differences
+add to the reported improvement over training frequency before rounding.
+
+| Difference | Interpretation when positive |
+| --- | --- |
+| `frequency_minus_fit_mean` | The fit's average probabilities reduced loss relative to its training frequencies. |
+| `fit_mean_minus_model` | Using the individual forecasts reduced loss further relative to the fit mean. |
+
+A fit with only one scored vector contributes zero to the second term.
+Both terms use the full scored denominator. `within_fit_samples` counts
+windows belonging to fits with at least two usable forecasts. The
+monitor marks the second comparison pending if that count is zero.
+The sample mean includes later predictions and can change as outcomes
+arrive. Use it only to explain past scores. It cannot serve as a
+tradable predictor, statistical test, model selector or release gate.
+
+On a frozen sample through the 14:10 UTC candle on 2026-12-20, Bybit
+had 17 scored windows (5 up, 2 down, 10 neutral) and OKX had 16
+(5 up, 2 down, 9 neutral). These windows overlap across venues.
+
+| Venue | Trader | Mean effect | Within-fit effect | Overall gain |
+| --- | --- | ---: | ---: | ---: |
+| Bybit | ATLAS | −0.004747 | +0.001209 | −0.003538 |
+| Bybit | ORBIT | −0.006565 | +0.000896 | −0.005668 |
+| Bybit | ECHO | −0.002072 | +0.001873 | −0.000199 |
+| OKX | ATLAS | −0.003644 | +0.001994 | −0.001651 |
+| OKX | ORBIT | −0.006478 | +0.002069 | −0.004409 |
+| OKX | ECHO | −0.000717 | +0.002592 | +0.001875 |
+
+All six within-fit differences were positive. Only OKX ECHO beat the
+frequency baseline on this small sample. In the inspected October
+history, ATLAS improved over its own fit means at all seven offsets
+and over training frequency at only one. The offsets share data.
+An independent calculation using the reduction in squared mean error
+and twice the within-fit forecast/outcome covariance less forecast
+variance reproduced both terms within 1e−12 on these two journals
+and all 63 trader and offset combinations across the September,
+October and development histories. All three historical delayed
+execution screens remained blocked.
+
 ### Check whether a few outcomes change the ranking
 
 The monitor shows the range of improvements over the training-frequency

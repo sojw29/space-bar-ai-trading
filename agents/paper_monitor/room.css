@@ -96,6 +96,17 @@ header span{font-size:12px}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
+#forecast-profile{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
+#forecast-profile summary{font-weight:600;cursor:pointer}
+#forecast-profile p{margin-top:8px}
+#profile-traders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:10px 0}
+#profile-traders>div{padding:10px;background:#0c1523;border-radius:8px}
+#profile-traders table{border-collapse:collapse;width:100%;margin:6px 0;font-size:13px}
+#profile-traders :is(th,td){text-align:right;padding:4px 0;border-top:1px solid var(--line)}
+#profile-traders th{color:var(--sub);font-weight:500}
+#profile-traders th:first-child{text-align:left}
+#profile-traders small{display:block}
+.profile-total{display:block;margin-top:6px;border-top:1px solid var(--line);padding-top:5px;font-size:13px}
 .score-ranges{flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:6px 16px;word-break:keep-all}
 .score-range{display:flex;flex-wrap:wrap;gap:2px 10px}
 .score-range strong{font-weight:600}

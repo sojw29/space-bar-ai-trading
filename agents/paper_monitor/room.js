@@ -230,6 +230,7 @@ function showForward(votes,latestMs){
   $('forward-scores').replaceChildren();
   $('forward-outcome').textContent = $('forward-next').textContent = '';
   $('forward-reference').hidden = true;
+  showProfiles(null);
   if (!votes) return;
   const valid = votes.status==='VERIFIED' && votes.orders_enabled===false && votes.used_for_book===false;
   $('forward-status').classList.toggle('warning',!valid || votes.expired);
@@ -293,7 +294,47 @@ function showVoteLimits(fit,label){
   }
 }
 
+function showProfiles(agents){
+  const box = $('profile-traders');
+  box.replaceChildren();
+  $('forecast-profile').hidden = true;
+  if (!agents) return;
+  const percent = value=>{
+    if (!Number.isFinite(value) || value<0 || value>1) throw Error();
+    return fmt(value*100,1)+'%';
+  };
+  for (const [name,stats] of Object.entries(agents)){
+    const profile = stats.forecast_profile;
+    if (!profile) continue;
+    const {fits,within_fit_samples:n,frequency_minus_fit_mean:level,fit_mean_minus_model:change} = profile;
+    if (fits<1 || fits>stats.scored || n<0 || n>stats.scored || n===1 ||
+        !Number.isFinite(stats.frequency_minus_model) ||
+        Math.abs(level+change-stats.frequency_minus_model)>1e-10) throw Error();
+    const card = node('div','');
+    const table = node('table','');
+    table.setAttribute('aria-label',name+' 평균 확률과 실제 결과 비율');
+    const header = table.createTHead().insertRow();
+    for (const label of ['결과','학습 빈도','평균 예측','실제']) header.append(node('th',label));
+    const body = table.createTBody();
+    for (const [key,label] of Object.entries(targetLabels)){
+      const row = body.insertRow();
+      row.append(node('th',label));
+      for (const values of [profile.mean_reference,profile.mean_probabilities,profile.observed_frequencies]){
+        row.append(node('td',percent(values[key])));
+      }
+    }
+    card.append(node('strong',name+' · 채점 '+stats.scored+'개'),table,
+      node('small','평균 효과 '+signedAmount(level,6)),
+      node('small',n?'시점별 효과 '+signedAmount(change,6):'시점별 비교 대기'));
+    card.append(node('b','학습 빈도 대비 '+signedAmount(stats.frequency_minus_model,6),'profile-total'));
+    if (n<stats.scored) card.append(node('small','같은 모델로 2개 이상 채점한 구간 '+n+'개 · 단일 표본은 시점별 효과 0으로 집계'));
+    box.append(card);
+  }
+  $('forecast-profile').hidden = !box.childElementCount;
+}
+
 function showScores(scope){
+  showProfiles(scope.agents);
   const classes = scope.class_counts;
   $('fit-counts').hidden = Boolean(scope.fit_scores);
   $('fit-counts').textContent = '저장 '+scope.recorded+'회 · 결과 확정 '+scope.matured+'개 · 결과 대기 '+
@@ -1418,6 +1459,7 @@ function clearRoom(message){
   }
   $('content').hidden = true;
   showVenueCheck(null);
+  showProfiles(null);
   showSupervision(null);
   showTiming('forecast-timing',null);
   bars = [];

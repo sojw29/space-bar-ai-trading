@@ -74,6 +74,14 @@ def run(folder):
                 for field in ("brier","frequency_brier","frequency_minus_model"):
                     combined = sum(part[field]*part["scored"] for part in parts)/pooled["scored"]
                     assert abs(combined-pooled[field])<1e-12
+                profile = pooled["forecast_profile"]
+                assert profile["fits"]==len(parts)
+                assert profile["within_fit_samples"]==fits[0]["matured"]
+                for field in ("fit_mean_brier","frequency_minus_fit_mean","fit_mean_minus_model"):
+                    weighted = sum(p["forecast_profile"][field]*p["scored"] for p in parts)
+                    assert abs(weighted/pooled["scored"]-profile[field])<1e-12
+                assert abs(profile["frequency_minus_fit_mean"]+profile["fit_mean_minus_model"]
+                           -pooled["frequency_minus_model"])<1e-12
             assert report["poll_health"]["uninterrupted_day"] == (i>=288)
             assert report["poll_health"]["news_covered_day"] == (i>=288)
             assert status["checks"]["forecasts"] == ("AWAITING_OUTCOME" if 288<=i<302 else "SCORED")

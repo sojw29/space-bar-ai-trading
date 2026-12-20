@@ -93,6 +93,71 @@ class OmissionTests(unittest.TestCase):
         self.assertEqual(unsupported.report()["ATLAS"]["omission_ranges"],[])
 
 
+class ForecastProfileTests(unittest.TestCase):
+    @staticmethod
+    def discussion(digest,atlas,orbit=None):
+        def vote(name,values):
+            return {"agent":name,"decision":"WAIT",
+                    "probabilities":dict(zip(CLASSES,values)) if values is not None else None}
+        return {"training_sha256":digest,"votes":[vote("ATLAS",atlas),vote("ORBIT",orbit),vote("ECHO",None)]}
+
+    def test_same_means_can_hide_opposite_timing_even_when_all_abstain(self):
+        scores = PairedScores({"model":(.25,.25,.5)})
+        a,b = (.375,.125,.5),(.125,.375,.5)
+        scores.add(self.discussion("model",a,b),"LONG")
+        scores.add(self.discussion("model",b,a),"SHORT")
+        report = scores.report()
+        for name,change in (("ATLAS",.21875),("ORBIT",-.28125)):
+            stats = report[name]
+            result = stats["forecast_profile"]
+            self.assertEqual(stats["directional"],0)
+            self.assertEqual(result["within_fit_samples"],2)
+            self.assertEqual(result["mean_reference"],result["mean_probabilities"])
+            self.assertEqual(result["observed_frequencies"],dict(LONG=.5,SHORT=.5,WAIT=0.))
+            self.assertEqual(result["frequency_minus_fit_mean"],0.)
+            self.assertEqual(result["fit_mean_minus_model"],change)
+            self.assertEqual(result["fit_mean_brier"],stats["frequency_brier"])
+            self.assertEqual(change,stats["frequency_minus_model"])
+
+    def test_use_only_each_traders_scored_windows_within_the_issuing_fit(self):
+        ref = {"a":(0.,1.,0.),"b":(0.,0.,1.)}
+        scores = PairedScores(ref)
+        x,y,z = (1.,0.,0.),(0.,1.,0.),(0.,0.,1.)
+        scores.add(self.discussion("a",x,x),"LONG")
+        first = scores.report()
+        scores.add(self.discussion("a",y),"SHORT")
+        scores.add(self.discussion("a",x),"LONG")
+        scores.add(self.discussion("b",z,z),"WAIT")
+        self.assertEqual(first["ATLAS"]["forecast_profile"]["within_fit_samples"],0)
+        atlas = scores.report()["ATLAS"]
+        result = atlas["forecast_profile"]
+        self.assertEqual((result["fits"],result["within_fit_samples"]),(2,3))
+        self.assertEqual(result["mean_reference"],dict(LONG=0.,SHORT=.75,WAIT=.25))
+        self.assertEqual(result["mean_probabilities"],dict(LONG=.5,SHORT=.25,WAIT=.25))
+        self.assertEqual(result["observed_frequencies"],result["mean_probabilities"])
+        self.assertAlmostEqual(result["fit_mean_brier"],1/3)
+        self.assertAlmostEqual(result["frequency_minus_fit_mean"],2/3)
+        self.assertAlmostEqual(result["fit_mean_minus_model"],1/3)
+        self.assertAlmostEqual(atlas["frequency_minus_model"],1.)
+        orbit = scores.report()["ORBIT"]["forecast_profile"]
+        self.assertEqual(orbit["observed_frequencies"],dict(LONG=.5,SHORT=0.,WAIT=.5))
+        self.assertEqual(orbit["mean_reference"],dict(LONG=0.,SHORT=.5,WAIT=.5))
+        self.assertEqual((orbit["within_fit_samples"],orbit["fit_mean_minus_model"]),(0,0.))
+        self.assertIsNone(scores.report()["ECHO"]["forecast_profile"])
+
+    def test_empty_reference_and_corrected_input_cannot_invent_a_profile(self):
+        scores = PairedScores(None)
+        self.assertIsNone(scores.report()["ATLAS"]["forecast_profile"])
+        row = self.discussion("fit",(.5,.25,.25))
+        scores.add(row,"LONG")
+        self.assertIsNone(scores.report()["ATLAS"]["forecast_profile"])
+        paired = PairedScores({"fit":(.2,.3,.5)})
+        paired.add(row,"LONG")
+        before = paired.report()
+        row["votes"][0]["probabilities"]["LONG"] = 1.
+        self.assertEqual(paired.report(),before)
+
+
 class TimingTests(unittest.TestCase):
     def test_each_grid_matches_a_separate_journal_with_its_own_first_vote(self):
         training = seed_data()
