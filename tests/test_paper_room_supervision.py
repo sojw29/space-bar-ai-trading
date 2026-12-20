@@ -1,8 +1,10 @@
+from contextlib import closing
 from datetime import timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 from threading import Thread
 import unittest
@@ -153,6 +155,54 @@ class SupervisionTests(unittest.TestCase):
                      (dict(second,checked=(self.now+timedelta(seconds=1)).isoformat()),)):
             with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_CLOCK"):
                 self.check(*rows)
+
+    def test_sample_cannot_certify_a_poll_prefix_changed_at_check_time(self):
+        retry = dict(json.loads(self.log.read_text()),inserted=False)
+        failure = dict(error="timeout",orders_enabled=False,strategy_approved=False)
+        for event,status in ((failure,"UNVERIFIED"),(retry,"VERIFIED")):
+            def ticks():
+                yield self.now.timestamp()
+                yield self.now.timestamp()
+                self.now += timedelta(seconds=1)
+                with self.log.open("a") as stream:
+                    stream.write(encode(dict(event,poll_utc=self.now.isoformat()))+"\n")
+                yield self.now.timestamp()
+
+            with self.assertRaisesRegex(ValueError,"SESSION_INPUT_CHANGED"):
+                self.sample(clock=ticks().__next__)
+            row = self.sample()
+            self.assertEqual(row["status"],status)
+            self.assertEqual(self.check(row)["verified"],int(status=="VERIFIED"))
+
+    def test_sample_cannot_certify_a_late_commit_in_either_wal(self):
+        for path,code in ((self.db,"SESSION_INPUT_CHANGED"),(self.journal,"VOTE_INPUT_CHANGED")):
+            with self.subTest(code=code), closing(sqlite3.connect(path)) as writer:
+                self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+                def ticks():
+                    yield self.now.timestamp()
+                    yield self.now.timestamp()
+                    writer.execute("PRAGMA user_version=17")
+                    yield self.now.timestamp()
+
+                with self.assertRaisesRegex(ValueError,code):
+                    self.sample(clock=ticks().__next__)
+                self.assertEqual(self.sample(),self.first)
+
+    def test_submillisecond_rollback_invalidates_receipt_and_rechecks(self):
+        self.check(self.first)
+        digest = sha256(self.archive.read_bytes()).hexdigest()
+        t = self.now.timestamp()
+        for read in (self.sample,self.check,lambda **kw:self.review_archive(digest,**kw)):
+            ticks = iter((t,t+.0005,t+.0003))
+            with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):
+                read(clock=ticks.__next__)
+
+    def test_private_api_rejects_unusable_session_labels(self):
+        for session in (" ","t\nest","x"*129):
+            with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_SESSION"):
+                supervision.sample(*self.inputs,session=session,clock=self.now.timestamp)
+            with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_SESSION"):
+                supervision.check(*self.inputs,self.archive,session=session,clock=self.now.timestamp)
 
     def test_incomplete_or_ambiguous_logs_fail_closed(self):
         for tail in (b'{"session":"other"}',b'{"session":"a","session":"b"}\n',
