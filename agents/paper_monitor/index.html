@@ -55,7 +55,15 @@
       <section><div class="bar"><h2>참여자별 판단</h2><small>모델 호출 없음</small></div><ul id="votes"></ul></section>
       <section>
         <div class="bar"><h2>뉴스 관측</h2><small id="news-coverage"></small></div>
+        <p id="news-dependence"></p>
         <ul id="sources"></ul>
+        <details id="news-history">
+          <summary>정상 출처 수와 기사 갱신 이력</summary>
+          <dl class="numbers" id="source-counts"></dl>
+          <p id="news-change"></p>
+          <p id="news-published"></p>
+          <small>저장한 관측별로 집계합니다. 예비 출처만 정상인 횟수는 한 곳 정상에 포함합니다. 일부 누락된 출처의 기사도 목록에 남을 수 있습니다.</small>
+        </details>
         <p id="news-retry" hidden></p>
         <details id="btc-study">
           <summary>BTC 언급 후 가격 변화 <small id="btc-count"></small></summary>

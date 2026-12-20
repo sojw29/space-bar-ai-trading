@@ -235,6 +235,32 @@ on committed observations. Backup coverage can have a smaller denominator.
 `poll_health` separately includes retries when a log is supplied. A retry
 can report a different feed status while retaining the original article list.
 
+The monitor's news history and the local `--check` field
+`news_coverage` distinguish observations with zero, one or multiple OK
+sources. The three counts sum to committed observations. The count with
+only the backup OK is a subset of the one-source count. An OK backup
+alongside an OK primary counts as multiple sources. A PARTIAL feed can
+contribute valid titles but does not count as an OK source. These counts
+do not estimate the number of independent stories, fill missing
+observations or override a failed poll.
+
+The last observed new URL or title revision and the newest claimed
+publication time in the most recent article list are separate fields.
+An unchanged headline with an updated publication claim cannot refresh
+the first measure. An empty list clears the publication time and retains
+the last observed change. The latest retry state stays separate from
+the recorded article list and counts. The monitor never treats a
+publisher timestamp as proof that a story was available earlier.
+
+In the field snapshot at 05:35 UTC on 2026-12-20, only the backup was
+OK for both sessions. Bybit had 3 observations with no OK source, 22
+with one and 8 with multiple sources. The backup was the sole OK source
+in 2 of 33 observations, including the older two-source period in the
+denominator. OKX had 0, 7 and 18 respectively, with the backup alone
+in 7 of 25 observations. The latest claimed publication time in both
+lists was 23:08:53 UTC the previous day. These observations overlap and
+use the same public feeds.
+
 Article identity uses the canonical source domain and path, ignoring query
 strings and fragments. A new URL is new to this session. For the same URL,
 the audit tracks the first receipt and when the current title was first

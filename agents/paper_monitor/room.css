@@ -120,3 +120,9 @@ header span{font-size:12px}
 #cost-details summary{font-weight:600;cursor:pointer;font-size:14px}
 #settlement dd{font-size:16px}
 #delayed-books .cash-flow{flex-basis:100%;word-break:keep-all}
+
+#news-dependence,#news-history,#news-history p{margin:8px 0;word-break:keep-all}
+#news-dependence.warning{color:var(--gold)}
+#news-history summary{cursor:pointer;font-weight:600;font-size:14px}
+#source-counts{grid-template-columns:repeat(2,minmax(0,1fr))}
+#source-counts dd{font-size:16px}

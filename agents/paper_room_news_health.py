@@ -42,6 +42,10 @@ class NewsHistory:
         self.revisions = self.no_coverage = self.backup_uses = 0
         self.latest = []
         self.sources = {}
+        self.coverage = Counter()
+        self.healthy = []
+        self.last_change = None
+        self.newest_claim = None
 
     def append(self, news, earliest, observed):
         states = source_states(news["sources"])
@@ -101,6 +105,18 @@ class NewsHistory:
             if status == "OK":
                 stats["ok"] += 1
                 stats["last_ok_utc"] = observed.isoformat()
+        # Count committed snapshots once. A duplicate poll may report new
+        # availability, but it cannot replace or refresh this article set.
+        self.healthy = sorted(key for key,status in states.items() if status=="OK")
+        self.coverage[len(self.healthy)] += 1
+        self.coverage["backup_only"] += int(self.healthy == [BACKUP])
+        changes = [datetime.fromisoformat(a["observed_at_utc"]) for a in self.latest
+                   if a["change"] != "REPEATED"]
+        if changes:
+            self.last_change = max(changes).isoformat()
+        latest = max((datetime.fromisoformat(a["published_claim_utc"]) for a in self.latest),
+                     default=None)
+        self.newest_claim = latest.isoformat() if latest is not None else None
         # Show recently changed titles first. Publisher timestamps are only claims.
         self.latest.sort(key=lambda a: datetime.fromisoformat(a["title_since_utc"]), reverse=True)
 
@@ -108,6 +124,13 @@ class NewsHistory:
         return {"distinct_articles": len(self.seen), "title_revisions": self.revisions,
                 "observations_without_articles": self.no_coverage,
                 "backup_observations": self.backup_uses, "sources": self.sources,
+                "coverage": {"without_healthy":self.coverage[0],
+                             "one_healthy":self.coverage[1],
+                             "multiple_healthy":sum(self.coverage[n] for n in range(2,len(FEEDS)+1)),
+                             "backup_only":self.coverage["backup_only"],
+                             "latest_healthy_sources":self.healthy,
+                             "last_new_or_revised_utc":self.last_change,
+                             "latest_publication_claim_utc":self.newest_claim},
                 "latest_articles": len(self.latest),
                 "latest_new": sum(a["change"] == "NEW" for a in self.latest),
                 "latest_revised": sum(a["change"] == "REVISED" for a in self.latest),

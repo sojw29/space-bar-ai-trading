@@ -212,3 +212,61 @@ class NewsHealthTests(unittest.TestCase):
                          [(NOW+timedelta(minutes=i*5)).isoformat() for i in (4,3,2)])
         self.assertEqual(result["summary"],audit(self.db)["summary"])
         self.assertNotIn("btc_windows",first["snapshot"]["news"])
+
+    def test_count_sole_backup_and_partial_sources_separately_from_articles(self):
+        def sole(source):
+            if source=="theblock":
+                return backup()
+            if source=="coindesk":
+                return rss(source,count=101)
+            raise TimeoutError()
+        self.poll(0,rss)
+        self.poll(1,partial)
+        self.poll(2,sole)
+        r=self.report()
+        c=r["news_health"]["coverage"]
+        self.assertEqual(c["latest_healthy_sources"],["theblock"])
+        self.assertEqual(c["backup_only"],1)
+        self.assertEqual(c["multiple_healthy"],2)
+        self.assertEqual(c["one_healthy"],1)
+        self.assertEqual(c["without_healthy"],0)
+        self.assertEqual(r["news_health"]["backup_observations"],2)
+        self.assertEqual(r["news_health"]["latest_articles"],2)
+        self.assertEqual(r["poll_health"]["news_covered_bars"],3)
+
+    def test_publication_claim_alone_cannot_refresh_a_repeated_headline(self):
+        self.poll(0,lambda source:rss(source,published=NOW-timedelta(hours=1)))
+        self.poll(1,lambda source:rss(source,published=NOW+timedelta(minutes=3)))
+        summary=self.report()["news_health"]
+        self.assertEqual(summary["latest_new"],0)
+        self.assertEqual(summary["coverage"]["last_new_or_revised_utc"],NOW.isoformat())
+        self.assertEqual(summary["coverage"]["latest_publication_claim_utc"],
+                         (NOW+timedelta(minutes=3)).isoformat())
+        self.poll(2,lambda source:rss(source,title="Bitcoin ETF changes"))
+        self.assertEqual(self.report()["news_health"]["coverage"]["last_new_or_revised_utc"],
+                         (NOW+timedelta(minutes=10)).isoformat())
+
+    def test_no_healthy_source_can_still_have_usable_items(self):
+        def degraded(source):
+            if source=="coindesk":
+                return rss(source,count=101)
+            raise OSError()
+        self.poll(0,degraded)
+        r=self.report()
+        self.assertEqual(r["news_health"]["coverage"]["without_healthy"],1)
+        self.assertEqual(r["news_health"]["observations_without_articles"],0)
+        self.assertEqual(r["poll_health"]["news_covered_bars"],0)
+        self.poll(1,lambda source:b"not xml")
+        c=self.report()["news_health"]["coverage"]
+        self.assertEqual(c["last_new_or_revised_utc"],NOW.isoformat())
+        self.assertIsNone(c["latest_publication_claim_utc"])
+        self.assertEqual(c["without_healthy"],2)
+
+    def test_market_retry_cannot_replace_snapshot_source_counts_or_freshness(self):
+        self.poll(0,lambda source:b"not xml")
+        before=self.report()["news_health"]["coverage"]
+        self.assertIsNone(before["last_new_or_revised_utc"])
+        self.assertFalse(self.poll(0,rss)["inserted"])
+        after=self.report()
+        self.assertEqual(after["news_health"]["coverage"],before)
+        self.assertEqual(after["poll_health"]["latest_news_status"]["coindesk"],"OK")
