@@ -305,3 +305,81 @@ fee total, drawdown and rejection count. It exposes two time measurements.
 News degradation is counted separately. The log cannot prove that an
 unrecorded failure never happened. Without `--poll-log`, only book and
 bar checks are available. Neither flag authorizes a strategy or an order.
+
+## Register a fixed-window experiment
+
+The trial CLI locks the existing three-model review against the rule book
+and passive allocation. Both books use the existing walk-forward procedure.
+The first seven days train the models. Each of three successive seven-day
+test windows uses only its preceding seven days for training. No bars after
+the training cutoff enter that fit. The first evaluation day is specified
+at UTC midnight. Register before it begins or after the entire window has
+closed. In the latter case the plan is permanently labeled historical.
+
+```sh
+umask 077
+python -m agents.paper_room_trial register ../trial.json 2026-12-21
+# Retain the printed digest and plan in a separate, dated review record.
+# After the last test bar closes, run with that recorded PLAN_SHA.
+python -m agents.paper_room_trial capture ../trial.json "$PLAN_SHA" ../prices.json --public
+# Retain the first capture's printed ARCHIVE_SHA before examining results.
+python -m agents.paper_room_trial score ../trial.json "$PLAN_SHA" ../prices.json "$ARCHIVE_SHA"
+```
+
+Each artifact must use a new path. Keep raw prices outside the repository.
+Capture is the only network step. It reads nine fixed Bybit linear BTCUSDT
+pages of 896 five-minute candles. V225 checks the source and exact time
+intervals are enforced across all 8,064 completed bars. The archive retains
+raw responses and capture time. Offline scoring checks both file digests,
+the complete registered settings and source hashes, the archive binding and
+the candle windows again. Replay with the original source revision and file
+line endings. Record any replacement experiment separately.
+
+The model-reviewed book is the preselected candidate. Each base and
+double-cost window must meet the existing performance and risk checks,
+beat passive exposure and improve on the rules. Every model must beat
+training-frequency Brier scores on all windows with complete coverage.
+Require 30 closed trades per window and at least 100 total per cost scenario.
+The latter matches the minimum sample size in the V192 evidence gate.
+Different scenarios may not pool counts. Comparator failures are separately
+reported. A comparator cannot replace a failed candidate.
+
+Exit 2 indicates a completed, blocked screen. Exit 0 permits further review.
+Neither the file hashes nor local timestamps prove the data's origin,
+uniqueness of experiments or that no one previously inspected these prices.
+The future-window test also replays historical opens after collection.
+Separate real-time observation and independent review remain necessary.
+No result grants execution permissions.
+
+### Registered periods
+
+Day ranges include the first date and exclude the last date, in UTC.
+
+| Plan | Training begins | Evaluation | Plan SHA-256 |
+| --- | --- | --- | --- |
+| [Historical](paper_room_trials/historical-2026-09.json) | 2026-09-01 | 2026-09-08 to 2026-09-29 | `cc407211636903f1d17b76cba4d8f665db74d50d0bd5af6dc6a173f1067903ff` |
+| [Future window](paper_room_trials/forward-2026-12.json) | 2026-12-14 | 2026-12-21 to 2027-01-11 | `23168ffeb2e3b6cca69d45663ce45849b11729ac0ef4d96f484912113e924798` |
+
+### September historical result
+
+The plan and evaluator were pushed in `07cb6d4` before the September
+capture on 2026-12-20 at 03:30:51 UTC. Archive SHA-256
+`4bba0244e67324e7dec5d5754a1451403a1e4d02a8bd40cefd79f3ff3721d843`.
+Parsed walk-forward input SHA-256
+`7018a76de16d7af33669510971d38b3d23075ce43ddac8ececd6ef0e838db940`.
+Two offline runs on the same capture produced byte-identical reports
+with SHA-256 `6dd84fa594b4202c4b46f411d585140befafe666a3231bd8cb6e6965dcae618a`.
+
+| Test week starting UTC | Rules trades | Rules base | Rules double cost | Passive base | Reviewed trades |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sep 8 | 33 | −0.854% | −1.507% | −0.128% | 0 |
+| Sep 15 | 38 | −0.272% | −0.955% | +1.057% | 0 |
+| Sep 22 | 31 | −1.133% | −1.725% | −0.348% | 0 |
+
+**Blocked.** Every baseline window lost money and trailed passive exposure
+under both cost assumptions. Each model scored 287 non-overlapping
+forecasts per week. ORBIT alone beat the class-frequency benchmark in
+week one, all three did in week two, and none did in week three. None
+issued a directional vote on the scored windows. The candidate stayed
+flat and failed the sample and return requirements. These prices have now
+been inspected. The registered future window remains unevaluated.
