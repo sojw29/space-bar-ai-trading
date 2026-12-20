@@ -597,15 +597,60 @@ row is pending, an audit requires the exact completed log, even if the
 pending line is only a failed attempt. A direct observer cannot advance
 the book until resume has acknowledged the row.
 
-After an interruption, rerun resume with the same files and venue. It
-checks the original bytes and any partial line against the pending row,
-builds a temporary candidate in a private directory beside the log, and
-runs the full audit, venue, capacity and clock checks before appending
+After an interruption, use the same files and venue. To finish a
+committed local write and stop without making new requests, run
+
+```sh
+python -m agents.paper_room_resume ../room.sqlite ../room.jsonl --provider bybit --recover-only
+```
+
+This mode works at the 10,000-candle or 40,000-attempt limit. It
+reserves no new slots. It does not wait for a candle, query a feed,
+append a new observation or issue a vote. Stop the existing collector
+before using it. The file locks, venue, audit, capacity and clock checks
+still apply. The CLI rejects `--public`, `--polls` and `--retry-once` in
+combination with `--recover-only`.
+
+| Recovery result | Meaning |
+| --- | --- |
+| `RESTORED` | The exact missing suffix was appended, synced and acknowledged. |
+| `ACKNOWLEDGED` | The full line was already present. No bytes were appended. |
+| `NO_PENDING` | The files reconciled with no staged write to finish. |
+
+Read the JSON result together with the exit code. A verified recovery
+summary with exit 2 means the last poll failed. Both coverage counters
+remain reset. With exit 0 the last poll succeeded at its recorded time.
+Neither establishes that prices are current. Missing output or a
+validation error requires investigation. Recheck session readiness
+and any forecast journal separately with the monitor and its saved
+checkpoint. This command only reconciles the book and poll log.
+
+Use the original `--public` mode when collecting more observations. It
+reserves space for new polls before performing repairs. Both modes
+check the original bytes and any partial line against the pending row,
+build a temporary candidate in a private directory beside the log, and
+run the full audit, venue, capacity and clock checks before appending
 only missing bytes. Allow free space for one copy of the log.
 The summary field `restored_bytes` is null when no row was pending,
 zero when the line was already complete, or the number of bytes added.
-Restored attempts count toward `prior_attempts`, separate from new polls.
-Tests include an abrupt subprocess exit after writing just 31 bytes.
+In public mode, restored attempts count toward `prior_attempts`, separate
+from new polls. Offline mode reports the total `attempts` after repair
+and always reports zero `new_polls`.
+
+A local drill forced a process exit at six points in the append of a
+successful observation and again for a failed request. The stops covered
+zero bytes, one byte, 31 bytes, half the line, the missing final newline
+and a completed sync before acknowledgement. All twelve repaired logs
+and audit reports matched uninterrupted runs. Repeating offline recovery
+left both files unchanged in every case.
+
+A synthetic 10,000-candle session retained 31 bytes of its final line.
+Online resume stopped at the capacity check. Offline recovery restored
+the remaining 2,877 bytes. A second recovery left both files identical.
+Replaying the 9,946 recorded forecasts reproduced the original monitor
+response byte for byte. A separate fixture with 40,000 attempts ended
+in a failed poll. Repair preserved that failure, the stale market state
+and zero uninterrupted market and news coverage.
 
 This cannot recover attempts lost before a commit or missing lines from
 older versions or stdout collectors. On any conflict preserve both files
