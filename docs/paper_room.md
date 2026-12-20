@@ -1522,6 +1522,49 @@ the writer reads back the exact appended suffix. A silent short write
 leaves the pending row available for recovery. A conflicting suffix
 requires investigation and is never overwritten automatically.
 
+#### Check storage before resuming
+
+Open **복구 후 남는 수집 한도** in the private monitor. With a verified
+poll log, the same `recovery_capacity` object appears in the monitor's
+`--check` output and in an offline `paper_room_reopen` inspection.
+The numbers describe row limits at verification time. They cannot
+establish free disk space, provider overlap, forecast eligibility or
+permission to operate. Refresh after a pause or before a restart.
+
+* `next_poll_slot_ms` is the UTC start of the later of the current
+  five-minute slot and the slot following the last attempt. A failed
+  poll advances the attempt time while the last observed close stays
+  fixed. A same-slot retry consumes an additional log row.
+* `backfill_bars` counts missing candles strictly between that last
+  close and the next eligible close. Each needs a row in addition to
+  the next observation. No historical news or votes are added.
+* `remaining_bars` includes space needed for backfill. The limit is
+  10,000 candles including warm-up. `remaining_attempts` counts unused
+  rows in the 40,000-line poll log.
+* `poll_slots` is the smaller of unused log rows and remaining candle
+  space after backfill, floored at zero. `retry_slots` reserves two
+  log rows per scheduled poll. The 289-poll invocation limit still applies.
+* `remaining_supervision_rows` is separate. All rows across sessions
+  consume space in the shared 40,000-line log. A null value means this
+  log was absent or could not be verified. A full log stops the session
+  writer even when the observer has space.
+
+The resume writer checks the requested batch before a public read and
+rechecks candle space before each attempt after waiting. The integrated
+session invokes resume one poll at a time. A capacity stop keeps earlier
+commits and adds no failure for a request never sent. The observer also
+enforces the hard limit in its transaction. A market response still
+has to overlap the stored history and pass the normal integrity checks.
+Never truncate a history to make space.
+
+For example, with 9,998 stored candles and one missed close, a single
+new observation can fill both remaining rows. Two scheduled polls would
+need three rows. If a second close is missed, even one new poll no
+longer fits. Save the stopped session and use a fresh book for any new
+run. Keep the histories separate.
+
+#### Finish a pending write without a new poll
+
 After an interruption, use the same files and venue. To finish a
 committed local write and stop without making new requests, run
 

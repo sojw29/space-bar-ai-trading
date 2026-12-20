@@ -148,6 +148,7 @@ def reopen(destination, initial, *, latest=None, cycles=0, retry_once=False,
         yield {"source":report["source"],"observations":report["observations"],
                "checks":readiness["checks"],"forecast_counts":readiness["forecast_counts"],
                "supervision":readiness["supervision"],"evidence_screen":"BLOCKED" if tail is not None else readiness["evidence_screen"],
+               "recovery_capacity":readiness["recovery_capacity"],
                "pending_poll_bytes":None if tail is None else len(tail),
                "verified_cycle_results":len(batch),"paper_only":True,"orders_enabled":False,
                "strategy_approved":False,"unattended_approved":False,"live_trading_approved":False}

@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 import time
 
-from agents.historical_ohlcv_quality_v244 import MAX_BARS
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room_audit import audit
 from agents.paper_room_checkpoint import SessionPrefix, encode_reference_checkpoint, parse_reference_checkpoint
 from agents.paper_room_observer import POLL_OFFSET, encode, file_identity, monitor, observe, utc_now, writer_lock
 from agents.paper_room_outbox import acknowledge, append_synced, connect, prefix_digest, restore_locked, stage, verify_staged
-from agents.paper_room_timing import wait_for_slot
+from agents.paper_room_storage import recovery_capacity
+from agents.paper_room_timing import slot_ms, wait_for_slot
 
 
 @dataclass(frozen=True)
@@ -46,13 +47,14 @@ def _locked_session(book, log, provider, clock, *, reserve_bars, reserve_attempt
             if PROVIDERS.get(provider) != report["source"]:
                 raise ValueError("SESSION_CONFIGURATION_CHANGED")
             health = report["poll_health"]
-            if (report["bars"]+reserve_bars > MAX_BARS
-                    or health["attempts"]+reserve_attempts > MAX_BARS*4):
-                raise ValueError("SESSION_CAPACITY_REACHED")
             last = datetime.fromisoformat(health["last_poll_utc"])
             now = clock()
             if now.tzinfo is None or now < last:
                 raise ValueError("CLOCK_ROLLBACK")
+            if reserve_bars:
+                capacity = recovery_capacity(report,now,limit=MAX_BARS)
+                if reserve_bars>capacity["poll_slots"] or reserve_attempts>capacity["remaining_attempts"]:
+                    raise ValueError("SESSION_CAPACITY_REACHED")
             return report,last,now,state
 
         restored = restore_locked(book,log,fd,validate)
@@ -105,12 +107,28 @@ def resume(database, poll_log, *, provider, polls, retry_once=False,
         def stage_poll(db,item):
             stage(db,expected[1][2],digest,(encode(item)+"\n").encode("utf-8"))
 
+        # Backfill consumes the same budget even when a process sleeps
+        # through an extra slot after the initial audit. A same-slot retry
+        # consumes one more log row but no additional candle.
+        close = slot_ms(datetime.fromisoformat(session.report["latest_utc"]))
+        final_slot = close + (MAX_BARS-session.report["bars"])*INTERVAL_MS
+        remaining, active_slot = polls, None
+
         def checked_collect(path, *, provider, clock):
+            nonlocal remaining, active_slot
             if (file_identity(book),file_identity(log)) != expected:
                 raise RuntimeError("SESSION_FILE_CHANGED")
             current = clock()
             if current.tzinfo is None or current < last or current < due:
                 raise RuntimeError("CLOCK_ROLLBACK")
+            slot = slot_ms(current)
+            if slot!=active_slot:
+                active_slot = slot
+                remaining -= 1
+            if remaining<0 or slot+remaining*INTERVAL_MS>final_slot:
+                # A local reservation failure must escape monitor's feed
+                # error handler without appending a fictitious attempt.
+                raise RuntimeError("SESSION_CAPACITY_REACHED")
             return collect(path,provider=provider,clock=clock,stage_poll=stage_poll)
 
         failed = 0
@@ -183,7 +201,7 @@ def main():
                             retry_once=args.retry_once,**options)
     except (ValueError,RuntimeError) as exc:
         if str(exc) not in {"SESSION_HISTORY_CHANGED","SESSION_HISTORY_SHORTENED",
-                            "INVALID_REFERENCE_CHECKPOINT","PENDING_LOG_CONFLICT"}:
+                            "INVALID_REFERENCE_CHECKPOINT","PENDING_LOG_CONFLICT","SESSION_CAPACITY_REACHED"}:
             raise
         parser.exit(1,f"Observer verification failed ({exc}).\n")
     print(encode(result))

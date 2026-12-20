@@ -22,6 +22,12 @@
       <div class="bar"><h2 id="checks-title">모의 운용 점검</h2><small>무인 운용 미승인</small></div>
       <dl id="checks"></dl>
       <p id="check-note"></p>
+      <details class="window-time" id="recovery-capacity" hidden>
+        <summary></summary>
+        <p id="recovery-slot"></p>
+        <dl id="recovery-counts"></dl>
+        <p>확인 당시의 장부·수집 로그 한도입니다. 재시도를 켜면 매회 기록 두 줄을 확보합니다. 실제 복구에는 거래소에서 받은 봉과 장부가 겹쳐야 합니다. 점검 로그 한도와 디스크 여유 공간은 별도입니다.</p>
+      </details>
       <details class="window-time" id="delay-trial" hidden>
         <summary>등록 전략 · 일별 재학습과 체결 지연 검증</summary>
         <p id="delay-trial-status"></p>

@@ -88,12 +88,77 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(report["backfilled"],2)
         self.assertEqual(report["poll_health"]["uninterrupted_bars"],1)
 
+    def test_backfill_and_entire_batch_must_fit_before_any_request(self):
+        self.now += timedelta(minutes=16)
+        before = self.book.read_bytes(),self.log.read_bytes()
+        fetch = Mock(wraps=self.poll)
+        # Two missed candles, the active one and the next one need four rows.
+        for limit in (57,58):
+            with patch("agents.paper_room_resume.MAX_BARS",limit):
+                with self.assertRaisesRegex(ValueError,"SESSION_CAPACITY_REACHED"):
+                    self.run_session(polls=2,collect=fetch)
+        fetch.assert_not_called()
+        self.assertFalse(self.waits)
+        self.assertEqual(before,(self.book.read_bytes(),self.log.read_bytes()))
+        with patch("agents.paper_room_resume.MAX_BARS",59):
+            self.assertEqual(self.run_session(polls=2)["appended"],2)
+        status = audit(self.book,poll_log=self.log)
+        self.assertEqual((status["bars"],status["backfilled"]),(59,2))
+
+    def test_failure_consumes_a_slot_but_does_not_move_the_last_observed_close(self):
+        self.run_session(collect=Mock(side_effect=TimeoutError()))
+        status = snapshot(self.book,poll_log=self.log,clock=self.now.timestamp)
+        capacity = status["readiness"]["recovery_capacity"]
+        self.assertEqual(capacity["backfill_bars"],1)
+        self.assertEqual(capacity["remaining_attempts"],39998)
+        self.assertEqual(capacity["poll_slots"],9944)
+        self.assertIsNone(capacity["remaining_supervision_rows"])
+        with patch("agents.paper_room_resume.MAX_BARS",56):
+            with self.assertRaisesRegex(ValueError,"SESSION_CAPACITY_REACHED"):
+                self.run_session(collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.waits,[305])
+
+    def test_suspend_after_audit_cannot_spend_the_next_poll_reservation(self):
+        def suspend(seconds):
+            self.sleep(seconds+300)
+        with patch("agents.paper_room_resume.MAX_BARS",57):
+            with self.assertRaisesRegex(RuntimeError,"SESSION_CAPACITY_REACHED"):
+                self.run_session(polls=2,sleep=suspend,collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.log.read_bytes(),self.initial)
+
+    def test_sleep_late_mid_batch_keeps_only_completed_attempts(self):
+        def suspend(seconds):
+            self.sleep(seconds+(300 if self.waits else 0))
+        fetch = Mock(wraps=self.poll)
+        with patch("agents.paper_room_resume.MAX_BARS",57):
+            with self.assertRaisesRegex(RuntimeError,"SESSION_CAPACITY_REACHED"):
+                self.run_session(polls=2,sleep=suspend,collect=fetch)
+        self.assertEqual(fetch.call_count,1)
+        status = audit(self.book,poll_log=self.log)
+        self.assertEqual((status["bars"],status["poll_health"]["attempts"]),(56,2))
+        self.assertEqual(self.recover()["recovery"],"NO_PENDING")
+
+    def test_same_slot_retry_fits_last_candle_but_requires_two_log_rows(self):
+        with self.log.open("ab") as stream:
+            for _ in range(222):
+                stream.write((encode(dict(error="NETWORK_TIMEOUT",poll_utc=NOW.isoformat(),
+                                          orders_enabled=False,strategy_approved=False))+"\n").encode())
+        from agents.paper_room_storage import recovery_capacity
+        status = audit(self.book,poll_log=self.log)
+        capacity = recovery_capacity(status,NOW,limit=56)
+        self.assertEqual((capacity["poll_slots"],capacity["retry_slots"]),(1,0))
+        with patch("agents.paper_room_resume.MAX_BARS",56):
+            with self.assertRaisesRegex(ValueError,"SESSION_CAPACITY_REACHED"):
+                self.run_session(retry_once=True,collect=Mock(side_effect=AssertionError()))
+            self.assertEqual(self.run_session()["failures"],0)
+
     def test_bounded_retry_preserves_the_failed_attempt(self):
         def fail_once(*args,**kwargs):
             if len(self.waits)==1:
                 raise TimeoutError()
             return self.poll(*args,**kwargs)
-        status=self.run_session(collect=fail_once,polls=2,retry_once=True)
+        with patch("agents.paper_room_resume.MAX_BARS",57):
+            status=self.run_session(collect=fail_once,polls=2,retry_once=True)
         self.assertEqual((status["appended"],status["failures"]),(3,1))
         self.assertEqual(self.waits,[305,10,290])
         health=audit(self.book,poll_log=self.log)["poll_health"]

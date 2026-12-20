@@ -315,6 +315,20 @@ class SupervisionTests(unittest.TestCase):
         return monitor.snapshot(self.db,poll_log=self.log,advisory=self.model,vote_journal=self.journal,
                                 supervision=(self.archive,"test"),**options)
 
+    def test_capacity_counts_other_sessions_and_uses_the_end_of_verification(self):
+        self.check(self.first,dict(self.first,session="other"))
+        ticks = iter([self.now.timestamp(),self.now.timestamp()+900])
+        report = self.watch(clock=ticks.__next__)["readiness"]
+        self.assertEqual(report["supervision"]["checks"],1)
+        capacity = report["recovery_capacity"]
+        self.assertEqual(capacity["remaining_supervision_rows"],39998)
+        self.assertEqual(capacity["backfill_bars"],2)
+        self.assertEqual(capacity["poll_slots"],9943)
+        self.archive.write_bytes(self.archive.read_bytes()+b'{')
+        broken = self.watch()["readiness"]
+        self.assertIsNone(broken["recovery_capacity"]["remaining_supervision_rows"])
+        self.assertEqual(broken["checks"]["supervision"],"UNVERIFIED")
+
     def test_one_replay_matches_standalone_and_keeps_checks_independent(self):
         expected = self.check(self.first)
         with patch.object(monitor,"audit",wraps=monitor.audit) as audit:
@@ -333,6 +347,10 @@ class SupervisionTests(unittest.TestCase):
         status.pop("supervision")
         status["checks"].pop("supervision")
         status["outstanding"].remove("supervision")
+        # Only verified supervision supplies a remaining row count. All
+        # observer budgets must still match the standalone replay.
+        self.assertEqual(status["recovery_capacity"].pop("remaining_supervision_rows"),39999)
+        self.assertIsNone(baseline["readiness"]["recovery_capacity"].pop("remaining_supervision_rows"))
         self.assertEqual(report,baseline)
 
     def test_missing_invalid_or_changing_receipts_cannot_block_the_book(self):
