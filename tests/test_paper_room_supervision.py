@@ -320,11 +320,10 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(broken["supervision"]["consecutive_checks"],0)
         self.assertEqual(broken["supervision"]["unsuccessful"],1)
 
-    def test_server_remembers_failed_supervision_across_retries(self):
-        self.check(self.first)
+    def serve(self, checkpoint=None):
         httpd,token = monitor.server(self.db,poll_log=self.log,advisory=self.model,
                                      vote_journal=self.journal,clock=lambda:self.now.timestamp(),
-                                     supervision=(self.archive,"test"))
+                                     supervision=(self.archive,"test"),supervision_checkpoint=checkpoint)
         worker = Thread(target=httpd.serve_forever,daemon=True)
         worker.start()
         self.addCleanup(httpd.server_close)
@@ -338,6 +337,7 @@ class SupervisionTests(unittest.TestCase):
                 body = response.read()
                 self.assertEqual(response.status,200)
                 self.assertNotIn(b"sb1.",body)
+                self.assertNotIn(b"sup1.",body)
                 self.assertNotIn(b"checks.jsonl",body)
                 result = json.loads(body)
                 self.assertTrue(result["reconciled"])
@@ -345,6 +345,11 @@ class SupervisionTests(unittest.TestCase):
                 return result["readiness"]["supervision"]
             finally:
                 client.close()
+        return read
+
+    def test_server_remembers_failed_supervision_across_retries(self):
+        self.check(self.first)
+        read = self.serve()
         read("IN_PROGRESS")
         second = self.step(1)
         self.check(self.first,dict(second,status="UNVERIFIED"))
@@ -364,12 +369,72 @@ class SupervisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_SESSION"):
             monitor.snapshot(self.db,vote_journal=self.journal,supervision=(self.archive,"   "))
         self.check(self.first)
+        result = self.monitor_check()
+        self.assertEqual(result["supervision"]["verified"],1)
+        self.assertEqual(result["checkpoint"],self.first["checkpoint"])
+        self.assertNotIn(str(self.archive),encode(result))
+
+    def monitor_check(self, *extra):
         argv = ["monitor",str(self.db),"--poll-log",str(self.log),"--vote-journal",str(self.journal),
-                "--training-btc","unused","--check","--supervision",str(self.archive),"test"]
+                "--training-btc","unused","--check","--supervision",str(self.archive),"test",*extra]
         with patch("sys.argv",argv),patch.object(monitor,"read_history",return_value=[]), \
              patch.object(monitor,"load_advisory",return_value=self.model),patch("builtins.print") as out:
             self.assertEqual(monitor.main(),2)
             result = json.loads(out.call_args.args[0])
-        self.assertEqual(result["supervision"]["verified"],1)
-        self.assertEqual(result["checkpoint"],self.first["checkpoint"])
-        self.assertNotIn(str(self.archive),encode(result))
+        return result
+
+    def test_restart_detects_replaced_failure_and_recovers_after_restore(self):
+        second = self.step(1)
+        failure = dict(second,status="UNVERIFIED")
+        self.check(self.first,failure)
+        original = self.monitor_check()
+        pin = original["supervision_checkpoint"]
+        self.assertEqual(original["supervision"]["unsuccessful"],1)
+        self.assertEqual(pin.split(".")[2:],["2",sha256(self.archive.read_bytes()).hexdigest()])
+        self.check(self.first,second)
+        self.assertEqual(self.monitor_check()["checkpoint"],original["checkpoint"])
+        options = ("--expect-supervision-checkpoint",pin)
+        changed = self.monitor_check(*options)
+        self.assertIsNone(changed["supervision"])
+        self.assertNotIn("supervision_checkpoint",changed)
+        self.assertEqual(changed["checks"]["supervision"],"UNVERIFIED")
+        read = self.serve(pin)
+        self.assertIsNone(read("UNVERIFIED"))
+        self.check(self.first)
+        self.assertIsNone(read("UNVERIFIED"))
+        self.check(self.first,failure)
+        self.assertEqual(read("INTERRUPTED")["unsuccessful"],1)
+        third = self.step(2)
+        self.check(self.first,failure,third)
+        self.assertEqual(read("IN_PROGRESS")["consecutive_checks"],1)
+        self.assertNotEqual(self.monitor_check(*options)["supervision_checkpoint"],pin)
+        self.check(self.first,failure)
+        self.assertIsNone(read("UNVERIFIED"))
+
+    def test_restart_requires_complete_shared_log(self):
+        other = dict(self.first,session="other")
+        self.check(self.first,other)
+        pin = self.monitor_check()["supervision_checkpoint"]
+        options = ("--expect-supervision-checkpoint",pin)
+        for rows in ((self.first,),(self.first,dict(other,status="UNVERIFIED"))):
+            self.check(*rows)
+            result = self.monitor_check(*options)
+            self.assertNotIn("supervision_checkpoint",result)
+            self.assertIsNone(result["supervision"])
+        self.check(self.first,other,self.step(1))
+        result = self.monitor_check(*options)
+        self.assertEqual(result["supervision"]["verified"],2)
+        self.assertEqual(result["supervision_checkpoint"].split(".")[2],"3")
+
+    def test_restart_rejects_bad_pin_or_wrong_session_before_serving(self):
+        self.check(self.first)
+        pin = self.monitor_check()["supervision_checkpoint"]
+        with self.assertRaisesRegex(ValueError,"CHECKPOINT_REQUIRES_SUPERVISION"):
+            monitor.server(self.db,supervision_checkpoint=pin)
+        with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_CHECKPOINT"):
+            monitor.server(self.db,supervision=(self.archive,"other"),vote_journal=self.journal,
+                           supervision_checkpoint=pin)
+        for bad in ("",self.first["checkpoint"],pin+"\n",pin.upper(),pin.replace(".1.",".0."),
+                    pin.replace(".1.",".40001."),pin.replace(".1.",".01.")):
+            with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_CHECKPOINT"):
+                self.serve(bad)

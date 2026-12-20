@@ -159,7 +159,7 @@ evidence only. They do not contribute independent strategy trials.
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
 | Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
 | Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Three widths and loopback SSH reconnection tested. Physical device and cross-host recovery pending. |
-| Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Offline receipt checks available. Continuous field evidence pending. |
+| Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Live receipt checks, restart verification and offline archive replay tested. Continuous field evidence pending. |
 
 ## Cross-check a second local venue
 
@@ -691,9 +691,38 @@ Each running server remembers the verified prefix of the entire file,
 including other sessions and unsuccessful rows. A rewrite or truncation
 blocks supervision while leaving an independently verified ledger
 available. The browser receives no private session label, file path,
-raw receipt or checkpoint. This log prefix lives in memory and resets
-on restart. The observer checkpoint alone cannot detect changes to
-receipts. For a finished session, keep the separate digest below.
+raw receipt or checkpoint.
+
+### Resume supervision checks after a restart
+
+The running server holds its log prefix in memory. To preserve a
+comparison point, run the local `--check` command above while the
+files are trusted. Retain `checkpoint` and `supervision_checkpoint`
+privately, separately from the session files. An incomplete day can
+still yield both values with exit 2. The first covers the observer,
+poll log and forecasts. The second binds the selected label and the
+complete shared log through the verified read, including failed checks.
+
+On restart, pass the saved fields as `BOOK_PIN` and `CHECKS_PIN`.
+
+```sh
+python -m agents.paper_room_monitor ../room.sqlite \
+  --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite \
+  --daily-refit --supervision ../checks.jsonl primary \
+  --expect-checkpoint "$BOOK_PIN" --expect-supervision-checkpoint "$CHECKS_PIN"
+```
+
+Repeat with `--check` to verify growth and obtain updated values.
+An invalid format or mismatched session label stops startup. A changed
+or shortened receipt history returns `UNVERIFIED` for supervision and
+omits the replacement supervision checkpoint. Preserve the trusted
+values and investigate the files before resuming. The browser and
+server never save these fields for later restarts.
+
+Without the saved supervision checkpoint a new server accepts any
+internally consistent receipt history. A checkpoint cannot detect
+edits beyond its recorded prefix or replacement of both the saved value
+and the log. For a finished session, keep the separate digest below.
 
 ### Recheck a completed session offline
 
