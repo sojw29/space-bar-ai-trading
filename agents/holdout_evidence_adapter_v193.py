@@ -3,7 +3,10 @@
 Never invents execution costs or out-of-sample attestation. Existing V104/V105
 omit slippage, so the adapted report MUST remain insufficient evidence.
 """
-from backtest_evidence_gate_v192 import evaluate_backtest_evidence
+if __package__:
+    from .backtest_evidence_gate_v192 import evaluate_backtest_evidence
+else:
+    from backtest_evidence_gate_v192 import evaluate_backtest_evidence
 
 
 def assess_legacy_holdout(result):

@@ -8,6 +8,7 @@ from pathlib import Path
 from agents.historical_ohlcv_quality_v244 import read_history, validate_candles
 from agents.paper_room import LOOKBACK, replay
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, TRAIN_BARS, label, train
+from agents.paper_room_attribution import diagnostics, signal_regimes
 from agents.paper_room_research import FOLDS, _failures
 
 MIN_TEST_BARS = 288
@@ -39,6 +40,7 @@ def _scores(panel, sample):
 
 def study(rows):
     validate_candles(rows, min_bars=TRAIN_BARS + MIN_TEST_BARS*FOLDS)
+    regimes = signal_regimes(rows)
     boundaries = [TRAIN_BARS+(len(rows)-TRAIN_BARS)*i//FOLDS for i in range(FOLDS+1)]
     folds, failures = [], []
     inferred = False
@@ -61,11 +63,14 @@ def study(rows):
             if score["scored"] != score["windows"] or score["brier"] >= baseline:
                 failures.append({"fold":index,"agent":name,"reasons":["UNPROVEN_FORECAST"]})
         for scenario,stress in (("base",False),("double_cost",True)):
-            reference = replay(sample,stress=stress)["summary"]
+            rules = replay(sample,stress=stress)
+            reference = rules["summary"]
             tested = replay(sample,stress=stress,panel=panel)
             inferred |= tested["model_inference_performed"]
             summary = tested["summary"]
             fold[scenario] = {"rules": reference, "reviewed": summary,
+                              "rules_diagnostics": diagnostics(sample, rules, regimes),
+                              "reviewed_diagnostics": diagnostics(sample, tested, regimes),
                               "vetoes": tested["decisions"].get("MODEL_ABSTENTION",0)}
             reasons = _failures(summary)
             if summary["return_pct"] <= reference["return_pct"]:

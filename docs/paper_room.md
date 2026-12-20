@@ -72,6 +72,45 @@ and had 3.069% maximum marked drawdown. Segment 2 retained open exposure.
 The segmented books reset at boundaries so their counts need not sum to
 the continuous book. All three segments lost money under both cost scenarios.
 
+## Explain realized returns
+
+The research and walk-forward reports include separate `*_diagnostics`
+objects for each book and cost scenario. They use V107 defaults and the
+full preceding history for the descriptive EMA series. A trade takes its
+label from the candle that triggered the entry, before the fill candle.
+These labels never enter training, votes, execution or the release screen.
+
+Gross P&L uses the difference between simulated exit and entry reference
+opens times the actual quantity. It holds sizes and decisions fixed. It
+does not describe a rerun with costs disabled. Each round trip must match
+net realized P&L after both legs' fees, half spreads and slippage. Rejected
+attempts are excluded. An open entry's fee is reported separately and
+reconciled against total fees without counting a closed trade.
+
+Continuous development sample, in USDT with rounding for display.
+
+| Entry signal | Trades | Gross | Fees | Spread | Slippage | Net | Gross wins lost to costs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uptrend | 35 | −46.30 | 37.93 | 6.90 | 20.69 | −111.82 | 5 |
+| Downtrend | 10 | 40.92 | 10.91 | 1.98 | 5.95 | 22.08 | 0 |
+| Sideways | 81 | −21.19 | 87.72 | 15.95 | 47.85 | −172.70 | 17 |
+| High volatility | 7 | −28.55 | 7.59 | 1.38 | 4.14 | −41.66 | 0 |
+| All | 133 | −55.12 | 144.15 | 26.21 | 78.62 | −304.10 | 22 |
+
+The passive comparator holds a single 10% long and leaves the rest in
+cash. It sizes at the first decision close, buys at the next open and
+sells at the scheduled final open using the same V145 capacity, entry cap
+and scenario costs. It has no tactical exits or risk stops. Excess return
+is unavailable if either reference fill fails or the active book ends
+with exposure. This is a constant initial allocation comparison, with
+different time in market and no adjustment for risk.
+
+The continuous book returned −3.041% versus −2.057% passive. In the
+October walk-forward check the rules lagged passive by 1.044, 0.734 and
+0.123 percentage points in the three base windows. Model review abstained
+throughout. Ten downtrend trades in the development sample cannot justify
+selecting a regime. Both datasets have now been inspected.
+
 ## Release evidence still required
 
 | Area | Acceptance evidence for paper operation | Current gap |
