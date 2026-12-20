@@ -1,7 +1,7 @@
 """Reconcile one local observer database with an offline rebuild. Never writes."""
 import argparse
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import sqlite3
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
+from agents.paper_room_news_health import NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
 
@@ -29,6 +30,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
             raise ValueError("STORED_TIMESTAMP_MISMATCH")
         rebuilt = replay(history,trace=True)
         digests = []
+        headlines = NewsHistory()
         prior_count = count = backfilled = degraded = 0
         previous_time = None
         # Incrementally reproduce encode(stored[:n]) without quadratic hashing.
@@ -61,10 +63,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
             if (observed.tzinfo is None or (previous_time and observed <= previous_time)
                     or not INTERVAL_MS <= observed.timestamp()*1000-stamp < 2*INTERVAL_MS):
                 raise ValueError("INVALID_OBSERVATION_TIME")
-            for article in row["news"]["articles"]:
-                if not (datetime.fromisoformat(article["published_claim_utc"])
-                        <= datetime.fromisoformat(article["observed_at_utc"]) <= observed):
-                    raise ValueError("INVALID_NEWS_TIME")
+            close = datetime.fromtimestamp((stamp + INTERVAL_MS)/1000, timezone.utc)
+            headlines.append(row["news"], close, observed)
             missed = n-prior_count-1 if count else 0
             if (type(row["backfilled_bars"]) is not int or row["backfilled_bars"] != missed
                     or encode(row["latest"]) != encode(rebuilt["timeline"][n-LOOKBACK])
@@ -79,6 +79,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
     elapsed = (stored[-1][0]-stored[LOOKBACK-1][0]) // 1000
     result = {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
             "observation_span_seconds":elapsed,"degraded_news_observations":degraded,
+            "news_health": headlines.report(),
             "continuous_market_day":elapsed >= 86400 and backfilled == 0,
             "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
@@ -92,7 +93,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
             "decision_id": f'{source}-BTCUSDT-{stamp}',
             "latest": rebuilt["latest"], "candles": history[-48:],
             "news": {"sources": row["news"]["sources"],
-                     "articles": row["news"]["articles"][:5]},
+                     "articles": headlines.latest[:5]},
             "executions": rebuilt["executions"][-8:][::-1],
             "model_inference_performed": False,
         }

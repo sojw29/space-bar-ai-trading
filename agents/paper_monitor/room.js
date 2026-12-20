@@ -121,6 +121,42 @@ function showPolls(health){
     '연속 시간은 실패나 누락 뒤 새로 관측한 봉부터 계산합니다. 뉴스 상태와 전략 검증은 별도입니다.';
 }
 
+const outlet = {coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The Block · 예비'};
+const category = {MONETARY_POLICY:'통화정책',INFLATION:'인플레이션',REGULATION:'규제',
+  ETF:'ETF',EXCHANGE_SECURITY:'보안',TOKEN_SUPPLY:'토큰 공급',NETWORK:'네트워크',OTHER_UNCLASSIFIED:'기타'};
+
+function showNews(news, summary, polls){
+  if (summary.used_for_decisions!==false) throw Error();
+  $('news-coverage').textContent = '기록 '+summary.latest_articles+'건 · 신규 '+summary.latest_new+
+    '건 · 제목 변경 '+summary.latest_revised+'건';
+  $('sources').replaceChildren(...Object.entries(news.sources).map(([key,record])=>{
+    const item = document.createElement('li');
+    const stats = summary.sources[key];
+    item.append(node('b',outlet[key]),node('small','정상 '+stats.ok+' / '+stats.observations+'회'),
+      node('span',sources[record.status],record.status==='OK'?'up':'warning'));
+    return item;
+  }));
+  // A same-bar retry can report a different feed state without replacing headlines.
+  const retry = polls?.latest_news_status;
+  const changed = retry && (Object.keys(retry).length!==Object.keys(news.sources).length ||
+    Object.entries(retry).some(([key,value])=>value!==news.sources[key]?.status));
+  $('news-retry').hidden = !changed;
+  $('news-retry').textContent = changed ? '재수집 상태 · '+Object.entries(retry)
+    .map(([key,value])=>outlet[key]+' '+sources[value]).join(' / ')+' · 기사 목록은 기존 기록입니다.' : '';
+  $('news').replaceChildren(...news.articles.map(a=>{
+    const item = node('li',a.title);
+    const topics = [...a.assets,...a.categories.map(c=>category[c])];
+    const signal = {NEW:'신규',REVISED:'제목 변경',REPEATED:'재관측'}[a.change];
+    item.append(node('small',[outlet[a.source],signal,...topics].join(' · ')),
+      node('small','발행 '+utc(Date.parse(a.published_claim_utc))+' · 최초 관측 '+utc(Date.parse(a.first_seen_utc))));
+    if(a.title_since_utc!==a.first_seen_utc) {
+      item.append(node('small','현재 제목 관측 '+utc(Date.parse(a.title_since_utc))));
+    }
+    return item;
+  }));
+  if (!summary.latest_articles) $('news').append(node('li','해당 관측에서 확인한 기사가 없습니다.'));
+}
+
 function render(data){
   const m = data.monitor, s = data.summary;
   const {meeting,guard,reason,next_intent:intent} = m.latest;
@@ -153,15 +189,7 @@ function render(data){
     return item;
   }));
   showPolls(data.poll_health);
-  const fresh = data.poll_health?.latest_news_status;
-  $('sources').textContent = Object.entries(m.news.sources).map(([name,r])=>
-    name+' '+sources[fresh?.[name] ?? r.status]).join(' · ');
-  $('news').replaceChildren(...m.news.articles.map(a=>{
-    const item = node('li',a.title);
-    item.append(node('small',a.source+' · 관측 '+utc(Date.parse(a.observed_at_utc))));
-    return item;
-  }));
-  if (!m.news.articles.length) $('news').append(node('li','표시 가능한 기사가 없습니다.'));
+  showNews(m.news, data.news_health, data.poll_health);
   $('fills').replaceChildren(...m.executions.map(e=>{
     const item = document.createElement('li');
     item.append(node('small',utc(e.timestamp_ms)),node('strong',e.intent.side==='BUY'?'모의 매수':'모의 매도'),

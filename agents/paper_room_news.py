@@ -11,9 +11,12 @@ from xml.etree import ElementTree
 from agents.news_taxonomy_v128 import classify_article
 from agents.ohlcv_indicators_v225 import NoMarketRedirect
 
+PRIMARY = ("coindesk", "cointelegraph")
+BACKUP = "theblock"
 FEEDS = {
     "coindesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "cointelegraph": "https://cointelegraph.com/rss",
+    BACKUP: "https://www.theblock.co/rss.xml",
 }
 MAX_BYTES = 512_000
 MAX_AGE = timedelta(hours=24)
@@ -42,8 +45,11 @@ def parse_rss(source, raw, observed):
         title = " ".join(item.findtext("title", "").split())[:500]
         try:
             published = parsedate_to_datetime(item.findtext("pubDate", ""))
+            if published is None or published.tzinfo is None:
+                raise ValueError("INVALID_PUBLICATION_TIME")
+            published = published.astimezone(timezone.utc)
             link = urlsplit(item.findtext("link", "").strip())
-            if (not title or not published or published.tzinfo is None or published > observed
+            if (not title or published > observed
                     or link.scheme != "https" or link.hostname not in (host, "www."+host)
                     or link.username is not None or link.password is not None
                     or link.port not in (None,443) or not link.path.strip("/")):
@@ -73,7 +79,9 @@ def parse_rss(source, raw, observed):
 
 def collect_news(*, fetch=fetch_rss, clock):
     sources, articles = {}, []
-    for source in FEEDS:
+    for source in (*PRIMARY, BACKUP):
+        if source == BACKUP and all(sources[key]["status"] == "OK" for key in PRIMARY):
+            break
         try:
             raw = fetch(source)
         except (OSError, HTTPException, TimeoutError):

@@ -42,7 +42,13 @@
     </section>
     <div class="grid">
       <section><div class="bar"><h2>참여자별 판단</h2><small>모델 호출 없음</small></div><ul id="votes"></ul></section>
-      <section><h2>뉴스 관측</h2><p id="sources"></p><ul id="news"></ul><small>제목만 분류하며 모의 판단에 사용하지 않습니다.</small></section>
+      <section>
+        <div class="bar"><h2>뉴스 관측</h2><small id="news-coverage"></small></div>
+        <ul id="sources"></ul>
+        <p id="news-retry" hidden></p>
+        <ul id="news"></ul>
+        <small>최근 기록에서 최대 5건을 표시합니다. 발행 시각은 매체 제공 기준입니다. 제목 분류는 모의 판단에 쓰지 않습니다.</small>
+      </section>
     </div>
     <section id="advisory" hidden>
       <div class="bar"><h2>로컬 모델 교차 검토</h2><small>검증 보류 · 장부에 미반영</small></div>

@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 from agents.paper_room_monitor import server
 from agents.paper_room_observer import encode, observe
 from test_paper_room_observer import NOW, market, rss
+from test_paper_room_news_health import partial
 
 
 def run(path):
@@ -38,6 +39,9 @@ def run(path):
             assert "#" not in page.url
             assert page.locator("#votes li").count()==6
             assert page.locator("#decision").inner_text()=="모의 진입 대기"
+            assert "신규 2건" in page.locator("#news-coverage").inner_text()
+            assert "최초 관측" in page.locator("#news").inner_text()
+            assert "BTC · ETF" in page.locator("#news").inner_text()
             page.click("#polls summary")
             page.get_by_text("최근 수집 성공",exact=False).wait_for()
             for width in (1280,390,320):
@@ -53,12 +57,27 @@ def run(path):
             page.get_by_text("과거 판단 · 수집 실패",exact=True).wait_for()
             clock[0]+=1
             retry = observe(path,provider="bybit",market_fetch=lambda _:market(),
-                            news_fetch=rss,clock=lambda:NOW+timedelta(seconds=2))
+                            news_fetch=partial,clock=lambda:NOW+timedelta(seconds=2))
             with log.open("a",encoding="utf-8") as stream:
                 stream.write(encode(retry)+"\n")
             page.click("#refresh")
             page.get_by_text("모의 진입 대기",exact=True).wait_for()
             assert page.locator("#polls").get_attribute("open") is not None
+            assert "The Block · 예비" in page.locator("#news-retry").inner_text()
+            assert "The Block" not in page.locator("#news").inner_text()
+            clock[0] = NOW.timestamp()+300
+            next_bar = observe(path,provider="bybit",market_fetch=lambda _:market(1),
+                               news_fetch=partial,clock=lambda:NOW+timedelta(minutes=5))
+            with log.open("a",encoding="utf-8") as stream:
+                stream.write(encode(next_bar)+"\n")
+            page.click("#refresh")
+            page.get_by_text("모의 보유",exact=True).wait_for()
+            assert not page.locator("#news-retry").is_visible()
+            assert "The Block · 예비" in page.locator("#sources").inner_text()
+            assert "24시간 초과" in page.locator("#sources").inner_text()
+            assert "신규 1건" in page.locator("#news-coverage").inner_text()
+            assert "재관측" in page.locator("#news").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth")<=320
             clock[0]+=600
             page.click("#refresh")
             page.get_by_text("과거 판단 · 시세 지연",exact=True).wait_for()

@@ -116,7 +116,7 @@ selecting a regime. Both datasets have now been inspected.
 | Area | Acceptance evidence for paper operation | Current gap |
 | --- | --- | --- |
 | Trader isolation and meeting | Independent inputs and attributable statements, recorded cross-review, reproducible final decision, veto survives a failed or missing participant | V26 rules and separate local classifier review tested. The model experiment remains blocked. |
-| Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Public shadow feeds and outage tests available. Sustained feed health pending. |
+| Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Public RSS fallback, revision tracking, replay and outage tests available. Sustained feed health pending. |
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
 | Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
 | Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Loopback monitor tested at three widths. Physical device access and tunnel recovery pending. |
@@ -149,13 +149,16 @@ data and counted as backfill. A larger gap, a changed provider or risk policy,
 or a 10,000-bar capacity breach requires investigation. Use another database
 for a separate experiment. Do not discard the original to clear a risk stop.
 
-The collector only requests fixed public CoinDesk and Cointelegraph RSS
-feeds. It never follows article links. It retains headlines from the most
-recent 24 hours, marks source failures and stale feeds, and treats publisher
-timestamps as unverified claims. News is stored with its observation time,
-never retroactively attached to missed decisions. It does not drive simulated
-actions. A simulated next-open fill reconstructed after bar completion is a
-historical approximation. It makes no latency or liquidity guarantee.
+The collector checks fixed public CoinDesk and Cointelegraph RSS feeds.
+When either feed is unavailable, invalid, partial, stale or empty it also
+checks The Block's public RSS feed once. A successful backup keeps the
+original degradation visible. There are no article requests or redirects.
+A headline must have an HTTPS link on the source's domain and a claimed
+publication time within 24 hours before receipt. Publisher times remain
+unverified. News is recorded when received and never attached to missed
+decisions. It does not drive simulated actions. A simulated next-open fill
+reconstructed after bar completion is a historical approximation. It makes
+no latency or liquidity guarantee.
 
 Each new observation and its associated candles commit in one SQLite
 transaction. The read-only audit compares stored observations with the
@@ -165,6 +168,34 @@ do not authenticate the provider or defend against a writer replacing both
 data and hashes. A continuous market day requires 24 hours of bar timestamps
 with no backfilled bars. Review the poll log and news degradation separately.
 Passing reconciliation does not approve a strategy.
+
+## Interpret news coverage
+
+The read-only audit supports earlier two-feed sessions and observations
+with a backup attempt. Use an updated reader for new backup records. The
+`news_health` summary counts committed observations, including observations
+with no usable headlines. Each source's denominator counts its own attempts
+on committed observations. Backup coverage can have a smaller denominator.
+`poll_health` separately includes retries when a log is supplied. A retry
+can report a different feed status while retaining the original article list.
+
+Article identity uses the canonical source domain and path, ignoring query
+strings and fragments. A new URL is new to this session. For the same URL,
+the audit tracks the first receipt and when the current title was first
+seen, even after a temporary absence. The monitor orders up to five titles
+by the time of the last title change or first sighting. It shows explicit
+asset mentions and keyword categories. A refreshed publication claim alone
+does not reset the first sighting. Similar stories from different URLs
+remain distinct. None of these counts establishes independent reporting,
+impact, sentiment or a trading signal.
+
+On every audit, each article's receipt must fall between the relevant bar
+close and the committed observation. The audit checks claimed age, unique
+IDs within each snapshot, per-source status, V128 labels, category totals
+and degradation flags. A valid checksum alone cannot make inconsistent
+metadata pass. Raw publisher responses and original links are not stored,
+so the audit cannot independently verify the publisher or recompute a URL
+from its digest.
 
 ## Inspect a reconciled session
 
