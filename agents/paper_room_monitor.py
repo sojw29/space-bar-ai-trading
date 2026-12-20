@@ -1,0 +1,94 @@
+"""Private, loopback-only view of an audited paper observer session."""
+import argparse
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import secrets
+import sqlite3
+from threading import Lock
+import time
+
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.paper_room_audit import audit
+from agents.paper_room_observer import encode
+
+ASSETS = Path(__file__).with_name("paper_monitor")
+ROUTES = {
+    "/": ("index.html", "text/html"),
+    "/room.css": ("room.css", "text/css"),
+    "/room.js": ("room.js", "text/javascript"),
+}
+
+
+def snapshot(database, clock=time.time):
+    report = audit(database, with_monitor=True)
+    now_ms = int(clock()*1000)
+    close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
+    if now_ms < datetime.fromisoformat(report["latest_utc"]).timestamp()*1000:
+        raise ValueError("CLOCK_ROLLBACK")
+    report["age_ms"] = now_ms - close_ms
+    report["stale"] = report["age_ms"] >= INTERVAL_MS
+    return report
+
+
+def server(database, *, port=0, clock=time.time):
+    token = secrets.token_urlsafe(32)
+    reading = Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, body=b"", mime="text/plain"):
+            self.send_response(status)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            host = self.headers.get("Host")
+            allowed = {f"{addr}:{self.server.server_port}" for addr in ("localhost", "127.0.0.1")}
+            if host not in allowed or self.headers.get("Origin") not in (None, "http://"+host):
+                return self.respond(403)
+            if self.path in ROUTES:
+                name, mime = ROUTES[self.path]
+                return self.respond(200, (ASSETS/name).read_bytes(), mime)
+            if self.path != "/api/room":
+                return self.respond(404)
+            supplied = self.headers.get("Authorization", "").encode()
+            if not secrets.compare_digest(supplied, ("Bearer "+token).encode()):
+                return self.respond(401)
+            if not reading.acquire(blocking=False):
+                return self.respond(503)
+            try:
+                body = encode(snapshot(database,clock)).encode()
+            except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
+                    OverflowError, AttributeError, OSError):
+                return self.respond(503)
+            finally:
+                reading.release()
+            self.respond(200,body,"application/json")
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return httpd, token
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local, read-only paper room monitor")
+    parser.add_argument("database", type=Path)
+    parser.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    httpd, token = server(args.database,port=args.port)
+    with httpd:
+        print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
+        httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

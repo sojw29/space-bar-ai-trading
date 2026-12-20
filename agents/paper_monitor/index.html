@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPACE BAR · 모의 운용 관제</title>
+<link rel="stylesheet" href="/room.css">
+<script defer src="/room.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <strong class="brand"><svg viewBox="0 0 29 26" width="27" height="26" aria-hidden="true">
+    <path fill="currentColor" d="M0 20 10 2h6L6 20zm9 4L21 2h6L15 24zm10 0 7-13 3 6-4 7z"/>
+  </svg>SPACE BAR</strong>
+  <span>모의 관측 전용 · 주문 차단</span>
+</div></header>
+<main>
+  <div class="bar"><h1>트레이딩룸 관제</h1><button id="refresh">새로고침</button></div>
+  <p id="status" role="status">장부 대조 중…</p>
+  <div id="content" hidden>
+    <div class="grid">
+      <section>
+        <div class="bar"><h2>BTC / USDT <small>5분봉</small></h2><small id="venue"></small></div>
+        <div id="price"></div>
+        <svg id="chart" role="img" aria-label="최근 48개 확정 봉의 가격 흐름"></svg>
+        <div class="bar"><small id="first"></small><small id="last"></small></div>
+      </section>
+      <section>
+        <div class="bar"><h2>최종 모의 판단</h2><small>규칙 기반</small></div>
+        <h3 id="decision"></h3>
+        <p id="reason"></p>
+        <dl id="review"></dl>
+      </section>
+    </div>
+    <section><div class="bar"><h2>모의 장부</h2><small id="coverage"></small></div>
+      <dl class="numbers" id="ledger"></dl>
+    </section>
+    <div class="grid">
+      <section><div class="bar"><h2>참여자별 판단</h2><small>모델 호출 없음</small></div><ul id="votes"></ul></section>
+      <section><h2>뉴스 관측</h2><p id="sources"></p><ul id="news"></ul><small>제목만 분류하며 모의 판단에 사용하지 않습니다.</small></section>
+    </div>
+    <section><h2>최근 모의 체결 및 거절</h2><ul id="fills"></ul></section>
+    <footer><p id="identity"></p>UTC 기준 · 20초마다 장부 대조 · 승인되지 않은 연구 전략</footer>
+  </div>
+</main>
+</body>
+</html>

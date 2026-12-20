@@ -1,0 +1,165 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = (v,d=2) => v.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const utc = ms => new Date(ms).toISOString().slice(5,16).replace('T',' ')+' UTC';
+const directions = {LONG:'상승',SHORT:'하락',WAIT:'관망'};
+const reasons = {
+  CONFIRMED_LONG:'거래량이 상승 합의를 뒷받침했습니다.', NO_CONSENSUS:'세 표 이상이 같은 방향으로 모이지 않았거나 반대 표가 있습니다.',
+  LONG_ONLY:'하락 합의가 나왔습니다. 이 전략은 매수 포지션만 보유합니다.',
+  VOLUME_UNCONFIRMED:'거래량 확인 조건을 충족하지 못했습니다.', VOLATILITY_VETO:'변동성 한도를 초과했습니다.',
+  DAILY_STOP:'하루 손실 한도에 도달했습니다.', DRAWDOWN_HALT:'최대 낙폭 한도에 도달했습니다.',
+  STOP:'손절 기준에 도달했습니다.',TAKE:'목표 수익 기준에 도달했습니다.',
+  TIME_LIMIT:'최대 보유 기간에 도달했습니다.',OPPOSING_CONSENSUS:'보유 방향과 반대되는 합의가 나왔습니다.',
+  HOLD:'청산 조건에 도달하지 않았습니다.',COOLDOWN:'청산 직후에는 재진입하지 않습니다.'
+};
+const sources = {OK:'정상',PARTIAL:'일부 누락',STALE:'24시간 초과',INVALID:'형식 오류',EMPTY:'기사 없음',UNAVAILABLE:'연결 실패'};
+const voteReasons = {
+  'Price > SMA20 > SMA50':'종가 > 20봉 이평 > 50봉 이평',
+  'Price < SMA20 < SMA50':'종가 < 20봉 이평 < 50봉 이평',
+  'Moving averages not aligned':'이동평균 방향 불일치',
+  'Volume expansion with candle direction':'거래량 증가와 봉 방향 일치',
+  'No volume expansion confirmation':'거래량 증가 확인 불가',
+  'Closed above previous 20-bar high':'직전 20봉 고점 돌파',
+  'Closed below previous 20-bar low':'직전 20봉 저점 이탈',
+  'Inside previous 20-bar range':'직전 20봉 범위 안',
+  'Five-bar momentum threshold':'5봉 모멘텀 기준 초과',
+  'Five-bar momentum below threshold':'5봉 모멘텀 기준 이내',
+  'No independently validated statistical model; abstaining':'독립 검증된 통계 모델이 없어 기권',
+  'Volatility exceeds paper risk gate':'변동성 한도 초과',
+  'No risk veto; not a trade approval':'변동성 거부권 미행사'
+};
+let token = location.hash.slice(1);
+history.replaceState(null,'','/');
+try {
+  if (token) sessionStorage.setItem('monitor-token',token);
+  else token = sessionStorage.getItem('monitor-token');
+} catch { /* In-memory access still works when storage is disabled. */ }
+
+function node(tag,text,cls=''){
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = cls;
+  return el;
+}
+
+function metrics(id,entries){
+  $(id).replaceChildren(...entries.map(([title,value])=>{
+    const item = document.createElement('div');
+    item.append(node('dt',title),node('dd',value));
+    return item;
+  }));
+}
+
+let bars = [];
+function chart(){
+  const svg = $('chart');
+  if (!bars.length || !svg.clientWidth) return;
+  svg.replaceChildren();
+  const w = svg.clientWidth, h = svg.clientHeight;
+  const hi = Math.max(...bars.map(b=>b.high)), lo = Math.min(...bars.map(b=>b.low));
+  const y = value => hi === lo ? h/2 : 10+(hi-value)/(hi-lo)*(h-20);
+  function line(x1,y1,x2,y2,stroke,width=1){
+    const el = document.createElementNS('http://www.w3.org/2000/svg','line');
+    for(const [key,val] of Object.entries({x1,y1,x2,y2,stroke,'stroke-width':width})) el.setAttribute(key,val);
+    svg.append(el);
+  }
+  for(let i=0;i<5;i++) line(0,10+i*(h-20)/4,w,10+i*(h-20)/4,'#27364a');
+  bars.forEach((b,i)=>{
+    const x = (i+.5)*w/bars.length;
+    const color = b.close>=b.open?'#64e4c7':'#ff928c';
+    line(x,y(b.high),x,y(b.low),color);
+    const top = Math.min(y(b.open),y(b.close));
+    line(x,top,x,Math.max(top+1,y(b.open),y(b.close)),color,w/bars.length*.65);
+  });
+}
+new ResizeObserver(chart).observe($('chart'));
+
+function render(data){
+  const m = data.monitor, s = data.summary;
+  const {meeting,guard,reason,next_intent:intent} = m.latest;
+  if (data.reconciled!==true || data.paper_only!==true || data.orders_enabled!==false ||
+      data.strategy_approved!==false || m.model_inference_performed!==false ||
+      !Number.isFinite(data.age_ms) || data.age_ms<0) throw Error();
+  bars = m.candles;
+  $('venue').textContent = data.source.split('_')[0]+' · 무기한';
+  $('price').textContent = fmt(bars.at(-1).close)+' USDT';
+  $('first').textContent = utc(bars[0].timestamp_ms);
+  $('last').textContent = utc(bars.at(-1).timestamp_ms);
+  $('decision').textContent = intent ? (intent.side==='BUY'?'모의 진입 대기':'모의 청산 대기') :
+    guard ? '진입 차단' : s.open_quantity ? '모의 보유' : '관망';
+  $('reason').textContent = reasons[reason] || reason;
+  metrics('review',[
+    ['최초 합의',directions[meeting.analysis.commander.decision]],
+    ['거래량 검토 후',directions[meeting.verdict]],
+    ['변동성 거부권',meeting.analysis.commander.risk_veto?'행사':'미행사'],
+    ['손실 제한',guard ? (guard==='DAILY_STOP'?'일일 중단':'누적 중단'):'미발동']
+  ]);
+  metrics('ledger',[
+    ['평가액 · USDT',fmt(s.marked_equity)],['실현 손익',fmt(s.realized_pnl)],['수익률',fmt(s.return_pct)+'%'],
+    ['최대 낙폭',fmt(s.max_drawdown_pct)+'%'],['보유량 · BTC',fmt(s.open_quantity,6)],['청산 횟수',s.closed_trades+'회']
+  ]);
+  $('coverage').textContent = '장부 일치 · 관측 '+data.observations+'회 · 복구 '+data.backfilled+'봉';
+  $('votes').replaceChildren(...meeting.analysis.agents.map(v=>{
+    const item = document.createElement('li');
+    item.append(node('b',v.agent),node('small',voteReasons[v.reason]||v.reason),
+      node('strong',directions[v.decision],v.decision==='LONG'?'up':v.decision==='SHORT'?'down':''));
+    return item;
+  }));
+  $('sources').textContent = Object.entries(m.news.sources).map(([name,r])=>name+' '+sources[r.status]).join(' · ');
+  $('news').replaceChildren(...m.news.articles.map(a=>{
+    const item = node('li',a.title);
+    item.append(node('small',a.source+' · 관측 '+utc(Date.parse(a.observed_at_utc))));
+    return item;
+  }));
+  if (!m.news.articles.length) $('news').append(node('li','표시 가능한 기사가 없습니다.'));
+  $('fills').replaceChildren(...m.executions.map(e=>{
+    const item = document.createElement('li');
+    item.append(node('small',utc(e.timestamp_ms)),node('strong',e.intent.side==='BUY'?'모의 매수':'모의 매도'),
+      node('span',fmt(e.intent.quantity,6)+' BTC'),node('b',e.fill?fmt(e.fill.fill_price)+' USDT':
+        e.status==='CAPACITY_REJECTED'?'거래량 한도 거절':'노출 한도 거절'));
+    return item;
+  }));
+  if(!m.executions.length) $('fills').append(node('li','아직 체결이나 거절 기록이 없습니다.'));
+  $('identity').textContent = '판단 ID · '+m.decision_id;
+  $('content').hidden = false;
+  chart();
+}
+
+let busy=false, receivedAt, age, latest;
+function status(){
+  if ($('content').hidden) return;
+  const elapsed = performance.now()-receivedAt;
+  const stale = age+elapsed>=300000;
+  $('status').className = stale ? 'warning':'';
+  $('status').textContent = (stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료')+
+      ' · 마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor((age+elapsed)/1000)+'초';
+  if (stale) $('decision').textContent = '과거 판단 · 시세 지연';
+}
+
+async function refresh(){
+  if (busy) return;
+  busy = true;
+  const started = performance.now();
+  try {
+    const response = await fetch('/api/room',{cache:'no-store',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(12000)});
+    if (response.status===401) throw Error('auth');
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    render(data);
+    receivedAt = started;
+    age = data.age_ms;
+    latest = utc(Date.parse(data.latest_utc));
+    status();
+  } catch (err) {
+    $('content').hidden = true;
+    bars=[];
+    $('status').className = 'warning';
+    $('status').textContent = err.message==='auth'?'접근이 제한됩니다. 현재 세션의 개인 주소를 사용하세요.':
+      '장부를 검증할 수 없습니다. 다음 갱신 때 다시 확인합니다.';
+  } finally { busy=false; }
+}
+$('refresh').onclick = refresh;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) refresh();});
+setInterval(status,1000);
+setInterval(()=>{if(!document.hidden) refresh();},20000);
+refresh();

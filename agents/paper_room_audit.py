@@ -13,7 +13,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_observer import encode
 
 
-def audit(path):
+def audit(path, *, with_monitor=False):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -72,11 +72,24 @@ def audit(path):
         if not count or prior_count != len(history) or row["summary"] != rebuilt["summary"]:
             raise ValueError("INCOMPLETE_LEDGER")
     elapsed = (stored[-1][0]-stored[LOOKBACK-1][0]) // 1000
-    return {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
+    result = {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
             "observation_span_seconds":elapsed,"degraded_news_observations":degraded,
             "continuous_market_day":elapsed >= 86400 and backfilled == 0,
             "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
+
+    if with_monitor:
+        # Use this same read transaction's verified values. Never re-open the
+        # database between reconciliation and selecting the displayed decision.
+        result["monitor"] = {
+            "decision_id": f'{source}-BTCUSDT-{stamp}',
+            "latest": rebuilt["latest"], "candles": history[-48:],
+            "news": {"sources": row["news"]["sources"],
+                     "articles": row["news"]["articles"][:5]},
+            "executions": rebuilt["executions"][-8:][::-1],
+            "model_inference_performed": False,
+        }
+    return result
 
 
 if __name__ == "__main__":
