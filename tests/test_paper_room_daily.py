@@ -105,6 +105,7 @@ class DailyTests(unittest.TestCase):
         first = inspect(*args,self.fixed,clock=lambda:now)
         daily = inspect(*args,self.daily,clock=lambda:now)
         self.assertEqual(first["head_sha256"],daily["head_sha256"])
+        self.assertEqual(first["fit_scores"],daily["fit_scores"])
         self.assertEqual(journal.read_bytes(),original)
         self.assertIsNone(first["last_outcome"])
         self.assertEqual(first["next_outcome"],daily["next_outcome"])
@@ -118,7 +119,11 @@ class DailyTests(unittest.TestCase):
         self.assertTrue(inspect(*args,self.fixed,clock=lambda:now)["expired"])
         with self.assertRaisesRegex(ValueError,"ADVISORY_NOT_CURRENT"):
             record(*args,self.fixed,clock=lambda:now)
-        self.assertEqual(view()["readiness"]["checks"]["forecasts"],"RECORDER_LATE")
+        late = view()
+        self.assertEqual(late["readiness"]["checks"]["forecasts"],"RECORDER_LATE")
+        old,active = late["monitor"]["forward_votes"]["fit_scores"]
+        self.assertEqual((old["recorded"],old["pending"],active["recorded"],active["awaiting_record"]),(1,1,0,1))
+        self.assertIsNone(active["agents"]["ORBIT"]["brier"])
         for i in range(288,297):
             if i>288:
                 now = poll(i)
@@ -128,6 +133,13 @@ class DailyTests(unittest.TestCase):
                 journal_status = status["monitor"]["forward_votes"]
                 self.assertEqual((journal_status["matured"],journal_status["active_matured"]),(1,0))
                 self.assertEqual(status["readiness"]["checks"]["forecasts"],"AWAITING_OUTCOME")
+                settled,active = journal_status["fit_scores"]
+                self.assertEqual((settled["matured"],active["matured"],active["pending"]),(1,0,1))
+                self.assertEqual(settled["training_sha256"],first["training_sha256"])
+                self.assertEqual(settled["agents"],journal_status["agents"])
+                self.assertEqual(active["training_sha256"],journal_status["training_sha256"])
+                self.assertEqual(active["trained_through_ms"]-settled["trained_through_ms"],24*3600*1000)
+                self.assertIsNone(active["agents"]["ORBIT"]["frequency_brier"])
                 latest = journal_status["last_outcome"]
                 self.assertEqual({k:latest[k] for k in next_window},next_window)
                 self.assertEqual(latest["target"],"LONG")
@@ -152,7 +164,12 @@ class DailyTests(unittest.TestCase):
         freq = active.references[votes["training_sha256"]]
         new_loss = sum((p-int(k=="LONG"))**2 for k,p in zip(CLASSES,freq))
         self.assertNotAlmostEqual(old_loss,new_loss)
-        for agent in votes["agents"].values():
+        previous,current = votes["fit_scores"]
+        self.assertEqual(previous,settled)
+        self.assertEqual((current["recorded"],current["matured"],current["pending"]),(9,1,1))
+        for name,agent in votes["agents"].items():
+            self.assertAlmostEqual(previous["agents"][name]["frequency_brier"],old_loss)
+            self.assertAlmostEqual(current["agents"][name]["frequency_brier"],new_loss)
             self.assertAlmostEqual(agent["frequency_brier"],(old_loss+new_loss)/2)
             self.assertAlmostEqual(agent["frequency_minus_model"],agent["frequency_brier"]-agent["brier"])
         self.assertFalse(report["orders_enabled"])

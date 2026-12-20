@@ -31,6 +31,18 @@ def run(folder):
             assert report["summary"] == event["snapshot"]["summary"]
             assert votes["recorded"] == i+1 and votes["gap"] == votes["missing"] == 0
             assert votes["daily_fits"] == (1 if i<288 else 2)
+            fits = votes["fit_scores"]
+            assert len(fits)==votes["daily_fits"]
+            assert fits[-1]["matured"]==votes["active_matured"]
+            assert fits[0]["recorded"]==288
+            assert fits[0]["matured"]=={287:40,288:41,301:42,302:42}[i]
+            for field in ("recorded","matured","pending","gap","missing","awaiting_record"):
+                assert sum(fit[field] for fit in fits)==votes[field]
+            for name,pooled in votes["agents"].items():
+                parts = [fit["agents"][name] for fit in fits if fit["matured"]]
+                for field in ("brier","frequency_brier","frequency_minus_model"):
+                    combined = sum(part[field]*part["scored"] for part in parts)/pooled["scored"]
+                    assert abs(combined-pooled[field])<1e-12
             assert report["poll_health"]["uninterrupted_day"] == (i>=288)
             assert report["poll_health"]["news_covered_day"] == (i>=288)
             assert status["checks"]["forecasts"] == ("AWAITING_OUTCOME" if 288<=i<302 else "SCORED")

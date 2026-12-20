@@ -74,6 +74,11 @@ def run(path):
             assert page.locator("#btc-windows li").count()==1
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            selector = page.locator("#fit-select")
+            assert selector.locator("option").all_text_contents()==["전체 기간","현재 · 01-01 11:50 UTC"]
+            assert not page.locator("#fit-counts").is_visible()
+            selector.select_option(index=1)
+            assert "저장 1회 · 결과 확정 0개 · 결과 대기 1개" in page.locator("#fit-counts").inner_text()
             assert page.locator("#delayed-books li").count()==4
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             receipts = page.locator("#delayed-books li").first.locator(".fill-receipt")
@@ -132,6 +137,8 @@ def run(path):
                 assert not page.locator("#panel-thresholds").is_visible()
                 assert not page.locator("#panel-review").is_visible()
                 assert not page.locator("#forward-scores li").count()
+                assert not page.locator("#fit-scope").is_visible()
+                assert not selector.locator("option").count()
                 assert not page.locator("#minutes").is_visible()
                 assert not page.locator("#delayed").is_visible()
                 assert page.locator("#decision").inner_text()=="모의 진입 대기"
@@ -204,6 +211,8 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
             assert "브라이어" in page.locator("#model-history").inner_text()
+            assert selector.input_value()==""
+            selected = selector.select_option(index=1)[0]
             assert "보유 중" in page.locator("#delayed-books").inner_text()
             protection = page.locator("#delayed-books .protection")
             assert protection.count()==2
@@ -236,6 +245,12 @@ def run(path):
             assert "최근 채점" in page.locator("#forward-outcome").inner_text()
             assert page.locator("#forward-scores").inner_text().count("학습 빈도 기준")==3
             assert page.locator("#forward-reference").is_visible()
+            assert selector.input_value()==selected
+            assert "실제 결과 · 상승 1개 · 하락 0개 · 중립 0개" in page.locator("#fit-targets").inner_text()
+            assert page.locator("#forward-scores").inner_text().count("개선폭")==3
+            assert "최근 채점 당시" not in page.locator("#forward-scores").inner_text()
+            selector.select_option(index=0)
+            assert page.locator("#forward-scores").inner_text().count("최근 채점 당시")==3
             for i in range(9,16):
                 poll = observe(path,provider="bybit",market_fetch=lambda _:market(i),
                                news_fetch=rss,clock=lambda:NOW+timedelta(minutes=i*5))
@@ -281,6 +296,8 @@ def run(path):
             assert page.locator("#forward-scores li").count()==0
             assert not page.locator("#forward-outcome").inner_text()
             assert not page.locator("#forward-reference").is_visible()
+            assert not page.locator("#fit-targets").text_content()
+            assert not selector.locator("option").count()
             assert not page.locator("#delayed").is_visible()
             assert not page.locator("#delayed-books").inner_text()
             assert not page.locator("#delayed-books .fill-receipt").count()

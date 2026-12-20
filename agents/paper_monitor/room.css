@@ -76,6 +76,11 @@ header span{font-size:12px}
 #model-history li span{min-width:160px}
 #forward-status{margin-top:8px}
 #forward-status.warning{color:var(--gold)}
+#fit-scope{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+#fit-scope label{font-weight:600;font-size:14px}
+#fit-select{display:block;max-width:100%;margin:8px 0;padding:10px 8px;font:inherit;font-size:14px;color:inherit;background:#0c1523;border:1px solid #405370;border-radius:8px}
+#fit-scope p{word-break:keep-all;margin-top:4px}
+#forward-scores .warning{color:var(--gold)}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
