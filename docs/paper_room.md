@@ -199,3 +199,39 @@ the observer database. Overlapping bars must match exactly. The review
 expires 24 hours after the training cutoff by market time. The monitor
 computes the opinion separately from the audited book. It performs no model
 service calls. Retraining or changing the dataset can change this opinion.
+
+## Check collector health against the ledger
+
+Keep the observer's complete JSON Lines output next to the private database.
+Use an empty pair of files for a new session. Append on every subsequent
+invocation so previously committed observations remain available for comparison.
+
+```sh
+umask 077
+python -m agents.paper_room_observer ../room.sqlite --provider bybit --public --polls 289 >> ../room.jsonl
+python -m agents.paper_room_audit ../room.sqlite --poll-log ../room.jsonl
+python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl
+```
+
+The read-only audit and monitor can also run while the collector runs.
+Each inserted snapshot in the log must match the next committed observation.
+A duplicate references the same decision and can update the displayed feed
+health. An error invalidates the current decision immediately. Any truncated,
+missing or conflicting insertion prevents verification. During the short
+interval between a database commit and the log flush, the monitor may hide
+the result until its next successful refresh. Preserve both files to
+investigate persistent discrepancies.
+
+The audit independently recomputes every recorded position, realized P&L,
+fee total, drawdown and rejection count. It exposes two time measurements.
+
+- `continuous_market_day` checks coverage by five-minute candle timestamps.
+- `poll_health.uninterrupted_day` requires 86,400 elapsed seconds between
+  successful polls in the current uninterrupted streak. A failure or
+  backfilled gap restarts the clock at the next new observation. An initial
+  poll late in a bar can leave 289 polls short of 24 hours. In that case
+  append a further poll after the remaining time has elapsed.
+
+News degradation is counted separately. The log cannot prove that an
+unrecorded failure never happened. Without `--poll-log`, only book and
+bar checks are available. Neither flag authorizes a strategy or an order.

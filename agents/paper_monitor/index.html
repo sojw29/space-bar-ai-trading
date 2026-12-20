@@ -16,8 +16,13 @@
 </div></header>
 <main>
   <div class="bar"><h1>트레이딩룸 관제</h1><button id="refresh">새로고침</button></div>
-  <p id="status" role="status">장부 대조 중…</p>
+  <div class="bar" id="health"><p id="status" role="status">장부 대조 중…</p><small id="age"></small></div>
   <div id="content" hidden>
+    <details id="polls" hidden>
+      <summary>수집 상태 <span id="poll-summary"></span></summary>
+      <dl class="numbers" id="poll-metrics"></dl>
+      <p id="poll-notes"></p>
+    </details>
     <div class="grid">
       <section>
         <div class="bar"><h2>BTC / USDT <small>5분봉</small></h2><small id="venue"></small></div>

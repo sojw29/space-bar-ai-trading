@@ -101,6 +101,26 @@ function showAdvisory(advisory){
   }
 }
 
+function showPolls(health){
+  $('polls').hidden = !health;
+  if (!health) return;
+  const failed = health.market_status==='FAILED';
+  const degraded = health.latest_news_status &&
+    Object.values(health.latest_news_status).some(s=>s!=='OK');
+  $('poll-summary').textContent = (failed?'최근 시세 수집 실패':degraded?'뉴스 일부 제한':'최근 수집 성공')+
+    ' · '+utc(Date.parse(health.last_poll_utc));
+  $('poll-summary').classList.toggle('warning',failed || degraded);
+  const minutes = Math.floor(health.uninterrupted_seconds/60);
+  metrics('poll-metrics',[
+    ['수집 시도',health.attempts+'회'],['시세 실패',health.failures+'회'],
+    ['중복 수집',health.duplicates+'회'],['뉴스 제한',health.degraded_news_polls+'회'],
+    ['연속 시세 관측',Math.floor(minutes/60)+'시간 '+minutes%60+'분'],
+    ['시세 24시간',health.uninterrupted_day?'기록 확보':'미충족']
+  ]);
+  $('poll-notes').textContent = (health.last_failure_utc?'최근 시세 실패 '+utc(Date.parse(health.last_failure_utc))+' · ':'')+
+    '연속 시간은 실패나 누락 뒤 새로 관측한 봉부터 계산합니다. 뉴스 상태와 전략 검증은 별도입니다.';
+}
+
 function render(data){
   const m = data.monitor, s = data.summary;
   const {meeting,guard,reason,next_intent:intent} = m.latest;
@@ -132,7 +152,10 @@ function render(data){
       node('strong',directions[v.decision],v.decision==='LONG'?'up':v.decision==='SHORT'?'down':''));
     return item;
   }));
-  $('sources').textContent = Object.entries(m.news.sources).map(([name,r])=>name+' '+sources[r.status]).join(' · ');
+  showPolls(data.poll_health);
+  const fresh = data.poll_health?.latest_news_status;
+  $('sources').textContent = Object.entries(m.news.sources).map(([name,r])=>
+    name+' '+sources[fresh?.[name] ?? r.status]).join(' · ');
   $('news').replaceChildren(...m.news.articles.map(a=>{
     const item = node('li',a.title);
     item.append(node('small',a.source+' · 관측 '+utc(Date.parse(a.observed_at_utc))));
@@ -153,21 +176,25 @@ function render(data){
   chart();
 }
 
-let busy=false, receivedAt, age, latest;
+let busy=false, receivedAt, receivedWall, age, latest, failed, serverStale;
 function status(){
   if ($('content').hidden) return;
-  const elapsed = performance.now()-receivedAt;
-  const stale = age+elapsed>=300000;
+  const elapsed = Math.max(performance.now()-receivedAt,Date.now()-receivedWall);
+  const stale = serverStale || age+elapsed>=300000;
   $('status').className = stale ? 'warning':'';
-  $('status').textContent = (stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료')+
-      ' · 마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor((age+elapsed)/1000)+'초';
-  if (stale) $('decision').textContent = '과거 판단 · 시세 지연';
+  const label = failed?'시세 수집 실패 · 마지막 기록만 표시':stale?'시세 지연 · 마지막 기록만 표시':'장부 확인 완료';
+  if ($('status').textContent!==label) $('status').textContent = label;
+  $('age').textContent = '마지막 관측 '+latest+' · 봉 마감 후 '+Math.floor((age+elapsed)/1000)+'초';
+  if (stale) {
+    $('decision').textContent = failed?'과거 판단 · 수집 실패':'과거 판단 · 시세 지연';
+    $('reason').textContent = '현재 판단을 확인할 수 없습니다. 아래 수치와 뉴스는 마지막 관측 기록입니다.';
+  }
 }
 
 async function refresh(){
   if (busy) return;
   busy = true;
-  const started = performance.now();
+  const started = performance.now(), wall = Date.now();
   try {
     const response = await fetch('/api/room',{cache:'no-store',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(12000)});
     if (response.status===401) throw Error('auth');
@@ -175,19 +202,23 @@ async function refresh(){
     const data = await response.json();
     render(data);
     receivedAt = started;
+    receivedWall = wall;
+    failed = data.poll_health?.market_status==='FAILED';
+    serverStale = data.stale!==false || failed;
     age = data.age_ms;
     latest = utc(Date.parse(data.latest_utc));
     status();
   } catch (err) {
     $('content').hidden = true;
     bars=[];
+    $('age').textContent='';
     $('status').className = 'warning';
     $('status').textContent = err.message==='auth'?'접근이 제한됩니다. 현재 세션의 개인 주소를 사용하세요.':
       '장부를 검증할 수 없습니다. 다음 갱신 때 다시 확인합니다.';
   } finally { busy=false; }
 }
 $('refresh').onclick = refresh;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden) refresh();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){status();refresh();}});
 setInterval(status,1000);
 setInterval(()=>{if(!document.hidden) refresh();},20000);
 refresh();

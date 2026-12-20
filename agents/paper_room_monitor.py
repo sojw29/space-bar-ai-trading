@@ -21,18 +21,20 @@ ROUTES = {
 }
 
 
-def snapshot(database, clock=time.time, advisory=None):
-    report = audit(database, with_monitor=True, advisory=advisory)
-    now_ms = int(clock()*1000)
+def snapshot(database, clock=time.time, advisory=None, poll_log=None):
+    report = audit(database, with_monitor=True, advisory=advisory, poll_log=poll_log)
+    now = clock()
+    now_ms = int(now*1000)
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
-    if now_ms < datetime.fromisoformat(report["latest_utc"]).timestamp()*1000:
+    health = report.get("poll_health", {})
+    if now < datetime.fromisoformat(health.get("last_poll_utc",report["latest_utc"])).timestamp():
         raise ValueError("CLOCK_ROLLBACK")
     report["age_ms"] = now_ms - close_ms
-    report["stale"] = report["age_ms"] >= INTERVAL_MS
+    report["stale"] = report["age_ms"] >= INTERVAL_MS or health.get("market_status") == "FAILED"
     return report
 
 
-def server(database, *, port=0, clock=time.time, advisory=None):
+def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
 
@@ -68,9 +70,9 @@ def server(database, *, port=0, clock=time.time, advisory=None):
             if not reading.acquire(blocking=False):
                 return self.respond(503)
             try:
-                body = encode(snapshot(database,clock,advisory)).encode()
+                body = encode(snapshot(database,clock,advisory,poll_log)).encode()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
-                    OverflowError, AttributeError, OSError):
+                    OverflowError, AttributeError, OSError, RecursionError):
                 return self.respond(503)
             finally:
                 reading.release()
@@ -85,9 +87,10 @@ def main():
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--training-btc", type=Path, help="Optional same-source V244 history ending during warm-up")
+    parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
     args = parser.parse_args()
     advisory = Advisory.from_history(read_history(args.training_btc)) if args.training_btc else None
-    httpd, token = server(args.database,port=args.port,advisory=advisory)
+    httpd, token = server(args.database,port=args.port,advisory=advisory,poll_log=args.poll_log)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

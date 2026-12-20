@@ -11,9 +11,10 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_observer import encode
+from agents.paper_room_poll_health import reconcile_polls
 
 
-def audit(path, *, with_monitor=False, advisory=None):
+def audit(path, *, with_monitor=False, advisory=None, poll_log=None):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -27,6 +28,7 @@ def audit(path, *, with_monitor=False, advisory=None):
         if any(bar["timestamp_ms"] != stamp for bar,(stamp,_) in zip(history,stored)):
             raise ValueError("STORED_TIMESTAMP_MISMATCH")
         rebuilt = replay(history,trace=True)
+        digests = []
         prior_count = count = backfilled = degraded = 0
         previous_time = None
         # Incrementally reproduce encode(stored[:n]) without quadratic hashing.
@@ -34,6 +36,7 @@ def audit(path, *, with_monitor=False, advisory=None):
         for stamp,payload,digest in db.execute("SELECT stamp,value,digest FROM observations ORDER BY stamp"):
             if sha256(payload.encode()).hexdigest() != digest:
                 raise ValueError("OBSERVATION_MISMATCH")
+            digests.append(digest)
             row = json.loads(payload)
             n = row["history_bars"]
             if (type(n) is not int or n < LOOKBACK or n <= prior_count or n > len(history)
@@ -63,13 +66,15 @@ def audit(path, *, with_monitor=False, advisory=None):
                         <= datetime.fromisoformat(article["observed_at_utc"]) <= observed):
                     raise ValueError("INVALID_NEWS_TIME")
             missed = n-prior_count-1 if count else 0
-            if row["backfilled_bars"] != missed or row["latest"] != rebuilt["timeline"][n-LOOKBACK]:
+            if (type(row["backfilled_bars"]) is not int or row["backfilled_bars"] != missed
+                    or encode(row["latest"]) != encode(rebuilt["timeline"][n-LOOKBACK])
+                    or encode(row["summary"]) != encode(rebuilt["summaries"][n-LOOKBACK])):
                 raise ValueError("REPLAY_DIVERGENCE")
             backfilled += missed
             degraded += int(row["news"]["degraded"])
             count += 1
             prior_count,previous_time = n,observed
-        if not count or prior_count != len(history) or row["summary"] != rebuilt["summary"]:
+        if not count or prior_count != len(history):
             raise ValueError("INCOMPLETE_LEDGER")
     elapsed = (stored[-1][0]-stored[LOOKBACK-1][0]) // 1000
     result = {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
@@ -78,6 +83,8 @@ def audit(path, *, with_monitor=False, advisory=None):
             "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
 
+    if poll_log is not None:
+        result["poll_health"] = reconcile_polls(poll_log, digests)
     if with_monitor:
         # Use this same read transaction's verified values. Never re-open the
         # database between reconciliation and selecting the displayed decision.
@@ -97,4 +104,6 @@ def audit(path, *, with_monitor=False, advisory=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Check local shadow book and observation consistency")
     parser.add_argument("database",type=Path)
-    print(encode(audit(parser.parse_args().database)))
+    parser.add_argument("--poll-log", type=Path, help="Full JSON Lines observer output for this book")
+    args = parser.parse_args()
+    print(encode(audit(args.database, poll_log=args.poll_log)))
