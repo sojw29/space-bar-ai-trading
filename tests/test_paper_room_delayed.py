@@ -40,6 +40,67 @@ def case(rows, mode="reviewed", cost="base", **options):
 
 
 class DelayedTests(unittest.TestCase):
+    def test_overlap_distinguishes_support_opposition_and_final_confirmation(self):
+        rows = candles(60)
+        for i in (55,56,57,58):
+            rows[i]["volume"] = 3000.
+        evidence,votes,now = sample(rows,decision="WAIT")
+        for i,n in ((54,3),(55,1),(56,2),(57,2),(59,2)):
+            ballot = votes[i][1]
+            for v in ballot["votes"][:n]:
+                v.update(decision="LONG",reason="DIRECTIONAL")
+            if i in (54,57):
+                ballot.update(decision="LONG",reason="CONFIRMED")
+            if i==56:
+                ballot["votes"][2].update(decision="SHORT",reason="DIRECTIONAL")
+                ballot["reason"] = "DISAGREEMENT"
+        delayed = compare(evidence,dict(reversed(votes.items())),now)
+        x = delayed["signal_overlap"]
+        self.assertEqual(x["paired"],6)
+        self.assertEqual(x["on_rule_long"],[1,1,2,1])
+        self.assertEqual(x["outside_rule_long"],[0,0,1,0])
+        self.assertEqual(x["agents_on_rule_long"]["ECHO"],{"LONG":1,"WAIT":3,"SHORT":1})
+        self.assertEqual(x["confirmed"],2)
+        self.assertEqual(x["panel_blocks"],{"DISAGREEMENT":1,"NO_CONFIRMATION":2})
+        self.assertEqual(x["rule_blocks"],{"VOLUME_UNCONFIRMED":1})
+        self.assertEqual(x["last_rule_long"]["signal_ms"],rows[58]["timestamp_ms"])
+        self.assertEqual(x["last_outside_majority"]["signal_ms"],rows[59]["timestamp_ms"])
+        self.assertEqual(x["last_outside_majority"]["rule_votes"]["ORBIT"],"WAIT")
+        for pair in delayed["scenarios"].values():
+            self.assertEqual(pair["reviewed"]["candidates"],1)
+        votes[58][1]["votes"][0]["decision"] = "SHORT"
+        self.assertEqual(x["last_rule_long"]["panel"]["votes"][0]["decision"],"WAIT")
+
+    def test_overlap_excludes_missing_forecasts_even_when_rule_would_buy(self):
+        rows = candles(59)
+        rows[55]["volume"] = rows[56]["volume"] = 3000.
+        evidence,votes,now = sample(rows,gaps=(55,),missing=(56,58),decision="WAIT")
+        delayed = compare(evidence,votes,now)
+        self.assertEqual((delayed["market_gaps"],delayed["missing_records"],delayed["awaiting_record"]),(1,1,1))
+        x = delayed["signal_overlap"]
+        self.assertEqual(x["paired"],2)
+        self.assertEqual(x["on_rule_long"],[1,0,0,0])
+        self.assertEqual(x["outside_rule_long"],[1,0,0,0])
+        self.assertIsNone(x["last_outside_majority"])
+        self.assertEqual(x["last_rule_long"]["signal_ms"],rows[54]["timestamp_ms"])
+
+    def test_two_long_votes_cannot_override_a_bearish_or_risk_verdict(self):
+        rows = candles(56)
+        # A large fall rolls out of the 20-return risk window at bar 55.
+        for i,row in enumerate(rows):
+            price = 120.-.12*i-(15 if i>=35 else 0)
+            row.update(open=price+.04,close=price,high=price+.05,low=price-.05)
+        evidence,votes,now = sample(rows)
+        for i,reason in ((54,"RISK_VETO"),(55,"NO_CONFIRMATION")):
+            votes[i][1].update(decision="WAIT",reason=reason)
+        delayed = compare(evidence,votes,now)
+        x = delayed["signal_overlap"]
+        self.assertEqual(x["outside_rule_long"],[0,0,0,2])
+        self.assertEqual(x["rule_blocks"],{"VOLATILITY_VETO":1,"LONG_ONLY":1})
+        self.assertEqual(x["last_outside_majority"]["verdict"],"SHORT")
+        self.assertIsNone(x["last_rule_long"])
+        self.assertEqual(delayed["scenarios"]["base"]["reviewed"]["candidates"],0)
+
     def test_historical_control_keeps_identical_test_range_and_is_not_field_evidence(self):
         rows = history(2040)
         result = historical(rows)

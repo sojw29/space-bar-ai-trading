@@ -1,7 +1,9 @@
-"""Match closed delayed rule positions to the original panel at the entry signal."""
+"""Compare verified meetings and match delayed positions to their original votes."""
+from collections import Counter
 from math import isclose
 
-from agents.paper_room import POLICY
+from agents.paper_room import LOOKBACK, POLICY
+from agents.paper_room_advisors import CLASSES, FEATURES
 from agents.paper_room_audit import CHART_BARS
 
 
@@ -85,6 +87,55 @@ def _entry_review(record):
     return {"evidence_ms":int(issued.timestamp()*1000),
             "decision":discussion["decision"],"reason":discussion["reason"],
             "votes":[{k:v[k] for k in ("agent","decision","reason")} for v in discussion["votes"]]}
+
+
+def signal_overlap(evidence, votes):
+    """Count matching signal bars before any position, scheduling or cost filters."""
+    history, steps, _ = evidence
+    on_rule, off_rule = [0]*4, [0]*4
+    agents = {name:dict.fromkeys(CLASSES,0) for name in FEATURES}
+    rule_blocks, panel_blocks = Counter(), Counter()
+    last_rule = last_outside = None
+    confirmed = 0
+    for i in range(min(votes),len(history)):
+        if i not in votes:
+            continue
+        meeting = steps[i-LOOKBACK+1]["meeting"]
+        discussion = votes[i][1]
+        ballot = discussion["votes"]
+        count = sum(v["decision"]=="LONG" for v in ballot)
+        if meeting["verdict"]=="LONG":
+            on_rule[count] += 1
+            last_rule = i
+            for vote in ballot:
+                agents[vote["agent"]][vote["decision"]] += 1
+            if discussion["decision"]=="LONG":
+                confirmed += 1
+            else:
+                panel_blocks[discussion["reason"]] += 1
+        else:
+            off_rule[count] += 1
+            if count>=2:
+                reason = "LONG_ONLY" if meeting["verdict"]=="SHORT" else meeting["review"]
+                rule_blocks[reason] += 1
+                last_outside = i
+
+    def detail(index):
+        if index is None:
+            return None
+        meeting = steps[index-LOOKBACK+1]["meeting"]
+        return {"signal_ms":history[index]["timestamp_ms"],
+                "verdict":meeting["verdict"],"review":meeting["review"],
+                "rule_votes":{v["agent"]:v["decision"] for v in meeting["analysis"]["agents"]},
+                "panel":_entry_review(votes[index])}
+
+    if (sum(on_rule)+sum(off_rule)!=len(votes) or
+            any(sum(counts.values())!=sum(on_rule) for counts in agents.values())):
+        raise ValueError("UNPAIRED_SIGNAL_COUNTS")
+    return {"paired":len(votes),"on_rule_long":on_rule,"outside_rule_long":off_rule,
+            "agents_on_rule_long":agents,"confirmed":confirmed,"panel_blocks":dict(panel_blocks),
+            "rule_blocks":dict(rule_blocks),"last_rule_long":detail(last_rule),
+            "last_outside_majority":detail(last_outside)}
 
 
 class DelayedAttribution:

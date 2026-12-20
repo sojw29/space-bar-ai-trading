@@ -1776,6 +1776,49 @@ initiate a trade, veto an exit or override a loss limit.
   records keep this check open. Expiry and forecast scores remain
   separate checks.
 
+### Match rule signals with model votes on the same bar
+
+Expand **같은 봉의 규칙 판단과 모델 상승표** in the delayed comparison.
+The command-line reports and monitor expose `delayed.signal_overlap`
+once across both cost cases. A row enters this comparison only if a
+model discussion exists for that exact rule signal bar. Gaps, missing
+forecasts and records still due are excluded. Each bar has one vote
+per model. The retrospective commands use their hypothetical meetings.
+This comparison includes bars outside the seven-bar probability grid.
+
+- `on_rule_long` and `outside_rule_long` each count bars with zero,
+  one, two and three LONG votes in that order. The first group requires
+  a LONG rule verdict after the volume and volatility checks. The
+  second includes SHORT and WAIT. Both groups together cover `paired`.
+- `agents_on_rule_long` counts each model's opinions on the first group.
+  `confirmed` counts final LONG discussions. `panel_blocks` explains
+  the remainder. A third trader's opposition or missing evidence can
+  still block two LONG votes.
+- For bars outside the first group with two or more LONG votes,
+  `rule_blocks` explains the rule result. A bearish consensus is
+  labeled `LONG_ONLY`. Inspect `last_outside_majority` for the six
+  rule ballots and the separate three-model discussion. The same name
+  can identify a rule and a model making different assessments.
+  `last_rule_long` retains the latest matched buy signal independently.
+  Chart links use signal bar opens, even when forecasts were saved later.
+
+These counts precede holdings, exits in progress, cooldowns and book
+risk checks. A rule signal need not be an eligible entry or a fill.
+No opinion carries forward to another bar. The counts never change
+the strategy, entry timing or execution screen.
+
+Through the 2026-12-20 11:05 UTC collection cycle, Bybit had three
+rule buy signals in 88 paired bars and OKX had four in 81. All three
+models voted WAIT on each of those signals. A separate replay of the
+feature scaling experiment reproduced the previous reports after
+removing the new field. Its 625 rule buy signals across 16,943 test
+bars had zero model LONG votes. The only two bars with two LONG votes
+were 2026-10-29 01:45 and 20:40 UTC. In both cases the scaled ATLAS
+and ORBIT models voted LONG, ECHO abstained, and the ATLAS, ORBIT,
+ECHO and PULSE rules all voted SHORT. This describes disagreement on
+inspected data. It cannot justify moving votes in time or trading
+against the rules.
+
 ### Check both sides of the delayed comparison
 
 For each cost scenario the two differences shown in the monitor use

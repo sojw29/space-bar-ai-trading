@@ -123,6 +123,18 @@ def run(path):
             assert "규칙 · 청산 표본 부족, 체결 대기" in differences.first.inner_text()
             assert "실현손익 차이 0.0000 USDT" in differences.first.inner_text()
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
+            page.click("#signal-review summary")
+            signals = page.locator("#signal-overlap")
+            assert "비교 1봉 · 규칙 매수 1회" in signals.inner_text()
+            assert signals.locator("td").all_text_contents()==["0","1","0","0","0","0","0","0"]
+            assert "ATLAS · 상승 0회 · 하락 1회" in signals.inner_text()
+            assert "ECHO · 상승 1회" in signals.inner_text()
+            assert "모델 간 반대 의견 1회" in signals.inner_text()
+            assert "최종 매수 동의 0회" in signals.inner_text()
+            assert "최근 규칙 매수 신호 01-01 11:55 UTC" in signals.inner_text()
+            signals.locator("button").click()
+            assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
+            page.click("#candle-reset")
             receipts = page.locator("#delayed-books li").first.locator(".fill-receipt")
             assert receipts.count()==1
             receipts.first.locator("summary").click()
@@ -187,6 +199,7 @@ def run(path):
                 assert not selector.locator("option").count()
                 assert not page.locator("#minutes").is_visible()
                 assert not page.locator("#delayed").is_visible()
+                assert not signals.text_content()
                 assert page.locator("#decision").inner_text()=="모의 진입 대기"
                 assert "private diagnostic" not in page.content()
                 assert page.evaluate("document.documentElement.scrollWidth")<=320
@@ -341,6 +354,7 @@ def run(path):
             page.locator("#fit-counts").get_by_text("예측 미기록 1개",exact=False).wait_for()
             assert "저장 여부 재확인 필요" not in page.locator("#forward-status").inner_text()
             assert "예측 미기록 7개" in page.locator("#delayed-status").inner_text()
+            assert "비교 1봉 · 규칙 매수 1회" in signals.inner_text()
             assert "저장 대기" not in page.locator("#delayed-status").inner_text()
             poll = observe(path,provider="bybit",market_fetch=lambda _:market(8),
                            news_fetch=rss,clock=lambda:NOW+timedelta(minutes=40))
@@ -485,6 +499,7 @@ def run(path):
             assert not page.locator("#delayed-books .fill-receipt").count()
             assert differences.count()==0
             assert not page.locator("#control-outcomes").inner_text()
+            assert not signals.text_content()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
             assert status.inner_text()=="기록 검증 실패"

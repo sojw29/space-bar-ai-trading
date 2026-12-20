@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK, Intent, _Book
 from agents.paper_room_checks import Settlement
-from agents.paper_room_outcomes import ControlOutcomes, DelayedAttribution
+from agents.paper_room_outcomes import ControlOutcomes, DelayedAttribution, signal_overlap
 from agents.paper_room_research import MIN_TRADES, _failures
 
 
@@ -159,6 +159,7 @@ def compare(evidence,votes,now):
     blocked = gaps or missing or awaiting or any(
         c["control_blockers"] or c["reviewed"]["failures"] for c in cases.values())
     return {"first_signal_ms":history[first]["timestamp_ms"], "bars":len(history)-first,
+            "signal_overlap":signal_overlap(evidence,votes),
             "market_gaps":gaps, "missing_records":missing, "awaiting_record":awaiting,
             "minimum_closed_trades":MIN_TRADES, "scenarios":cases,
             "screen":"BLOCKED" if blocked else "REVIEW_REQUIRED", "paper_only":True,

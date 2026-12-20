@@ -543,6 +543,55 @@ function showBookDifference(label,pair){
   $('book-differences').append(card);
 }
 
+function showSignalOverlap(data){
+  const {paired,on_rule_long:on,outside_rule_long:off,confirmed,agents_on_rule_long:agents,
+    panel_blocks:panelBlocks,rule_blocks:ruleBlocks,last_rule_long:last,last_outside_majority:outside} = data.signal_overlap;
+  const sum = counts=>counts.reduce((a,b)=>a+b,0);
+  const proposals = sum(on), majority = off[2]+off[3];
+  if (paired!==data.bars-data.market_gaps-data.missing_records-data.awaiting_record ||
+      paired!==proposals+sum(off) || proposals!==confirmed+sum(Object.values(panelBlocks)) ||
+      majority!==sum(Object.values(ruleBlocks)) || Boolean(last)!==Boolean(proposals) ||
+      Boolean(outside)!==Boolean(majority)) throw Error();
+  const left = node('div',''), right = node('div','');
+  const table = node('table','');
+  table.setAttribute('aria-label','모델 상승표 수에 따른 규칙 판단 횟수');
+  for (const [i,values] of [['모델 상승표','0표','1표','2표','3표'],['규칙 매수',...on],['그 외',...off]].entries()){
+    const row = table.insertRow();
+    values.forEach((value,j)=>{
+      const cell = node(i && j?'td':'th',value);
+      if (!i || !j) cell.scope = i?'row':'col';
+      row.append(cell);
+    });
+  }
+  left.append(node('b','비교 '+paired+'봉 · 규칙 매수 '+proposals+'회'),table,
+    node('small','최종 매수 동의 '+confirmed+'회'));
+  for (const [reason,count] of Object.entries(panelBlocks)){
+    left.append(node('small','보류 · '+panelReason[reason]+' '+count+'회'));
+  }
+  if (last){
+    for (const [name,tally] of Object.entries(agents)){
+      if (sum(Object.values(tally))!==proposals) throw Error();
+      left.append(node('small',name+' · 상승 '+tally.LONG+'회 · 하락 '+tally.SHORT+'회 · 관망 '+tally.WAIT+'회'));
+    }
+    receiptBar(left,'최근 규칙 매수 신호',last.signal_ms);
+    showEntryVotes(left,last.panel);
+  }
+  right.append(node('b','규칙 매수 신호 없이 모델 상승 2표 이상 '+majority+'회'),
+    node('small','상승표가 모여도 규칙 매수 신호와 반대 의견·위험 검토를 모두 통과해야 합니다.'));
+  for (const [reason,count] of Object.entries(ruleBlocks)){
+    right.append(node('small',count+'회 · '+reasons[reason]));
+  }
+  if (outside){
+    receiptBar(right,'최근 불일치 봉',outside.signal_ms);
+    right.append(node('small','규칙 판단 · '+directions[outside.verdict]+' · '+
+      reasons[outside.verdict==='SHORT'?'LONG_ONLY':outside.review]));
+    right.append(node('small','규칙 투표 · '+Object.entries(outside.rule_votes)
+      .map(([name,side])=>name+' '+directions[side]).join(' · ')));
+    showEntryVotes(right,outside.panel);
+  }
+  $('signal-overlap').append(left,right);
+}
+
 function showDelayed(data){
   const expanded = new Set([...$('delayed-books').querySelectorAll('details[open]')].map(d=>d.dataset.key));
   const selected = new Map([...$('delayed-books').querySelectorAll('.closed-select')].map(s=>[s.dataset.book,s.value]));
@@ -550,6 +599,7 @@ function showDelayed(data){
   $('book-differences').replaceChildren();
   $('delayed-books').replaceChildren();
   $('control-outcomes').replaceChildren();
+  $('signal-overlap').replaceChildren();
   $('delayed-status').textContent = $('delayed-note').textContent = '';
   if (!data) return;
   if (data.orders_enabled!==false || data.paper_only!==true || data.used_for_book!==false ||
@@ -588,6 +638,7 @@ function showDelayed(data){
       $('delayed-books').append(item);
     }
   }
+  showSignalOverlap(data);
   const model = data.scenarios.base.reviewed;
   $('delayed-note').textContent = '기본 비용 기준 진입 후보 '+model.candidates+'건 중 모델 보류 '+
     model.model_vetoes+'건 · 각 비용 조건에서 두 장부 모두 '+data.minimum_closed_trades+'회 이상 청산해야 비교할 수 있습니다.';
