@@ -368,6 +368,16 @@ error record without a stale snapshot, and a failed poll makes the process
 exit nonzero after the last attempt. A service interruption can shorten the run.
 For an existing book with a complete log, use the checked resume command below. There is no order transport.
 
+The next scheduled read follows the last logged attempt, including a
+failure. If persisting a 12:00 UTC poll takes until 12:05:02, the next
+poll remains due at 12:05:15. At 12:05:20 it can run immediately. If
+a request itself fails at 12:05:02, that failure already counts as an
+attempt in the 12:05 slot. The next regular poll is due at 12:10:15.
+This also applies to the checked resume command. A suspension can skip
+whole slots. The collector never sends a burst of requests to make up
+for them. It realigns once if it wakes before a later slot's offset
+and stops on a second such suspension or an early clock reading.
+
 Use `--retry-once` to allow a single extra attempt after ten seconds for a
 late candle, temporary source failure, timeout, connection failure or HTTP
 408/500/502/503/504 response. The retry can only start inside the original
@@ -1319,12 +1329,41 @@ python -m agents.paper_room_monitor ../room.sqlite --poll-log ../room.jsonl --tr
 ```
 
 Run the monitor in another terminal if recording is still underway.
-Record attempts run immediately and then 60 seconds after each UTC
-five-minute boundary. Each invocation accepts 1–288 attempts. Choose a
-count that fits the remaining model lifetime. A failed attempt prints
+Record attempts run immediately and then target 60 seconds after each
+UTC five-minute boundary. A delay writing the previous result can
+leave the current slot open. The recorder uses it once, provided the
+60-second offset has passed. Otherwise it waits until the offset.
+Each invocation accepts 1–288 scheduled samples. Choose a count that
+fits the remaining model lifetime. A failed sample prints
 `UNVERIFIED` and makes the recorder exit nonzero after the run. It cannot
 fill in missed forecasts. Repeating a current record is idempotent.
 Inspection opens both databases read-only.
+
+If the collector sometimes finishes after the recorder starts, add
+`--wait-for-poll` to `record`. When the verified market log ends with
+a success and the last observed candle is exactly one slot behind,
+the recorder can wait ten seconds for the local files to advance. It
+then rechecks the same signal once. Both reads must match the trusted
+history, including the observer prefix read before waiting. The recorder
+uses the actual issuance time. It never requests prices or revises
+a prior forecast. The option leaves the public collector retry policy
+unchanged.
+
+The recorder emits one result per scheduled sample. A wait adds
+`waited_for_poll: true` to that result. No second read starts if the
+slot has closed, the clock regressed or ten seconds did not elapse.
+An unsuccessful market poll, a larger gap or an audit error does not
+trigger a wait. A failure yields no new checkpoint. Keep the last
+successful checkpoint for the next attempt.
+
+On 2026-12-20 an offline test withheld the latest successful observation
+and its corresponding vote on private copies of the Bybit and OKX sessions.
+With a simulated clock, the first read ran ten seconds before the original
+issuance time. Restoring the original observation during the wait reproduced
+the exact saved vote and checkpoint on both copies. Another read yielded
+a duplicate and left the totals at 114 and 107 forecasts respectively.
+The original sessions were untouched. This test supplies no additional
+elapsed collection time.
 
 A successful write requires an audited observation, a successful latest
 poll and matching training history. For signal candle index i, the

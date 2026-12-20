@@ -58,6 +58,27 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(report["poll_health"]["latest_news_status"]["theblock"],"OK")
         self.assertEqual(len(report["monitor"]["executions"]),1)
 
+    def test_clock_regression_after_validation_stops_before_scheduling(self):
+        times=iter([NOW+timedelta(minutes=10),NOW+timedelta(minutes=6)])
+        with self.assertRaisesRegex(RuntimeError,"CLOCK_ROLLBACK"):
+            self.run_session(clock=lambda:next(times),collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.waits,[])
+        self.assertEqual(self.log.read_bytes(),self.initial)
+
+    def test_suspend_during_restart_realigns_without_burst_or_fabricated_receipts(self):
+        def suspend(seconds):
+            self.waits.append(seconds)
+            self.now+=timedelta(seconds=592 if len(self.waits)==1 else seconds)
+        result=self.run_session(polls=2,sleep=suspend)
+        self.assertEqual(self.waits,[305,13,300])
+        self.assertEqual(result["appended"],2)
+        report=audit(self.book,poll_log=self.log,with_monitor=True)
+        self.assertEqual(report["observations"],3)
+        self.assertEqual(report["backfilled"],1)
+        self.assertEqual(report["poll_health"]["duplicates"],0)
+        self.assertEqual(report["poll_health"]["uninterrupted_bars"],2)
+        self.assertEqual(len(report["monitor"]["executions"]),1)
+
     def test_downtime_is_backfill_and_does_not_fabricate_receipts(self):
         self.now+=timedelta(minutes=16)
         status=self.run_session()

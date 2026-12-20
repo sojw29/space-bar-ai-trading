@@ -390,29 +390,116 @@ class ForwardVotesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"INVALID_SESSION_CHECKPOINT"):
                 parse_checkpoint(bad)
 
-    def test_recorder_preserves_prior_pin_after_failure_until_true_history_returns(self):
+    def run_recorder(self, sleep, *flags, emit=None):
         from agents import paper_room_forward_votes as cli
-        earlier=None
         events=[]
-        def emit(value,**kwargs):
+        def output(value,**kwargs):
             events.append(json.loads(value))
-        def read(*args,**options):
-            return record(*args,clock=lambda:self.now,**options)
+            if emit:
+                emit(len(events))
+        argv=["cli","record",str(self.db),str(self.log),str(self.journal),"unused",*flags]
+        with patch("sys.argv",argv),patch.object(cli,"read_history",return_value=[]), \
+             patch.object(cli,"load_advisory",return_value=self.advisor),patch.object(cli,"utc_now",lambda:self.now), \
+             patch.object(cli.time,"sleep",sleep),patch("builtins.print",output), \
+             patch("socket.socket",side_effect=AssertionError("network")):
+            return cli.main(),events
+
+    def test_delayed_output_and_late_observation_do_not_skip_a_sample(self):
+        waits=[]
+        def emit(n):
+            if n==1:
+                self.now=NOW+timedelta(seconds=320)  # Next slot, 30s past its open.
+        def advance(seconds):
+            waits.append(seconds)
+            target=self.now+timedelta(seconds=seconds)
+            if len(waits)==2:
+                self.now=target-timedelta(seconds=1)
+                item=observe(self.db,provider="bybit",market_fetch=lambda _:market(1),
+                             news_fetch=rss,clock=lambda:self.now)
+                with self.log.open("a") as out:
+                    out.write(encode(item)+"\n")
+            elif len(waits)==3:
+                self.poll(2)
+            self.now=target
+        status,events=self.run_recorder(advance,"--samples","3","--wait-for-poll",emit=emit)
+        self.assertEqual(waits,[30,10,290])
+        self.assertEqual(status,0)
+        self.assertEqual([e["status"] for e in events],["RECORDED"]*3)
+        self.assertEqual([e.get("waited_for_poll",False) for e in events],[False,True,False])
+        report=self.read()
+        self.assertEqual(report["recorded"],3)
+        self.assertEqual(report["delayed"]["missing_records"],0)
+        self.assertEqual(report["checkpoint"],events[-1]["checkpoint"])
+        self.assertEqual(report["forecast_timing"]["tightest"]["elapsed_us"],70000000)
+
+    def test_wait_is_opt_in_bounded_and_never_retries_a_failed_market(self):
+        self.now=NOW+timedelta(minutes=5)
+        def reject(_):
+            self.fail("unexpected second read")
+        def advance(seconds):
+            self.now+=timedelta(seconds=seconds)
+        original=self.now
+        self.assertEqual(self.run_recorder(reject)[0],1)
+        status,events=self.run_recorder(advance,"--wait-for-poll")
+        self.assertEqual(self.now,original+timedelta(seconds=10))
+        self.assertEqual((status,events[0]["status"]),(1,"UNVERIFIED"))
+        self.assertTrue(events[0]["waited_for_poll"])
+        self.assertNotIn("checkpoint",events[0])
+        self.now=original+timedelta(seconds=300)
+        self.assertEqual(self.run_recorder(reject,"--wait-for-poll")[0],1)
+        self.now=original
+        self.failure(self.now)
+        self.assertEqual(self.run_recorder(reject,"--wait-for-poll")[0],1)
+        self.assertFalse(self.journal.exists())
+
+    def test_no_forecast_after_wait_crosses_boundary_or_clock_rolls_back(self):
+        from agents import paper_room_forward_votes as cli
+        self.now=NOW+timedelta(seconds=580)  # Exactly ten seconds remain.
+        with patch.object(cli,"record",wraps=record) as reads:
+            self.assertEqual(self.run_recorder(lambda _:self.fail("late"),"--wait-for-poll")[0],1)
+            for seconds in (-1,9,290,300):
+                self.now=NOW+timedelta(minutes=5)
+                def jump(_):
+                    self.now+=timedelta(seconds=seconds)
+                self.assertEqual(self.run_recorder(jump,"--wait-for-poll")[0],1)
+            self.assertEqual(reads.call_count,5)
+        self.assertFalse(self.journal.exists())
+
+    def test_wait_rejects_rewritten_prefix_even_without_an_initial_pin(self):
+        self.now=NOW+timedelta(minutes=5)
+        def rewrite(seconds):
+            target=self.now+timedelta(seconds=seconds)
+            self.poll(1)
+            self.log.write_bytes(b" "+self.log.read_bytes())
+            self.now=target
+        status,events=self.run_recorder(rewrite,"--wait-for-poll")
+        self.assertEqual((status,events[0]["status"]),(1,"UNVERIFIED"))
+        self.assertNotIn("checkpoint",events[0])
+        self.assertFalse(self.journal.exists())
+
+    def test_scheduled_record_never_adopts_a_different_signal(self):
+        self.poll(1)
+        with self.assertRaisesRegex(ValueError,"OUTSIDE_FORECAST_WINDOW"):
+            record(*self.args,clock=lambda:self.now,expected_signal_ms=int(NOW.timestamp()//300-1)*300000)
+        self.assertFalse(self.journal.exists())
+
+    def test_recorder_preserves_prior_pin_after_failure_until_true_history_returns(self):
+        earlier=None
         def advance(seconds):
             nonlocal earlier
-            if len(events)==1:
+            target=self.now+timedelta(seconds=seconds)
+            if earlier is None:
                 earlier=self.journal.read_bytes()
                 self.journal.unlink()
                 self.now+=timedelta(seconds=1)
                 self.save()
+                self.poll(1)
             else:
                 self.journal.write_bytes(earlier)
-                self.poll(1)
-        argv=["cli","record",str(self.db),str(self.log),str(self.journal),"unused","--samples","3"]
-        with patch("sys.argv",argv),patch.object(cli,"read_history",return_value=[]), \
-             patch.object(cli,"load_advisory",return_value=self.advisor),patch.object(cli,"record",read), \
-             patch.object(cli.time,"sleep",advance),patch("builtins.print",emit):
-            self.assertEqual(cli.main(),1)
+                self.poll(2)
+            self.now=target
+        status,events=self.run_recorder(advance,"--samples","3")
+        self.assertEqual(status,1)
         self.assertEqual([e["status"] for e in events],["RECORDED","UNVERIFIED","RECORDED"])
         self.assertNotIn("checkpoint",events[1])
         self.assertEqual(events[-1]["checkpoint"],self.read()["checkpoint"])

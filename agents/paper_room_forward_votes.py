@@ -3,7 +3,7 @@ import argparse
 from bisect import bisect_right
 from collections import Counter
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -21,11 +21,17 @@ from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
-from agents.paper_room_timing import WindowTiming
+from agents.paper_room_timing import WindowTiming, slot_ms, wait_for_slot
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
 VERSION = "PAPER_FORWARD_VOTES_1"
+RECORD_OFFSET = 60
+POLL_WAIT = timedelta(seconds=10)
+
+
+class _AwaitingPoll(ValueError):
+    """The verified book still ends exactly one slot before the requested signal."""
 
 
 def _opinion(advisory, evidence, i):
@@ -92,16 +98,17 @@ def _verify(db, report, advisory, now, prior_head=None, *, capacity=MAX_RECORDS)
     return votes, previous
 
 
-def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None, isolate_traders=False):
+def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None,
+           isolate_traders=False, expected_signal_ms=None):
     """Only the latest successfully observed bar may receive one forecast."""
     if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
         raise ValueError("JOURNAL_PATH_COLLISION")
     book, log = Path(database), Path(poll_log)
     with watch_inputs(book,log,changed="FORECAST_INPUT_CHANGED") as ensure_current:
-        return _record(book,log,journal,advisory,clock,prefix,ensure_current,isolate_traders)
+        return _record(book,log,journal,advisory,clock,prefix,ensure_current,isolate_traders,expected_signal_ms)
 
 
-def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current,isolate_traders):
+def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current,isolate_traders,expected_signal_ms):
     report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
     prior = prefix.checkpoint().get("votes") if prefix is not None else None
     health = report["poll_health"]
@@ -111,6 +118,11 @@ def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current,isola
     history, _, _ = evidence
     i = len(history)-1
     stamp = history[i]["timestamp_ms"]
+    if expected_signal_ms is not None and stamp != expected_signal_ms:
+        if stamp == expected_signal_ms-INTERVAL_MS:
+            ensure_current()
+            raise _AwaitingPoll("OUTSIDE_FORECAST_WINDOW")
+        raise ValueError("OUTSIDE_FORECAST_WINDOW")
     daily = isinstance(advisory, DailyModels)
     if isolate_traders:
         advisory = isolated(advisory,history)
@@ -315,6 +327,48 @@ def inspect(database, poll_log, journal, advisory, *, clock=utc_now, checkpoint=
     return result
 
 
+def _sample(inputs, previous, started, *, isolate_traders, wait_for_poll):
+    """Bind even a delayed second read to the original candle and trusted prefix."""
+    slot = slot_ms(started)
+    baseline = previous
+    last = started
+
+    def checked_clock():
+        nonlocal last
+        now = utc_now()
+        if now.tzinfo is None or now < last:
+            raise ValueError("FORECAST_CLOCK_ROLLBACK")
+        last = now
+        return now
+
+    event = {"inserted":False,"status":"UNVERIFIED"}
+    for attempt in range(2):
+        try:
+            prefix = SessionPrefix(baseline)
+            inserted = record(*inputs,clock=checked_clock,prefix=prefix,isolate_traders=isolate_traders,
+                              expected_signal_ms=slot-INTERVAL_MS)
+            verified = prefix.checkpoint()
+            event.update(inserted=inserted,status="RECORDED" if inserted else "DUPLICATE",
+                         checkpoint=encode_checkpoint(verified))
+            return event,verified
+        except _AwaitingPoll:
+            if attempt or not wait_for_poll:
+                break
+            # Preserve even the previously unpinned observer prefix across the wait.
+            baseline = prefix.checkpoint()
+            before = utc_now()
+            if before.tzinfo is None or before < started or slot_ms(before+POLL_WAIT) != slot:
+                break
+            time.sleep(POLL_WAIT.total_seconds())
+            event["waited_for_poll"] = True
+            last = utc_now()
+            if last.tzinfo is None or last < before+POLL_WAIT or slot_ms(last) != slot:
+                break
+        except (ValueError,sqlite3.Error,OSError,KeyError,TypeError,IndexError,OverflowError):
+            break
+    return event,previous
+
+
 def main():
     parser = argparse.ArgumentParser(description="Local shadow forecasts, no market requests")
     parser.add_argument("mode",choices=("record","inspect"))
@@ -323,12 +377,14 @@ def main():
     parser.add_argument("journal",type=Path)
     parser.add_argument("training_btc",type=Path)
     parser.add_argument("--samples",type=int,default=1)
+    parser.add_argument("--wait-for-poll",action="store_true",
+                        help="Recheck a one-slot-late local observation once after ten seconds")
     parser.add_argument("--isolate-traders",action="store_true",help="Run each local trader prediction batch in a separate process")
     parser.add_argument("--daily-refit",action="store_true",help="Refit on the last seven completed days at each expiry")
     parser.add_argument("--expect-checkpoint",help="Require a previously verified paper session prefix")
     args = parser.parse_args()
-    if not 1 <= args.samples <= MAX_RECORDS or (args.mode=="inspect" and args.samples!=1):
-        parser.error("Invalid sample count")
+    if not 1 <= args.samples <= MAX_RECORDS or (args.mode=="inspect" and (args.samples!=1 or args.wait_for_poll)):
+        parser.error("Invalid recording options")
     advisory = load_advisory(read_history(args.training_btc),args.daily_refit)
     inputs = (args.database,args.poll_log,args.journal,advisory)
     if args.mode == "inspect":
@@ -336,18 +392,12 @@ def main():
         return 0
     previous = parse_checkpoint(args.expect_checkpoint) if args.expect_checkpoint is not None else {}
     failed = False
-    for index in range(args.samples):
-        if index:
-            time.sleep(300 - time.time()%300 + 60)
-        try:
-            prefix = SessionPrefix(previous)
-            inserted = record(*inputs,prefix=prefix,isolate_traders=args.isolate_traders)
-            previous = prefix.checkpoint()
-            event = {"inserted":inserted,"status":"RECORDED" if inserted else "DUPLICATE",
-                     "checkpoint":encode_checkpoint(previous)}
-        except (ValueError,sqlite3.Error,OSError,KeyError,TypeError,IndexError,OverflowError):
-            event = {"inserted":False,"status":"UNVERIFIED"}
-            failed = True
+    started = None
+    for _ in range(args.samples):
+        started = utc_now() if started is None else wait_for_slot(started,RECORD_OFFSET,utc_now,time.sleep)
+        event,previous = _sample(inputs,previous,started,isolate_traders=args.isolate_traders,
+                                wait_for_poll=args.wait_for_poll)
+        failed |= event["status"]=="UNVERIFIED"
         print(encode({**event,"checked_utc":utc_now().isoformat(),"orders_enabled":False}),flush=True)
     return int(failed)
 

@@ -54,6 +54,47 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(health["failures_by_code"], {"STALE_MARKET":1})
         self.assertEqual(health["uninterrupted_seconds"], 290)
 
+    def test_output_stall_before_or_after_next_target_preserves_current_bar(self):
+        for pause,delay in [(290,15),(292,13),(305,0),(310,0),(589,0),(890,15)]:
+            with self.subTest(pause=pause):
+                self.time=NOW
+                self.waits=[]
+                def collect(path,provider,clock):
+                    return {"poll_utc":clock().isoformat()}
+                stream=monitor(self.path,provider="bybit",polls=3,collect=collect,
+                               clock=lambda:self.time,sleep=self.sleep)
+                next(stream)
+                self.time+=timedelta(seconds=pause)
+                next(stream)
+                self.assertEqual(self.time,NOW+timedelta(seconds=pause+delay))
+                self.assertEqual(self.waits,[delay] if delay else [])
+                next(stream)
+                self.assertEqual(self.time,NOW+timedelta(seconds=1205 if pause==890 else 605))
+
+    def test_failure_crossing_boundary_consumes_that_slot_and_never_retries(self):
+        def fail(path,provider,clock):
+            self.time+=timedelta(seconds=295)
+            raise TimeoutError()
+        def collect(*args,**kwargs):
+            if self.time==NOW:
+                return fail(*args,**kwargs)
+            return {"poll_utc":self.time.isoformat()}
+        results=self.run_polls(collect,count=2)
+        self.assertEqual(len(results),2)
+        self.assertEqual(results[0]["error"],"NETWORK_TIMEOUT")
+        self.assertEqual(self.waits,[310])
+        self.assertEqual(self.time,NOW+timedelta(seconds=605))
+
+    def test_early_wake_clock_rollback_and_repeated_suspension_stop_reads(self):
+        for jump,error in [(-1,"CLOCK_ROLLBACK"),(300,"CLOCK_ROLLBACK"),(595,"UNSTABLE_SLOT_CLOCK")]:
+            self.time=NOW
+            collect=Mock(return_value={"poll_utc":NOW.isoformat()})
+            def suspend(seconds):
+                self.time+=timedelta(seconds=jump)
+            with self.assertRaisesRegex(RuntimeError,error):
+                self.run_polls(collect,count=2,sleep=suspend)
+            self.assertEqual(collect.call_count,1)
+
     def test_bound_to_one_retry_only_on_opt_in(self):
         calls = Mock(side_effect=URLError(TimeoutError("private")))
         self.assertEqual(len(self.run_polls(calls, retry=False)), 1)

@@ -19,6 +19,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import collect_news, fetch_rss
 from agents.paper_room_outbox import pending
+from agents.paper_room_timing import wait_for_slot
 
 
 def utc_now():
@@ -164,6 +165,7 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
         return item
 
 
+POLL_OFFSET = 15
 RETRY_DELAY = 10
 TRANSIENT = {"STALE_MARKET", "STALE_OR_INSUFFICIENT_CANDLES", "MARKET_TIMEOUT", "MARKET_SERVER_ERROR",
              "NETWORK_TIMEOUT", "CONNECTION_FAILED", "TEMPORARY_HTTP_FAILURE"}
@@ -201,17 +203,16 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
     """Poll now and then 15 seconds after each UTC five-minute boundary."""
     if type(polls) is not int or not 1 <= polls <= 289:
         raise ValueError("INVALID_POLL_COUNT")
-    for index in range(polls):
-        if index:
-            now = clock().timestamp()
-            sleep(300 - now % 300 + 15)
-        start = clock().timestamp()
+    previous = None
+    for _ in range(polls):
+        started = clock() if previous is None else wait_for_slot(previous,POLL_OFFSET,clock,sleep)
+        start = started.timestamp()
         for attempt in range(2 if retry_once else 1):
             try:
                 poll = collect(path, provider=provider, clock=clock)
             except (OSError, HTTPException, ValueError) as exc:
                 code = failure_code(exc)
-                failed_at = clock()
+                failed_at = previous = clock()
                 yield {"error": code, "poll_utc": failed_at.isoformat(),
                        "orders_enabled": False, "strategy_approved": False}
                 if attempt or not retry_once or code not in TRANSIENT:
@@ -226,6 +227,7 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
                 if not before + RETRY_DELAY <= clock().timestamp() < boundary:
                     break
             else:
+                previous = datetime.fromisoformat(poll["poll_utc"])
                 yield poll
                 break
 

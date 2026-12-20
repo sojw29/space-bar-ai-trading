@@ -154,9 +154,9 @@ class ObserverTests(unittest.TestCase):
             calls.append(path)
             if len(calls) == 1:
                 raise OSError("private message")
-            return self.poll()
+            return self.poll(1,clock=clock)
         result = list(monitor(self.path,provider="bybit",polls=2,collect=collect,
-                              sleep=waits.append,clock=lambda:NOW))
+                              sleep=waits.append,clock=lambda:NOW+timedelta(seconds=sum(waits))))
         self.assertEqual(waits,[305])
         self.assertNotIn("snapshot",result[0])
         self.assertNotIn("private",str(result[0]))
