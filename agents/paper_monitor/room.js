@@ -990,17 +990,56 @@ function showNews(news, summary, polls){
   if (!summary.latest_articles) $('news').append(node('li','해당 관측에서 확인한 기사가 없습니다.'));
 }
 
-function showDisagreement(c,primary,peer){
-  const detail = c.last_disagreement;
-  if (!detail) return;
-  const stamp = detail.bar_open_ms, a = detail.primary, b = detail.reference;
-  if (!Number.isInteger(stamp) || stamp<c.window_start_ms || stamp>c.bar_open_ms ||
-      (c.bar_open_ms-stamp)%300000!==0 || a.verdict===b.verdict || !c.different_verdicts) throw Error();
+function showDisagreement(c,primary,peer,previous){
+  const latest = c.last_disagreement;
+  const items = [...c.earlier_disagreements];
+  if (latest) items.push(latest);
+  if (items.length!==c.different_verdicts || items.length>c.paired_bars || items.length>288 ||
+      (!latest && items.length)) throw Error();
+  if (!latest) return;
+  let last = -1;
+  for (const detail of items){
+    const stamp = detail.bar_open_ms;
+    const index = bars.findIndex(bar=>bar.timestamp_ms===stamp);
+    if (!Number.isInteger(stamp) || stamp<=last || stamp<c.window_start_ms || stamp>c.bar_open_ms ||
+        (c.bar_open_ms-stamp)%300000!==0 || detail.primary.verdict===detail.reference.verdict ||
+        (index>=0 && (candleSources[index].kind!=='DIRECT' || bars[index].close!==detail.primary.close))) throw Error();
+    last = stamp;
+  }
   const box = $('venue-disagreement');
+  const panel = node('div','');
+  panel.setAttribute('aria-live','polite');
+  const render = detail=>{
+    panel.replaceChildren();
+    showVoteTable(panel,detail,primary,peer,detail===latest);
+  };
+  let selected = latest;
+  if (items.length>1){
+    const chooser = node('select','');
+    chooser.id = 'venue-difference-select';
+    chooser.setAttribute('aria-label','규칙 판단이 달랐던 봉 선택');
+    for (const item of items.reverse()){
+      const option = node('option',(item===latest?'최근 · ':'')+utc(item.bar_open_ms));
+      option.value = item===latest?'':String(item.bar_open_ms);
+      chooser.append(option);
+      if (option.value===previous){
+        option.selected = true;
+        selected = item;
+      }
+    }
+    chooser.onchange = ()=>render(items[chooser.selectedIndex]);
+    box.append(chooser);
+  }
+  render(selected);
+  box.append(panel);
+  box.hidden = false;
+}
+
+function showVoteTable(box,detail,primary,peer,recent){
+  const stamp = detail.bar_open_ms, a = detail.primary, b = detail.reference;
   const heading = node('div','','bar');
-  heading.append(node('strong','최근 규칙 판단 불일치'));
+  heading.append(node('strong',recent?'최근 규칙 판단 불일치':'이전 규칙 판단 불일치'));
   const index = receiptBar(heading,'봉 시작',stamp);
-  if (index>=0 && (candleSources[index].kind!=='DIRECT' || bars[index].close!==a.close)) throw Error();
   const table = document.createElement('table');
   table.setAttribute('aria-label',utc(stamp)+' 거래소별 규칙 판단 비교');
   const head = table.createTHead().insertRow();
@@ -1030,11 +1069,38 @@ function showDisagreement(c,primary,peer){
   row('검토 결과',review[a.review],review[b.review]);
   row('거부권',a.risk_veto?'행사':'미행사',b.risk_veto?'행사':'미행사');
   row('거래량 비율',ratio(a),ratio(b));
+  const indicators = detail.indicators;
+  const evidence = [
+    ['open','시가'],['sma20','20봉 이평'],['sma50','50봉 이평'],
+    ['high20','직전 20봉 고가'],['low20','직전 20봉 저가'],
+    ['momentum_pct','5봉 수익률'],['volatility_pct','변동성']
+  ];
+  for (const [key,label] of evidence){
+    if (!(key in indicators.primary)) continue;
+    const display = v=>key.endsWith('_pct')?fmt(v,4)+'%':fmt(v);
+    row(label,display(indicators.primary[key]),display(indicators.reference[key]));
+  }
   row('종가 (USDT)',fmt(a.close),fmt(b.close));
-  const explanation = detail.vote_differences.length?'서로 다른 표만 표시합니다.':'개별 표는 같지만 거부권 행사가 달랐습니다.';
-  box.append(heading,table,node('p',explanation+' 거래량은 각 거래소의 직전 20개 봉 평균과 비교합니다.'));
+  box.append(heading,table);
+  const rules = {
+    ATLAS:'ATLAS는 종가, 20봉 이평, 50봉 이평이 차례로 커지면 하락, 작아지면 상승에 투표합니다.',
+    ORBIT:'ORBIT는 거래량이 직전 20봉 평균의 1.3배 이상일 때 시가와 종가로 방향을 정합니다.',
+    ECHO:'ECHO는 직전 20봉의 고가나 저가를 벗어난 종가를 확인합니다.',
+    PULSE:'PULSE는 5봉 수익률이 +0.3%를 넘거나 −0.3%보다 낮을 때 투표합니다.'
+  };
+  for (const vote of detail.vote_differences) box.append(node('p',rules[vote.agent]));
+  if (a.risk_veto!==b.risk_veto) box.append(node('p','APEX는 20봉 변동성이 2%를 넘으면 거부권을 행사합니다.'));
+  box.append(node('p','표가 다른 트레이더만 표시합니다. 판정에는 반올림 전 수치를 씁니다.'));
+  const changes = detail.minimum_changes;
+  function recount(from,to,sets){
+    const groups = sets.map(group=>group.map(name=>name==='APEX'?'APEX 거부권':name).join(' + '));
+    box.append(node('p',from+' → '+to+' · '+groups.join(' 또는 '),'vote-recount'));
+  }
+  box.append(node('strong','같은 판단에 필요한 최소 변경'));
+  recount(primary,peer,changes.to_reference);
+  recount(peer,primary,changes.to_primary);
+  box.append(node('p','왼쪽 거래소의 표나 거부권을 오른쪽 값으로 바꿔 다시 센 결과입니다. +는 함께 바꾸는 항목입니다. 실제 판단은 유지됩니다.'));
   if (index<0) box.append(node('p','이 봉은 현재 차트 범위를 벗어났습니다.'));
-  box.hidden = false;
 }
 
 function venueGrid(rows){
@@ -1123,6 +1189,7 @@ function showVenueNews(c,primary,peer){
 }
 
 function showVenueCheck(comparison,stamp,source){
+  const previous = $('venue-difference-select')?.value;
   $('venue-check').hidden = !comparison;
   $('venue-metrics').replaceChildren();
   for (const id of ['venue-positions','venue-news','venue-disagreement']){
@@ -1157,7 +1224,7 @@ function showVenueCheck(comparison,stamp,source){
   const primary = source.split('_')[0];
   showVenuePositions(c,primary,peer);
   showVenueNews(c,primary,peer);
-  showDisagreement(c,primary,peer);
+  showDisagreement(c,primary,peer,previous);
   $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';
 }
 

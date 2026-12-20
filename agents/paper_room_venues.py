@@ -1,11 +1,13 @@
 """Compare independently audited BTC perpetual closes. Never substitute a price."""
 from datetime import datetime
+from itertools import combinations
 from math import isfinite
 import sqlite3
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK
 from agents.paper_room_audit import audit, watch_inputs
+from agents.paper_room_minutes import rule_tally
 from agents.paper_room_news_health import news_overlap
 
 DAY = 86_400_000
@@ -26,18 +28,65 @@ def _rule_summary(price, step):
             "risk_veto":commander["risk_veto"], "volume_ratio":analysis["metrics"]["volume_ratio"]}
 
 
-def _disagreement(stamp, main, ref):
-    # Both replays already checked the complete six-person meeting. Match by
-    # voter identity and expose only the decisions that differ at this bar.
-    def votes(observation):
-        meeting = observation[1]["meeting"]
-        return {v["agent"]:v["decision"] for v in meeting["analysis"]["agents"]}
+def _minimum_changes(origin, other, target):
+    """All smallest sets of other-venue inputs sufficient to reproduce its verdict."""
+    names = [key for key in origin if origin[key]!=other[key]]
+    for size in range(1,len(names)+1):
+        matches = []
+        for group in combinations(names,size):
+            trial = dict(origin)
+            trial.update((key,other[key]) for key in group)
+            risk = trial.pop("APEX")
+            _,_,_,verdict,_ = rule_tally(trial,risk)
+            if verdict==target:
+                matches.append(list(group))
+        if matches:
+            return matches
+    raise ValueError("UNREPRODUCIBLE_RULE_DIFFERENCE")
 
-    left, right = votes(main), votes(ref)
-    return {"bar_open_ms":stamp,
-            "primary":_rule_summary(*main), "reference":_rule_summary(*ref),
-            "vote_differences":[{"agent":name, "primary":vote, "reference":right[name]}
-                                for name,vote in left.items() if vote!=right[name]]}
+
+def _indicator_evidence(stamp, bars, step, changed):
+    """Expose the inputs behind differing ballots at their original signal time."""
+    i = (stamp-bars[0]["timestamp_ms"])//INTERVAL_MS
+    if i<LOOKBACK-1 or bars[i]["timestamp_ms"]!=stamp:
+        raise ValueError("UNMATCHED_RULE_HISTORY")
+    metrics = step["meeting"]["analysis"]["metrics"]
+    inputs = {}
+    if "ATLAS" in changed:
+        inputs.update(sma20=metrics["sma20"],sma50=metrics["sma50"])
+    if "ORBIT" in changed:
+        inputs["open"] = bars[i]["open"]
+    if "ECHO" in changed:
+        prior = bars[i-20:i]
+        inputs.update(high20=max(bar["high"] for bar in prior),low20=min(bar["low"] for bar in prior))
+    if "PULSE" in changed:
+        inputs["momentum_pct"] = 100*(bars[i]["close"]/bars[i-5]["close"]-1)
+    if "APEX" in changed:
+        inputs["volatility_pct"] = 100*metrics["realized_volatility"]
+    return inputs
+
+
+def _disagreement(stamp, main, ref, primary_bars, reference_bars):
+    def inputs(observation):
+        meeting = observation[1]["meeting"]
+        analysis = meeting["analysis"]
+        votes = {v["agent"]:v["decision"] for v in analysis["agents"]}
+        # APEX always abstains on direction. Its risk flag is a separate input.
+        result = {name:votes[name] for name in ("ATLAS","ORBIT","ECHO","PULSE")}
+        result["APEX"] = analysis["commander"]["risk_veto"]
+        return result
+
+    left,right = inputs(main),inputs(ref)
+    primary,reference = _rule_summary(*main),_rule_summary(*ref)
+    changed = {name for name in left if left[name]!=right[name]}
+    return {"bar_open_ms":stamp,"primary":primary,"reference":reference,
+            "vote_differences":[{"agent":name,"primary":vote,"reference":right[name]}
+                                for name,vote in left.items() if name!="APEX" and vote!=right[name]],
+            "indicators":{"primary":_indicator_evidence(stamp,primary_bars,main[1],changed),
+                          "reference":_indicator_evidence(stamp,reference_bars,ref[1],changed)},
+            "minimum_changes":{
+                "to_reference":_minimum_changes(left,right,reference["verdict"]),
+                "to_primary":_minimum_changes(right,left,primary["verdict"])}}
 
 
 def _book_state(step):
@@ -84,8 +133,7 @@ def _paired(primary, other, now, news=None):
     start = max(min(main), min(ref), latest-DAY+INTERVAL_MS)
     slots = (latest-start)//INTERVAL_MS+1
     matched = []
-    disagreements = 0
-    last_difference = None
+    differences = []
     maximum = 0.
     for stamp in range(start,latest+1,INTERVAL_MS):
         if stamp not in main or stamp not in ref:
@@ -98,19 +146,17 @@ def _paired(primary, other, now, news=None):
             raise ValueError("INVALID_CLOSE_COMPARISON")
         maximum = max(maximum,abs(difference))
         if verdict != peer:
-            disagreements += 1
-            last_difference = stamp
+            differences.append(_disagreement(stamp,main[stamp],ref[stamp],
+                                             primary["_evidence"][0],other["_evidence"][0]))
         matched.append(stamp)
-    detail = None
-    if last_difference is not None:
-        detail = _disagreement(last_difference,main[last_difference],ref[last_difference])
     # Both latest direct timestamps matched, so the final iteration is current.
     result = {"status":"PAIRED", "source":source, "bar_open_ms":latest,
             "reference_close":reference, "difference_bps":difference,
             "primary_verdict":verdict, "reference_verdict":peer,
             "window_start_ms":start, "paired_bars":len(matched), "excluded_bars":slots-len(matched),
-            "max_absolute_bps":maximum, "different_verdicts":disagreements,
-            "last_disagreement":detail, "paper_positions":_compare_books(matched,main,ref)}
+            "max_absolute_bps":maximum, "different_verdicts":len(differences),
+            "last_disagreement":differences[-1] if differences else None,
+            "earlier_disagreements":differences[:-1],"paper_positions":_compare_books(matched,main,ref)}
     if news is not None:
         result["news_overlap"] = news_overlap(matched,*news)
     return result
