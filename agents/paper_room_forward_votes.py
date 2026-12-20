@@ -1,5 +1,6 @@
 """Record current advisory votes separately from the observer and score them later."""
 import argparse
+from bisect import bisect_right
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ from agents.paper_room_audit import audit
 from agents.paper_room_checkpoint import SessionPrefix, encode_checkpoint, parse_checkpoint
 from agents.paper_room_daily import DAY_MS, DailyModels, load_advisory
 from agents.paper_room_delayed import compare
-from agents.paper_room_observer import encode, utc_now
+from agents.paper_room_observer import encode, file_identity, utc_now
 from agents.paper_room_minutes import minutes, verify_discussion
 
 MAX_AGE_MS = DAY_MS
@@ -71,6 +72,12 @@ def _verify(db, report, advisory, now, prior_head=None, *, capacity=MAX_RECORDS)
         if (len(votes) >= capacity or remainder or i not in receipts
                 or issued.tzinfo is None or issued > now):
             raise ValueError("INVALID_VOTE_RECORD")
+        # A later same-bar retry must not legitimize a forecast issued while
+        # the latest poll was a failure. Break equal times by log order.
+        timeline = report["_poll_timeline"]
+        active = bisect_right(timeline,issued,key=lambda poll:poll[0]) - 1
+        if active < 0 or not timeline[active][1]:
+            raise ValueError("FAILED_POLL_AT_ISSUANCE")
         discussion = _opinion(advisory, evidence, i)
         expected = _payload(evidence,i,report["source"],issued,discussion,previous)
         if expected != payload:
@@ -88,6 +95,23 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None)
     """Only the latest successfully observed bar may receive one forecast."""
     if Path(journal).exists() and any(Path(journal).samefile(path) for path in (database,poll_log)):
         raise ValueError("JOURNAL_PATH_COLLISION")
+    book, log = Path(database), Path(poll_log)
+    identities = file_identity(book), file_identity(log)
+    uri = book.resolve().as_uri()+"?mode=ro"
+    # Keep this connection outside a transaction. Public data collection
+    # must remain free to commit during model inference and journal replay.
+    with closing(sqlite3.connect(uri,uri=True,timeout=0)) as observer:
+        version = observer.execute("PRAGMA data_version").fetchone()
+
+        def ensure_current():
+            if (observer.execute("PRAGMA data_version").fetchone() != version
+                    or (file_identity(book),file_identity(log)) != identities):
+                raise ValueError("FORECAST_INPUT_CHANGED")
+
+        return _record(book,log,journal,advisory,clock,prefix,ensure_current)
+
+
+def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current):
     report = audit(database, poll_log=poll_log, with_evidence=True, prefix=prefix)
     prior = prefix.checkpoint().get("votes") if prefix is not None else None
     health = report["poll_health"]
@@ -101,6 +125,7 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None)
     if daily:
         advisory = advisory.bind(history)
     discussion = _opinion(advisory, evidence, i)
+    ensure_current()
     if Path(journal).is_symlink():
         raise ValueError("INVALID_JOURNAL_PATH")
     # A missing pinned journal must never be replaced with a fresh empty file.
@@ -118,6 +143,7 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None)
             raise ValueError("FORECAST_CLOCK_ROLLBACK")
         payload = _payload(evidence,i,report["source"],issued,discussion,previous)
         if i in votes:
+            ensure_current()
             if prefix is not None:
                 prefix.vote_head = len(votes),previous
             return False
@@ -129,6 +155,11 @@ def record(database, poll_log, journal, advisory, *, clock=utc_now, prefix=None)
         # Abort if acquiring the lock, inference or writing crossed the entry open.
         finished = clock()
         if finished < issued or finished.timestamp()*1000 >= stamp+2*INTERVAL_MS:
+            raise ValueError("LATE_FORECAST_WRITE")
+        ensure_current()
+        # File checks can themselves span a boundary, even with zero busy timeout.
+        checked = clock()
+        if checked < finished or checked.timestamp()*1000 >= stamp+2*INTERVAL_MS:
             raise ValueError("LATE_FORECAST_WRITE")
     if prefix is not None:
         prefix.vote_head = head

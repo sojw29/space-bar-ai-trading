@@ -717,6 +717,31 @@ matches before scoring stored probabilities. These local consistency
 checks cannot authenticate wall clocks, prevent replacement of an entire
 database or prove independent out-of-sample performance.
 
+### Forecast consistency during concurrent collection
+
+The recorder keeps a separate read-only SQLite connection to compare
+the observer's data version before and after analysis, including commits
+to a write-ahead log. It also checks the identities, sizes and modification
+times of the book and JSONL file. The observer can continue to commit.
+If the inputs changed, a new vote and journal head roll back together.
+A duplicate attempt also needs the same inputs. Any such conflict reports
+`UNVERIFIED`. Re-evaluate only while the original time window is still
+open. The recorder checks the clock again after the final input check.
+
+During replay the latest logged market attempt at or before the stored
+forecast time must have succeeded. Equal timestamps follow poll log
+order. A later recovery cannot validate a vote issued during a failure.
+An outage after a valid issue time does not invalidate that earlier vote.
+The full timeline stays local and is excluded from the monitor response.
+An unverifiable existing vote blocks further appends. Preserve the files
+for inspection instead of rewriting that vote.
+
+These are optimistic checks across separate files. They do not make
+the observer and recorder a single atomic transaction or prove the
+clock at durable commit. Recheck the journal against the latest complete
+log after interruptions. The recorder uses regular single-link files
+for its observer book and log.
+
 ### Inspect the last recorded meeting
 
 Journal inspection and the private monitor now include `last_meeting`.

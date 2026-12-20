@@ -48,7 +48,7 @@ def snapshot(database, clock=time.time, advisory=None, poll_log=None, vote_journ
         except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                 ArithmeticError, AttributeError, OSError, RecursionError):
             votes = {"status":"UNVERIFIED"}
-        del report["_evidence"]
+        del report["_evidence"], report["_poll_timeline"]
         report["monitor"]["forward_votes"] = votes
     report["readiness"] = assess(report,trial)
     return report

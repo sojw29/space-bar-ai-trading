@@ -409,3 +409,111 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual(raw,self.journal.read_bytes())
         self.assertTrue(self.save())
         self.assertEqual(self.read()["recorded"],2)
+
+    def failure(self,at):
+        with self.log.open("a",encoding="utf-8") as stream:
+            stream.write(encode({"error":"NETWORK_TIMEOUT","poll_utc":at.isoformat(),
+                                 "orders_enabled":False,"strategy_approved":False})+"\n")
+
+    def duplicate(self,at):
+        item=observe(self.db,provider="bybit",market_fetch=lambda _:market(),news_fetch=rss,clock=lambda:at)
+        self.assertFalse(item["inserted"])
+        with self.log.open("a",encoding="utf-8") as stream:
+            stream.write(encode(item)+"\n")
+
+    def test_failure_before_commit_rolls_back_vote_and_head(self):
+        self.save()
+        self.poll(1)
+        raw=self.journal.read_bytes()
+        calls=[]
+        def clock():
+            calls.append(True)
+            if len(calls)==3:
+                self.failure(self.now+timedelta(seconds=1))
+            return self.now+timedelta(seconds=len(calls))
+        with self.assertRaisesRegex(ValueError,"FORECAST_INPUT_CHANGED"):
+            record(*self.args,clock=clock)
+        self.assertEqual(self.journal.read_bytes(),raw)
+        self.now+=timedelta(seconds=4)
+        self.assertEqual(self.read()["recorded"],1)
+        with self.assertRaisesRegex(ValueError,"FAILED_MARKET_POLL"):
+            self.save()
+
+    def test_new_failure_during_duplicate_check_is_never_a_verified_duplicate(self):
+        self.save()
+        def clock():
+            if self.now==NOW:
+                self.now+=timedelta(seconds=1)
+                self.failure(self.now)
+            return self.now
+        with self.assertRaisesRegex(ValueError,"FORECAST_INPUT_CHANGED"):
+            record(*self.args,clock=clock)
+        self.assertEqual(self.read()["recorded"],1)
+
+    def test_later_recovery_does_not_validate_a_vote_during_an_outage(self):
+        self.now=NOW+timedelta(seconds=10)
+        self.save()
+        self.failure(NOW+timedelta(seconds=5))
+        self.now+=timedelta(seconds=5)
+        self.duplicate(self.now)
+        with self.assertRaisesRegex(ValueError,"FAILED_POLL_AT_ISSUANCE"):
+            self.read()
+        report=snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        self.assertNotIn("_poll_timeline",report)
+        self.assertEqual(report["poll_health"]["market_status"],"OK")
+        self.assertEqual(report["monitor"]["forward_votes"],{"status":"UNVERIFIED"})
+        self.assertTrue(report["reconciled"])
+        self.poll(1)
+        with self.assertRaisesRegex(ValueError,"FAILED_POLL_AT_ISSUANCE"):
+            self.save()
+
+    def test_retry_before_issuance_recovers_and_subsequent_outage_preserves_valid_vote(self):
+        self.now+=timedelta(seconds=5)
+        self.failure(self.now)
+        self.duplicate(self.now)
+        self.assertTrue(self.save())
+        self.now+=timedelta(seconds=1)
+        self.failure(self.now)
+        self.assertEqual(self.read()["recorded"],1)
+        report=snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        self.assertNotIn("_poll_timeline",report)
+        self.assertTrue(report["stale"])
+        self.assertEqual(report["monitor"]["forward_votes"]["status"],"VERIFIED")
+
+    def test_read_only_guard_does_not_block_observer_wal_commit(self):
+        self.save()
+        self.poll(1)
+        raw=self.journal.read_bytes()
+        with closing(sqlite3.connect(self.db)) as conn:
+            self.assertEqual(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+            def clock():
+                if not conn.execute("PRAGMA user_version").fetchone()[0]:
+                    conn.execute("PRAGMA user_version=1")
+                return self.now
+            with self.assertRaisesRegex(ValueError,"FORECAST_INPUT_CHANGED"):
+                record(*self.args,clock=clock)
+        self.assertEqual(self.journal.read_bytes(),raw)
+        self.assertTrue(self.save())
+
+    def test_same_bytes_on_replaced_log_during_inference_abort_before_opening_journal(self):
+        from agents.paper_room_advisors import Panel
+        original=Panel.discuss
+        def replace_log(panel,*args):
+            source=self.log.with_suffix(".old")
+            self.log.rename(source)
+            self.log.write_bytes(source.read_bytes())
+            return original(panel,*args)
+        with patch.object(Panel,"discuss",replace_log):
+            with self.assertRaisesRegex(ValueError,"FORECAST_INPUT_CHANGED"):
+                self.save()
+        self.assertFalse(self.journal.exists())
+
+    def test_final_input_check_cannot_cross_forecast_deadline(self):
+        self.save()
+        self.poll(1)
+        raw=self.journal.read_bytes()
+        times=iter([self.now,self.now,self.now,self.now+timedelta(minutes=5)])
+        with self.assertRaisesRegex(ValueError,"LATE_FORECAST_WRITE"):
+            record(*self.args,clock=lambda:next(times))
+        self.assertEqual(self.journal.read_bytes(),raw)
+        self.assertTrue(self.save())
