@@ -15,6 +15,7 @@ from agents.paper_room_daily import DailyModels
 from agents.paper_room_news_health import NewsHistory
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import reconcile_polls
+from agents.paper_room_outbox import require_complete
 from agents.paper_room_review import review_window
 
 
@@ -22,6 +23,7 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
+        require_complete(db,poll_log)
         config = json.loads(db.execute("SELECT value FROM room_config WHERE id=1").fetchone()[0])
         source = config["source"]
         if source not in PROVIDERS.values() or config != {

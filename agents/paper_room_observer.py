@@ -16,6 +16,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, validate
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_news import collect_news, fetch_rss
+from agents.paper_room_outbox import pending
 
 
 def utc_now():
@@ -29,6 +30,8 @@ def encode(value):
 def _append(db, source, bars, news, observed):
     """Commit the immutable input, simulated result and observation as one unit."""
     db.execute("BEGIN IMMEDIATE")
+    if pending(db):
+        raise RuntimeError("PENDING_POLL_REQUIRES_RESUME")
     db.execute("CREATE TABLE IF NOT EXISTS room_config (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS bars (stamp INTEGER PRIMARY KEY, value TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS observations "
@@ -94,7 +97,7 @@ def _append(db, source, bars, news, observed):
     return snapshot, True
 
 
-def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=utc_now):
+def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=utc_now, stage_poll=None):
     """One poll. No implicit venue switching. No open candle enters the paper book."""
     before = None
 
@@ -116,8 +119,11 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
         raise ValueError("STALE_MARKET")
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         snapshot, inserted = _append(db, PROVIDERS[provider], bars, news, observed)
-        return {"inserted": inserted, "snapshot": snapshot,
+        item = {"inserted": inserted, "snapshot": snapshot,
                 "poll_utc": observed.isoformat(), "news_status": news["sources"]}
+        if stage_poll is not None:
+            stage_poll(db,item)
+        return item
 
 
 RETRY_DELAY = 10

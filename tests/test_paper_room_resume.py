@@ -34,10 +34,10 @@ class ResumeTests(unittest.TestCase):
         self.waits.append(seconds)
         self.now+=timedelta(seconds=seconds)
 
-    def poll(self,path,provider,clock):
+    def poll(self,path,provider,clock,stage_poll=None):
         index=int((self.now-NOW).total_seconds()//300)
         return observe(path,provider=provider,market_fetch=lambda _:market(index),
-                       news_fetch=partial,clock=clock)
+                       news_fetch=partial,clock=clock,stage_poll=stage_poll)
 
     def run_session(self,**kwargs):
         args=dict(provider="bybit",polls=1,collect=self.poll,clock=lambda:self.now,sleep=self.sleep)
@@ -117,14 +117,19 @@ class ResumeTests(unittest.TestCase):
 
     def test_torn_last_commit_requires_reconciliation_before_another_fetch(self):
         # Simulate interruption after SQLite commits but before stdout flushes.
-        with patch("agents.paper_room_resume.os.write",side_effect=OSError("disk full")):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError,"disk full"):
                 self.run_session()
         self.assertEqual(self.log.read_bytes(),self.initial)
-        self.assertEqual(audit(self.book)["observations"],2)
         with self.assertRaisesRegex(ValueError,"INCOMPLETE_POLL_LEDGER"):
-            self.run_session(collect=Mock(side_effect=AssertionError()))
-        self.assertEqual(self.log.read_bytes(),self.initial)
+            audit(self.book,poll_log=self.log)
+        with self.assertRaisesRegex(RuntimeError,"REQUIRES_RESUME"):
+            self.poll(self.book,"bybit",lambda:self.now)
+        status=self.run_session()
+        self.assertGreater(status["restored_bytes"],0)
+        self.assertEqual(status["observations"],3)
+        self.assertEqual(status["prior_attempts"],2)
+        self.assertEqual(audit(self.book,poll_log=self.log)["risk_checks"]["buys"],1)
 
     def test_changed_path_during_wait_aborts_before_collect(self):
         def change(seconds):
@@ -163,3 +168,129 @@ class ResumeTests(unittest.TestCase):
         self.log.symlink_to(other)
         with self.assertRaisesRegex(ValueError,"UNSAFE_SESSION_PATH"):
             self.run_session()
+
+    def test_short_write_restarts_from_the_exact_byte_and_preserves_original_prefix(self):
+        write=os.write
+        def short(fd,data):
+            return write(fd,data[:87])
+        with patch("agents.paper_room_outbox.os.write",side_effect=short):
+            with self.assertRaisesRegex(OSError,"INCOMPLETE_POLL_WRITE"):
+                self.run_session()
+        damaged=self.log.read_bytes()
+        self.assertEqual(len(damaged),len(self.initial)+87)
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_POLL_LEDGER"):
+            audit(self.book,poll_log=self.log)
+        resumed=self.run_session()
+        complete=self.log.read_bytes()
+        self.assertTrue(complete.startswith(damaged))
+        self.assertEqual(len(complete.splitlines()),3)
+        self.assertEqual(resumed["restored_bytes"],len(complete.splitlines(keepends=True)[1])-87)
+        self.assertEqual(resumed["observations"],3)
+        self.assertEqual(audit(self.book,poll_log=self.log)["poll_health"]["duplicates"],0)
+
+    def test_interruption_after_log_sync_never_duplicates_the_line(self):
+        with patch("agents.paper_room_resume.acknowledge",side_effect=OSError("shutdown")):
+            with self.assertRaises(OSError):
+                self.run_session()
+        prior=self.log.read_bytes()
+        self.assertEqual(len(prior.splitlines()),2)
+        self.assertEqual(audit(self.book,poll_log=self.log)["observations"],2)
+        resumed=self.run_session()
+        self.assertEqual(resumed["restored_bytes"],0)
+        self.assertEqual(resumed["prior_attempts"],2)
+        self.assertTrue(self.log.read_bytes().startswith(prior))
+        self.assertEqual(len(self.log.read_bytes().splitlines()),3)
+
+    def test_incomplete_failure_receipt_cannot_masquerade_as_a_healthy_book(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_session(collect=Mock(side_effect=TimeoutError("private")))
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_POLL_LEDGER"):
+            audit(self.book,poll_log=self.log)
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_POLL_LEDGER"):
+            audit(self.book)
+        self.assertGreater(self.run_session()["restored_bytes"],0)
+        health=audit(self.book,poll_log=self.log)["poll_health"]
+        self.assertEqual(health["failures"],1)
+        self.assertEqual(health["last_failure_code"],"NETWORK_TIMEOUT")
+        self.assertEqual(health["uninterrupted_bars"],1)
+        self.assertNotIn(b"private",self.log.read_bytes())
+
+    def test_incorrect_venue_or_changed_prefix_or_tail_refuses_repair(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError()):
+            with self.assertRaises(OSError):
+                self.run_session()
+        with self.assertRaisesRegex(ValueError,"CONFIGURATION"):
+            self.run_session(provider="okx")
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        for altered in (b" "+self.initial[1:],self.initial+b"corrupt",self.initial[:-1]):
+            self.log.write_bytes(altered)
+            with self.assertRaisesRegex(ValueError,"PENDING_LOG_"):
+                self.run_session(collect=Mock(side_effect=AssertionError()))
+            self.assertEqual(self.log.read_bytes(),altered)
+        self.log.write_bytes(self.initial)
+        self.assertGreater(self.run_session()["restored_bytes"],0)
+
+    def test_legacy_missing_insertion_without_pending_record_is_not_recreated(self):
+        self.now+=timedelta(minutes=5)
+        self.poll(self.book,"bybit",lambda:self.now)
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_POLL_LEDGER"):
+            self.run_session(collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.log.read_bytes(),self.initial)
+
+    def test_failed_stage_aborts_the_observation_transaction(self):
+        with patch("agents.paper_room_resume.stage",side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError,"unavailable"):
+                self.run_session()
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        self.assertEqual(audit(self.book,poll_log=self.log)["observations"],1)
+
+    def test_rollback_before_recovery_keeps_both_files_unchanged(self):
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError()):
+            with self.assertRaises(OSError):
+                self.run_session()
+        original=self.book.read_bytes()
+        self.now-=timedelta(seconds=1)
+        with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):
+            self.run_session()
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        self.assertEqual(self.book.read_bytes(),original)
+
+    def test_mismatched_collector_result_is_never_appended(self):
+        def changed(*args,**kwargs):
+            item=self.poll(*args,**kwargs)
+            item["inserted"]=False
+            return item
+        with self.assertRaisesRegex(RuntimeError,"PENDING_POLL_MISMATCH"):
+            self.run_session(collect=changed)
+        self.assertEqual(self.log.read_bytes(),self.initial)
+        self.assertGreater(self.run_session()["restored_bytes"],0)
+
+    def test_process_exit_mid_write_recovers_with_locks_released(self):
+        import subprocess
+        import sys
+        code="""
+import os,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from test_paper_room_resume import NOW,ResumeTests,patch
+case=ResumeTests()
+case.book,case.log=map(Path,sys.argv[2:])
+case.now,case.waits=NOW,[]
+def crash(fd,data):
+    os.write(fd,data[:31])
+    os._exit(77)
+with patch("agents.paper_room_resume.append_synced",crash):
+    case.run_session()
+"""
+        process=subprocess.run([sys.executable,"-c",code,str(Path(__file__).resolve().parent),
+                                str(self.book),str(self.log)],timeout=15)
+        self.assertEqual(process.returncode,77)
+        damaged=self.log.read_bytes()
+        self.assertEqual(len(damaged),len(self.initial)+31)
+        self.now+=timedelta(seconds=306)
+        status=self.run_session()
+        self.assertTrue(self.log.read_bytes().startswith(damaged))
+        self.assertGreater(status["restored_bytes"],0)
+        self.assertEqual(status["observations"],3)
+        self.assertEqual(audit(self.book,poll_log=self.log)["poll_health"]["duplicates"],0)
