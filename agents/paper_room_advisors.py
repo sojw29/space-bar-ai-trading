@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from math import exp, isfinite
 
-from agents.historical_ohlcv_quality_v244 import validate_candles
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 
 HISTORY = 55
 TRAIN_BARS = 2016
@@ -159,3 +159,30 @@ def train(history):
     bars = history[-TRAIN_BARS:]
     digest = sha256(json.dumps(bars,sort_keys=True,allow_nan=False).encode()).hexdigest()
     return Panel(tuple(_fit(name,bars) for name in FEATURES),digest)
+
+
+@dataclass(frozen=True)
+class Advisory:
+    """Optional shadow opinion. Verify the entire overlap with the local book."""
+    panel: Panel
+    tail: tuple
+
+    @classmethod
+    def from_history(cls, history):
+        return cls(train(history), tuple(dict(bar) for bar in history[-HISTORY:]))
+
+    def review(self, history, meeting):
+        cutoff = self.tail[-1]["timestamp_ms"]
+        decision = history[-1]["timestamp_ms"]
+        # The training cutoff must be in indicator warm-up, before the very
+        # first logged decision. A CSV on its own cannot authenticate a venue.
+        offset = (cutoff - history[0]["timestamp_ms"]) // INTERVAL_MS
+        if (not 0 <= offset < HISTORY-1 or
+                tuple(history[:offset+1]) != self.tail[-offset-1:]):
+            return {"status":"UNMATCHED_HISTORY"}
+        if decision-cutoff > 86_400_000:
+            return {"status":"EXPIRED"}
+        result = self.panel.discuss(history[-HISTORY:],meeting["verdict"],
+                                    meeting["analysis"]["commander"]["risk_veto"])
+        return {"status":"OBSERVATION_ONLY", "used_for_book":False, "discussion":result,
+                "model_inference_performed":any(v["probabilities"] is not None for v in result["votes"])}

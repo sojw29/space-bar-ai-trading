@@ -8,7 +8,8 @@ import sqlite3
 from threading import Lock
 import time
 
-from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
+from agents.paper_room_advisors import Advisory
 from agents.paper_room_audit import audit
 from agents.paper_room_observer import encode
 
@@ -20,8 +21,8 @@ ROUTES = {
 }
 
 
-def snapshot(database, clock=time.time):
-    report = audit(database, with_monitor=True)
+def snapshot(database, clock=time.time, advisory=None):
+    report = audit(database, with_monitor=True, advisory=advisory)
     now_ms = int(clock()*1000)
     close_ms = report["monitor"]["latest"]["bar_open_ms"] + INTERVAL_MS
     if now_ms < datetime.fromisoformat(report["latest_utc"]).timestamp()*1000:
@@ -31,7 +32,7 @@ def snapshot(database, clock=time.time):
     return report
 
 
-def server(database, *, port=0, clock=time.time):
+def server(database, *, port=0, clock=time.time, advisory=None):
     token = secrets.token_urlsafe(32)
     reading = Lock()
 
@@ -67,7 +68,7 @@ def server(database, *, port=0, clock=time.time):
             if not reading.acquire(blocking=False):
                 return self.respond(503)
             try:
-                body = encode(snapshot(database,clock)).encode()
+                body = encode(snapshot(database,clock,advisory)).encode()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError):
                 return self.respond(503)
@@ -83,8 +84,10 @@ def main():
     parser = argparse.ArgumentParser(description="Local, read-only paper room monitor")
     parser.add_argument("database", type=Path)
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--training-btc", type=Path, help="Optional same-source V244 history ending during warm-up")
     args = parser.parse_args()
-    httpd, token = server(args.database,port=args.port)
+    advisory = Advisory.from_history(read_history(args.training_btc)) if args.training_btc else None
+    httpd, token = server(args.database,port=args.port,advisory=advisory)
     with httpd:
         print(f"Private session URL http://127.0.0.1:{httpd.server_port}/#{token}", flush=True)
         httpd.serve_forever()

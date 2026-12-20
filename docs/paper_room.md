@@ -76,11 +76,11 @@ the continuous book. All three segments lost money under both cost scenarios.
 
 | Area | Acceptance evidence for paper operation | Current gap |
 | --- | --- | --- |
-| Trader isolation and meeting | Independent inputs and attributable statements, recorded cross-review, reproducible final decision, veto survives a failed or missing participant | V26 rule votes and volume check only. The separate model meeting has no verified integration with this book. |
+| Trader isolation and meeting | Independent inputs and attributable statements, recorded cross-review, reproducible final decision, veto survives a failed or missing participant | V26 rules and separate local classifier review tested. The model experiment remains blocked. |
 | Market and news | Completed bars with source, UTC and freshness checks. Reject stale, duplicate and conflicting observations. Show collection failures and prevent news backdating. | Public shadow feeds and outage tests available. Sustained feed health pending. |
 | Strategy | Freeze configuration and data cutoff before a new evaluation. Require positive net results and adequate activity under base and doubled costs on disjoint unseen data, with benchmark and regime checks. | Initial screen blocked. No independent test set certified. |
 | Risk and recovery | Zero broker writes, bounded exposure, daily and lifetime stops. Replay after interrupted writes and duplicate delivery must match uninterrupted state. | Local restart, rollback and recovery tested. Sustained reconciliation pending. |
-| Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Integrated read-only monitor pending. |
+| Operator view | Desktop and mobile show the same decision ID, source age, veto, pending actions and ledger as the engine. Stale views and unauthorized access must fail closed. | Loopback monitor tested at three widths. Physical device access and tunnel recovery pending. |
 | Sustained run | At least 24 hours of supervised paper-only collection with a reconciliation report, no unexplained gaps, duplicate fills or safety violations, plus full regression and recovery tests. | Pending. |
 
 ## Public shadow observer
@@ -144,3 +144,58 @@ for example `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@observer-host`.
 Open the session link on the device while the tunnel is active. Never
 publish the port, token, database or logs to a public web host. Responsive
 browser tests do not establish real-device tunnel connectivity.
+
+## Local classifier review
+
+Use `python -m agents.paper_room_walkforward ../btc.csv` for a separate
+offline experiment with 2,880–10,000 V244 candles. The unchanged observer
+continues to record rule-based decisions. Neither the experiment nor the
+monitor approves a strategy or sends trades.
+
+ATLAS fits trend and momentum features, ORBIT fits volume expansion and
+candle direction, and ECHO fits location within the preceding range and
+breakouts. Each model independently fits a three-class logistic regression
+on CPU with the standard library. All models share a market and target,
+so their errors may be correlated. Each training window has 2,016 bars.
+The label uses the move from the next open to the open six bars later,
+with a neutral band of ±19 bps. The last seven candidate decisions are
+excluded from training so no label crosses its cutoff. The label is a
+forecast target separate from the variable holding period in the simulator.
+
+A directional vote requires an estimated class probability of at least
+50% and a ten percentage point margin. Record the other models supporting
+or opposing each vote. An opposing vote, insufficient evidence or a risk
+veto prevents confirmation. Two matching votes can confirm a proposal.
+In the experiment, the panel can only block long entries. A protective
+exit never requires confirmation.
+
+Compare three successive test windows against the unchanged policy at both
+cost assumptions. Report multiclass Brier scores on non-overlapping horizons
+and compare with training class frequencies. Lower is better. Missing forecasts,
+scores no better than the frequency benchmark, lack of incremental return, or
+any of the original sample and risk blockers prevent promotion. These metrics
+are descriptive. They cannot establish statistical independence or profitability.
+
+**Separate historical check.** The evaluation code was frozen at
+`55eeac6` before obtaining 8,928 Bybit linear BTCUSDT candles for October
+2026 UTC. Parsed input digest
+`baa3fab7de747f2eb3868cd4be29367e607780af98ffa42ddc190e79a7a74db5`.
+Each segment had 329 non-overlapping forecast windows. This is a different
+historical period, earlier than the development data. It is not a prospective
+trial.
+
+| Window | Class frequency | ATLAS | ORBIT | ECHO | Reviewed trades |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.4922 | 0.4853 | 0.4857 | 0.4823 | 0 |
+| 2 | 0.4166 | 0.4308 | 0.4309 | 0.4306 | 0 |
+| 3 | 0.4568 | 0.4585 | 0.4575 | 0.4580 | 0 |
+
+All three models lost to the benchmark in two windows. Zero reviewed trades
+means no evidence of an executable advantage. Both screens remain blocked.
+
+For an advisory display only, add `--training-btc ../btc.csv` to the monitor
+command. Supply same-venue data ending within the first 54 warm-up bars of
+the observer database. Overlapping bars must match exactly. The review
+expires 24 hours after the training cutoff by market time. The monitor
+computes the opinion separately from the audited book. It performs no model
+service calls. Retraining or changing the dataset can change this opinion.

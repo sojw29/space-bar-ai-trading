@@ -13,7 +13,7 @@ from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_observer import encode
 
 
-def audit(path, *, with_monitor=False):
+def audit(path, *, with_monitor=False, advisory=None):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -89,6 +89,8 @@ def audit(path, *, with_monitor=False):
             "executions": rebuilt["executions"][-8:][::-1],
             "model_inference_performed": False,
         }
+        if advisory is not None:
+            result["monitor"]["advisory"] = advisory.review(history, rebuilt["latest"]["meeting"])
     return result
 
 

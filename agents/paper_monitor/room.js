@@ -74,6 +74,33 @@ function chart(){
 }
 new ResizeObserver(chart).observe($('chart'));
 
+function showAdvisory(advisory){
+  $('advisory').hidden = !advisory;
+  $('panel-votes').replaceChildren();
+  if (!advisory) return;
+  if (advisory.status!=='OBSERVATION_ONLY' || advisory.used_for_book!==false){
+    $('panel-status').textContent = advisory.status==='EXPIRED'?'학습 기준 시각이 24시간을 지났습니다.':'학습 기록과 관측 기록의 연결을 확인할 수 없습니다.';
+    return;
+  }
+  const panel = advisory.discussion;
+  const note = {RISK_VETO:'변동성 거부권 행사',INCOMPLETE_EVIDENCE:'입력 또는 학습 자료 부족',
+    DISAGREEMENT:'모델 간 반대 의견',NO_CONFIRMATION:'같은 방향 두 표 또는 원안 합의 부족',CONFIRMED:'원안과 두 모델 이상 일치'};
+  const basis = {DIRECTIONAL:'방향 기준 충족',NEUTRAL_CLASS:'중립 우세',WEAK_MARGIN:'확률 또는 격차 부족',
+    MISSING_FEATURE:'지표 산출 불가',INSUFFICIENT_TRAINING:'학습 표본 부족'};
+  $('panel-status').textContent = note[panel.reason]+' · 학습 종료 봉 '+utc(panel.votes[0].trained_through_ms);
+  for(const v of panel.votes){
+    const item = document.createElement('li');
+    const scores = v.probabilities;
+    const values = scores ? ['LONG','SHORT','WAIT'].map((k,i)=>
+      ['상승','하락','중립'][i]+' '+fmt(scores[k]*100,1)+'%').join(' · ') : '';
+    const opposition = panel.peer_reviews.find(r=>r.agent===v.agent).opposition;
+    item.append(node('b',v.agent),node('span',values),
+      node('small',basis[v.reason]+(opposition.length?' · 반대 '+opposition.join(', '):'')),
+      node('strong',directions[v.decision]));
+    $('panel-votes').append(item);
+  }
+}
+
 function render(data){
   const m = data.monitor, s = data.summary;
   const {meeting,guard,reason,next_intent:intent} = m.latest;
@@ -120,6 +147,7 @@ function render(data){
     return item;
   }));
   if(!m.executions.length) $('fills').append(node('li','아직 체결이나 거절 기록이 없습니다.'));
+  showAdvisory(m.advisory);
   $('identity').textContent = '판단 ID · '+m.decision_id;
   $('content').hidden = false;
   chart();

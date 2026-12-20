@@ -2,7 +2,7 @@ from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
-from agents.paper_room_advisors import Advisor, Panel, TRAIN_BARS, EXIT_OFFSET, FEATURES, train
+from agents.paper_room_advisors import Advisory, Advisor, Panel, TRAIN_BARS, EXIT_OFFSET, FEATURES, train
 from agents.paper_room import replay
 from agents.paper_room_walkforward import study
 
@@ -94,6 +94,21 @@ class AdvisorTests(unittest.TestCase):
             self.assertLess(fold["training_last_ms"],fold["test_first_ms"])
             self.assertEqual(fold["scores"]["ATLAS"]["windows"],41)
         self.assertEqual(result["screen"],"BLOCKED")
+
+    def test_monitor_opinion_requires_shared_history_and_expires(self):
+        view = Advisory(self.panel,tuple(self.bars[TRAIN_BARS-55:TRAIN_BARS]))
+        window = self.bars[TRAIN_BARS-54:TRAIN_BARS+1]
+        meeting = replay(window)["latest"]["meeting"]
+        result = view.review(window,meeting)
+        self.assertEqual(result["status"],"OBSERVATION_ONLY")
+        self.assertFalse(result["used_for_book"])
+        self.assertTrue(result["model_inference_performed"])
+        changed = [dict(bar) for bar in window]
+        changed[0]["volume"] += 1
+        self.assertEqual(view.review(changed,meeting)["status"],"UNMATCHED_HISTORY")
+        self.assertEqual(view.review(self.bars[TRAIN_BARS-55:],meeting)["status"],"UNMATCHED_HISTORY")
+        stale = history(TRAIN_BARS+289)[TRAIN_BARS-54:]
+        self.assertEqual(view.review(stale,meeting)["status"],"EXPIRED")
 
     def test_flat_history_produces_no_fabricated_forecast(self):
         rows = history()
