@@ -661,6 +661,40 @@ separate risk, strategy, recovery and operator evidence before drawing
 any readiness conclusion. Neither command approves unattended operation
 or enables orders.
 
+### Follow supervision in the private monitor
+
+To follow the same checks in the local UI, omit `--check` from this
+command. Keep the existing sample writer running. The monitor only reads
+receipts and uses its existing ledger replay to verify their inputs.
+
+```sh
+python -m agents.paper_room_monitor ../room.sqlite --check \
+  --poll-log ../room.jsonl --training-btc ../btc.csv --vote-journal ../votes.sqlite \
+  --daily-refit --supervision ../checks.jsonl primary
+```
+
+The five-minute panel shows consecutive checks, elapsed time, last
+successful UTC time and totals for missed and unsuccessful checks.
+`checks.supervision` moves from `IN_PROGRESS` to `DAY_RECORDED` once the
+current streak meets **both** the count and duration thresholds. This
+field measures cadence alone. Market, news and journal checks stay
+independent. Use the standalone `check` above for combined day coverage.
+
+An open slot awaiting a receipt shows `AWAITING_CHECK` while the prior
+streak survives. A failed check or missed completed slot interrupts
+the streak. Stale data or unverifiable receipts hide current progress.
+Only `DAY_RECORDED` clears this item from the local outstanding checks.
+When `--supervision` is omitted, the monitor skips this item and gives
+no evidence of supervision.
+
+Each running server remembers the verified prefix of the entire file,
+including other sessions and unsuccessful rows. A rewrite or truncation
+blocks supervision while leaving an independently verified ledger
+available. The browser receives no private session label, file path,
+raw receipt or checkpoint. This log prefix lives in memory and resets
+on restart. The observer checkpoint alone cannot detect changes to
+receipts. For a finished session, keep the separate digest below.
+
 ### Recheck a completed session offline
 
 A stopped observer will go stale in `check`. To preserve evidence at
@@ -1250,6 +1284,9 @@ private URLs or file paths. Exit 2 means checks are outstanding. Exit 0
 means the evidence is ready for human review only. Treat any other error
 as unverified. Omit the trial or journal if unavailable. The corresponding
 checks stay open. Omit `--check` to view the same checks in the local UI.
+To include five-minute receipts, add
+[`--supervision LOG SESSION`](#follow-supervision-in-the-private-monitor)
+with a vote journal.
 
 - Verify a current market observation. Count at least 289 distinct
   observations and 86,400 elapsed seconds in the current uninterrupted

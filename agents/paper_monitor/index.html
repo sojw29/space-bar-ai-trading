@@ -22,6 +22,12 @@
       <div class="bar"><h2 id="checks-title">모의 운용 점검</h2><small>무인 운용 미승인</small></div>
       <dl id="checks"></dl>
       <p id="check-note"></p>
+      <div id="supervision" hidden>
+        <div class="bar"><strong>5분 간격 연속 점검</strong><span id="supervision-status"></span></div>
+        <progress id="supervision-progress" max="86400" value="0" aria-label="24시간 연속 점검 경과 시간"></progress>
+        <p id="supervision-counts"></p>
+        <p id="supervision-note"></p>
+      </div>
     </section>
     <details id="polls" hidden>
       <summary>수집 상태 <span id="poll-summary"></span></summary>

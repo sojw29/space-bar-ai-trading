@@ -87,6 +87,13 @@ header span{font-size:12px}
 @media(min-width:861px){#forward-counts{grid-template-columns:repeat(5,1fr)}}
 
 #readiness{padding-block:14px}
+#supervision{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;font-size:14px;word-break:keep-all}
+#supervision-status{color:var(--gold);font-weight:600}
+#supervision-status.complete{color:var(--mint)}
+#supervision-progress{display:block;width:100%;height:6px;margin:10px 0 8px;accent-color:var(--mint)}
+#supervision-progress[hidden]{display:none}
+#supervision-counts{color:inherit}
+#supervision-note{margin-top:3px}
 #readiness small,#checks .warning dd,#readiness.historical #check-note{color:var(--gold)}
 #checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 24px}
 #checks>div{display:block;padding:6px 0 0}

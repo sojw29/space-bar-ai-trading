@@ -1,11 +1,15 @@
 from datetime import timedelta
 from hashlib import sha256
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
+from agents import paper_room_monitor as monitor
+from agents import paper_room_receipts as receipts
 from agents import paper_room_supervision as supervision
 from agents.paper_room_daily import load_advisory
 from agents.paper_room_forward_votes import record
@@ -152,19 +156,19 @@ class SupervisionTests(unittest.TestCase):
 
     def test_incomplete_or_ambiguous_logs_fail_closed(self):
         for tail in (b'{"session":"other"}',b'{"session":"a","session":"b"}\n',
-                     b"x"*supervision.MAX_LINE+b"\n"):
+                     b"x"*receipts.MAX_LINE+b"\n"):
             self.archive.write_bytes(encode(self.first).encode()+b"\n"+tail)
             with self.assertRaises(ValueError):
                 self.check()
 
     def test_changed_log_during_read(self):
-        original = supervision._cadence
+        original = receipts._cadence
         def append_after(*args):
             result = original(*args)
             with self.archive.open("a") as stream:
                 stream.write("\n")
             return result
-        with patch.object(supervision,"_cadence",side_effect=append_after):
+        with patch.object(receipts,"_cadence",side_effect=append_after):
             with self.assertRaisesRegex(ValueError,"SUPERVISION_INPUT_CHANGED"):
                 self.check(self.first)
 
@@ -232,3 +236,140 @@ class SupervisionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_CLOCK"):
             self.review_archive(sha256(self.archive.read_bytes()).hexdigest(),
                                 clock=(self.now-timedelta(seconds=1)).timestamp)
+
+    def watch(self, **options):
+        options.setdefault("clock",self.now.timestamp)
+        return monitor.snapshot(self.db,poll_log=self.log,advisory=self.model,vote_journal=self.journal,
+                                supervision=(self.archive,"test"),**options)
+
+    def test_one_replay_matches_standalone_and_keeps_checks_independent(self):
+        expected = self.check(self.first)
+        with patch.object(monitor,"audit",wraps=monitor.audit) as audit:
+            report = self.watch()
+        self.assertEqual(audit.call_count,1)
+        status = report["readiness"]
+        self.assertEqual(status["checks"]["supervision"],"IN_PROGRESS")
+        self.assertIn("supervision",status["outstanding"])
+        self.assertEqual(status["supervision"],{k:expected[k] for k in status["supervision"]})
+        self.assertNotIn("sb1.",encode(report))
+        self.assertNotIn(str(self.archive),encode(report))
+        self.assertFalse(report["orders_enabled"] or status["unattended_approved"])
+        baseline = monitor.snapshot(self.db,poll_log=self.log,advisory=self.model,
+                                    vote_journal=self.journal,clock=self.now.timestamp)
+        self.assertNotIn("supervision",baseline["readiness"])
+        status.pop("supervision")
+        status["checks"].pop("supervision")
+        status["outstanding"].remove("supervision")
+        self.assertEqual(report,baseline)
+
+    def test_missing_invalid_or_changing_receipts_cannot_block_the_book(self):
+        def unverified():
+            result = self.watch()
+            self.assertTrue(result["reconciled"])
+            self.assertEqual(result["monitor"]["forward_votes"]["status"],"VERIFIED")
+            status = result["readiness"]
+            self.assertIsNone(status["supervision"])
+            self.assertIn("supervision",status["outstanding"])
+            self.assertEqual(status["checks"]["supervision"],"UNVERIFIED")
+            self.assertEqual(status["evidence_screen"],"BLOCKED")
+        unverified()
+        self.archive.write_text("partial")
+        unverified()
+        self.check(self.first)
+        assess = monitor.assess
+        def change(*args):
+            result = assess(*args)
+            original = self.archive.read_bytes()
+            self.archive.rename(self.archive.with_suffix(".old"))
+            self.archive.write_bytes(original)
+            return result
+        with patch.object(monitor,"assess",change):
+            unverified()
+        self.assertEqual(self.watch()["readiness"]["checks"]["supervision"],"IN_PROGRESS")
+
+    def test_superseded_journal_invalidates_both_results(self):
+        self.check(self.first)
+        assess = monitor.assess
+        def replace_journal(*args):
+            result = assess(*args)
+            if not self.journal.with_suffix(".old").exists():
+                self.journal.rename(self.journal.with_suffix(".old"))
+                self.journal.write_bytes(self.journal.with_suffix(".old").read_bytes())
+            return result
+        with patch.object(monitor,"assess",replace_journal):
+            status = self.watch()["readiness"]
+        self.assertEqual(status["checks"]["forecasts"],"UNVERIFIED")
+        self.assertEqual(status["checks"]["supervision"],"UNVERIFIED")
+        self.assertIsNone(status["supervision"])
+
+    def test_waiting_and_interrupted_slots_never_inherit_a_pass(self):
+        self.check(self.first)
+        t = self.now.timestamp()
+        stale = self.watch(clock=iter([t,t+300]).__next__)
+        self.assertTrue(stale["stale"])
+        self.assertEqual(stale["readiness"]["checks"]["supervision"],"STALE")
+        self.poll(1)
+        failed = self.sample()
+        self.vote()
+        pending = self.watch()["readiness"]
+        self.assertEqual(pending["checks"]["supervision"],"AWAITING_CHECK")
+        self.assertFalse(pending["supervision"]["current_slot_verified"])
+        self.check(self.first,failed)
+        broken = self.watch()["readiness"]
+        self.assertEqual(broken["checks"]["supervision"],"INTERRUPTED")
+        self.assertEqual(broken["supervision"]["consecutive_checks"],0)
+        self.assertEqual(broken["supervision"]["unsuccessful"],1)
+
+    def test_server_remembers_failed_supervision_across_retries(self):
+        self.check(self.first)
+        httpd,token = monitor.server(self.db,poll_log=self.log,advisory=self.model,
+                                     vote_journal=self.journal,clock=lambda:self.now.timestamp(),
+                                     supervision=(self.archive,"test"))
+        worker = Thread(target=httpd.serve_forever,daemon=True)
+        worker.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(worker.join,5)
+        self.addCleanup(httpd.shutdown)
+        def read(expected):
+            client = HTTPConnection(*httpd.server_address,timeout=5)
+            try:
+                client.request("GET","/api/room",headers={"Authorization":"Bearer "+token})
+                response = client.getresponse()
+                body = response.read()
+                self.assertEqual(response.status,200)
+                self.assertNotIn(b"sb1.",body)
+                self.assertNotIn(b"checks.jsonl",body)
+                result = json.loads(body)
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["readiness"]["checks"]["supervision"],expected)
+                return result["readiness"]["supervision"]
+            finally:
+                client.close()
+        read("IN_PROGRESS")
+        second = self.step(1)
+        self.check(self.first,dict(second,status="UNVERIFIED"))
+        read("INTERRUPTED")
+        original = self.archive.read_bytes()
+        self.check(self.first)
+        self.assertIsNone(read("UNVERIFIED"))
+        self.check(self.first,second)
+        self.assertIsNone(read("UNVERIFIED"))
+        third = self.step(2)
+        self.archive.write_bytes(original+encode(third).encode()+b"\n")
+        self.assertEqual(read("IN_PROGRESS")["consecutive_checks"],1)
+
+    def test_monitor_option_requires_journal_and_valid_label(self):
+        with self.assertRaisesRegex(ValueError,"SUPERVISION_REQUIRES_JOURNAL"):
+            monitor.server(self.db,supervision=(self.archive,"test"))
+        with self.assertRaisesRegex(ValueError,"INVALID_SUPERVISION_SESSION"):
+            monitor.snapshot(self.db,vote_journal=self.journal,supervision=(self.archive,"   "))
+        self.check(self.first)
+        argv = ["monitor",str(self.db),"--poll-log",str(self.log),"--vote-journal",str(self.journal),
+                "--training-btc","unused","--check","--supervision",str(self.archive),"test"]
+        with patch("sys.argv",argv),patch.object(monitor,"read_history",return_value=[]), \
+             patch.object(monitor,"load_advisory",return_value=self.model),patch("builtins.print") as out:
+            self.assertEqual(monitor.main(),2)
+            result = json.loads(out.call_args.args[0])
+        self.assertEqual(result["supervision"]["verified"],1)
+        self.assertEqual(result["checkpoint"],self.first["checkpoint"])
+        self.assertNotIn(str(self.archive),encode(result))
