@@ -171,6 +171,9 @@ function showDelayed(data){
       item.append(node('b',name+' · '+label),
         node('span','청산 '+s.closed_trades+'회 · '+state),
         node('strong',fmt(s.return_pct,3)+'%',s.return_pct>0?'up':s.return_pct<0?'down':''));
+      const costs = run.settlement;
+      item.append(node('small','총비용 '+fmt(costs.total,3)+' · 실현 '+fmt(costs.realized,3)+
+        ' · 미실현 '+fmt(costs.unrealized,3)+' USDT','cash-flow'));
       if (run.guard || s.rejections || run.reconstructed_attempts){
         item.append(node('small',(run.guard?checkValues[run.guard]+' · ':'')+
           '거절 '+s.rejections+'회 · 복구 시가 사용 '+run.reconstructed_attempts+'회','warning'));
@@ -375,6 +378,11 @@ function render(data){
   metrics('ledger',[
     ['평가액 · USDT',fmt(s.marked_equity)],['실현 손익',fmt(s.realized_pnl)],['수익률',fmt(s.return_pct)+'%'],
     ['최대 낙폭',fmt(s.max_drawdown_pct)+'%'],['보유량 · BTC',fmt(s.open_quantity,6)],['청산 횟수',s.closed_trades+'회']
+  ]);
+  const cash = data.risk_checks.settlement;
+  metrics('settlement',[
+    ['수수료',fmt(cash.fees,3)],['스프레드',fmt(cash.spread,3)],['슬리피지',fmt(cash.slippage,3)],
+    ['총비용',fmt(cash.total,3)],['실현손익',fmt(cash.realized,3)],['미실현손익',fmt(cash.unrealized,3)]
   ]);
   $('coverage').textContent = '장부 일치 · 관측 '+data.observations+'회 · 복구 '+data.backfilled+'봉';
   $('votes').replaceChildren(...meeting.analysis.agents.map(v=>{

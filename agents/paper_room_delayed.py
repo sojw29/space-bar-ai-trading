@@ -3,8 +3,8 @@ from dataclasses import dataclass, replace
 from math import isclose
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY, Intent, _Book
-from agents.paper_room_checks import _verify_execution
+from agents.paper_room import LOOKBACK, POLICY, Intent, _Book
+from agents.paper_room_checks import Settlement
 from agents.paper_room_research import MIN_TRADES, _failures
 
 
@@ -24,7 +24,7 @@ class _Scheduled:
 def _simulate(evidence, votes, *, reviewed, stress):
     history, steps, receipts = evidence
     book = _Book(stress)
-    cash, quantity = INITIAL_EQUITY, 0.
+    ledger = Settlement(stress)
     scheduled = last_execution = recovery = None
     candidates = vetoes = missed = recovered_prices = 0
     for i in range(min(votes),len(history)):
@@ -38,7 +38,6 @@ def _simulate(evidence, votes, *, reviewed, stress):
         # Keep the true evidence time separate and never expose this adapter
         # timestamp as an issued forecast.
         book.pending = replace(due.intent,decided_at_ms=ts) if due else None
-        previous_mark = book.mark
         step = book.close_bar(bar,meeting)
         event = step["execution"]
         candidate = book.pending
@@ -47,18 +46,15 @@ def _simulate(evidence, votes, *, reviewed, stress):
         if due:
             if event["timestamp_ms"] != ts or due.evidence_ms >= ts:
                 raise ValueError("EARLY_PAPER_FILL")
-            cash += _verify_execution(event,vars(due.intent),bar["open"],previous_mark,2 if stress else 1)
-            if event["status"] == "FILLED":
-                quantity = due.intent.quantity if due.intent.side == "BUY" else 0.
+            ledger.execute(event,vars(due.intent),bar["open"])
             if i not in receipts:
                 recovered_prices += 1
             last_execution = {**due.describe(), "status":event["status"],
                               "price":event.get("fill",{}).get("fill_price"),
                               "backfilled":i not in receipts}
             scheduled = None
-        if (step["quantity"] != quantity or
-                not isclose(cash+quantity*bar["close"],book.mark,rel_tol=1e-12,abs_tol=1e-8)):
-            raise ValueError("DELAYED_CASH_MISMATCH")
+        ledger.close(step,bar["close"])
+        quantity = ledger.quantity
 
         # Decisions on the intervening candle arrive after the scheduled
         # open. They cannot replace or cancel that action retroactively.
@@ -102,12 +98,13 @@ def _simulate(evidence, votes, *, reviewed, stress):
         scheduled = _Scheduled(candidate,ts,int(issued.timestamp()*1000),open_ms)
 
     summary = book.summary()
+    ledger.reconcile(summary)
     failures = _failures(summary)
     if scheduled:
         failures.append("PENDING_ACTION")
     if step["guard"] and "RISK_HALT" not in failures:
         failures.append("ACTIVE_GUARD")
-    return {"summary":summary, "guard":step["guard"], "candidates":candidates,
+    return {"summary":summary,"settlement":ledger.costs(), "guard":step["guard"], "candidates":candidates,
             "model_vetoes":vetoes, "unrecorded_candidates":missed,
             "reconstructed_attempts":recovered_prices, "last_execution":last_execution,
             "pending":scheduled.describe() if scheduled else None, "failures":failures}

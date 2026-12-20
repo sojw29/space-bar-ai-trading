@@ -48,6 +48,9 @@ def run(path):
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
             assert "최초 관측" in page.locator("#news").inner_text()
             assert "BTC · ETF" in page.locator("#news").inner_text()
+            page.click("#cost-details summary")
+            assert page.locator("#settlement dd").all_text_contents()==["0.000"]*6
+            assert page.locator("#delayed-books .cash-flow").count()==4
             page.click("#btc-study summary")
             assert "누적 2건" in page.locator("#btc-count").inner_text()
             assert "5분 대기" in page.locator("#btc-windows").inner_text()
@@ -106,6 +109,11 @@ def run(path):
             page.get_by_text("모의 보유",exact=True).wait_for()
             assert "이전 관측 봉" in page.locator("#minutes-time").inner_text()
             assert page.locator("#minutes-votes").inner_text()==initial_minutes
+            values=[float(v) for v in page.locator("#settlement dd").all_text_contents()]
+            assert all(x>0 for x in values[:4])
+            assert abs(sum(values[:3])-values[3])<.002
+            assert values[4]==0 and values[5]!=0
+            assert page.locator("#delayed-books .cash-flow").first.inner_text().startswith("총비용 0.000")
             # The original ledger has filled. The delayed book must still wait.
             assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             assert not page.locator("#news-retry").is_visible()
@@ -127,6 +135,8 @@ def run(path):
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
             assert "브라이어" in page.locator("#model-history").inner_text()
             assert "보유 중" in page.locator("#delayed-books").inner_text()
+            assert not page.locator("#delayed-books .cash-flow").first.inner_text().startswith("총비용 0.000")
+            assert page.locator("#delayed-books .cash-flow").nth(1).inner_text().startswith("총비용 0.000")
             assert "기록 누락" in page.locator("#checks").inner_text()
             assert page.locator("#panel-review").get_attribute("open") is not None
             assert page.evaluate("document.documentElement.scrollWidth")<=320
