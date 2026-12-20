@@ -2593,3 +2593,38 @@ inputs. It reproduced the directional counts and both Brier scores
 within 1e−12 on all 63 comparisons. The original rule books matched
 between arms. Standalone delayed replays reproduced the complete
 original control reports on all three histories.
+
+### Does stopping after 24 updates explain the panel's abstentions?
+
+Run `python -m agents.paper_room_convergence history.csv` offline. Test
+whether ending optimization early suppresses directional probabilities
+or hurts delayed forecast quality. The sole candidate continues training
+from each original fit on exactly the same examples. Keep the raw inputs,
+immediate training labels, 2,016-bar rolling windows, daily refits,
+regularization, voting rules and all execution assumptions fixed.
+
+The objective is mean three-class cross entropy plus half the original
+shrinkage coefficient times the sum of squared slopes. Intercepts have
+no penalty. Use inverse BFGS starting from the identity, with Armijo
+backtracking from step size one, halving at most 23 times per update.
+Require the largest absolute gradient component to be at most 1e−7
+within 100 additional updates. Record initial and final objective values,
+gradient maxima, update counts and training class counts per trader.
+Without a class there is no finite optimal intercept for that class.
+An unavailable control, absent class, failed line search or unfinished
+fit leaves the candidate weights empty and blocks the screen.
+
+The comparison uses the same seven delayed scoring offsets and paired
+execution replay as the earlier experiments. Require every trader on
+every offset to beat both the frozen control and delayed training
+frequencies by more than 1e−12 in mean Brier loss, with complete pairs.
+The candidate must also pass the existing delayed execution screen at
+base and doubled cost. These rules apply even when the training loss
+falls or directional votes increase. No offset, optimizer setting or
+vote threshold is selected from the results.
+
+Exit 2 means blocked. Exit 0 permits further review only. The three
+histories have already been examined and the offsets share observations.
+This experiment supplies no independent release evidence. It has no
+collector, journal or order interface. The registered trial and field
+models remain unchanged.
