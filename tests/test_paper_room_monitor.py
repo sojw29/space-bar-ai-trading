@@ -155,3 +155,34 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(self.request()[0],200)
             finally:
                 release.set()
+
+    def test_rollback_after_expiry_cannot_revive_a_previous_decision(self):
+        self.now+=305
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+        self.now-=300
+        for _ in range(2):
+            code,_,body=self.request()
+            self.assertEqual((code,body),(503,b""))
+        self.now+=300
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+        # Once a newer bar is observed its own age may legitimately drop.
+        later=NOW+timedelta(minutes=5)
+        observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                news_fetch=rss,clock=lambda:later)
+        current=json.loads(self.request()[2])
+        self.assertFalse(current["stale"])
+        self.assertEqual(current["age_ms"],15000)
+
+    def test_clock_guard_separates_server_time_from_bar_age(self):
+        self.now+=350
+        self.assertTrue(json.loads(self.request()[2])["stale"])
+        original=self.path.read_bytes()
+        later=NOW+timedelta(minutes=5)
+        observe(self.path,provider="bybit",market_fetch=lambda _:market(1),
+                news_fetch=rss,clock=lambda:later)
+        self.now=later.timestamp()
+        self.assertEqual(self.request()[0],503)
+        # The rejected snapshot must not pin the longer ledger.
+        self.path.write_bytes(original)
+        self.now+=50
+        self.assertTrue(json.loads(self.request()[2])["stale"])
