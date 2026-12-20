@@ -596,9 +596,58 @@ function showNews(news, summary, polls){
   if (!summary.latest_articles) $('news').append(node('li','해당 관측에서 확인한 기사가 없습니다.'));
 }
 
-function showVenueCheck(comparison,stamp){
+function showDisagreement(c,primary,peer){
+  const detail = c.last_disagreement;
+  if (!detail) return;
+  const stamp = detail.bar_open_ms, a = detail.primary, b = detail.reference;
+  if (!Number.isInteger(stamp) || stamp<c.window_start_ms || stamp>c.bar_open_ms ||
+      (c.bar_open_ms-stamp)%300000!==0 || a.verdict===b.verdict || !c.different_verdicts) throw Error();
+  const box = $('venue-disagreement');
+  const heading = node('div','','bar');
+  heading.append(node('strong','최근 규칙 판단 불일치'));
+  const index = receiptBar(heading,'봉 시작',stamp);
+  if (index>=0 && (candleSources[index].kind!=='DIRECT' || bars[index].close!==a.close)) throw Error();
+  const table = document.createElement('table');
+  table.setAttribute('aria-label',utc(stamp)+' 거래소별 규칙 판단 비교');
+  const head = table.createTHead().insertRow();
+  for (const title of ['항목',primary,peer]){
+    const cell = node('th',title);
+    cell.scope = 'col';
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  function row(label,left,right,cls=''){
+    const line = body.insertRow();
+    line.className = cls;
+    const title = node('th',label);
+    title.scope = 'row';
+    line.append(title);
+    for (const value of [left,right]){
+      line.append(node('td',value,value==='상승'?'up':value==='하락'?'down':''));
+    }
+  }
+  const review = {CONSENSUS:'합의',NO_CONSENSUS:'합의 부족',VOLUME_UNCONFIRMED:'거래량 미확인',VOLATILITY_VETO:'변동성 거부'};
+  const ratio = x=>x.volume_ratio===null?'산출 불가':fmt(x.volume_ratio,4)+'배';
+  row('규칙 판단',directions[a.verdict],directions[b.verdict]);
+  for (const v of detail.vote_differences){
+    row(v.agent,directions[v.primary],directions[v.reference],'vote-difference');
+  }
+  row('상승 / 하락 표',a.long_votes+' / '+a.short_votes,b.long_votes+' / '+b.short_votes);
+  row('검토 결과',review[a.review],review[b.review]);
+  row('거부권',a.risk_veto?'행사':'미행사',b.risk_veto?'행사':'미행사');
+  row('거래량 비율',ratio(a),ratio(b));
+  row('종가 (USDT)',fmt(a.close),fmt(b.close));
+  const explanation = detail.vote_differences.length?'서로 다른 표만 표시합니다.':'개별 표는 같지만 거부권 행사가 달랐습니다.';
+  box.append(heading,table,node('p',explanation+' 거래량은 각 거래소의 직전 20개 봉 평균과 비교합니다.'));
+  if (index<0) box.append(node('p','이 봉은 현재 차트 범위를 벗어났습니다.'));
+  box.hidden = false;
+}
+
+function showVenueCheck(comparison,stamp,source){
   $('venue-check').hidden = !comparison;
   $('venue-metrics').replaceChildren();
+  $('venue-disagreement').hidden = true;
+  $('venue-disagreement').replaceChildren();
   $('venue-note').textContent = $('venue-status').textContent = '';
   if (!comparison) return;
   const c = comparison;
@@ -615,7 +664,8 @@ function showVenueCheck(comparison,stamp){
   const same = c.primary_verdict===c.reference_verdict;
   $('venue-status').className = same ? '' : 'warning';
   $('venue-status').textContent = peer+' 대비 '+(c.difference_bps>0?'+':'')+
-    fmt(c.difference_bps,2)+' bp · 규칙 판단 '+(same?'일치':'불일치');
+    fmt(c.difference_bps,2)+' bp · 규칙 판단 '+(same?'일치':'불일치')+
+    (same && c.different_verdicts?' · 이전 불일치 '+c.different_verdicts+'봉':'');
   metrics('venue-metrics',[
     [peer+' 종가',fmt(c.reference_close)+' USDT'],
     ['규칙 판단 · 현재 / '+peer,directions[c.primary_verdict]+' / '+directions[c.reference_verdict]],
@@ -623,6 +673,7 @@ function showVenueCheck(comparison,stamp){
     ['판단 불일치',c.different_verdicts+'봉'],
     ['최대 종가 차이',fmt(c.max_absolute_bps,2)+' bp']
   ]);
+  showDisagreement(c,source.split('_')[0],peer);
   $('venue-note').textContent = utc(c.window_start_ms)+'부터 최대 24시간 동안 두 곳에서 직접 관측한 같은 봉을 비교합니다. 1 bp는 0.01%입니다. 비교 결과는 매매에 쓰지 않습니다.';
 }
 
@@ -664,7 +715,7 @@ function render(data){
     return item;
   }));
   showChecks(data.readiness);
-  showVenueCheck(data.readiness.venue_comparison,m.latest.bar_open_ms);
+  showVenueCheck(data.readiness.venue_comparison,m.latest.bar_open_ms,data.source);
   showPolls(data.poll_health);
   showNews(m.news, data.news_health, data.poll_health);
   $('fills').replaceChildren(...m.executions.map(e=>{
@@ -720,6 +771,7 @@ function hideRoom(message){
 
 function clearRoom(message){
   $('content').hidden = true;
+  showVenueCheck(null);
   bars = [];
   candleSources = [];
   selectedStamp = null;
