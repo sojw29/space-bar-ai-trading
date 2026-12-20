@@ -3,7 +3,8 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
-from threading import Thread
+from threading import Event, Thread
+from unittest.mock import patch
 import unittest
 
 from agents.paper_room_monitor import server
@@ -133,3 +134,24 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.request()[0],503)
         log.write_text(first)
         self.assertEqual(self.request()[0],200)
+
+    def test_slow_error_response_does_not_block_a_valid_retry(self):
+        sent, release = Event(), Event()
+        handler = self.httpd.RequestHandlerClass
+        respond = handler.respond
+
+        def delayed_response(instance, status, *args):
+            respond(instance,status,*args)
+            if status == 503 and not sent.is_set():
+                sent.set()
+                release.wait(5)
+
+        with patch.object(handler, "respond", delayed_response):
+            self.now -= 1
+            try:
+                self.assertEqual(self.request()[0],503)
+                self.assertTrue(sent.wait(2))
+                self.now += 1
+                self.assertEqual(self.request()[0],200)
+            finally:
+                release.set()

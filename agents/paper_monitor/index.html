@@ -42,8 +42,9 @@
         <dl id="review"></dl>
       </section>
     </div>
-    <section><div class="bar"><h2>모의 장부</h2><small id="coverage"></small></div>
+    <section><div class="bar"><h2>모의 장부 · 봉 마감 기준</h2><small id="coverage"></small></div>
       <dl class="numbers" id="ledger"></dl>
+      <small>이 장부는 신호 직후의 시가를 사용합니다. 실제 관측 시점에는 이미 지난 가격입니다.</small>
     </section>
     <div class="grid">
       <section><div class="bar"><h2>참여자별 판단</h2><small>모델 호출 없음</small></div><ul id="votes"></ul></section>
@@ -77,7 +78,14 @@
       <small id="forward-reference" hidden>같은 구간에서 학습 기간의 방향별 빈도로 예측한 점수와 비교합니다. 브라이어 점수는 낮을수록 좋습니다. 채점 건수만으로 수익성을 판단할 수 없습니다.</small>
       <small>첫 기록부터 7봉마다 채점합니다. 저장 후 다음 5분 경계에서 시작해 30분 뒤 시가와 비교합니다. 누락된 시세가 포함된 구간은 제외합니다.</small>
     </section>
-    <section><h2>최근 모의 체결 및 거절</h2><ul id="fills"></ul></section>
+    <section id="delayed" hidden>
+      <div class="bar"><h2>기록 후 모의 체결 비교</h2><small>별도 시뮬레이션</small></div>
+      <p id="delayed-status"></p>
+      <ul id="delayed-books"></ul>
+      <p id="delayed-note"></p>
+      <small>두 방식 모두 예측을 저장한 뒤 처음 도래하는 시가로 진입을 계산합니다. 모델 검토는 진입만 보류할 수 있습니다. 청산은 모델 응답 없이도 진행됩니다.</small>
+    </section>
+    <section><h2>최근 모의 체결 및 거절 · 봉 마감 기준</h2><ul id="fills"></ul></section>
     <footer><p id="identity"></p>UTC 기준 · 20초마다 장부 대조 · 승인되지 않은 연구 전략</footer>
   </div>
 </main>

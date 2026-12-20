@@ -50,6 +50,9 @@ def run(path):
             assert "BTC · ETF" in page.locator("#news").inner_text()
             assert page.locator("#forward-scores li").count()==3
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
+            assert page.locator("#delayed-books li").count()==4
+            assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
+            assert "청산 표본 부족" in page.locator("#checks").inner_text()
             assert "다음 채점" in page.locator("#forward-next").inner_text()
             assert not page.locator("#forward-outcome").inner_text()
             page.click("#panel-review summary")
@@ -92,6 +95,8 @@ def run(path):
                 stream.write(encode(next_bar)+"\n")
             page.click("#refresh")
             page.get_by_text("모의 보유",exact=True).wait_for()
+            # The original ledger has filled. The delayed book must still wait.
+            assert "진입 가격 대기" in page.locator("#delayed-books").inner_text()
             assert not page.locator("#news-retry").is_visible()
             assert "최신 봉 미확인" in page.locator("#poll-notes").inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
@@ -110,6 +115,8 @@ def run(path):
             page.click("#refresh")
             page.get_by_text("채점 구간 1개",exact=False).wait_for()
             assert "브라이어" in page.locator("#model-history").inner_text()
+            assert "보유 중" in page.locator("#delayed-books").inner_text()
+            assert "기록 누락" in page.locator("#checks").inner_text()
             assert page.locator("#panel-review").get_attribute("open") is not None
             assert page.evaluate("document.documentElement.scrollWidth")<=320
             assert "채점 대기" in page.locator("#forward-scores").inner_text()
@@ -130,6 +137,8 @@ def run(path):
             assert page.locator("#forward-scores li").count()==0
             assert not page.locator("#forward-outcome").inner_text()
             assert not page.locator("#forward-reference").is_visible()
+            assert not page.locator("#delayed").is_visible()
+            assert not page.locator("#delayed-books").inner_text()
             assert "검증 실패" in page.locator("#checks").inner_text()
             assert page.locator("#ledger").is_visible()
             clock[0]+=600

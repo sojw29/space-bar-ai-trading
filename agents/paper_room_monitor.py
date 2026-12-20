@@ -133,9 +133,13 @@ def server(database, *, port=0, clock=time.time, advisory=None, poll_log=None, v
                 previous = prefix.checkpoint()
             except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError,
                     OverflowError, AttributeError, OSError, RecursionError):
-                return self.respond(503)
+                body = None
             finally:
+                # Network I/O must never own the checkpoint lock. A client may
+                # retry as soon as it receives an error, before this thread exits.
                 reading.release()
+            if body is None:
+                return self.respond(503)
             self.respond(200,body,"application/json")
 
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)

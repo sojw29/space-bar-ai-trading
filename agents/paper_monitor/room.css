@@ -91,3 +91,9 @@ header span{font-size:12px}
 #forward-outcome,#forward-next{overflow-wrap:anywhere;word-break:keep-all}
 #forward-outcome:not(:empty),#forward-next:not(:empty){margin-top:10px}
 #forward-reference:not([hidden]){display:block;margin-bottom:6px}
+
+#delayed p{margin:10px 0;word-break:keep-all}
+#delayed-books li{flex-wrap:wrap}
+#delayed-books b{min-width:146px}
+#delayed-books span{min-width:125px}
+#delayed-books .warning{flex-basis:100%;color:var(--gold)}
