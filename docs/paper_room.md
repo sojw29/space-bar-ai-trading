@@ -1888,11 +1888,23 @@ the same interval, with no realized advantage established.
 
 ### Explain closed delayed trades
 
-Expand **청산 손익 분석** in a delayed book to see the latest completed
-trade and, after multiple closes, the total for that book. The latest
-trade keeps its own quantity and prices even when the book opens another
-position. Chart buttons locate the entry and first exit signals while
-they remain in the 48-bar window.
+Expand **청산 손익 분석** in a delayed book to inspect a sale and the
+book's cumulative result. Each scenario lists `closed_reviews.rules`
+and `closed_reviews.reviewed` newest first. Select any sale whose
+reference open falls within the chart's last 48 bars. If all sales
+precede that window, only the last sale is retained for inspection.
+The default follows new sales. A selection of an earlier sale survives
+refresh by exit timestamp within that book. When it expires, the monitor
+announces the change and returns to the latest sale. Chart links are
+available only for signals still in view.
+
+Each sale links to the saved entry decision, the three traders' votes
+and reasons, and the first exit trigger and its observation time.
+A rejected sale can lead to a different final trigger. In that case
+inspect both signals and receipt times. For a first STOP or TAKE signal,
+`threshold_close` uses the simulated entry fill including spread and
+slippage, with fees accounted for separately. It is the threshold for
+the signal bar close, not a guaranteed execution price.
 
 For each closed trade, multiply these price differences by its actual
 simulated BTC quantity to obtain the signed contributions in USDT.
@@ -1926,6 +1938,18 @@ gave the following base results. Rounding is for display only.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Bybit | −2.644326 | +0.004296 | +0.186886 | 0 | 1.897662 | −4.350806 |
 | OKX | −2.665704 | −0.025776 | +0.180434 | 0 | 1.897664 | −4.408710 |
+
+The 09:35 UTC entries above had different exit triggers. The Bybit
+rule book acted on opposing consensus on the 10:05 bar, observed at
+10:10, and used the 10:15 reference open received at 10:20. The OKX
+10:15 bar closed at 46,276.60 USDT, below both stop thresholds
+(46,276.77831 base and 46,295.28162 doubled). This was observed at
+10:20. The 10:25 reference open of 46,319.30 arrived at 10:30.
+Independent decimal checks matched the two rule books' realized results
+within 1e-8 USDT. Bybit recorded −5.422208 and −7.315069 USDT and OKX
+recorded −6.574542 and −8.464084 USDT at base and doubled costs,
+respectively. Both reviewed books stayed flat. These paired observations
+check the accounting and supply no evidence of reviewed execution quality.
 
 ### Historical delay sensitivity
 

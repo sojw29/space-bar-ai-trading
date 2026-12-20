@@ -4,6 +4,7 @@ const fmt = (v,d=2) => v.toLocaleString('en-US',{minimumFractionDigits:d,maximum
 const utc = (ms,seconds=false) => new Date(ms).toISOString().slice(5,seconds?19:16).replace('T',' ')+' UTC';
 const directions = {LONG:'상승',SHORT:'하락',WAIT:'관망'};
 const reasons = {
+  OBSERVATION_GAP:'관측 누락 후 보호 청산',
   CONFIRMED_LONG:'거래량이 상승 합의를 뒷받침했습니다.', NO_CONSENSUS:'세 표 이상이 같은 방향으로 모이지 않았거나 반대 표가 있습니다.',
   LONG_ONLY:'하락 합의가 나왔습니다. 이 전략은 매수 포지션만 보유합니다.',
   VOLUME_UNCONFIRMED:'거래량 확인 조건을 충족하지 못했습니다.', VOLATILITY_VETO:'변동성 한도를 초과했습니다.',
@@ -314,7 +315,7 @@ function showProtection(item,run){
   const last = run.last_execution;
   const exit = pending || (last?.side==='SELL' && last.status==='FILLED' ? last : null);
   if (!exit) return;
-  const reason = exit.reason==='OBSERVATION_GAP' ? '관측 누락 후 보호 청산' : reasons[exit.reason];
+  const reason = reasons[exit.reason];
   const state = pending ? (last?.status==='CAPACITY_REJECTED'?'청산 재시도':'청산 가격 대기') : '모의 청산 완료';
   item.append(node('small',state+' · '+reason+' · 기준 시가 '+utc(exit.open_ms),
     pending?'exit-detail warning':'exit-detail'));
@@ -404,6 +405,13 @@ function pnlColumn(title,parts,closed){
   return panel;
 }
 
+function showEntryVotes(origin,entry){
+  origin.append(node('small','예측 저장 '+utc(entry.evidence_ms,true)+' · '+panelReason[entry.reason]));
+  for (const v of entry.votes){
+    origin.append(node('small',v.agent+' · '+directions[v.decision]+' · '+voteBasis[v.reason]));
+  }
+}
+
 function showOpenPosition(item,position,run,book,expanded){
   if (Boolean(run.summary.open_quantity)!==Boolean(position)) throw Error();
   if (!position) return;
@@ -423,10 +431,7 @@ function showOpenPosition(item,position,run,book,expanded){
   const columns = node('div','','pnl-columns');
   const origin = node('div','','pnl-origin');
   receiptBar(origin,'진입 신호 봉',p.entry_signal_ms);
-  origin.append(node('small','예측 저장 '+utc(p.evidence_ms,true)+' · '+panelReason[p.reason]));
-  for (const v of p.votes){
-    origin.append(node('small',v.agent+' · '+directions[v.decision]+' · '+voteBasis[v.reason]));
-  }
+  showEntryVotes(origin,p);
   receiptBar(origin,'진입 기준 봉',p.entry_open_ms);
   origin.append(node('small','신호 종가 '+fmt(p.entry_close)+' → 진입 시가 '+fmt(p.entry_open)));
   receiptBar(origin,'평가 기준 봉',p.mark_bar_ms);
@@ -436,30 +441,68 @@ function showOpenPosition(item,position,run,book,expanded){
   item.append(box);
 }
 
-function showClosedAttribution(item,run,book,expanded){
+function renderClosedTrade(columns,detail,closed,totals){
+  const t = detail.trade;
+  const recent = detail.number===closed;
+  const origin = node('div','','pnl-origin');
+  origin.append(node('small',(recent?'최근 청산':'선택한 청산')+' · '+utc(t.exit_open_ms)));
+  if (t.gap) origin.append(node('small','이 거래에 관측 누락 구간이 있습니다.','warning'));
+  origin.append(node('small','청산 수량 '+fmt(t.quantity,8)+' BTC · 당시 모델 '+
+    (detail.entry.decision==='LONG'?'진입 동의':'진입 보류')));
+  receiptBar(origin,'진입 신호 봉',t.entry_signal_ms);
+  showEntryVotes(origin,detail.entry);
+  origin.append(node('small','종가 '+fmt(t.entry_close)+' → 진입 시가 '+fmt(t.entry_open)));
+  receiptBar(origin,'첫 청산 신호 봉',t.first_exit_signal_ms);
+  origin.append(node('small',reasons[detail.first_reason]),
+    node('small','근거 수신 '+utc(detail.first_evidence_ms,true)));
+  if (detail.threshold_close!==null){
+    origin.append(node('small','종가 기준선 '+fmt(detail.threshold_close,4)+' USDT'));
+  }
+  origin.append(node('small','종가 '+fmt(t.exit_close)+' → 첫 청산 시가 '+fmt(t.first_exit_open)));
+  if (t.exit_rejections){
+    origin.append(node('small','청산 거절 '+t.exit_rejections+'회 · 최종 시가 '+fmt(t.exit_open),'warning'));
+    receiptBar(origin,'최종 청산 신호 봉',detail.final_signal_ms);
+    origin.append(node('small','재시도 근거 수신 '+utc(detail.final_evidence_ms,true)+' · '+reasons[detail.final_reason]));
+  }
+  origin.append(node('small','모의 체결가 '+fmt(detail.entry_price,4)+' → '+fmt(detail.exit_price,4)+' USDT'));
+  columns.replaceChildren(origin,pnlColumn(recent?'최근 청산 손익':'선택한 청산 손익',t.parts,true));
+  if (closed>1) columns.append(pnlColumn('전체 청산 합계',totals,true));
+}
+
+function showClosedAttribution(item,run,book,expanded,reviews,selected){
   const {closed,with_gaps:gaps,totals,latest} = run.closed_attribution;
   if (closed!==run.summary.closed_trades || Boolean(closed)!==Boolean(latest) ||
-      gaps<0 || gaps>closed) throw Error();
+      gaps<0 || gaps>closed || Boolean(closed)!==Boolean(reviews.length)) throw Error();
   if (!closed) return;
+  if (reviews[0].trade.exit_open_ms!==latest.exit_open_ms || reviews[0].number!==closed) throw Error();
   const box = node('details','','pnl-breakdown');
   box.dataset.key = book+'-pnl';
   box.open = expanded.has(box.dataset.key);
   box.append(node('summary','청산 손익 분석 · '+closed+'건 · '+signedAmount(totals.net_pnl)+' USDT'));
   if (gaps) box.append(node('small','관측 누락 구간을 포함한 거래 '+gaps+'건','warning'));
   const columns = node('div','','pnl-columns');
-  const origin = node('div','','pnl-origin');
-  columns.append(origin);
-  origin.append(node('small','최근 청산 · '+utc(latest.exit_open_ms)));
-  if (latest.gap) origin.append(node('small','최근 거래에 관측 누락 구간이 있습니다.','warning'));
-  origin.append(node('small','청산 수량 '+fmt(latest.quantity,8)+' BTC'));
-  receiptBar(origin,'진입 신호 봉',latest.entry_signal_ms);
-  origin.append(node('small','종가 '+fmt(latest.entry_close)+' → 진입 시가 '+fmt(latest.entry_open)));
-  receiptBar(origin,'첫 청산 신호 봉',latest.first_exit_signal_ms);
-  origin.append(node('small','종가 '+fmt(latest.exit_close)+' → 첫 청산 시가 '+fmt(latest.first_exit_open)));
-  if (latest.exit_rejections) origin.append(node('small','청산 거절 '+latest.exit_rejections+
-    '회 · 최종 시가 '+fmt(latest.exit_open),'warning'));
-  columns.append(pnlColumn('최근 청산 손익',latest.parts,true));
-  if (closed>1) columns.append(pnlColumn('전체 청산 합계',totals,true));
+  let current = reviews[0];
+  if (reviews.length>1){
+    const select = node('select','','closed-select');
+    select.dataset.book = book;
+    select.setAttribute('aria-label',item.querySelector('b').textContent+' · 청산 거래 선택');
+    reviews.forEach((r,i)=>{
+      const id = i===0?'':String(r.trade.exit_open_ms);
+      select.add(new Option((i===0?'최근 · ':'')+utc(r.trade.exit_open_ms)+' · '+
+        signedAmount(r.trade.parts.net_pnl)+' USDT',id));
+      if (id===selected){
+        select.value = id;
+        current = r;
+      }
+    });
+    select.onchange = ()=>renderClosedTrade(columns,reviews[select.selectedIndex],closed,totals);
+    box.append(select);
+  }
+  if (selected && current===reviews[0]){
+    box.append(node('small','선택한 거래가 최근 48봉을 벗어나 최신 청산을 표시합니다.','warning'));
+  }
+  renderClosedTrade(columns,current,closed,totals);
+  if (reviews.length<closed) box.append(node('small','상세 내역은 최근 48봉 내 청산 또는 마지막 청산 한 건입니다.'));
   box.append(columns);
   box.append(node('small','신호 봉 종가와 체결 기준 시가의 차이를 모의 수량으로 계산했습니다.'));
   item.append(box);
@@ -483,6 +526,7 @@ function showBookDifference(label,pair){
 
 function showDelayed(data){
   const expanded = new Set([...$('delayed-books').querySelectorAll('details[open]')].map(d=>d.dataset.key));
+  const selected = new Map([...$('delayed-books').querySelectorAll('.closed-select')].map(s=>[s.dataset.book,s.value]));
   $('delayed').hidden = true;
   $('book-differences').replaceChildren();
   $('delayed-books').replaceChildren();
@@ -517,7 +561,7 @@ function showDelayed(data){
       showOpenPosition(item,pair.open_positions[key],run,book,expanded);
       showReceipt(item,run.pending,true,book,expanded);
       showReceipt(item,run.last_execution,false,book,expanded);
-      showClosedAttribution(item,run,book,expanded);
+      showClosedAttribution(item,run,book,expanded,pair.closed_reviews[key],selected.get(book));
       if (run.guard || s.rejections || run.reconstructed_attempts){
         item.append(node('small',(run.guard?checkValues[run.guard]+' · ':'')+
           '거절 '+s.rejections+'회 · 복구 시가 사용 '+run.reconstructed_attempts+'회','warning'));

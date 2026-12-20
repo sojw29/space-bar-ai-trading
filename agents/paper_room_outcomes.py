@@ -1,6 +1,9 @@
 """Match closed delayed rule positions to the original panel at the entry signal."""
 from math import isclose
 
+from agents.paper_room import POLICY
+from agents.paper_room_audit import CHART_BARS
+
 
 def _empty():
     return {"closed": 0, "wins": 0, "losses": 0, "flat": 0,
@@ -77,6 +80,13 @@ def _net(parts):
             - parts["fees"] - parts["spread"] - parts["slippage"])
 
 
+def _entry_review(record):
+    issued,discussion = record
+    return {"evidence_ms":int(issued.timestamp()*1000),
+            "decision":discussion["decision"],"reason":discussion["reason"],
+            "votes":[{k:v[k] for k in ("agent","decision","reason")} for v in discussion["votes"]]}
+
+
 class DelayedAttribution:
     """Decompose closed P&L using actual sizes and the first scheduled exit signal."""
 
@@ -84,6 +94,8 @@ class DelayedAttribution:
         self.history = history
         self.receipts = receipts
         self.entry = self.first_exit = self.latest = None
+        self.first_reason = None
+        self.reviews = []
         self.rejections = self.closed = self.with_gaps = 0
         self.totals = {k:0. for k in ("signal_move","entry_wait","exit_wait","retry_move",
                                      "fees","spread","slippage","net_pnl")}
@@ -103,6 +115,7 @@ class DelayedAttribution:
             raise ValueError("UNMATCHED_DELAYED_EXIT")
         if self.first_exit is None:
             self.first_exit = signal
+            self.first_reason = event["intent"]["reason"]
         if event["status"]!="FILLED":
             self.rejections += 1
             return
@@ -134,11 +147,34 @@ class DelayedAttribution:
                        "entry_open":buy["reference_price"], "first_exit_open":first_open,
                        "exit_open":sell["reference_price"], "gap":gap, "parts":parts}
         self.closed += 1
+        # A newer attempt can displace the last execution before the next
+        # sale. Retain exits in the chart window, or the latest older sale
+        # when all exits precede the window.
+        if self.reviews and self.reviews[-1][0]<len(self.history)-CHART_BARS:
+            self.reviews.clear()
+        threshold = None
+        if self.first_reason=="STOP":
+            threshold = buy["fill_price"]*(1-POLICY["stop"])
+        elif self.first_reason=="TAKE":
+            threshold = buy["fill_price"]*(1+POLICY["take"])
+        detail = {"number":self.closed, "trade":self.latest,
+                  "entry_price":buy["fill_price"], "exit_price":sell["fill_price"],
+                  "first_reason":self.first_reason, "threshold_close":threshold,
+                  "first_evidence_ms":int(self.receipts[self.first_exit][0].timestamp()*1000),
+                  "final_reason":event["intent"]["reason"],"final_signal_ms":signal_ms,
+                  "final_evidence_ms":int(self.receipts[signal][0].timestamp()*1000)}
+        self.reviews.append((index,start,detail))
         self.with_gaps += int(gap)
         for key,value in parts.items():
             self.totals[key] += value
         self.entry = self.first_exit = None
+        self.first_reason = None
         self.rejections = 0
+
+    def closed_reviews(self, votes):
+        """Attach only the original entry votes, separately from the rule ledger."""
+        return [{**detail,"entry":_entry_review(votes[start])}
+                for _,start,detail in reversed(self.reviews)]
 
     def open_position(self, costs, votes):
         """Mark a filled entry against the latest close without inventing an exit."""
@@ -147,7 +183,6 @@ class DelayedAttribution:
             return None
         start,buy = self.entry
         signal,opening,mark = self.history[start],self.history[start+2],self.history[-1]
-        issued,discussion = votes[start]
         qty = buy["quantity"]
         _reconcile(buy["reference_price"],opening["open"])
         move = qty*(mark["close"]-signal["close"])
@@ -156,14 +191,12 @@ class DelayedAttribution:
         _reconcile(net,costs["unrealized"])
         # Keep the original discussion even if a newer fit or an unsuccessful
         # sale has replaced the latest meeting or execution on the monitor.
-        return {"entry_signal_ms":signal["timestamp_ms"],"entry_close":signal["close"],
-                "evidence_ms":int(issued.timestamp()*1000),
+        return {**_entry_review(votes[start]),
+                "entry_signal_ms":signal["timestamp_ms"],"entry_close":signal["close"],
                 "entry_open_ms":opening["timestamp_ms"],"entry_open":opening["open"],
                 "mark_bar_ms":mark["timestamp_ms"],"mark_close":mark["close"],
                 "quantity":qty,"exit_rejections":self.rejections,
                 "gap":any(i not in self.receipts for i in range(start,len(self.history))),
-                "decision":discussion["decision"],"reason":discussion["reason"],
-                "votes":[{k:v[k] for k in ("agent","decision","reason")} for v in discussion["votes"]],
                 "parts":{"signal_move":move,"entry_wait":wait,"fees":buy["fee"],
                          "spread":buy["spread_cost"],"slippage":buy["slippage_cost"],"net_pnl":net}}
 
