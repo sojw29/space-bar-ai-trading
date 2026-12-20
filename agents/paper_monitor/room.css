@@ -100,16 +100,19 @@ header span{font-size:12px}
 #forward-scores{margin-bottom:12px}
 #forward-scores li{flex-wrap:wrap}
 #forward-scores li span{min-width:150px}
-#forecast-profile,#contributions,#gain-uncertainty{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
-#forecast-profile summary,#contributions summary,#gain-uncertainty summary{font-weight:600;cursor:pointer}
-#gain-uncertainty small{display:block;margin-top:6px}
+#proposal,#forecast-profile,#contributions,#gain-uncertainty{margin:12px 0;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
+#proposal summary,#forecast-profile summary,#contributions summary,#gain-uncertainty summary{font-weight:600;cursor:pointer}
+#proposal small,#gain-uncertainty small{display:block;margin-top:6px}
 #gain-bounds>div{margin:8px 0;padding:10px;background:#0c1523;border-radius:8px}
 #contribution-report{display:grid;gap:8px;padding:12px;margin:10px 0;background:#0c1523;border-radius:8px}
 #contribution-report>div{border-top:1px solid var(--line);padding-top:8px}
 #contribution-report small{display:block;margin-top:4px}
 #forecast-profile p{margin-top:8px}
-#profile-traders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:10px 0}
-#profile-traders>div{padding:10px;background:#0c1523;border-radius:8px}
+#proposal-traders,#profile-traders{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:10px 0}
+#proposal-traders>div,#profile-traders>div{padding:10px;background:#0c1523;border-radius:8px}
+#proposal-traders p{margin-top:5px}
+#proposal-traders dl>div{border-top:1px solid var(--line);padding:4px 0;font-size:13px}
+#proposal-traders dd{flex-shrink:0}
 #profile-traders table{border-collapse:collapse;width:100%;margin:6px 0;font-size:13px}
 #profile-traders :is(th,td){text-align:right;padding:4px 0;border-top:1px solid var(--line)}
 #profile-traders th{color:var(--sub);font-weight:500}

@@ -2148,6 +2148,53 @@ proposals received zero supporting votes. These short, overlapping
 venue histories and complete-case comparisons cannot establish model
 superiority, profitability or release readiness.
 
+### Trace the last recorded directional proposal
+
+Open **마지막 상승·하락 원안의 판단 근거** under **사전 기록한 예측**.
+The same `last_proposal` appears in the verified inspection report and
+each `fit_scores` entry. Select the full journal or an individual fit.
+Only the latest saved LONG or SHORT rule verdict in that scope counts.
+A later WAIT meeting leaves it intact. No qualifying record yields null
+and hides the section. Each result carries the original signal time,
+issue time, training digest, panel decision and individual ballots.
+Use **차트** when the signal is still in the chart window.
+
+Each trader compares the proposal probability p to the highest other
+probability q. Break ties in LONG, SHORT, WAIT order. WAIT here is the
+neutral price class. A trader can also abstain when a directional class
+leads. The two shortfalls, in percentage points, are
+`100 max(0, 0.50 − p)` and `100 max(0, 0.10 − (p − q))`. Read each
+separately. A trader backing the opposite direction can still meet
+both thresholds for that opposite vote.
+
+For each stored input x, multiply x by the difference between the
+proposal and rival coefficients from the issuing fit. Add the intercept
+difference. The sum must match `ln(p) − ln(q)` within 1e-12 absolute
+or relative tolerance. Positive terms favor the proposal. These are
+model contributions on the log scale. They cannot establish causality
+or estimate returns. Missing predictions have a null contrast. Zero or
+subnormal probabilities and unresolved numerical differences suppress
+the terms and total. The existing ballots, scores, screening and paper
+book are unchanged.
+
+Offline comparison of 158 Bybit and 151 OKX BTCUSDT records through the
+2026-12-20 16:55 UTC poll found 11 directional proposals per venue. Both
+last proposed LONG on the candle opening at 16:50 UTC. All three traders
+abstained on each venue. Values below use the stored probabilities.
+
+| Venue | Trader | LONG | Strongest alternative | Probability shortfall (pp) | Margin shortfall (pp) | Log ratio |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| Bybit | ATLAS | 28.49% | Neutral 39.97% | 21.51 | 21.48 | −0.3386 |
+| Bybit | ORBIT | 27.34% | SHORT 36.39% | 22.66 | 19.06 | −0.2861 |
+| Bybit | ECHO | 27.35% | Neutral 42.44% | 22.65 | 25.09 | −0.4394 |
+| OKX | ATLAS | 28.35% | Neutral 40.16% | 21.65 | 21.81 | −0.3484 |
+| OKX | ORBIT | 27.52% | SHORT 37.46% | 22.48 | 19.95 | −0.3085 |
+| OKX | ECHO | 27.46% | Neutral 42.70% | 22.54 | 25.24 | −0.4415 |
+
+For example, Bybit ORBIT's volume ratio contributed −0.1361, the
+largest individual drag on the LONG comparison. Its leading SHORT
+probability also fell below 50%. The final vote was WAIT.
+
 ### Isolate a failed local trader
 
 If the optional review fails with a loaded panel, the monitor checks
