@@ -1,0 +1,39 @@
+name: SPACE BAR paper room regression
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/paper-room.yml'
+      - 'agents/paper_room*.py'
+      - 'agents/paper_monitor/**'
+      - 'agents/multi_agent_v26.py'
+      - 'agents/offline_*.py'
+      - 'agents/historical_ohlcv_quality_v244.py'
+      - 'agents/ohlcv_indicators_v225.py'
+      - 'agents/market_source_provenance.py'
+      - 'agents/market_regime_v107.py'
+      - 'agents/*news*.py'
+      - 'docs/paper_room_trials/**'
+      - 'tests/*paper_room*.py'
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test local observation, scoring, risk and recovery
+        run: python -m unittest discover -s tests -p 'test_paper_room*.py'
+      - name: Check 303 simulated observations across an advisory refit
+        env:
+          PYTHONPATH: '.:tests'
+        run: python tests/paper_room_daily_soak.py
+      - name: Parse the private monitor script
+        run: node --check agents/paper_monitor/room.js
