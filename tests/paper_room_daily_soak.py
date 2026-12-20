@@ -57,6 +57,10 @@ def run(folder):
             votes = report["monitor"]["forward_votes"]
             assert report["summary"] == event["snapshot"]["summary"]
             assert votes["recorded"] == i+1 and votes["gap"] == votes["missing"] == 0
+            for timing in (votes["forecast_timing"],coverage["check_timing"]):
+                assert timing["samples"] == i+1
+                assert timing["tightest"]["signal_ms"] == votes["latest_bar_open_ms"]-i*300000
+                assert timing["latest"]["remaining_us"] == 290000000
             assert votes["daily_fits"] == (1 if i<288 else 2)
             fits = votes["fit_scores"]
             assert len(fits)==votes["daily_fits"]

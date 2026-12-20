@@ -109,6 +109,15 @@ header span{font-size:12px}
 #supervision-progress[hidden]{display:none}
 #supervision-counts{color:inherit}
 #supervision-note{margin-top:3px}
+.window-time{margin-top:10px;word-break:keep-all;overflow-wrap:anywhere;font-size:14px}
+.window-time summary{font-weight:600;cursor:pointer}
+.window-time>div{display:grid;gap:6px;margin:8px 0}
+.window-time .receipt-bar{justify-content:space-between}
+.window-time table{width:100%;max-width:480px;border-collapse:collapse;font-size:13px}
+.window-time :is(th,td){text-align:right;padding:5px 0;border-bottom:1px solid var(--line)}
+.window-time th:first-child{text-align:left;color:var(--sub);font-weight:500}
+.window-time tr:last-child td{color:var(--mint);font-weight:600}
+#supervision .window-time small{color:var(--sub)}
 #readiness small,#checks .warning dd,#readiness.historical #check-note{color:var(--gold)}
 #checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 24px}
 #checks>div{display:block;padding:6px 0 0}

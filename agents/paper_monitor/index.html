@@ -27,6 +27,10 @@
         <progress id="supervision-progress" max="86400" value="0" aria-label="24시간 연속 점검 경과 시간"></progress>
         <p id="supervision-counts"></p>
         <p id="supervision-note"></p>
+        <details class="window-time" id="check-timing" hidden>
+          <summary>점검까지 걸린 시간</summary>
+          <div></div>
+        </details>
       </div>
     </section>
     <details id="polls" hidden>
@@ -121,6 +125,11 @@
         <p id="minutes-result"></p>
         <ul id="minutes-votes"></ul>
         <small>저장 당시의 세 모델 의견을 대조했습니다. 관망은 방향 표결에서 제외합니다. 모델은 모의 진입을 보류할 수 있고 보호 청산은 막을 수 없습니다.</small>
+      </details>
+      <details class="window-time" id="forecast-timing" hidden>
+        <summary>예측 발행까지 걸린 시간</summary>
+        <div></div>
+        <small>관측 후 발행까지는 예약 대기 시간도 포함합니다. 발행 시각은 저장 완료 전에 기록됩니다.</small>
       </details>
       <dl class="numbers" id="forward-counts"></dl>
       <p id="forward-outcome"></p>

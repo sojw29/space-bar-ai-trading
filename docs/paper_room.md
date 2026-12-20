@@ -1410,6 +1410,41 @@ clock at durable commit. Recheck the journal against the latest complete
 log after interruptions. A new commit after the last verification can
 only be observed by a subsequent read.
 
+### Audit the time left in each five-minute window
+
+Forecast inspection and monitor `--check` report `forecast_timing`. A
+supervised monitor and the standalone supervision checker also report
+`check_timing` inside the supervision summary. An independently pinned
+archive replay includes both under `at_close`.
+
+| Summary | First stage | Second stage | Population |
+| --- | --- | --- | --- |
+| `forecast_timing` | Signal close to original observation | Observation to forecast issuance | Every verified journal record across all fits, including off-grid signals |
+| `check_timing` | Signal close to issuance | Issuance to successful check | Every verified receipt for this session, including successes before interruptions |
+
+These populations can start at different times. Never subtract one
+distribution from the other. Each row uses timestamps from the same
+signal. The observation follows the public data and news reads. Issuance
+precedes the SQLite write. Scheduled waits, processing and retries can
+contribute to these intervals. They cannot isolate model runtime, measure
+durable commit time or establish execution speed.
+
+`latest` and `tightest` identify signal opens in milliseconds and give
+both stages, total elapsed time and remaining time in integer microseconds.
+Both use the same deadline five minutes after signal close. Equal minimum
+margins retain the earliest signal. `p95_elapsed_us` is the value at rank
+ceil(0.95 × samples) in ascending order. A single sample supplies its own
+percentile. The private monitor links the tightest signal to the chart
+when that candle is still visible.
+
+Backfills, skipped or still-open recording slots and failed checks supply
+no timing samples. Read the every-bar delayed comparison and supervision
+gap counts alongside the timings. An empty verified subset gives no timing
+summary. A failed journal check withholds both summaries. A failed receipt
+check leaves independently verified forecast times available. The display
+hides supervision timing on stale data. These historical diagnostics do
+not change any approval condition.
+
 ### Inspect the last recorded meeting
 
 Journal inspection and the private monitor now include `last_meeting`.

@@ -21,6 +21,7 @@ from agents.paper_room_delayed import compare
 from agents.paper_room_observer import encode, utc_now
 from agents.paper_room_scoring import PairedScores, vote_limits
 from agents.paper_room_minutes import checked_review, minutes
+from agents.paper_room_timing import WindowTiming
 
 MAX_AGE_MS = DAY_MS
 MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
@@ -245,7 +246,9 @@ def _summarize(report, journal, advisory, now, prior_head):
             for day,panel in enumerate(panels)}
     if len(fits) != len(panels):
         raise ValueError("DUPLICATE_FORECAST_FIT")
-    for _,discussion in votes.values():
+    timing = WindowTiming("close_to_observation_us","observation_to_issue_us")
+    for i,(issued,discussion) in votes.items():
+        timing.add(history[i]["timestamp_ms"],receipts[i][0],issued)
         fits[discussion["training_sha256"]].counts["recorded"] += 1
     last_outcome = next_outcome = None
     # Anchor once at the first record. Missing records cannot shift the scoring grid.
@@ -283,6 +286,7 @@ def _summarize(report, journal, advisory, now, prior_head):
     active = fits[panels[-1].training_sha256]
     return {"status":"VERIFIED","recorded":len(votes),"latest_record_utc":votes[last][0].isoformat(),
             "last_meeting":minutes(report["_evidence"],last,votes[last]),
+            "forecast_timing":timing.report(),
             "head_sha256":head, "training_sha256":active.digest,
             "fit_scores":[fit.report() for fit in fits.values()],
             "daily_fits":len(advisory.panels) if daily else None,

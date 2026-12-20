@@ -62,12 +62,17 @@ def run(path):
             status = page.locator("#supervision-status")
             progress = page.locator("#supervision-progress")
             assert status.inner_text()=="점검 중"
+            page.click("#check-timing summary")
+            check_time = page.locator("#check-timing div").first
+            assert check_time.locator("tbody th").all_text_contents()==["마감 → 발행","발행 → 점검","총 소요","당시 여유"]
+            assert check_time.locator("td").all_text_contents()==["10.000초","0.000초","10.000초","290.000초"]
             assert "연속 1회 / 최소 289회" in counts.inner_text()
             assert progress.is_visible()
             checks.write_text("incomplete",encoding="utf-8")
             page.click("#refresh")
             page.get_by_text("기록 검증 실패",exact=True).wait_for()
             assert not counts.text_content() and not progress.is_visible()
+            assert not check_time.text_content() and not page.locator("#check-timing").is_visible()
             assert not progress.get_attribute("aria-valuetext")
             assert page.locator("#ledger").is_visible()
             checks.write_text(encode(receipt)+"\n",encoding="utf-8")
@@ -162,6 +167,15 @@ def run(path):
             assert "최신 관측 봉" in page.locator("#minutes-time").inner_text()
             assert "규칙 원안 상승 → 모델 결론 관망" in page.locator("#minutes-result").inner_text()
             initial_minutes=page.locator("#minutes-votes").inner_text()
+            page.click("#forecast-timing summary")
+            timing = page.locator("#forecast-timing div").first
+            assert timing.locator("tbody th").all_text_contents()==["마감 → 관측","관측 → 발행","총 소요","당시 여유"]
+            assert timing.locator("td").all_text_contents()==["10.000초","0.000초","10.000초","290.000초"]
+            assert "1건 중 95% 이상" in timing.inner_text()
+            assert page.evaluate('windowSeconds(1)')=='0.000001초'
+            timing.locator("button").click()
+            assert page.locator("#candle-at").inner_text()=="01-01 11:55 UTC 시작"
+            page.click("#candle-reset")
             entry_votes = [" · ".join([v.locator("b").inner_text(),v.locator("strong").inner_text(),
                                       v.locator("span").inner_text().split(" · ")[0]])
                            for v in page.locator("#minutes-votes li").all()]
@@ -232,6 +246,7 @@ def run(path):
             assert not shared_news.text_content()
             assert "점검 보류" in status.inner_text()
             assert not counts.text_content() and not progress.is_visible()
+            assert not check_time.text_content() and not page.locator("#check-timing").is_visible()
             assert not page.locator("#venue-metrics").text_content()
             assert not disagreement.is_visible() and not disagreement.text_content()
             assert "마지막 관측" in page.locator("#check-note").inner_text()
@@ -506,6 +521,7 @@ def run(path):
             page.get_by_text("예측 기록을 검증할 수 없어",exact=False).wait_for()
             assert not page.locator("#minutes").is_visible()
             assert page.locator("#minutes-votes li").count()==0
+            assert not timing.text_content() and not page.locator("#forecast-timing").is_visible()
             assert not page.locator("#minutes-result").inner_text()
             assert page.locator("#forward-scores li").count()==0
             assert not page.locator("#forward-outcome").inner_text()
@@ -523,6 +539,7 @@ def run(path):
             assert page.locator("#ledger").is_visible()
             assert status.inner_text()=="기록 검증 실패"
             assert not counts.text_content() and not progress.is_visible()
+            assert not check_time.text_content() and not page.locator("#check-timing").is_visible()
             clock[0]+=600
             page.click("#refresh")
             page.get_by_text("과거 판단 · 시세 지연",exact=True).wait_for()

@@ -309,6 +309,7 @@ def assess(report, trial=None):
             "failure_runs":health["failure_runs"] if health else None,
             "forecast_counts":({k:votes[k] for k in ("recorded","matured","missing","gap","pending")}
                                if votes and votes["status"]=="VERIFIED" else None),
+            "forecast_timing":votes.get("forecast_timing") if votes and votes["status"]=="VERIFIED" else None,
             "outstanding":outstanding, "evidence_screen":"BLOCKED" if outstanding else "REVIEW_REQUIRED",
             "decision_id":report["monitor"]["decision_id"],"source":report["source"],
             "last_observation_utc":report["latest_utc"],"risk_checks":risk,"delayed":delayed,

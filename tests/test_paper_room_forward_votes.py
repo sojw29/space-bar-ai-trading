@@ -62,6 +62,48 @@ class ForwardVotesTests(unittest.TestCase):
         self.assertEqual(len(stored["discussion"]["peer_reviews"]),3)
         self.assertNotIn("outcome",stored)
 
+    def test_timing_uses_all_original_issues_without_inventing_missing_records(self):
+        self.save()
+        start = self.read()["latest_bar_open_ms"]
+        self.poll(1)
+        self.now += timedelta(seconds=289,microseconds=999999)
+        self.save()
+        self.poll(2)  # Observed but skipped, then two backfilled candles.
+        self.poll(5)
+        self.now += timedelta(seconds=12,microseconds=345678)
+        self.save()
+        self.now += timedelta(seconds=3)
+        self.assertFalse(self.save())
+        self.poll(6)  # Still awaiting a forecast.
+        result = self.read()
+        timing = result["forecast_timing"]
+        self.assertEqual(timing["samples"],3)
+        self.assertEqual(timing["latest"],{"signal_ms":start+5*300000,
+            "close_to_observation_us":10000000,"observation_to_issue_us":12345678,
+            "elapsed_us":22345678,"remaining_us":277654322})
+        self.assertEqual(timing["tightest"],{"signal_ms":start+300000,
+            "close_to_observation_us":10000000,"observation_to_issue_us":289999999,
+            "elapsed_us":299999999,"remaining_us":1})
+        self.assertEqual(timing["p95_elapsed_us"],299999999)
+        delayed = result["delayed"]
+        self.assertEqual([delayed[k] for k in ("market_gaps","missing_records","awaiting_record")],[2,1,1])
+        view = snapshot(self.db,self.now.timestamp,self.advisor,self.log,self.journal)
+        self.assertEqual(view["readiness"]["forecast_timing"],timing)
+
+    def test_timing_percentile_and_earliest_equal_margin(self):
+        for i in range(21):
+            if i:
+                self.poll(i)
+            self.now += timedelta(seconds=min(i,19))
+            self.save()
+            if i==19:
+                timing = self.read()["forecast_timing"]
+                self.assertEqual(timing["p95_elapsed_us"],28000000)
+        final = self.read()["forecast_timing"]
+        self.assertEqual(final["p95_elapsed_us"],29000000)
+        self.assertEqual(final["tightest"],timing["latest"])
+        self.assertEqual(final["latest"]["signal_ms"],timing["latest"]["signal_ms"]+300000)
+
     def test_monitor_pins_vote_history_across_disconnection_without_blocking_the_book(self):
         prior = {}
         def check():

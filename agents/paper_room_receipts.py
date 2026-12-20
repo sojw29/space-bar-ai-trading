@@ -10,6 +10,7 @@ import sqlite3
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room_checkpoint import SessionPrefix, parse_checkpoint
 from agents.paper_room_poll_health import _unique_object
+from agents.paper_room_timing import WindowTiming
 
 PERIOD = INTERVAL_MS // 1000
 DAY = 86400
@@ -78,6 +79,7 @@ class ReceiptIndex(SessionPrefix):
         if row["version"]=="5050d09":
             if (row["observations"]!=n or row["attempts"]!=p or row["forecast_counts"]["recorded"]!=v):
                 raise ValueError("SUPERVISION_COUNT_MISMATCH")
+        return stamp,self.vote_times[v-1]
 
 
 def _receipts(path, session, expected_digest=None, prefix=None):
@@ -120,6 +122,7 @@ def reconcile(index, journal, votes, log, session, source, clock, *, log_sha256=
 
 def _cadence(rows, index, source, clock, terminal=False):
     first = last = previous = None
+    timing = WindowTiming("close_to_issue_us","issue_to_check_us")
     total = verified = missing = streak = 0
     for row in rows:
         slot = row["slot"]
@@ -141,7 +144,8 @@ def _cadence(rows, index, source, clock, terminal=False):
         if not current:
             first,streak = None,0
             continue
-        index.verify(row,checked,source)
+        stamp,issued = index.verify(row,checked,source)
+        timing.add(stamp,issued,checked)
         verified += 1
         streak += 1
         first = first or checked
@@ -168,6 +172,7 @@ def _cadence(rows, index, source, clock, terminal=False):
     seconds = int((last-first).total_seconds()) if first else 0
     day = current and streak>=DAY//PERIOD+1 and seconds>=DAY
     return now, {"checks":total,"verified":verified,"unsuccessful":total-verified,
+            "check_timing":timing.report(),
             "missing_slots":missing,"consecutive_checks":streak,"elapsed_seconds":seconds,
             "last_verified_utc":last.isoformat() if last else None,"current_slot_verified":current,
             "supervised_day":day}
