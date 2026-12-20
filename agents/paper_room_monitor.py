@@ -22,6 +22,7 @@ from agents.paper_room_checkpoint import (
     encode_reference_checkpoint, parse_reference_checkpoint,
     encode_supervision_checkpoint, parse_supervision_checkpoint,
 )
+from agents.paper_room_storage import recovery_capacity
 from agents.paper_room_trial import score
 from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_peer_read import start_peer_read
@@ -220,6 +221,12 @@ def _snapshot(database, clock, final_clock, advisory, poll_log, vote_journal, tr
             comparison["recorded_panels"] = panel_result or {
                 "status":"UNVERIFIED","orders_enabled":False,"used_for_decisions":False}
         report["readiness"]["venue_comparison"] = comparison
+    if health:
+        # Count the entire shared log, including other sessions, only
+        # after both its input watch and its verified prefix have passed.
+        rows = prefix.receipts.checkpoint()["supervision"][0] if cadence is not None else None
+        report["readiness"]["recovery_capacity"] = recovery_capacity(
+            report,datetime.fromtimestamp(now,timezone.utc),supervision_rows=rows)
     return report
 
 

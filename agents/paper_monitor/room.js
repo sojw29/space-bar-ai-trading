@@ -1035,9 +1035,36 @@ function showDelayTrial(trial){
   section.hidden = false;
 }
 
+function showRecoveryCapacity(data){
+  const box = $('recovery-capacity'), title = box.querySelector('summary');
+  box.hidden = true;
+  title.textContent = $('recovery-slot').textContent = '';
+  $('recovery-counts').replaceChildren();
+  if (!data) return;
+  const {next_poll_slot_ms:slot,backfill_bars:gap,remaining_bars:bars,remaining_attempts:attempts,
+    remaining_supervision_rows:rows,poll_slots:normal,retry_slots:retry} = data;
+  const valid = n=>Number.isSafeInteger(n) && n>=0;
+  if (![slot,gap,bars,attempts,normal,retry].every(valid) || slot%300000 ||
+      (rows!==null && !valid(rows)) || retry>normal || normal>Math.min(bars,attempts)) throw Error();
+  const limits = [];
+  if (!normal) limits.push('수집 공간 부족');
+  else if (!retry) limits.push('재시도 공간 부족');
+  if (rows===0) limits.push('점검 로그 가득 참');
+  title.classList.toggle('warning',limits.length>0);
+  title.textContent = ['복구 후 남는 수집 한도',...limits].join(' · ');
+  $('recovery-slot').textContent = '다음 수집 구간 '+utc(slot)+' 기준 · 누락 봉 '+fmt(gap,0)+'개 복구 필요';
+  metrics('recovery-counts',[
+    ['남은 봉 저장 공간',fmt(bars,0)+'개'],['남은 수집 로그',fmt(attempts,0)+'줄'],
+    ['재시도 끔',fmt(normal,0)+'회'],['재시도 1회 허용',fmt(retry,0)+'회'],
+    ['남은 점검 로그',rows===null?'미확인':fmt(rows,0)+'줄']
+  ]);
+  box.hidden = false;
+}
+
 function showChecks(report){
   if (report.unattended_approved!==false || report.orders_enabled!==false || report.strategy_approved!==false) throw Error();
   showSupervision(report.checks.supervision,report.supervision);
+  showRecoveryCapacity(report.recovery_capacity);
   showDelayTrial(report.trial);
   const entries = Object.entries(checkLabels);
   metrics('checks',entries.map(([key,label])=>[label,checkValues[report.checks[key]]||'상태 미확인']));
@@ -1642,6 +1669,7 @@ function hideRoom(message){
 }
 
 function clearRoom(message){
+  showRecoveryCapacity(null);
   showGainBounds(null);
   if (clockPoint && !$('content').hidden){
     const now = performance.now(), wall = Date.now();

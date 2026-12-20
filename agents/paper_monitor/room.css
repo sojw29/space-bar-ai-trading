@@ -145,7 +145,10 @@ header span{font-size:12px}
 #checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 24px}
 #checks>div{display:block;padding:6px 0 0}
 #checks dd{text-align:left;font-size:14px;font-weight:600;word-break:keep-all}
-#check-note{margin-top:10px}
+#check-note,#recovery-capacity p{margin-top:10px}
+#recovery-capacity .warning{color:var(--gold)}
+#recovery-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:6px 20px}
+#recovery-counts>div{border-top:1px solid var(--line);padding-top:5px;flex-wrap:wrap}
 @media(max-width:740px){#checks{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}}
 
 #forward-outcome,#forward-next{overflow-wrap:anywhere;word-break:keep-all}

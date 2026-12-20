@@ -83,6 +83,11 @@ def run(path):
             counts = page.locator("#supervision-counts")
             status = page.locator("#supervision-status")
             progress = page.locator("#supervision-progress")
+            capacity = page.locator("#recovery-capacity")
+            capacity.locator("summary").click()
+            assert "12:05 UTC 기준 · 누락 봉 0개" in capacity.inner_text()
+            stored = capacity.locator("dd")
+            assert stored.all_text_contents()==["9,945개","39,999줄","9,945회","9,945회","39,999줄"]
             assert status.inner_text()=="점검 중"
             page.click("#check-timing summary")
             check_time = page.locator("#check-timing div").first
@@ -96,10 +101,12 @@ def run(path):
             assert not counts.text_content() and not progress.is_visible()
             assert not check_time.text_content() and not page.locator("#check-timing").is_visible()
             assert not progress.get_attribute("aria-valuetext")
+            assert stored.last.inner_text()=="미확인"
             assert page.locator("#ledger").is_visible()
             checks.write_text(encode(receipt)+"\n",encoding="utf-8")
             page.click("#refresh")
             progress.wait_for(state="visible")
+            assert stored.last.inner_text()=="39,999줄"
             page.click("#venue-status")
             assert "OKX 대비 -99.01 bp · 규칙 판단 불일치" in page.locator("#venue-status").inner_text()
             assert "상승 / 관망" in page.locator("#venue-metrics").inner_text()
@@ -335,6 +342,7 @@ def run(path):
             assert page.locator("#polls").get_attribute("open") is not None
             assert "같은 봉 복구 1건" in failures.inner_text()
             assert "1.000초 후 기존 봉 재확인" in failures.inner_text()
+            assert stored.all_text_contents()[:4]==["9,945개","39,997줄","9,945회","9,945회"]
             assert "복구 대기" not in failures.inner_text()
             assert runs.inner_text().count("새 관측 봉 대기 중")==2
             assert "The Block · 예비" in page.locator("#news-retry").inner_text()
