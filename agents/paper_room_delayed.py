@@ -118,7 +118,7 @@ def _simulate(evidence, votes, *, reviewed, stress):
             "model_vetoes":vetoes, "unrecorded_candidates":missed,
             "reconstructed_attempts":recovered_prices, "last_execution":last_execution,
             "pending":scheduled.describe() if scheduled else None, "failures":failures}
-    return run, outcomes.report(summary) if outcomes else None
+    return run, outcomes.report(summary) if outcomes else None, attribution.open_position(costs,votes)
 
 
 def compare(evidence,votes,now):
@@ -139,8 +139,8 @@ def compare(evidence,votes,now):
     cases = {}
     for scenario in ("base","double_cost"):
         stress = scenario == "double_cost"
-        control, outcomes = _simulate(evidence,votes,reviewed=False,stress=stress)
-        tested, _ = _simulate(evidence,votes,reviewed=True,stress=stress)
+        control, outcomes, rules_open = _simulate(evidence,votes,reviewed=False,stress=stress)
+        tested, _, reviewed_open = _simulate(evidence,votes,reviewed=True,stress=stress)
         increment = tested["summary"]["return_pct"] - control["summary"]["return_pct"]
         realized = tested["summary"]["realized_pnl"] - control["summary"]["realized_pnl"]
         # Ignore differences inside the settlement tolerance. An open loss
@@ -152,7 +152,8 @@ def compare(evidence,votes,now):
         blockers = [reason for reason in control["failures"] if reason!="NONPOSITIVE_RESULT"]
         cases[scenario] = {"rules":control,"reviewed":tested,"increment_pct_points":increment,
                            "realized_increment_usdt":realized, "control_blockers":blockers,
-                           "control_outcomes":outcomes}
+                           "control_outcomes":outcomes,
+                           "open_positions":{"rules":rules_open,"reviewed":reviewed_open}}
     blocked = gaps or missing or awaiting or any(
         c["control_blockers"] or c["reviewed"]["failures"] for c in cases.values())
     return {"first_signal_ms":history[first]["timestamp_ms"], "bars":len(history)-first,

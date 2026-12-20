@@ -288,6 +288,62 @@ class DelayedTests(unittest.TestCase):
                 self.assertAlmostEqual(parts["fees"],run["summary"]["total_fees"])
                 self.assertAlmostEqual(parts["net_pnl"],run["summary"]["realized_pnl"])
 
+    def test_mark_open_entry_uses_signal_votes_and_only_filled_costs(self):
+        rows = candles(63)
+        rows[56].update(open=106.4,low=106.4)
+        evidence,votes,now = sample(rows,decision="WAIT")
+        votes[54] = sample(rows)[1][54]
+        cases = compare(evidence,votes,now)["scenarios"]
+        for scenario,scale in (("base",1),("double_cost",2)):
+            pair = cases[scenario]
+            for name in ("rules","reviewed"):
+                p = pair["open_positions"][name]
+                self.assertEqual(p["decision"],"LONG")
+                self.assertEqual(p["votes"],votes[54][1]["votes"])
+                self.assertEqual(p["evidence_ms"],int(votes[54][0].timestamp()*1000))
+                self.assertEqual(p["entry_signal_ms"],rows[54]["timestamp_ms"])
+                self.assertEqual(p["entry_open_ms"],rows[56]["timestamp_ms"])
+                self.assertEqual(p["mark_bar_ms"],rows[-1]["timestamp_ms"])
+                self.assertFalse(p["gap"])
+                q = pair[name]["summary"]["open_quantity"]
+                parts = p["parts"]
+                self.assertAlmostEqual(parts["entry_wait"],q*(rows[54]["close"]-106.4))
+                self.assertAlmostEqual(parts["signal_move"],q*(rows[-1]["close"]-rows[54]["close"]))
+                self.assertAlmostEqual(parts["spread"],q*106.4*.0001*scale)
+                self.assertAlmostEqual(parts["slippage"],q*106.4*.0003*scale)
+                fill = 106.4*(1+.0004*scale)
+                self.assertAlmostEqual(parts["fees"],fill*q*.00055*scale)
+                self.assertAlmostEqual(parts["net_pnl"],q*(rows[-1]["close"]-fill*(1+.00055*scale)))
+                self.assertAlmostEqual(parts["net_pnl"],pair[name]["settlement"]["unrealized"])
+        votes[54][1]["votes"][0]["reason"] = "changed"
+        self.assertEqual(cases["base"]["open_positions"]["rules"]["votes"][0]["reason"],"DIRECTIONAL")
+
+    def test_open_review_is_separate_from_control_and_excludes_pending_or_rejected_buys(self):
+        rows = candles(57)
+        def pair(data,**kw):
+            return compare(*sample(data,**kw))["scenarios"]["base"]
+        empty = {"rules":None,"reviewed":None}
+        self.assertEqual(pair(rows[:-1])["open_positions"],empty)
+        refused = pair(rows,decision="WAIT")
+        self.assertEqual(refused["rules"],pair(rows)["rules"])
+        self.assertIsNone(refused["open_positions"]["reviewed"])
+        self.assertEqual(refused["open_positions"]["rules"]["decision"],"WAIT")
+        self.assertTrue(pair(rows,gaps=(55,))["open_positions"]["rules"]["gap"])
+        rows[56].update(open=400.,high=400.)
+        self.assertEqual(pair(rows)["open_positions"],empty)
+
+    def test_open_result_must_reconcile_even_when_book_is_flat(self):
+        from agents.paper_room_checks import Settlement
+        original = Settlement.costs
+        def altered(ledger):
+            costs = original(ledger)
+            costs["unrealized"] += 1.
+            return costs
+        with patch.object(Settlement,"costs",altered):
+            for count in (57,70):
+                with self.assertRaisesRegex(ValueError,"DELAYED_ATTRIBUTION_MISMATCH"):
+                    case(candles(count))
+
     def test_exit_rejections_keep_first_signal_and_never_book_a_fee(self):
         rows = candles(63)
         rows[56].update(low=80.,close=80.,volume=0.)
@@ -297,6 +353,11 @@ class DelayedTests(unittest.TestCase):
         self.assertEqual(before["summary"]["rejections"],2)
         self.assertIsNone(before["closed_attribution"]["latest"])
         self.assertEqual(before["closed_attribution"]["totals"]["fees"],0.)
+        position = compare(*sample(rows[:-1]))["scenarios"]["base"]["open_positions"]["rules"]
+        self.assertEqual(position["exit_rejections"],2)
+        self.assertEqual(position["parts"]["fees"],before["settlement"]["fees"])
+        self.assertEqual(position["entry_signal_ms"],rows[54]["timestamp_ms"])
+        self.assertIsNone(compare(*sample(rows))["scenarios"]["base"]["open_positions"]["rules"])
         run = case(rows)
         trade = run["closed_attribution"]["latest"]
         self.assertEqual(trade["exit_rejections"],2)
