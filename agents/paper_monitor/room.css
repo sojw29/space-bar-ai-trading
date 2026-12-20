@@ -49,6 +49,8 @@ dd{text-align:right}
 .numbers dd{text-align:left;font-size:19px;font-weight:650}
 #sources li{flex-wrap:wrap;font-size:13px;gap:4px 10px;padding:7px 0}
 #sources span{flex:none;margin-left:auto}
+#sources .source-run,#sources .source-age{flex-basis:100%;word-break:keep-all}
+#sources .source-run{color:inherit}
 #sources .warning,#news-retry{color:var(--gold)}
 #news-retry{margin-top:10px}
 #news li{display:block;overflow-wrap:anywhere}

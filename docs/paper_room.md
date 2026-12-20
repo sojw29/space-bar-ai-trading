@@ -586,6 +586,37 @@ in 7 of 25 observations. The latest claimed publication time in both
 lists was 23:08:53 UTC the previous day. These observations overlap and
 use the same public feeds.
 
+### Check for repeated headline lists
+
+Under **뉴스 관측**, each currently OK source shows its article count,
+how many consecutive observations carried the same list and how old
+the newest claimed publication was at the last committed observation.
+One observation starts a baseline. The audit exposes the same data in
+`news_health.coverage.source_runs` and the monitor's local `--check`
+in `news_coverage.source_runs`. The following rules apply per source.
+
+- Compare all stored canonical article IDs and titles, including items
+  outside the five displayed headlines. Ignore ordering. A new or
+  removed URL, or a changed title, starts a new run.
+- Count one `claim_changes` per transition with at least one changed
+  publication timestamp on an otherwise identical list. A timestamp
+  update alone preserves the run. `newest_claim_age_seconds` is the
+  observation time minus the maximum claimed timestamp.
+- Count only consecutive directly observed five-minute bars. Missing
+  bars, a skipped backup, partial results or any other non-OK status
+  break that source's run. Same-bar retries cannot change the list.
+  `elapsed_seconds` measures the actual interval from `start_utc`
+  through the last observation, rounded down to whole seconds.
+
+For example, at the 15:35 UTC poll on 2026-12-20 both collectors saw
+the same five Cointelegraph items for 19 observations. Those spans
+were 5,399 seconds on Bybit and 5,400 on OKX. The Block's four items
+had runs of eight and nine observations respectively. CoinDesk had
+no active run because its articles exceeded the age limit.
+Recounting each list backwards from all 298 stored observations
+matched all 894 source checks. A quiet feed and a cached response can
+look identical. No repeat count changes coverage gates or trades.
+
 Article identity uses the canonical source domain and path, ignoring query
 strings and fragments. A new URL is new to this session. For the same URL,
 the audit tracks the first receipt and when the current title was first

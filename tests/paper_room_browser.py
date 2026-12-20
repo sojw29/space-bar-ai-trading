@@ -140,6 +140,7 @@ def run(path):
             page.click("#candle-reset")
             assert page.locator("#decision").inner_text()=="모의 진입 대기"
             assert "신규 2건" in page.locator("#news-coverage").inner_text()
+            assert page.locator("#sources .source-run").all_text_contents()==["1건 · 연속 비교 대기"]*2
             assert "최초 관측" in page.locator("#news").inner_text()
             assert "BTC · ETF" in page.locator("#news").inner_text()
             page.click("#cost-details summary")
@@ -307,6 +308,7 @@ def run(path):
             assert "복구 대기" not in failures.inner_text()
             assert runs.inner_text().count("새 관측 봉 대기 중")==2
             assert "The Block · 예비" in page.locator("#news-retry").inner_text()
+            assert page.locator("#sources .source-run").all_text_contents()==["1건 · 연속 비교 대기"]*2
             assert "The Block" not in page.locator("#news").inner_text()
             assert page.locator("#source-counts dd").all_text_contents()==["0회","0회","1회","0회"]
             clock[0] = NOW.timestamp()+300
@@ -339,6 +341,10 @@ def run(path):
             assert "1.000초 후 기존 봉 재확인" in failures.inner_text()
             assert "The Block · 예비" in page.locator("#sources").inner_text()
             assert "24시간 초과" in page.locator("#sources").inner_text()
+            assert page.locator("#sources .source-run").all_text_contents()==[
+                "1건 · 2회 연속 동일 (0시간 5분 0초)","1건 · 연속 비교 대기"]
+            assert page.locator("#sources .source-age").all_text_contents()==[
+                "관측 당시 최신 기사 발행 후 0시간 5분 0초"]*2
             assert "예측 저장 대기" in page.locator("#checks").inner_text()
             assert "저장 대기 1개" in page.locator("#delayed-status").inner_text()
             assert "다음 기록 대기" not in page.locator("#forward-status").inner_text()
