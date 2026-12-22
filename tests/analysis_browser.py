@@ -2,11 +2,14 @@
 from datetime import timedelta
 import json
 import os
+from pathlib import Path
+import tempfile
 from threading import Thread
 from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
+from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, ThreadingHTTPServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
@@ -21,7 +24,10 @@ def run():
     app.news = dict(observed=NOW.isoformat(),sources={},degraded=False,articles=[
         dict(source="coindesk",title="<img src=x onerror=alert(1)>",published_claim_utc=NOW.isoformat(),
              categories=["ETF"],assets=["BTC"])])
-    with ThreadingHTTPServer(("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
+    with tempfile.TemporaryDirectory() as private, ThreadingHTTPServer(
+            ("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
+        accounts = Accounts(Path(private),f"http://127.0.0.1:{server.server_port}")
+        server.RequestHandlerClass = handler(app,accounts)
         thread = Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
@@ -73,6 +79,33 @@ def run():
             assert page.locator("#export").is_disabled()
             page.context.set_offline(False)
             page.get_by_text("수집 지연",exact=True).wait_for()
+            page.set_viewport_size({"width":320,"height":720})
+            page.locator("#profile").click()
+            page.get_by_text("체험 계정 생성",exact=True).click()
+            code=page.locator("#new-code").inner_text()
+            assert len(code)==43 and code not in page.url
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            assert page.locator("#sandbox").evaluate("el=>el.scrollWidth<=el.clientWidth")
+            page.get_by_text("현재 분석 저장",exact=True).click()
+            page.locator("#sandbox details").wait_for()
+            page.get_by_text("거절 테스트",exact=True).click()
+            page.get_by_text("거절 처리했습니다.",exact=True).wait_for()
+            page.get_by_text("승인 테스트",exact=True).click()
+            page.get_by_text("프리미엄 체험",exact=True).wait_for()
+            page.get_by_text("해지 테스트",exact=True).click()
+            page.get_by_text("해지했습니다.",exact=True).wait_for()
+            page.get_by_text("로그아웃",exact=True).click()
+            page.locator("#login-code").wait_for()
+            assert page.locator("#sandbox details").count()==0
+            assert code not in page.content()
+            page.locator("#login-code").fill(code)
+            page.get_by_text("로그인",exact=True).click()
+            page.locator("#sandbox details").wait_for()
+            assert code not in page.content()
+            page.once("dialog",lambda dialog:dialog.accept())
+            page.get_by_text("계정 삭제",exact=True).click()
+            page.locator("#login-code").wait_for()
+            assert not page.evaluate("document.cookie")
             assert not errors, errors
             browser.close()
         finally:

@@ -3,6 +3,7 @@ import {plot, number} from './chart.js'
 const $ = id => document.getElementById(id)
 const titles = {home:'트레이딩룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스'}
 const icons = {
+  profile:'M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M4 21v-2q0-5 8-5t8 5v2z',
   download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   phone:'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M11 18h2',
   refresh:'M20 4v6h-6M4 20v-6h6M20 10A8.2 8.2 0 0 0 5 7M4 14a8.2 8.2 0 0 0 15 3',
@@ -33,7 +34,7 @@ const reason = {
 const signed = v => (v>0?'+':'')+number(v)+'%'
 const tone = v => v>0?'up':v<0?'down':''
 const stats = pairs => '<div class="stats">'+pairs.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')+'</div>'
-let received=0, data, hours=6, zone=9, page='home', stress=0, timer, fetching=false, lost=false
+let accountModule, received=0, data, hours=6, zone=9, page='home', stress=0, timer, fetching=false, lost=false
 function time(value, full=true) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
   return full ? iso.slice(0,16).replace('T',' ') : iso.slice(11,16)
@@ -229,6 +230,10 @@ async function refresh() {
     const changed=next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
       next.pending.join()!==data?.pending.join() || next.status!==data?.status
     data=next
+    if (data.sandbox && !accountModule) {
+      accountModule=import('./account.js').then(({attach})=>attach(()=>lost?null:data.market,time))
+        .catch(()=>{accountModule=null})
+    }
     if (changed) render()
     else health()
   } catch {

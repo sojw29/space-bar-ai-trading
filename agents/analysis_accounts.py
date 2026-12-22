@@ -1,0 +1,150 @@
+"""Opt-in private preview accounts and simulated plan changes. No payment provider."""
+from contextlib import closing
+from hashlib import sha256
+from http.cookies import SimpleCookie
+import json
+import re
+from secrets import token_urlsafe
+import sqlite3
+from time import time
+
+SESSION_TTL = 8*3600
+ACCOUNT_TTL = 7*86400
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+ACTIONS = {"create","login","view","save","approve_test","decline_test","cancel_test","logout","delete"}
+
+
+def digest(token):
+    return sha256(token.encode("ascii")).hexdigest()
+
+
+def snapshot(report):
+    market = report["market"]
+    return {
+        "asof": report["asof"], "status": report["status"], "symbol": report["symbol"],
+        "source": "CSV" if report["status"] == "HISTORY" else report["source"],
+        "close_ms": market["close_ms"], "close": market["bars"][-1]["close"],
+        "meeting": market["meeting"], "models": market["models"],
+        "trial_digest": report["trials_path"].split("/")[-1],
+        "paper_only": True, "orders_enabled": False,
+    }
+
+
+class Accounts:
+    def __init__(self, folder, origin, *, clock=time):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.is_symlink() or folder.stat().st_mode & 0o077:
+            raise ValueError("PRIVATE_DIRECTORY_REQUIRED")
+        self.path = folder / "sandbox.sqlite"
+        if self.path.is_symlink():
+            raise ValueError("INVALID_STORE")
+        self.origin = origin
+        self.clock = clock
+        self.secure = origin.startswith("https://")
+        self.name = "__Host-sb_demo" if self.secure else "sb_local_demo"
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS accounts(
+                    id TEXT PRIMARY KEY, login TEXT UNIQUE NOT NULL, session TEXT UNIQUE,
+                    expires INTEGER NOT NULL, created INTEGER NOT NULL,
+                    premium INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS records(
+                    id INTEGER PRIMARY KEY, owner TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+                    stamp INTEGER NOT NULL, document TEXT NOT NULL, UNIQUE(owner,stamp));
+                CREATE TABLE IF NOT EXISTS receipts(
+                    id INTEGER PRIMARY KEY, owner TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+                    stamp INTEGER NOT NULL, result TEXT NOT NULL);
+            """)
+
+    def cookie(self, token):
+        age = SESSION_TTL if token else 0
+        return (f"{self.name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"
+                + ("; Secure" if self.secure else ""))
+
+    def session(self, header):
+        jar = SimpleCookie()
+        jar.load(header)
+        if self.name in jar and TOKEN.fullmatch(jar[self.name].value):
+            return digest(jar[self.name].value)
+        return None
+
+    def handle(self, payload, cookie, report):
+        if type(payload) is not dict or type(payload.get("action")) is not str:
+            raise ValueError()
+        action = payload["action"]
+        fields = {"login":{"code"}, "save":{"close_ms"}, "approve_test":{"version"},
+                  "decline_test":{"version"},"cancel_test":{"version"}}
+        required = {"action"} | fields.get(action,set())
+        if action not in ("create","login","view"):
+            required.add("account")
+        if action not in ACTIONS or set(payload) != required:
+            raise ValueError()
+        now = int(self.clock())
+        with closing(sqlite3.connect(self.path,timeout=2)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM accounts WHERE created<=?",(now-ACCOUNT_TTL,))
+            row = db.execute("SELECT id FROM accounts WHERE session=? AND expires>?",
+                             (self.session(cookie),now)).fetchone()
+            result = {"sandbox":True, "charged":False, "signed_in":False}
+            header = None
+            if action in ("create","login"):
+                if row:
+                    raise PermissionError()
+                if action=="create":
+                    if db.execute("SELECT count(*) FROM accounts").fetchone()[0]>=32:
+                        raise OverflowError()
+                    code = token_urlsafe(32)
+                    result["code"] = code
+                    db.execute("INSERT INTO accounts(id,login,created,expires) VALUES(?,?,?,0)",
+                               (token_urlsafe(9),digest(code),now))
+                else:
+                    code = payload["code"]
+                    if type(code) is not str or not TOKEN.fullmatch(code):
+                        raise PermissionError()
+                token = token_urlsafe(32)
+                db.execute("UPDATE accounts SET session=?,expires=? WHERE login=?",
+                           (digest(token),now+SESSION_TTL,digest(code)))
+                row = db.execute("SELECT id FROM accounts WHERE session=?",(digest(token),)).fetchone()
+                header = self.cookie(token)
+            if not row:
+                if action=="view":
+                    return result,self.cookie("")
+                raise PermissionError()
+            owner = row[0]
+            if action not in ("create","login","view") and owner!=payload["account"]:
+                raise PermissionError()
+            if action in ("logout","delete"):
+                if action=="delete":
+                    db.execute("DELETE FROM accounts WHERE id=?",(owner,))
+                else:
+                    db.execute("UPDATE accounts SET session=NULL,expires=0 WHERE id=?",(owner,))
+                return result,self.cookie("")
+            premium,version,created = db.execute(
+                "SELECT premium,version,created FROM accounts WHERE id=?",(owner,)).fetchone()
+            if action=="save":
+                current = snapshot(report())
+                if type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]:
+                    raise ValueError()
+                db.execute("INSERT OR IGNORE INTO records(owner,stamp,document) VALUES(?,?,?)",
+                           (owner,current["close_ms"],json.dumps(current,allow_nan=False)))
+                count = db.execute("SELECT count(*) FROM records WHERE owner=?",(owner,)).fetchone()[0]
+                if count > (30 if premium else 5):
+                    raise OverflowError()
+            elif action.endswith("_test"):
+                if (type(payload["version"]) is not int or payload["version"]!=version
+                        or bool(premium)!=(action=="cancel_test")):
+                    raise ValueError()
+                premium = int(action=="approve_test")
+                version += 1
+                db.execute("UPDATE accounts SET premium=?, version=? WHERE id=?",(premium,version,owner))
+                db.execute("INSERT INTO receipts(owner,stamp,result) VALUES(?,?,?)",(owner,now,action))
+                db.execute("""DELETE FROM receipts WHERE owner=? AND id NOT IN
+                           (SELECT id FROM receipts WHERE owner=? ORDER BY id DESC LIMIT 20)""",
+                           (owner,owner))
+            entries = db.execute("SELECT document FROM records WHERE owner=? ORDER BY id DESC",(owner,))
+            receipts = db.execute("SELECT stamp,result FROM receipts WHERE owner=? ORDER BY id DESC",(owner,))
+            result.update(signed_in=True,id=owner,premium=bool(premium),version=version,
+                          expires=created+ACCOUNT_TTL,history=[json.loads(r[0]) for r in entries],
+                          receipts=[dict(stamp=t,result=r) for t,r in receipts])
+            return result,header

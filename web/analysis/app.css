@@ -161,3 +161,21 @@ dialog::backdrop{background:#16233a69}
   .brand{font-size:15px;gap:5px}#export{padding:0 6px}#export i{display:none}
   .legend b{display:none}section{padding:13px}#summary .stats{grid-template-columns:1fr 1fr}
 }
+#profile{width:30px}
+#sandbox{width:min(475px,96vw);max-height:88dvh;overflow:auto}
+#sandbox h3{margin:20px 0 10px;font-size:16px}
+#sandbox p{margin:9px 0}
+#sandbox code,#sandbox input{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;background:#f4f6fc;overflow-wrap:anywhere;user-select:all;font-size:16px;margin:8px 0}
+#sandbox button{margin:5px 6px 5px 0;padding:0 12px;background:#edf2ff;color:#2551d6}
+#sandbox .primary{background:var(--blue);color:white}
+#sandbox button:disabled{opacity:.55;cursor:default}
+#sandbox summary{padding:11px 0;cursor:pointer;border-bottom:1px solid var(--border)}
+#account-status{color:#2752ca}
+@media(max-width:410px){
+  .tools{gap:3px}#export{padding:0 7px}#export i{display:none}
+  .brand{font-size:16px;gap:6px}
+}
+@media(max-width:350px){
+  .brand{font-size:14px;gap:4px}.brand img{width:24px;height:24px}
+  .tools{gap:1px}#profile,#install{width:26px}
+}

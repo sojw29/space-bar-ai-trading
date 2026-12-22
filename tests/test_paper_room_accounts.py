@@ -1,0 +1,126 @@
+"""No outbound requests, production credentials or payment methods."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+from threading import Thread
+import unittest
+
+from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
+from agents.analysis_app import handler, ThreadingHTTPServer
+
+
+class AccountTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.now = 1000000
+        self.store = Accounts(Path(temp.name),"https://preview.example",clock=lambda:self.now)
+        self.stamp = 10
+
+    def report(self):
+        market = dict(close_ms=self.stamp,bars=[{"close":100}],meeting={"verdict":"WAIT"},models=None)
+        return dict(market=market,status="HISTORY",source="BYBIT",symbol="BTCUSDT",asof="fixture",
+                    trials_path="/api/trials/fixture")
+
+    def call(self, action, cookie="", **params):
+        return self.store.handle({"action":action,**params},cookie,self.report)
+
+    def test_generated_credentials_rotate_are_hashed_and_expire(self):
+        account,token = self.call("create")
+        for flag in ("Secure","HttpOnly","SameSite=Strict","__Host-","Path=/"):
+            self.assertIn(flag,token)
+        self.assertNotIn(account["code"].encode(),self.store.path.read_bytes())
+        raw = token.split(";")[0].split("=")[1]
+        self.assertNotIn(raw.encode(),self.store.path.read_bytes())
+        self.assertTrue(self.call("view",token)[0]["signed_in"])
+        current,new = self.call("login",code=account["code"])
+        self.assertNotIn("code",current)
+        self.assertFalse(self.call("view",token)[0]["signed_in"])
+        self.now+=SESSION_TTL
+        self.assertFalse(self.call("view",new)[0]["signed_in"])
+        self.now+=ACCOUNT_TTL-SESSION_TTL
+        self.assertFalse(self.call("view",new)[0]["signed_in"])
+        with self.assertRaises(PermissionError):
+            self.call("login",code=account["code"])
+
+    def test_server_owned_documents_and_account_isolation(self):
+        first,a = self.call("create")
+        second,b = self.call("create")
+        for i in range(2):
+            doc,_ = self.call("save",a,account=first["id"],close_ms=self.stamp)
+            self.assertEqual(len(doc["history"]),1)
+            self.assertFalse(doc["history"][0]["orders_enabled"])
+            self.assertEqual(doc["history"][0]["source"],"CSV")
+        self.assertFalse(self.call("view",b)[0]["history"])
+        with self.assertRaises(ValueError):
+            self.call("save",a,account=first["id"],close_ms=9)
+        with self.assertRaises(PermissionError):
+            self.call("delete",b,account=first["id"])
+        with self.assertRaises(ValueError):
+            self.call("save",a,account=first["id"],close_ms=self.stamp,meeting="fake")
+        self.call("logout",a,account=first["id"])
+        self.assertFalse(self.call("view",a)[0]["signed_in"])
+        restored,c = self.call("login",code=first["code"])
+        self.assertEqual(restored["history"],doc["history"])
+        self.call("delete",c,account=first["id"])
+        self.assertFalse(self.call("view",c)[0]["signed_in"])
+        self.assertEqual(self.call("view",b)[0]["id"],second["id"])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM records").fetchone())
+
+    def test_test_plan_receipts_are_serialized_and_never_bill(self):
+        first,a = self.call("create")
+        owner = first["id"]
+        rejected,_ = self.call("decline_test",a,account=owner,version=0)
+        self.assertFalse(rejected["premium"] or rejected["charged"])
+        def approve(_):
+            try:
+                return self.call("approve_test",a,account=owner,version=1)[0]
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            results=list(filter(None,pool.map(approve,range(2))))
+        self.assertEqual(len(results),1)
+        self.assertTrue(results[0]["premium"])
+        self.assertFalse(results[0]["charged"])
+        for i in range(6):
+            self.stamp+=1
+            self.call("save",a,account=owner,close_ms=self.stamp)
+        cancelled,_ = self.call("cancel_test",a,account=owner,version=2)
+        self.assertEqual(len(cancelled["history"]),6)
+        self.assertFalse(cancelled["premium"] or cancelled["charged"])
+        self.assertEqual([r["result"] for r in cancelled["receipts"]],
+                         ["cancel_test","approve_test","decline_test"])
+        self.stamp+=1
+        with self.assertRaises(OverflowError):
+            self.call("save",a,account=owner,close_ms=self.stamp)
+        self.assertEqual(self.call("view",a)[0]["history"],cancelled["history"])
+        with self.assertRaises(ValueError):
+            self.call("approve_test",a,account=owner,version=3,amount=100)
+
+    def test_exact_origin_no_credentials_in_requests_and_bounded_input(self):
+        with ThreadingHTTPServer(("127.0.0.1",0),handler(self,self.store)) as server:
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                for origin,mime,body,status in [
+                    ("https://unrelated.example","application/json",'{"action":"create"}',403),
+                    (self.store.origin,"text/plain",'{"action":"create"}',403),
+                    (self.store.origin,"application/json","x"*513,413),
+                    (self.store.origin,"application/json",'{"action":"pay"}',400),
+                    (self.store.origin,"application/json",'{"action":"create"}',200)]:
+                    with closing(HTTPConnection(*server.server_address,timeout=5)) as client:
+                        client.request("POST","/api/sandbox",body,{"Origin":origin,"Content-Type":mime})
+                        res=client.getresponse()
+                        self.assertEqual(res.status,status)
+                        self.assertEqual(res.getheader("Cache-Control"),"no-store")
+                        if status==200:
+                            self.assertIn("Secure",res.getheader("Set-Cookie"))
+                            self.assertFalse(json.loads(res.read())["charged"])
+            finally:
+                server.shutdown()
+                thread.join(3)
