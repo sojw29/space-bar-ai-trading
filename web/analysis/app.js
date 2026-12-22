@@ -366,9 +366,60 @@ function trialFills(trial) {
     (!events.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
 }
 
+const foldReasons={LOW_SAMPLE:'표본 부족',NONPOSITIVE_RESULT:'실현 손익 또는 수익률 0 이하',
+  RISK_HALT:'손실 한도 중단',OPEN_EXPOSURE:'미청산 잔량',REJECTED_FILL:'체결 거절'}
+const passiveBlocks={OPEN_ACTIVE_BOOK:'전략 미청산',BUY_CAPACITY_REJECTED:'보유 기준 매수 거절',
+  SELL_CAPACITY_REJECTED:'보유 기준 매도 거절',EXPOSURE_REJECTED:'보유 기준 노출 한도'}
+const foldPct=(v,unit='%')=>(v>0?'+':'')+number(v,4)+unit
+
+function foldReview(base,compact=false) {
+  const study=base.research
+  const heading=compact?'h3':'h2'
+  const title='<'+heading+'>규칙 전략 · 기간별 검증</'+heading+'>'
+  if (!study) return title+'<p>기간별 검증 결과를 확인할 수 없습니다.</p>'
+  const reasons=(index,scenario)=>{
+    const failure=study.failures.find(f=>f.fold===index && f.scenario===scenario)
+    return failure?.reasons.map(code=>foldReasons[code]).join(', ')||'미달 항목 없음'
+  }
+  const status=study.screen==='REVIEW_REQUIRED'?'추가 검토 필요':'검증 기준 미달'
+  const rule='구간별 최소 청산 '+count(study.minimum_closed_trades_per_fold)+'건 · 전체 기간 기본 비용은 '+reasons(null,'continuous')
+  const method='각 구간은 '+number(base.initial,0)+' USDT로 새로 시작합니다. 구간 수익률은 합산할 수 없습니다. 독립적인 표본 외 검증은 완료되지 않았습니다.'
+  const period=f=>time(f.first_close_ms)+' ~ '+time(f.last_close_ms)+' '+$('zone').textContent
+  if (compact) {
+    const rows=study.folds.map(f=>'<p><b>구간 '+f.index+'</b> · '+period(f)+' 마감<br>'+
+      [f.base,f.double_cost].map((s,i)=>(i?'비용 2배':'기본 비용')+' '+foldPct(s.summary.return_pct)+
+        ' · 청산 '+s.summary.closed_trades+'건').join(' / ')+'</p>').join('')
+    return title+'<p>'+status+' · '+rule+'</p>'+rows+'<p>'+method+'</p>'
+  }
+  const allocation=number(100*study.passive_allocation,0)+'%'
+  const cards=study.folds.map(f=>{
+    const row=(name,show)=>'<tr><th scope="row">'+name+'</th><td>'+show(f.base)+'</td><td>'+show(f.double_cost)+'</td></tr>'
+    const notes=['base','double_cost'].map((scenario,i)=>{
+      const passive=f[scenario].passive
+      const blocked=passive.status==='COMPARABLE'?'':' · 비교 제외 ('+passiveBlocks[passive.status]+')'
+      return '<p><b>'+(i?'비용 2배':'기본 비용')+'</b> '+reasons(f.index,scenario)+blocked+'</p>'
+    }).join('')
+    return '<article><div class="row"><b>구간 '+f.index+'</b><small>'+count(f.bars)+'개 봉</small></div>'+
+      '<p>'+period(f)+'</p><table aria-label="구간 '+f.index+' 비용 비교"><thead><tr><th>지표</th><th>기본 비용</th><th>비용 2배</th></tr></thead><tbody>'+
+      row('순수익률',s=>'<b class="'+tone(s.summary.return_pct)+'">'+foldPct(s.summary.return_pct)+'</b>')+
+      row('최대 낙폭',s=>number(s.summary.max_drawdown_pct,4)+'%')+
+      row('청산',s=>count(s.summary.closed_trades)+'건')+
+      row('비용으로 이익 소멸',s=>count(s.wins_erased_by_costs)+'건')+
+      row(allocation+' 보유',s=>s.passive.status==='COMPARABLE'?foldPct(s.passive.passive_return_pct):'—')+
+      row('보유 대비',s=>s.passive.status==='COMPARABLE'?foldPct(s.passive.excess_pct_points,'%p'):'—')+
+      '</tbody></table>'+notes+'</article>'
+  }).join('')
+  return '<div class="row">'+title+'<b class="fold-state">'+status+'</b></div>'+
+    '<p>'+rule+'</p><div class="score-cards">'+cards+'</div>'+
+    '<p>시각은 첫 판단 봉과 마지막 봉의 마감 기준입니다. '+method+'</p>'+
+    '<p>보유 기준은 초기 자산의 '+allocation+'에 해당하는 수량을 첫 체결 가능 봉 시가에 매수하고 마지막 봉 시가에 청산합니다. '+
+    '보유 대비는 같은 비용 조건에서 두 수익률의 차이입니다. 비용으로 이익이 사라진 건수는 비용 전 이익이 청산 후 0 이하가 된 거래만 셉니다.</p>'
+}
+
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
   const base = data.trials[0], r = base.summary
+  if (page==='test') $('folds').innerHTML=foldReview(base)
   $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
     time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
@@ -1073,6 +1124,7 @@ function showReport() {
     '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
+    '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
   const waits=marketWaitMessages(frozen.market_waits)

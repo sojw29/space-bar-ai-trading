@@ -159,6 +159,47 @@ extremes are outside this measure.
   peak to trough and `observed_bars` from peak to recovery or sample end.
   The screen filter never removes attempts from the export.
 
+## Chronological rule checks
+
+The **규칙 전략 · 기간별 검증** panel reuses
+`agents.paper_room_research.evaluate` on the backtest history. It is
+independent of the optional AI evaluation CSV, live chart range, paper
+journals and current cost toggle. Both cost settings stay visible.
+The workspace runs the screen at startup and checks the continuous
+base summary, costs and execution list against the reconciled replay.
+If the screen raises a validation error, its panel says the diagnostics
+are unavailable and the two original replays remain accessible.
+
+- The 54 warm-up bars precede the first decision. The remaining bars
+  are divided chronologically into three contiguous groups. Each
+  starts flat with the original initial equity and uses the preceding
+  54 observations for indicator warm-up. The two displayed timestamps
+  are the first and last **decision closes**. Holdings and pending
+  attempts never roll between groups. Residual positions are marked
+  at the final close, without imposing an exit. Do not add or compound
+  returns from these restarted groups to obtain the continuous result.
+- The passive comparison sizes a position from the first decision close
+  at the policy allocation (10% of initial capital), buys at the next
+  simulated open, and sells at the final bar's open with scenario costs.
+  The difference is strategy minus passive, in percentage points. A
+  rejected passive trade or an open active position suppresses this
+  comparison. A positive difference can accompany a loss. The number
+  of gains erased by costs counts filled round trips with positive
+  reference-price P&L and nonpositive realized P&L after costs.
+- The existing screen checks the continuous base replay and both cost
+  runs in each group. It requires at least 30 closes of positions per
+  run, positive realized P&L and return, no drawdown halt, no remaining
+  exposure and no rejected attempts. A failure anywhere blocks the
+  joint screen. The passive comparison is descriptive. Even a clear
+  screen only calls for review. The underlying history may already
+  have been inspected. This is not independent out-of-sample evidence
+  or the separately registered trial.
+- The frozen report shows the joint result and both sets of period
+  returns and trade counts. The digest-protected JSON stores the
+  combined screen once at `trials[0].research`, including its canonical
+  input digest, all failure reasons and both scenarios per fold.
+  A null value means diagnostics were unavailable.
+
 ## Optional read-only observation logs
 
 Pass either or both options to display **모의 관측 일지** on the home page.

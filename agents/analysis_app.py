@@ -19,6 +19,7 @@ from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
+from agents.analysis_folds import chronological_screen
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_news import NewsRequests
 from agents.analysis_observers import ObservationLog, observation_status
@@ -203,6 +204,13 @@ class Research:
                     raise ValueError("EVALUATION_HISTORY_CONFLICT")
         self.archive = market_view(history)
         self.trials = [simulation(history, stress) for stress in (False, True)]
+        # Both cost settings are assessed together. Keep a single copy under
+        # the same digest as the two replays, never on the polling path.
+        try:
+            self.trials[0]["research"] = chronological_screen(history, self.trials[0])
+        except ValueError as exc:
+            logging.warning("Unavailable chronological screen (%s)",type(exc).__name__)
+            self.trials[0]["research"] = None
         self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
         self.trial_path = "/api/trials/" + sha256(self.trial_bytes).hexdigest()
         self.latest = None

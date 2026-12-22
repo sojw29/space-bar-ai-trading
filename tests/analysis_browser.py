@@ -351,6 +351,13 @@ def run_workspace(observers,mobile_webkit):
                             el.querySelector('.stats').clientWidth===el.clientWidth &&
                             [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
                     if key=="test":
+                        cards = page.locator("#folds article")
+                        assert cards.count()==3
+                        assert cards.evaluate_all("els=>els.every(e=>e.scrollWidth<=e.clientWidth)"),width
+                        assert "검증 기준 미달" in page.locator("#folds").inner_text()
+                        assert "보유 기준 매수 거절" in cards.first.inner_text()
+                        assert "미청산 잔량" in cards.first.inner_text()
+                        assert cards.first.locator("tbody tr").last.locator("td").all_inner_texts()==["—","—"]
                         assert page.locator("#evaluation article").count()==3
                         assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
                         select = page.locator("#fit-select")
@@ -401,6 +408,13 @@ def run_workspace(observers,mobile_webkit):
             page.locator('nav [href="#test"]').click()
             page.locator("#fit-select").select_option(index=2)
             trials=json.loads(app.trial_bytes)
+            study=trials[0]["research"]
+            folds=page.locator("#folds")
+            assert "UTC" in folds.inner_text() and "undefined" not in folds.inner_text()
+            for i,f in enumerate(study["folds"]):
+                row=folds.locator("article").nth(i).locator("tbody tr").first
+                assert row.locator("td").all_inner_texts()==[
+                    f'{f[k]["summary"]["return_pct"]:+.4f}%' for k in ("base","double_cost")]
             page.locator("#review-dip").click()
             for i,trial in enumerate(trials):
                 if i:
@@ -420,6 +434,7 @@ def run_workspace(observers,mobile_webkit):
                 assert "undefined" not in page.locator("#fills").inner_text()
             page.locator("#zone").click()
             expect(review).to_contain_text("KST")
+            expect(folds).to_contain_text("KST")
             assert page.locator("#fills tbody tr").count()==len(subset)
             page.locator("#zone").click()
             page.locator("#dip-only").uncheck()
@@ -438,6 +453,9 @@ def run_workspace(observers,mobile_webkit):
             assert [t["drawdown"] for t in report["trials"]]==[t["drawdown"] for t in trials]
             assert page.locator("#report-drawdown p").count()==2
             assert "종료까지 미회복" in page.locator("#report-drawdown").inner_text()
+            assert report["trials"][0]["research"]==study
+            expect(page.locator("#report-folds")).to_contain_text("검증 기준 미달")
+            expect(page.locator("#report-folds")).to_contain_text("표본 외 검증")
             assert sum("/api/trials/" in url for url in resources)==1
             assert label in page.locator("#report-studies").inner_text()
             assert report["market"]["studies"]==app.latest["studies"]
