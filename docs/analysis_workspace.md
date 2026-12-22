@@ -70,6 +70,36 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+### Install from a private preview
+
+Open the owner-only HTTPS URL in a browser, sign in, and use the phone
+button in the header. The manifest is a same-origin request with
+`crossorigin="use-credentials"`. A preview gateway can require an existing
+login cookie even for the manifest. The manifest and launch URL contain
+no credentials or account identifiers.
+
+- In browsers offering `beforeinstallprompt`, **앱 설치** uses that offer
+  once, on a user gesture. The browser owns the decision. Acceptance is
+  a request. Only `appinstalled` confirms installation in this tab.
+  A dismissed or failed offer returns to manual instructions.
+- On iPhone and iPad, use Safari's share menu and **홈 화면에 추가**.
+  Chrome and Edge may expose an install option in their menu. An app
+  window reports its standalone display mode. Availability depends on
+  the browser, device, gateway and OS settings. Opening from the home
+  screen can require owner authentication again.
+- The service worker claims clients on activation. It only supplies a
+  static 503 document on a transport failure for a same-origin GET
+  navigation to the app root without a query string. Its reconnect link
+  starts at home. Login responses, server errors, assets and API
+  requests are never replaced with a cached view. No offline analysis,
+  background trading, or persistent session is provided by the worker.
+- The browser regression uses an isolated local origin, a synthetic
+  HttpOnly owner cookie and a protected manifest. Chromium checks that
+  the browser actually retrieved and parsed it. Both engines exercise
+  simulated prompt events, a dropped navigation, an empty Cache Storage,
+  reconnection and an unchanged 401. These checks cannot certify an OS
+  installation or the production behavior of a preview login gateway.
+
 ### Public chart request limits
 
 The preview tracks separate in-memory wait deadlines for Bybit and OKX.
