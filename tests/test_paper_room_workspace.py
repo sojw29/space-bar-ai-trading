@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.analysis_app import chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_news import collect_news
@@ -167,6 +167,53 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(len(trial["equity"]),TRAIN_BARS-54)
             self.assertEqual(trial["equity"][-1],trial["summary"]["marked_equity"])
         self.assertEqual({k:v*2 for k,v in base["costs"].items()},stress["costs"])
+
+    def test_chart_indicators_have_a_fixed_causal_seed_and_match_the_csv(self):
+        bars = history(220)
+        study = market_view(bars)["studies"]
+        points = study["points"]
+        self.assertEqual(study["lookback"], 55)
+        self.assertFalse(study["used_for_decisions"])
+        self.assertEqual([p["open_ms"] for p in points], [r["timestamp_ms"] for r in bars[-144:]])
+        with self.assertRaisesRegex(ValueError, "INCOMPLETE_CHART_WINDOW"):
+            chart_studies(bars[-197:])
+        self.assertEqual(chart_studies(bars[-200:]), study)
+        self.assertEqual(chart_studies(bars[:-1])["points"][1:], points[:-1])
+        changed = [dict(row) for row in bars]
+        changed[-1].update(close=900., high=900.)
+        after = chart_studies(changed)["points"]
+        self.assertEqual(points[:-1], after[:-1])
+        self.assertNotEqual(points[-1]["rsi14"], after[-1]["rsi14"])
+        self.assertNotEqual(points[-1]["atr14"], after[-1]["atr14"])
+        self.assertEqual(self.app.archive["studies"], chart_studies(self.app.archive["bars"]))
+
+    def test_chart_range_includes_price_gaps_and_wilder_smoothing(self):
+        rows = history(200)
+        for i, row in enumerate(rows):
+            price = 1000. + i
+            row.update(open=price, high=price, low=price, close=price)
+        up = chart_studies(rows)["points"]
+        self.assertTrue(all(p["rsi14"]==100 and p["atr14"]==1 for p in up))
+        price -= 14
+        rows[-1].update(open=price, high=price, low=price, close=price)
+        last = chart_studies(rows)["points"][-1]
+        self.assertAlmostEqual(last["rsi14"], 50)
+        self.assertAlmostEqual(last["atr14"], (13 + 13)/14)
+        for row in rows:
+            row.update(open=100., high=100., low=100., close=100.)
+        flat = chart_studies(rows)["points"]
+        self.assertTrue(all(p["rsi14"]==50 and p["atr14"]==0 for p in flat))
+
+    def test_corrupt_indicator_cannot_replace_a_valid_complete_view(self):
+        self.update(market())
+        valid = self.app.latest
+        self.now += timedelta(minutes=5)
+        for name, value in [("rsi", float("nan")), ("rsi", 101), ("atr", -1), ("atr", float("inf"))]:
+            with self.subTest(name=name, value=value), self.assertLogs(level="WARNING"), \
+                    patch("agents.analysis_app.calculate_"+name, return_value=value):
+                self.update(market(1))
+            self.assertIs(self.app.latest, valid)
+            self.assertEqual(self.app.report()["status"], "DELAYED")
 
     def test_strict_completed_bars_and_independent_panel(self):
         self.update(market())

@@ -41,6 +41,8 @@ def check_touch_chart(page):
     expect(stamp).to_have_text("2025-01-01 20:55 KST")
     expect(following).to_be_disabled()
     assert "2,000.00 BTC" in card.inner_text()
+    assert "RSI 14" in card.inner_text() and "100.00" in card.inner_text()
+    assert "ATR 14" in card.inner_text() and "0.12 USDT" in card.inner_text()
     page.locator("#dismiss").tap()
     expect(card).to_be_hidden()
     chart.tap(position={"x":55,"y":80})
@@ -110,6 +112,16 @@ def run_workspace(observers,mobile_webkit):
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
             check_touch_chart(page)
+            page.locator("#studies summary").tap()
+            label = page.locator("#study-label").inner_text()
+            assert "RSI 14 · 100.00" in label and "ATR 14 · 0.12 USDT" in label
+            for period in (1,3,12,6):
+                page.locator(f'[data-hours="{period}"]').tap()
+                assert page.locator("#study-label").inner_text()==label
+                assert f"최근 {period}시간" in page.locator("#study-window").inner_text()
+                assert page.locator("#study-lines polyline").evaluate_all(
+                    "lines=>lines.map(el=>el.points.length)")==[period*12]*2
+                assert "NaN" not in page.locator("#study-lines").inner_html()
             page.locator("#observation-log summary").tap()
             assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
             assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
@@ -196,6 +208,7 @@ def run_workspace(observers,mobile_webkit):
                     page.locator("#"+key).wait_for()
                     assert page.evaluate("document.body.scrollWidth<=innerWidth"),(key,width)
                     if key=="home":
+                        assert page.locator("#studies").evaluate("el=>el.scrollWidth<=el.clientWidth")
                         assert page.locator("#venue-logs article").evaluate_all(
                             "cards=>cards.length===2 && cards.every(el=>el.scrollWidth===el.clientWidth)")
                         assert page.locator("#pair-prices").evaluate("""el=>
@@ -242,6 +255,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#chart").press("ArrowLeft")
             page.locator("#tip").wait_for()
             assert "거래량" in page.locator("#tip").inner_text()
+            assert "ATR 14" in page.locator("#tip").inner_text()
             page.locator("#chart").press("Escape")
             page.locator("#tip").wait_for(state="hidden")
             page.locator("#ma20").click()
@@ -263,6 +277,8 @@ def run_workspace(observers,mobile_webkit):
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
+            assert label in page.locator("#report-studies").inner_text()
+            assert report["market"]["studies"]==app.latest["studies"]
             assert report["market"]["model_check"]["status"]=="VERIFIED"
             assert report["market"]["model_check"]["limits"]["excluded_consensus"]==[]
             assert "합의 불가" not in page.locator("#sheet").inner_text()

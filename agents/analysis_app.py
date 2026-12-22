@@ -13,6 +13,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
+from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_evaluation import evaluate
 from agents.analysis_observers import ObservationLog, observation_status
@@ -61,13 +62,30 @@ def simulation(rows, stress=False):
                 equity=[s["marked_equity"] for s in result["summaries"]])
 
 
+def chart_studies(rows):
+    """Use the same fixed, trailing seed for a close across all chart ranges."""
+    point_count = 12 * 12  # Twelve five-minute closes per hour, up to twelve hours.
+    if len(rows) < point_count + LOOKBACK - 1:
+        raise ValueError("INCOMPLETE_CHART_WINDOW")
+    points = []
+    for end in range(len(rows) - point_count + 1, len(rows) + 1):
+        window = rows[end-LOOKBACK:end]
+        rsi = calculate_rsi([r["close"] for r in window], 14)
+        atr = calculate_atr(window, 14)
+        if (rsi is None or atr is None or not 0 <= rsi <= 100
+                or not isfinite(atr) or atr < 0):
+            raise ValueError("INVALID_CHART_INDICATOR")
+        points.append(dict(open_ms=window[-1]["timestamp_ms"], rsi14=rsi, atr14=atr))
+    return dict(lookback=LOOKBACK, points=points, used_for_decisions=False)
+
+
 def market_view(rows):
     window = rows[-LOOKBACK:]
     last = replay(window)["latest"]["meeting"]
     verify_rule_evidence(last["analysis"], window)
     verify_rule_meeting(last)
     metrics = last["analysis"]["metrics"]
-    return dict(bars=rows[-200:], meeting=last, models=None,
+    return dict(bars=rows[-200:], meeting=last, models=None, studies=chart_studies(rows),
                 model_check={"status":"NOT_REQUESTED", "used_for_book":False},
                 metrics={**metrics, "sma200": sum(r["close"] for r in rows[-200:])/200},
                 close_ms=rows[-1]["timestamp_ms"] + INTERVAL_MS)
