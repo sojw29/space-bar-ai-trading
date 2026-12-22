@@ -5,7 +5,7 @@ HTML=Path(__file__).resolve().parent.parent/"web"/"office_3d.html"
 
 class CharacterV51Tests(unittest.TestCase):
     def setUp(self):
-        self.html=HTML.read_text(encoding="utf-8")
+        self.html=HTML.read_text(encoding="utf-8")+HTML.with_name("office_scene.js").read_text(encoding="utf-8")
     def test_seven_unique_agent_styles_and_insignias(self):
         for name in ("ATLAS","ORBIT","ECHO","PULSE","QUANT","APEX","COMMANDER"):
             self.assertIn(name+":{body:",self.html)

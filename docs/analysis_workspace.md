@@ -139,3 +139,42 @@ Run `python -m unittest discover -s tests -p 'test_paper_room_accounts.py'`
 for isolation, credential rotation, expiry, concurrent test approvals,
 deletion and origin checks. The Chromium test above creates and deletes
 an account in a temporary directory and never contacts a payment service.
+
+## Optional shared 3D room
+
+The workspace and V56 desktop office share geometry from
+`web/office_scene.js`. The desktop office still has its original data
+contract. Keep the module next to `office_3d.html` when serving the legacy
+page. The private app uses a local, pinned Three.js installation. To
+prepare it without adding generated files to the checkout, use a private
+dependency directory outside the repository.
+
+```sh
+npm install --prefix ../space-bar-webgl --no-audit --no-fund --ignore-scripts three@0.180.0
+python -m agents.analysis_app --history /path/to/btcusdt.csv --three-dir ../space-bar-webgl/node_modules/three
+```
+
+The server verifies the two minified modules and MIT license before
+listening. A mismatched package fails startup. Omit `--three-dir` for
+2D-only operation. The workspace only loads graphics on **3D 룸**
+(`/#office`). It never needs an external graphics CDN. The original
+legacy page still uses its existing CDN import.
+
+The desk labels show the six rule votes and the final reviewed verdict
+from the same analysis response as the chart. Select a label or use the
+keyboard-accessible list, then switch between the overview, overhead
+and close-up cameras. The wall price and time identify the last
+completed bar. The line uses 72 five-minute closes. Historical CSV
+views are labeled separately. An expired public observation disables
+the desk signals until recovery. Rule votes remain available as a
+last-observation reference. WebGL loss does not block the chart,
+meeting or simulated ledger.
+
+```sh
+THREE_DIR=../space-bar-webgl/node_modules/three CHROMIUM_PATH=/usr/bin/chromium PYTHONPATH=.:tests python tests/analysis_office_browser.py
+```
+
+This optional Playwright check uses local fixtures and software WebGL.
+It covers lazy loading, six votes and the reviewed conclusion, label
+bounds, camera changes, a lost and restored graphics context, stale
+market data, recovery, and a browser without WebGL 2.

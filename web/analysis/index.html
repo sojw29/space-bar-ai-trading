@@ -16,7 +16,7 @@
   <div class="wrap bar">
     <a class="brand" href="#home"><img src="/icon-192.png" width="33" height="33" alt="">SPACE BAR</a>
     <nav aria-label="주 메뉴">
-      <a href="#home">트레이딩룸</a><a href="#meeting">AI 회의록</a><a href="#test">백테스트</a><a href="#news">시장 뉴스</a>
+      <a href="#home">트레이딩룸</a><a href="#office" id="office-link" hidden>3D 룸</a><a href="#meeting">AI 회의록</a><a href="#test">백테스트</a><a href="#news">시장 뉴스</a>
     </nav>
     <div class="tools">
       <button id="zone" aria-label="표시 시간대 전환">KST</button>
@@ -67,6 +67,29 @@
       <section>
         <div class="row"><h2><i data-icon="test"></i>전략 백테스트</h2><a href="#test">상세 결과 <i data-icon="arrow"></i></a></div>
         <div id="summary"></div>
+      </section>
+    </div>
+    <div id="office" class="grid" hidden>
+      <section class="studio">
+        <div class="row">
+          <h2>BTC / USDT <small id="room-source"></small></h2>
+          <div class="switch" id="camera" role="group" aria-label="3D 카메라">
+            <button aria-pressed="true">전체</button><button aria-pressed="false">위에서</button><button aria-pressed="false">가까이</button>
+          </div>
+        </div>
+        <div id="floor">
+          <p id="scene-note" role="status">3D 룸을 준비하고 있습니다.</p>
+        </div>
+        <div class="row room-info">
+          <span id="room-key">책상을 선택하면 분석 근거가 표시됩니다.</span>
+          <a href="#home">2D 차트로 이동 <i data-icon="arrow"></i></a>
+        </div>
+      </section>
+      <section id="desk">
+        <div class="row"><h2><i data-icon="spark"></i>판단 근거</h2><a href="#meeting">회의록 <i data-icon="arrow"></i></a></div>
+        <div id="focus-note" aria-live="polite"></div>
+        <div id="stations" role="group" aria-label="분석가 선택"></div>
+        <p>기존 규칙 기반 분석 6개와 거래량·위험 검토 후의 최종 의견입니다. 로컬 AI 검토 결과는 회의록에서 볼 수 있습니다.</p>
       </section>
     </div>
     <div id="report" hidden>

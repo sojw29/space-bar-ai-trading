@@ -18,7 +18,7 @@ OLD=ROOT/"web"/"command_center.html"
 
 class WebGL3DOfficeTests(unittest.TestCase):
     def test_real_three_scene_components(self):
-        html=PAGE.read_text(encoding="utf-8")
+        html=PAGE.read_text(encoding="utf-8")+PAGE.with_name("office_scene.js").read_text(encoding="utf-8")
         for marker in ('type="module"', 'three@0.180.0/build/three.module.js',
                        'new THREE.WebGLRenderer', 'new THREE.Scene()',
                        'new THREE.PerspectiveCamera', 'THREE.Raycaster',
@@ -30,7 +30,7 @@ class WebGL3DOfficeTests(unittest.TestCase):
             self.assertIn(marker,html)
 
     def test_no_orders_keys_or_remote_broker(self):
-        html=PAGE.read_text(encoding="utf-8")
+        html=PAGE.read_text(encoding="utf-8")+PAGE.with_name("office_scene.js").read_text(encoding="utf-8")
         for forbidden in ('innerHTML=', 'api/v1/orders', 'api/v1/trade',
                           'apiKey', 'api_secret', 'createOrder(', 'POST"',
                           'wss://', 'Binance.FuturesOrder'):
@@ -56,6 +56,9 @@ class WebGL3DOfficeTests(unittest.TestCase):
                 self.assertEqual(result.status,200)
                 self.assertIn("text/html",result.headers["Content-Type"])
                 self.assertIn(b"new THREE.WebGLRenderer",result.read())
+            with urlopen(root+"/office_scene.js",timeout=3) as result:
+                self.assertIn("text/javascript",result.headers["Content-Type"])
+                self.assertIn(b"export function furnish",result.read())
             with urlopen(root+"/dashboard",timeout=3) as result:
                 self.assertIn(b"id=\"trading-room\"",result.read())
             with self.assertRaises(HTTPError) as error:

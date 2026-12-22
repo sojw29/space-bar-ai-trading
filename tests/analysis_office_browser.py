@@ -1,0 +1,117 @@
+"""Exercise the optional workspace renderer and its failure modes entirely offline."""
+from datetime import timedelta
+import os
+from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from agents.analysis_app import Research, ThreadingHTTPServer, handler
+from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room_advisors import history
+from test_paper_room_observer import NOW, market
+
+
+def run():
+    clock=[NOW]
+    research=Research(history(TRAIN_BARS),clock=lambda:clock[0])
+    with patch("agents.analysis_app.fetch_public",return_value=market()):
+        research.update("market")
+    package=Path(os.environ.get("THREE_DIR","web/e2e/node_modules/three"))
+    with ThreadingHTTPServer(("127.0.0.1",0),handler(research,three_dir=package)) as server, sync_playwright() as pw:
+        thread=Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            base=f"http://127.0.0.1:{server.server_port}/"
+            browser=pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"),args=[
+                "--enable-webgl","--use-gl=angle","--use-angle=swiftshader","--disable-gpu-sandbox"])
+            page=browser.new_page(has_touch=True)
+            errors,resources=[],[]
+            page.on("pageerror",lambda exc:errors.append(str(exc)))
+            page.on("request",lambda request:resources.append(request.url))
+            page.set_default_timeout(9000)
+            page.add_init_script("""{
+              window.draws=0;
+              const gl=WebGL2RenderingContext.prototype,clear=gl.clear;
+              gl.clear=function(...args){window.draws++;return clear.apply(this,args)}
+            }""")
+            page.goto(base)
+            page.locator("#health.good").wait_for()
+            assert not any("/three/" in url or url.endswith("office.js") for url in resources)
+            votes=page.locator("#agents .signal").all_inner_texts()
+            result=page.locator("#outcome strong").inner_text()
+            page.locator("#office-link").tap()
+            page.locator('#floor[data-ready="true"]').wait_for()
+            assert page.locator("#stations .signal").all_inner_texts()==votes
+            assert page.locator("#focus-note strong").inner_text().endswith(result)
+            assert all(u.startswith(base) for u in resources)
+            assert len([u for u in resources if "/three/" in u])==2
+            for width in (320,390,768,851,1440):
+                page.set_viewport_size({"width":width,"height":900})
+                page.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(1))))")
+                assert page.evaluate("document.body.scrollWidth<=innerWidth"),width
+                assert page.locator(".desk-label").evaluate_all("""nodes=>{
+                  const boxes=nodes.map(n=>n.getBoundingClientRect())
+                  const frame=document.querySelector('#floor').getBoundingClientRect()
+                  return boxes.length===7&&boxes.every((b,i)=>
+                    b.left>=frame.left&&b.right<=frame.right&&b.top>=frame.top&&b.bottom<=frame.bottom&&
+                    boxes.every((a,j)=>i===j||b.right<=a.left||b.left>=a.right||b.top>=a.bottom||b.bottom<=a.top))
+                }"""),width
+            for name in ("ECHO","PULSE","QUANT","APEX","ORBIT","ATLAS"):
+                page.locator(f'.desk-label[data-id="{name}"]').tap()
+                assert page.locator("#focus-note strong").inner_text().startswith(name+" ")
+                assert page.locator(f'#stations button[data-id="{name}"]').get_attribute("aria-pressed")=="true"
+            for index in (1,2,0):
+                before=page.evaluate("draws")
+                page.locator("#camera button").nth(index).click()
+                page.wait_for_function("n=>draws>n",arg=before)
+                assert page.locator(".desk-label:visible").count()==(1 if index==2 else 7)
+            page.locator("#floor canvas").evaluate("""el=>{
+              window.testLoss=el.getContext('webgl2').getExtension('WEBGL_lose_context')
+              testLoss.loseContext()
+            }""")
+            page.locator("#floor.interrupted").wait_for()
+            assert page.locator("#scene-note").is_visible()
+            before=page.evaluate("draws")
+            page.evaluate("testLoss.restoreContext()")
+            page.wait_for_function("n=>draws>n",arg=before)
+            page.locator("#scene-note").wait_for(state="hidden")
+            clock[0]+=timedelta(minutes=5)
+            page.locator("#refresh").click()
+            page.get_by_text("수집 지연",exact=True).wait_for()
+            assert page.locator('.desk-label[data-side="OFFLINE"]').count()==7
+            raw=market(1)
+            raw["result"]["list"][2][5]=2000
+            with patch("agents.analysis_app.fetch_public",return_value=raw):
+                research.update("market")
+            page.locator("#refresh").click()
+            page.locator("#health.good").wait_for()
+            assert not page.locator('.desk-label[data-side="OFFLINE"]').count()
+            page.locator('nav a[href="#home"]').click()
+            page.locator("#chart").wait_for()
+            before=page.evaluate("draws")
+            page.locator("#zone").click()
+            assert page.evaluate("draws")==before
+            assert not errors,errors
+            page.close()
+
+            fallback=browser.new_page()
+            fallback.add_init_script("""{
+              const context=HTMLCanvasElement.prototype.getContext
+              HTMLCanvasElement.prototype.getContext=function(type,...args){
+                return type.startsWith('webgl')?null:context.call(this,type,...args)
+              }
+            }""")
+            fallback.goto(base+"#office")
+            fallback.get_by_text("WebGL 2 지원",exact=False).wait_for(timeout=7000)
+            fallback.locator('.room-info a').click()
+            fallback.locator('#chart').wait_for()
+            browser.close()
+        finally:
+            server.shutdown()
+            thread.join(3)
+
+
+if __name__=="__main__":
+    run()

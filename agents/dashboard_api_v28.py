@@ -65,14 +65,17 @@ def make_handler(history_path, live_store=None, paper_monitor=None, paper_journa
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path in ("/", "/dashboard", "/office3d", "/audit-room"):
+            if path in ("/", "/dashboard", "/office3d", "/audit-room", "/office_scene.js"):
                 try:
-                    content = (AUDIT_ROOM_HTML if path == "/audit-room" else OFFICE_3D_HTML if path == "/office3d" else DASHBOARD_HTML).read_bytes()
+                    assets = {"/audit-room":AUDIT_ROOM_HTML, "/office3d":OFFICE_3D_HTML,
+                              "/office_scene.js":OFFICE_3D_HTML.with_name("office_scene.js")}
+                    content = assets.get(path,DASHBOARD_HTML).read_bytes()
                 except OSError:
                     self.reply(503, {"error": "dashboard_unavailable"})
                     return
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                mime = "text/javascript" if path == "/office_scene.js" else "text/html"
+                self.send_header("Content-Type", mime+"; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")

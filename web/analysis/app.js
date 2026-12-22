@@ -1,7 +1,7 @@
 import {plot, number} from './chart.js'
 
 const $ = id => document.getElementById(id)
-const titles = {home:'트레이딩룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
+const titles = {home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
 const icons = {
   profile:'M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M4 21v-2q0-5 8-5t8 5v2z',
   download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
@@ -64,8 +64,20 @@ function analyst(vote, detail='') {
     (detail?'<div>'+detail+'</div>':'')+'<span class="signal '+d+'">'+decision[d]+'</span></div>'
 }
 
+function analysisNotes({bars, metrics:m, meeting}) {
+  const {commander}=meeting.analysis
+  return {
+    ATLAS:'종가 '+number(bars.at(-1).close)+' · MA 20 '+number(m.sma20)+' · MA 50 '+number(m.sma50),
+    ORBIT:'직전 20개 봉 평균 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 기준 1.3배',
+    ECHO:'직전 20개 봉 범위 '+number(Math.min(...bars.slice(-21,-1).map(r=>r.low)))+' ~ '+number(Math.max(...bars.slice(-21,-1).map(r=>r.high))),
+    PULSE:'5개 봉 가격 변화 '+signed((bars.at(-1).close/bars.at(-6).close-1)*100)+' · 기준 ±0.30%',
+    QUANT:'독립적으로 검증된 통계 모델이 없어 판단을 유보합니다.',
+    APEX:'실현 변동성 '+number(m.realized_volatility*100,3)+'% · 한도 2% '+(commander.risk_veto?'초과':'이내')
+  }
+}
+
 function meeting() {
-  const {meeting,models,metrics:m,bars} = data.market
+  const {meeting,models} = data.market
   const {agents,commander} = meeting.analysis
   const labels = [['상승',commander.long_votes,'up'],['관망',agents.length-commander.short_votes-commander.long_votes,''],['하락',commander.short_votes,'down']]
   $('outcome').innerHTML='<strong>'+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p>'
@@ -79,14 +91,7 @@ function meeting() {
     $('votes').lastChild.append(part)
   }
   $('agents').innerHTML=agents.map(v=>analyst(v)).join('')
-  const notes = {
-    ATLAS:'종가 '+number(bars.at(-1).close)+' · MA 20 '+number(m.sma20)+' · MA 50 '+number(m.sma50),
-    ORBIT:'직전 20개 봉 평균 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 기준 1.3배',
-    ECHO:'직전 20개 봉 범위 '+number(Math.min(...bars.slice(-21,-1).map(r=>r.low)))+' ~ '+number(Math.max(...bars.slice(-21,-1).map(r=>r.high))),
-    PULSE:'5개 봉 가격 변화 '+signed((bars.at(-1).close/bars.at(-6).close-1)*100)+' · 기준 ±0.30%',
-    QUANT:'독립적으로 검증된 통계 모델이 없어 판단을 유보합니다.',
-    APEX:'실현 변동성 '+number(m.realized_volatility*100,3)+'% · 한도 2% '+(commander.risk_veto?'초과':'이내')
-  }
+  const notes=analysisNotes(data.market)
   const rule = '<section><h2>규칙 기반 분석 · '+decision[meeting.verdict]+'</h2><p>'+reason[meeting.review]+
     ' 방향 표결 후 상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
@@ -175,6 +180,40 @@ function health() {
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
   $('reissue').disabled=!data || lost
+  if (page==='office' && office) office.availability(!lost && (current || data?.status==='HISTORY'))
+}
+
+let office, officeLoading
+function roomFallback(text) {
+  office?.pause()
+  $('scene-note').hidden=false
+  $('scene-note').textContent=text
+  $('camera').hidden=true
+  $('desk').hidden=true
+  $('office').classList.add('unavailable')
+}
+
+function showOffice() {
+  if (!data.office) {
+    roomFallback('이 서버에는 3D 모듈이 없습니다. 2D 차트와 회의록을 이용하세요.')
+    return
+  }
+  if ($('office').classList.contains('unavailable') && (office || !officeLoading)) {
+    $('office').classList.remove('unavailable')
+    $('desk').hidden=false
+    $('camera').hidden=false
+    $('scene-note').textContent='3D 룸을 준비하고 있습니다.'
+  }
+  if (!office && !officeLoading) {
+    officeLoading=import('./office.js').then(({createOffice})=>{
+      office=createOffice({analyst,decision,reason,number})
+      if (page==='office') showOffice()
+    }).catch(()=>roomFallback('3D 화면을 열 수 없습니다. WebGL 2 지원을 확인하거나 2D 차트를 이용하세요.'))
+  }
+  if (office) {
+    office.show(data,analysisNotes(data.market),time)
+    office.availability(!lost && (currentBar() || data.status==='HISTORY'))
+  }
 }
 
 function render() {
@@ -182,6 +221,8 @@ function render() {
   health()
   $('loading').hidden=true
   $('pages').hidden=false
+  $('office-link').hidden=!data.office
+  if (page==='office') showOffice()
   if (page==='report') showReport()
   if (page==='home') priceChart()
   if (page==='meeting' || page==='home') meeting()
@@ -190,6 +231,7 @@ function render() {
 }
 
 function navigate() {
+  if (page==='office') office?.pause()
   if (page==='report') frozen=null
   page=Object.keys(titles).find(k=>'#'+k===location.hash)||'home'
   document.querySelector('h1').textContent=titles[page]
@@ -229,7 +271,7 @@ async function refresh() {
     }
     received=started
     lost=false
-    const changed=next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
+    const changed=next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
       next.pending.join()!==data?.pending.join() || next.status!==data?.status
     data=next
     if (data.sandbox && !accountModule) {

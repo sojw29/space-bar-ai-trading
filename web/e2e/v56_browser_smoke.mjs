@@ -450,8 +450,9 @@ async function smoke(){
   await identityPage.locator('#meeting-progress-status[data-state="COMPLETED"]').waitFor({timeout:12000});
   await identityPage.locator("#meeting-progress-open-record").click();
   await identityPage.locator('#ai-meeting-status[data-connection="validated"]').waitFor({timeout:12000});
-  await identityPage.locator('#meeting-session-summary[data-state="LINKED_FIXTURE"]').waitFor({timeout:12000});
-  assert.match(await identityPage.locator("#meeting-session-summary").textContent(),/실제 AI 실행 아님/);
+  // A periodic refresh can reset the summary between two DOM reads.
+  await identityPage.locator('#meeting-session-summary[data-state="LINKED_FIXTURE"]')
+   .filter({hasText:/실제 AI 실행 아님/}).waitFor({timeout:12000});
 
   assert.equal(await identityPage.locator("#ai-meeting-summary").evaluate(node=>node===document.activeElement),true);
   assert.ok((await identityPage.locator("#ai-meeting-selected-run").textContent()).includes(executionId));

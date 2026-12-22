@@ -26,6 +26,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/office.js": ("office.js", "text/javascript"),
+    "/office_scene.js": ("../office_scene.js", "text/javascript"),
     "/account.js": ("account.js", "text/javascript"),
     "/chart.js": ("chart.js", "text/javascript"),
     "/worker.js": ("worker.js", "text/javascript"),
@@ -145,7 +147,29 @@ class Research:
                         history=self.quality, trials_path=self.trial_path)
 
 
-def handler(research, accounts=None):
+# Match the existing V56 browser dependency. No client CDN requests or
+# directory serving. Load all three files together and keep the verified bytes.
+THREE_FILES = {
+    "build/three.core.min.js": "61ba0df005b05991361d040d8ff670e1aadfd0ce7aeebd1fdb0725957a8957de",
+    "build/three.module.min.js": "e2b5ee6bccd38fd6d8a2428546b83c5f2426d84b152ef82be8055556e3b40eb6",
+    "LICENSE": "bfe119ea4fd413f5f7ca3fcd63adb0c4a073ed39daa2fe7d3e6b769e21272601",
+}
+
+
+def three_assets(directory):
+    assets = {}
+    for name, expected in THREE_FILES.items():
+        with (directory / name).open("rb") as handle:
+            raw = handle.read(512_001)
+        if len(raw)>512_000 or sha256(raw).hexdigest()!=expected:
+            raise ValueError("UNVERIFIED_THREE_ASSET")
+        mime = "text/javascript" if name.endswith(".js") else "text/plain"
+        assets["/three/"+Path(name).name] = raw,mime
+    return assets
+
+
+def handler(research, accounts=None, *, three_dir=None):
+    three = three_assets(three_dir) if three_dir else {}
     class Workspace(BaseHTTPRequestHandler):
         def reply(self, code, content=b"", mime="text/plain", cookie=None):
             self.send_response(code)
@@ -164,6 +188,8 @@ def handler(research, accounts=None):
                 self.wfile.write(content)
 
         def do_GET(self):
+            if self.path in three:
+                return self.reply(200, *three[self.path])
             if self.path in ASSETS:
                 name, mime = ASSETS[self.path]
                 return self.reply(200, (ROOT / name).read_bytes(), mime)
@@ -172,6 +198,7 @@ def handler(research, accounts=None):
             if self.path == "/api/analysis":
                 report = research.report()
                 report["sandbox"] = accounts is not None
+                report["office"] = bool(three)
                 data = json.dumps(report, allow_nan=False, separators=(",", ":"))
                 return self.reply(200, data.encode(), "application/json")
             self.reply(404)
@@ -213,6 +240,7 @@ def main():
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
+    parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
     parser.add_argument("--sandbox-dir",type=Path,help="Opt in to private test profiles and simulated plans")
     args = parser.parse_args()
     if args.cloud_preview and not os.environ.get("CODEX_PREVIEW_HOST"):
@@ -222,7 +250,7 @@ def main():
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
     accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
-    with ThreadingHTTPServer(address, handler(app,accounts)) as httpd:
+    with ThreadingHTTPServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd:
         httpd.serve_forever()
 
 
