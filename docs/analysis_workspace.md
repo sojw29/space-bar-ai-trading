@@ -284,6 +284,37 @@ figures. An older verified snapshot carries its audit timestamp.
 The export omits raw journal payloads, file locations and model parameters.
 Historical CSV evaluation remains separate from forward observations.
 
+### Replaying a directional meeting
+
+Under **방향 제안 회의록**, select a paper venue and a signal close.
+The default follows the latest directional rule proposal with a verified
+model record. Explicit selections stay at the selected close per venue
+while the app is open. A missing selection leaves the detail area empty.
+Use the selector to return to the latest meeting.
+
+The report includes up to eight such meetings, newest first, in
+`observations[venue].forecasts.proposals`. A rule vote and a model vote
+with the same name belong to different stages of the review. A direction
+proposal does not imply an entry, a fill or a scored outcome. The list
+includes recorded disagreements and abstentions, independent of returns.
+
+- Each record identifies the signal close, direct observation time, vote
+  recording time and last training candle close. The proposal and model
+  review are bound to the original fit, including across a daily refit.
+- Each model compares the proposed direction with its strongest alternative.
+  Probability and lead shortfalls are in percentage points relative to the
+  existing 50% probability and 10 percentage point lead requirements.
+  A missing distribution has no contrast. A rounded zero does not override
+  the recorded vote.
+- The probability and lead bounds are conservative upper limits for that
+  direction under that fit. The app marks consensus impossible only when
+  at least two models cannot meet a requirement. Unknown bounds and upper
+  limits reaching the thresholds cannot prove a vote is attainable.
+- The journal audit supplies the same evidence used by the forward score
+  panel. Invalid records clear the details. The projection excludes model
+  weights, feature values, training hashes and raw vote payloads. It cannot
+  change the paper simulation or issue orders.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**

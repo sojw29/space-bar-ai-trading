@@ -10,6 +10,7 @@ from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
 from agents.paper_room_forward_votes import summarize
+from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_timing import slot_ms
 
 
@@ -103,11 +104,50 @@ def _forward_scores(review, now):
     return scores
 
 
+def _recent_proposals(evidence, records, models, fits):
+    """Match only direct, verified directional meetings to their original daily fits."""
+    history, steps, receipts = evidence
+    limits = {fit["training_sha256"]:fit["joint_vote_limits"] for fit in fits}
+    recent = []
+    for i in reversed(records):
+        meeting = steps[i-LOOKBACK+1]["meeting"]
+        side = meeting["verdict"]
+        if side == "WAIT":
+            continue
+        issued, discussion = records[i]
+        stamp = history[i]["timestamp_ms"]
+        panel = models.panel_for(stamp)
+        review = explain_proposal(panel, stamp, issued, side, discussion)
+        fit = limits[panel.training_sha256]
+        traders = []
+        for trader in review["traders"]:
+            name, contrast = trader["agent"], trader["contrast"]
+            # Only the proposal and the strongest alternative are displayed.
+            # The feature vector, per-term decomposition and fit ID stay local.
+            odds = {k:contrast[k] for k in ("probability","rival","rival_probability",
+                    "probability_shortfall_pp","margin_shortfall_pp")} if contrast else None
+            traders.append(dict(agent=name, decision=trader["decision"], reason=trader["reason"],
+                                contrast=odds, bound=fit["bounds"][name][side]))
+        recent.append(dict(close_ms=stamp+INTERVAL_MS, observed_utc=receipts[i][0].isoformat(),
+                           recorded_utc=review["recorded_utc"], proposal=side,
+                           trained_close_ms=panel.models[0].trained_through_ms+INTERVAL_MS,
+                           excluded=side in fit["excluded_consensus"],
+                           rules={a["agent"]:a["decision"] for a in meeting["analysis"]["agents"]},
+                           decision=review["decision"], reason=review["reason"], traders=traders))
+        if len(recent)==8:
+            break
+    return recent
+
+
 def _journal_view(report, journal, training, now, prior_head):
     # Reuse the audited bars, receipt times and poll history in this read.
     with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
-        model = DailyModels.from_history(read_history(training))
-        review = summarize(report, journal, model, now, prior_head=prior_head)
+        evidence = report["_evidence"]
+        model = DailyModels.from_history(read_history(training)).bind(evidence[0])
+        records = {}
+        review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
+        scores = _forward_scores(review, now)
+        scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
         result = review["delayed"]
         unchanged()
     view = {key:result[key] for key in (
@@ -118,7 +158,7 @@ def _journal_view(report, journal, training, now, prior_head):
                 scenarios={cost:{key:_delayed_run(result["scenarios"][cost][key])
                                  for key in ("rules","reviewed")}
                            for cost in ("base","double_cost")})
-    return view, _forward_scores(review, now), (review["recorded"], review["head_sha256"])
+    return view, scores, (review["recorded"], review["head_sha256"])
 
 
 class ObservationLog:

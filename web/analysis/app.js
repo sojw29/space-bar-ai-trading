@@ -36,9 +36,9 @@ const signed = v => (v>0?'+':'')+number(v)+'%'
 const tone = v => v>0?'up':v<0?'down':''
 const stats = pairs => '<div class="stats">'+pairs.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')+'</div>'
 let accountModule, received=0, data, hours=6, zone=9, page='home', stress=0, timer, request, lost=false, checking=false, wallStart=0
-function time(value, full=true) {
+function time(value, full=true, seconds=false) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
-  return full ? iso.slice(0,16).replace('T',' ') : iso.slice(11,16)
+  return full ? iso.slice(0,seconds?19:16).replace('T',' ') : iso.slice(11,16)
 }
 function priceChart() {
   const {bars,metrics} = data.market, last = bars.at(-1)
@@ -545,6 +545,57 @@ function delayedResults(d,current) {
     '<p>금액 단위는 USDT입니다. 손익에는 수수료, 슬리피지와 스프레드를 반영했습니다. 미실현 손익만으로 모델의 효과를 판단할 수 없습니다.</p>'
 }
 
+const proposalChoices=new Map()
+function proposalReview(f,current) {
+  const section=$('proposal-review'), select=$('proposal-select')
+  const state=$('proposal-state'), body=$('proposal-body')
+  const verified=f?.status==='VERIFIED'
+  section.hidden=!verified
+  const proposals=verified?f.proposals||[]:[]
+  const tz=$('zone').textContent
+  const prior=proposalChoices.get(selectedBook)
+  const chosen=prior?proposals.find(p=>p.close_ms===prior):proposals[0]
+  const options=proposals.map(p=>new Option(time(p.close_ms)+' '+tz+' · '+decision[p.proposal],String(p.close_ms)))
+  if (options.length) options.unshift(new Option('가장 최근 제안',''))
+  select.replaceChildren(...options)
+  select.hidden=!options.length
+  body.replaceChildren()
+  if (!verified) {
+    state.textContent=''
+    return
+  }
+  const prefix=current?'':'이전 검산 기록 · '
+  if (!chosen) {
+    state.textContent=prefix+(prior?'선택한 제안이 최근 목록에 없습니다. 다른 제안을 선택하세요.':'예측을 기록한 방향 제안이 없습니다.')
+    if (prior) select.selectedIndex=-1
+    return
+  }
+  select.value=prior?String(prior):''
+  const side=decision[chosen.proposal]
+  state.textContent=prefix+time(chosen.close_ms)+' '+tz+' 마감 · 규칙 '+side+' → AI 검토 '+decision[chosen.decision]+
+    ' · '+reason[chosen.reason]
+  const votes=Object.entries(chosen.rules).map(([name,v])=>
+    '<span>'+name+' <b class="'+({LONG:'up',SHORT:'down'}[v]||'')+'">'+decision[v]+'</b></span>').join('')
+  const gap=value=>value>0&&value<.005?'0.01%p 미만':number(value,2)+'%p'
+  const cards=chosen.traders.map(t=>{
+    const c=t.contrast, b=t.bound
+    const details=c?stats([[side+' 확률',number(100*c.probability,2)+'%'],
+      [outcomeLabel[c.rival]+' 확률',number(100*c.rival_probability,2)+'%']])+
+      '<p>확률 기준 부족분 '+gap(c.probability_shortfall_pp)+'<br>격차 기준 부족분 '+gap(c.margin_shortfall_pp)+'</p>':
+      '<p>예측 확률을 산출하지 못했습니다.</p>'
+    const limit=b?side+' 확률 상한 '+number(b.probability_bp/100,2)+'% · 격차 상한 '+number(b.lead_bp/100,2)+'%p':'상한 산출 불가'
+    return '<article><div class="row"><b><i>'+icon(t.agent)+'</i>'+t.agent+'</b><strong>'+decision[t.decision]+'</strong></div>'+
+      '<p>'+reason[t.reason]+'</p>'+details+'<p class="proposal-limit">'+limit+'</p></article>'
+  }).join('')
+  const warning=chosen.excluded?'<p class="proposal-warning">당시 모델로는 '+side+' 합의가 불가능했습니다. 두 모델 이상이 투표 기준에 도달할 수 없었습니다.</p>':''
+  body.innerHTML='<p>규칙 분석가 6명의 표결</p><div class="proposal-votes">'+votes+'</div>'+warning+
+    '<p>AI 모델별 검토</p><div class="score-cards">'+cards+'</div>'+
+    '<p>학습 자료 마지막 봉 마감 '+time(chosen.trained_close_ms)+' · 시세 관측 '+time(chosen.observed_utc,true,true)+
+    ' · 예측 기록 '+time(chosen.recorded_utc,true,true)+' '+tz+'</p>'+
+    '<p>각 모델의 제안 방향과 가장 강한 대안의 확률을 비교합니다. 제안 방향에 투표하려면 확률 50% 이상, 대안과의 격차 10%p 이상이 필요합니다. 상한은 당시 모델과 입력 범위로 계산하며, 기준을 넘는 상한만으로 투표 가능성을 확정할 수 없습니다.</p>'+
+    '<p>예측이 기록된 최근 방향 제안을 최대 8건까지 표시합니다. AI 검토 결과는 기본 모의 원장에 반영하지 않습니다.</p>'
+}
+
 function forwardScores(f,current) {
   const body=$('forward-body')
   const stamp=$('forward-stamp')
@@ -602,6 +653,7 @@ function paperLedger() {
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
   delayedResults(view?.delayed,current)
+  proposalReview(view?.forecasts,current)
   forwardScores(view?.forecasts,current)
   $('paper-name').textContent=view?venueLabel[selectedBook]+' · BTC / USDT':'모의 관측기 미연결'
   const warning=ledgerAlert(book)
@@ -859,6 +911,11 @@ function choose(id, callback) {
     for (const item of buttons) item.ariaPressed=String(item===b)
     callback(b,i)
   })
+}
+$('proposal-select').onchange=event=>{
+  proposalChoices.set(selectedBook,Number(event.target.value))
+  bookKey=null
+  paperLedger()
 }
 choose('delay-cost', (_,i)=>{delayCost=i?'double_cost':'base';paperLedger()})
 choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
