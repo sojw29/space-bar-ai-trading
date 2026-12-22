@@ -1,7 +1,7 @@
 import {plot, number} from './chart.js'
 
 const $ = id => document.getElementById(id)
-const titles = {home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
+const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
 const icons = {
   profile:'M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M4 21v-2q0-5 8-5t8 5v2z',
   download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
@@ -377,14 +377,97 @@ function recoveryNote(incident) {
   return '<p class="incident">'+time(incident.first_failure_utc)+' · '+label+' · '+detail+'</p>'
 }
 
+const paperReason={
+  CONFIRMED_LONG:'규칙 상승 합의', HOLD:'보유 유지', LONG_ONLY:'하락 의견 · 공매도 미지원',
+  COOLDOWN:'청산 직후 재진입 제한', STOP:'손절 기준 도달', TAKE:'익절 기준 도달',
+  TIME_LIMIT:'보유 기한 도달', OPPOSING_CONSENSUS:'하락 의견 합의', VOLATILITY_VETO:'변동성 한도 초과',
+  DAILY_STOP:'일일 손실 한도 도달', DRAWDOWN_HALT:'최대 낙폭 한도 도달',
+  NO_CONSENSUS:'방향 합의 부족', VOLUME_UNCONFIRMED:'거래량 확인 부족'
+}
+const executionStatus={FILLED:'체결',CAPACITY_REJECTED:'거래량 한도 초과',EXPOSURE_REJECTED:'노출 한도 초과'}
+const paperSide={BUY:'매수',SELL:'청산'}
+let selectedBook='bybit', bookKey
+
+function ledgerAlert(book) {
+  if (!book) return ''
+  const reasons=[]
+  if (book.guard) reasons.push(paperReason[book.guard])
+  if (book.pending==='SELL') reasons.push('청산 대기')
+  return reasons.join(' · ')
+}
+
+function ledgerEvents(book) {
+  if (!book.recent.length) return '<p>검산한 구간에 모의 체결 시도가 없습니다.</p>'
+  return '<ol>'+book.recent.map(event=>{
+    const recovered=[event.signal_recovered?'판단 봉':'',event.price_recovered?'체결 시도 봉':''].filter(Boolean)
+    const source=recovered.length?recovered.join('·')+' 복구':'직접 관측'
+    const cost=event.fee==null?'체결 없음':number(event.price)+' USDT × '+number(event.quantity,6)+' BTC · 수수료 '+number(event.fee,4)+' USDT'
+    return '<li><div><b>'+paperSide[event.side]+' · '+executionStatus[event.status]+'</b><p>'+paperReason[event.reason]+'</p></div>'+
+      '<div><small>'+time(event.open_ms)+' 시가 · '+source+'</small><p>'+cost+'</p></div></li>'
+  }).join('')+'</ol>'
+}
+
+function paperLedger() {
+  const venues=visibleObservations()
+  if (!venues[selectedBook]) selectedBook=Object.keys(venues)[0]||'bybit'
+  const view=venues[selectedBook]
+  const book=view?.ledger
+  const current=view?.status==='CURRENT' && !!book
+  $('health').classList.toggle('good',current)
+  $('health').textContent=view?logStatus[view.status]:'기록 없음'
+  $('stamp').textContent=view?.close_ms?time(view.close_ms)+' '+$('zone').textContent+' 마감':''
+  const key=JSON.stringify([zone,selectedBook,Object.keys(venues),view])
+  if (bookKey===key) return
+  bookKey=key
+  for (const button of $('paper-venue').children) {
+    button.hidden=!venues[button.dataset.venue]
+    button.ariaPressed=String(button.dataset.venue===selectedBook)
+  }
+  $('paper-venue').hidden=!view
+  $('paper-ledger').hidden=!book
+  $('paper-name').textContent=view?venueLabel[selectedBook]+' · BTC / USDT':'모의 관측기 미연결'
+  const warning=ledgerAlert(book)
+  const message=!view?'연결된 모의 원장이 없습니다.':!book?'검증된 원장 자료가 없습니다.':
+    !current?'마지막 검산 시점의 기록입니다. 최신 상태를 확인할 수 없습니다.':
+    warning?'위험 확인 · '+warning:'모의 원장 검산 완료 · 실제 주문 차단'
+  $('paper-message').textContent=message
+  $('paper-message').classList.toggle('warning',!current || !!warning)
+  if (!book) {
+    for (const id of ['paper-equity','paper-risk','paper-trades']) $(id).replaceChildren()
+    return
+  }
+  const {costs,entry,limits}=book
+  const pnl=book.equity-book.initial
+  const state=entry?'보유 중':'미보유'
+  const pending=book.pending?paperSide[book.pending]+' 대기':'추가 동작 없음'
+  $('paper-equity').innerHTML='<h2>모의 평가 자산</h2><div class="row"><strong>'+number(book.equity)+' USDT</strong>'+
+    '<b class="'+tone(pnl)+'">'+(pnl>0?'+':'')+number(pnl,4)+' USDT</b></div>'+
+    stats([['초기 자산',number(book.initial)],['실현 손익',number(costs.realized,4)],['미실현 손익',number(costs.unrealized,4)],['누적 비용',number(costs.total,4)]])+
+    '<p>수수료 '+number(costs.fees,4)+' · 슬리피지 '+number(costs.slippage,4)+' · 스프레드 '+number(costs.spread,4)+' USDT</p>'+
+    '<p>비용은 손익에 반영했습니다. 보유 중인 수량의 진입 비용은 청산 전까지 미실현 손익에 포함됩니다.</p>'
+  const pct=value=>number(100*value,1)+'%'
+  $('paper-risk').innerHTML='<div class="row"><h2>보유 및 위험 한도</h2><b>'+state+'</b></div>'+
+    '<p class="paper-decision">'+(current?'':'마지막 검산 당시 · ')+pending+' · '+paperReason[book.reason]+'</p>'+
+    stats([['보유 수량 (BTC)',number(book.quantity,6)],['최근 종가',number(book.close)],['진입가',entry?number(entry.price):'—'],
+      ['보유 봉 수',(entry?entry.held_bars:0)+' / '+limits.max_holding_bars]])+
+    '<p>최대 낙폭 '+number(book.drawdown_pct)+'% · 낙폭 중단 기준 '+pct(limits.drawdown)+' · 일일 손실 한도 '+pct(limits.daily_loss)+' (UTC)</p>'+
+    '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'
+  $('paper-trades').innerHTML='<div class="row"><h2>최근 모의 체결 시도</h2><small>전체 매수 '+book.buys+' · 청산 '+book.sells+' · 거절 '+book.rejected+'</small></div>'+
+    ledgerEvents(book)+'<p>최근 8건까지 표시합니다. 규칙 판단 후 다음 5분봉 시가로 체결을 가정합니다. 복구된 봉을 사용한 경우 별도로 표시합니다.</p>'+
+    '<p>검산한 봉 '+book.checked_bars+'개 · 복구 봉 '+view.backfilled+'개 · 확인 '+time(view.checked)+' '+$('zone').textContent+'</p>'
+}
+
 let observationKey
 function observationHistory() {
   const entries=Object.entries(visibleObservations())
-  $('observation-log').hidden=!entries.length
+  $('observation-panel').hidden=!entries.length
   if (!entries.length) return
   const key=JSON.stringify([zone,entries])
   if (observationKey===key) return
   observationKey=key
+  const warnings=entries.filter(([,v])=>v.status==='CURRENT' && ledgerAlert(v.ledger))
+  $('paper-alert').textContent=warnings.map(([v,d])=>venueLabel[v]+' · '+ledgerAlert(d.ledger)).join(' / ')
+  $('paper-alert').hidden=!warnings.length
   const label=([venue,d])=>venueLabel[venue]+' · '+logStatus[d.status]
   $('observation-label').textContent=entries.map(label).join('　')
   $('observation-label').classList.toggle('warning',entries.some(([,d])=>d.status!=='CURRENT'))
@@ -407,6 +490,11 @@ function currentBar() {
 }
 
 function health() {
+  if (data && page==='paper') {
+    $('notice').hidden=true
+    paperLedger()
+    return
+  }
   const current=!checking && !lost && data && currentBar()
   $('health').classList.toggle('good',!!current)
   $('health').textContent=checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
@@ -565,6 +653,7 @@ function choose(id, callback) {
     callback(b,i)
   })
 }
+choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
 choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
 choose('costs', (_,i)=>{stress=i;backtest()})

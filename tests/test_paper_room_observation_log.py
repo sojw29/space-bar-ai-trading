@@ -65,11 +65,76 @@ class ObservationLogTests(unittest.TestCase):
         observation(self.root,"bybit",2)
         view = self.read(NOW+timedelta(minutes=10))
         self.assertEqual((view["status"],view["observations"],view["backfilled"]),("CURRENT",2,1))
+        event = view["ledger"]["recent"][0]
+        self.assertTrue(event["price_recovered"])
+        self.assertFalse(event["signal_recovered"])
         self.assertEqual((view["attempts"],view["failures"]),(3,1))
         self.assertEqual((view["market_run"],view["news_run"],view["required_bars"]),(1,1,289))
         self.assertEqual(view["incident"]["recovery"],"LATER_SLOT")
         self.assertEqual(view["incident"]["elapsed_ms"],300000)
         self.assertFalse(view["orders_enabled"] or view["used_for_decisions"] or view["market_day"])
+
+    def step(self, index, *, drop=None, dry=0, gap=False):
+        raw = market(index)
+        rows = raw["result"]["list"]
+        if drop is not None:
+            rows[index][3:5] = [drop,drop]
+        if gap:
+            rows[index][1:3] = [300.,300.]
+        for bar in range(min(dry,index)):
+            rows[index-bar][5] = 0.
+        now = NOW+timedelta(minutes=index*5)
+        event = observe(self.paths[0],provider="bybit",market_fetch=lambda _:raw,
+                        clock=lambda:now,news_fetch=lambda name:rss(name,published=now))
+        append(self.paths,event)
+        return self.read(now)["ledger"]
+
+    def test_intent_waits_for_next_open_and_entry_costs_hit_mark_once(self):
+        book = self.read()["ledger"]
+        self.assertEqual((book["pending"],book["entry"],book["recent"]),("BUY",None,[]))
+        self.assertEqual(book["equity"],book["initial"])
+        book = self.step(1)
+        fill, = book["recent"]
+        self.assertFalse(fill["signal_recovered"] or fill["price_recovered"])
+        self.assertEqual((book["buys"],book["sells"],fill["status"]),(1,0,"FILLED"))
+        self.assertEqual(book["entry"]["price"],fill["price"])
+        self.assertGreater(fill["price"],99.99)
+        self.assertEqual(book["quantity"],fill["quantity"])
+        costs = book["costs"]
+        self.assertEqual(costs["realized"],0)
+        self.assertAlmostEqual(costs["unrealized"],(book["close"]-99.99)*book["quantity"]-costs["total"])
+        self.assertAlmostEqual(book["equity"],book["initial"]+costs["unrealized"])
+
+    def test_daily_stop_and_rejected_exit_do_not_flatten_until_filled(self):
+        first = self.step(1,drop=70.,dry=1)
+        self.assertEqual((first["guard"],first["pending"]),("DAILY_STOP","SELL"))
+        second = self.step(2,drop=70.,dry=1)
+        self.assertEqual(second["quantity"],first["quantity"])
+        attempt = second["recent"][0]
+        self.assertEqual(attempt["status"],"CAPACITY_REJECTED")
+        self.assertTrue(all(attempt[k] is None for k in ("price","fee","quantity")))
+        self.assertEqual(second["pending"],"SELL")
+        last = self.step(3,drop=70.,dry=1)
+        self.assertEqual((last["sells"],last["rejected"],last["guard"]),(1,1,"DAILY_STOP"))
+        self.assertEqual((last["entry"],last["pending"],last["quantity"]),(None,None,0))
+        self.assertAlmostEqual(last["costs"]["realized"],last["equity"]-last["initial"])
+        self.assertEqual(last["costs"]["unrealized"],0)
+
+    def test_entry_survives_recent_attempt_limit_and_drawdown_halt(self):
+        book = self.step(11,drop=10.,dry=11)
+        self.assertEqual(book["guard"],"DRAWDOWN_HALT")
+        self.assertEqual(book["entry"]["held_bars"],11)
+        self.assertEqual((len(book["recent"]),book["rejected"]),(8,10))
+        self.assertTrue(all(e["status"]=="CAPACITY_REJECTED" for e in book["recent"]))
+        self.assertTrue(book["recent"][0]["signal_recovered"])
+        self.assertFalse(book["recent"][0]["price_recovered"])
+        self.assertLess(book["entry"]["open_ms"],book["recent"][-1]["open_ms"])
+
+    def test_open_gap_can_reject_an_entry_without_debiting_funds(self):
+        book = self.step(1,gap=True)
+        self.assertEqual(book["recent"][0]["status"],"EXPOSURE_REJECTED")
+        self.assertEqual(book["costs"]["total"],0)
+        self.assertEqual((book["entry"],book["equity"]),(None,book["initial"]))
 
     def test_truncation_edits_and_wrong_source_are_rejected(self):
         log = self.paths[1]

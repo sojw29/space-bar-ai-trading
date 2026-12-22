@@ -99,7 +99,29 @@ counts. The market and news streaks require at least 289 consecutive
 bars and 86,400 elapsed seconds for a full day. A backfill is not credited
 as direct observation. These metrics do not certify supervision, an
 investment strategy, or readiness for unattended trading. No paths,
-raw poll messages, ledger rows or journal identifiers enter this view.
+raw poll messages, raw ledger rows or journal identifiers enter this view.
+
+### Paper balances and execution attempts
+
+Open **모의 운용 → 모의 원장** (`#paper`) to switch between the independent
+BTC/USDT simulations. Each starts with 10,000 simulated USDT. The page
+and the market report's JSON (`observations[venue].ledger`) project only
+reconciled fields. The page's freshness label follows the selected
+observer, independently of the live Bybit chart. An unavailable audit
+hides the amounts. A delayed or failed feed labels the last audited
+figures as historical. No observer is started from a web request.
+
+Equity equals initial capital plus realized and unrealized P&L. Costs
+are included once. Entry fees stay in unrealized P&L until exit. The
+last eight attempts are newest first, including rejections without
+price, fee or quantity. A rejected exit leaves the position open.
+The signal and next-bar open can each come from a recovered bar. The
+two flags distinguish these from direct observations. Holding time
+and entry price remain available even if retries push the entry out
+of that list. Limits come from the existing paper policy. Daily stops
+follow UTC even if display times use KST. Model votes and news never
+enter the simulation. No real funds, exchange account or orders are
+involved.
 
 ## Historical forecast evaluation
 

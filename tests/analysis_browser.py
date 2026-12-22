@@ -70,6 +70,27 @@ def run_workspace(observers):
             assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
             assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
             assert "요청 제한" in page.locator("#venue-logs .incident").inner_text()
+            page.locator('#observation-panel a[href="#paper"]').click()
+            page.locator("#paper-message.warning").wait_for()
+            assert "마지막 검산" in page.locator("#paper-message").inner_text()
+            assert "수집 실패" in page.locator("#health").inner_text()
+            page.locator('#paper-venue button[data-venue="okx"]').click()
+            page.locator("#health.good").wait_for()
+            assert "OKX" in page.locator("#paper-name").inner_text()
+            assert "매수 대기" in page.locator("#paper-risk").inner_text()
+            assert "10,000" in page.locator("#paper-equity").inner_text()
+            assert "체결 시도가 없습니다" in page.locator("#paper-trades").inner_text()
+            for width in (320,390,768,851,1024,1440):
+                page.set_viewport_size({"width":width,"height":850})
+                assert page.evaluate("document.body.scrollWidth<=innerWidth")
+                assert page.locator("#paper-ledger section").evaluate_all(
+                    "cards=>cards.every(c=>c.scrollWidth<=c.clientWidth)")
+            page.context.set_offline(True)
+            page.locator("#paper-message.warning").wait_for()
+            assert "연결 끊김" in page.locator("#health").inner_text()
+            page.context.set_offline(False)
+            page.locator("#health.good").wait_for()
+            page.locator('nav [href="#home"]').click()
             page.locator("#quality summary").click()
             assert "OKX 대비 -10.00 bp" in page.locator("#quality-label").inner_text()
             assert "200개 마감 시각 일치" in page.locator("#pair-method").inner_text()
@@ -164,6 +185,7 @@ def run_workspace(observers):
             assert report["evaluation"]==app.evaluation
             assert report["observations"]["bybit"]["status"]=="FAILED"
             assert report["observations"]["okx"]["status"]=="CURRENT"
+            assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]
@@ -172,6 +194,8 @@ def run_workspace(observers):
             assert report["closes_6h"][-1]==report["close"]
             before=page.locator("#sheet").inner_text()
             clock[0]+=timedelta(minutes=5)
+            observation(observers["okx"][0].parent,"okx",1)
+            app.update("okx")
             page.locator("#refresh").click()
             page.get_by_text("수집 지연",exact=True).wait_for()
             assert sum("/api/trials/" in url for url in resources)==1
@@ -185,6 +209,15 @@ def run_workspace(observers):
             page.context.set_offline(False)
             page.get_by_text("수집 지연",exact=True).wait_for()
             page.set_viewport_size({"width":320,"height":720})
+            page.locator('nav [href="#home"]').click()
+            page.locator('#observation-panel a[href="#paper"]').click()
+            page.locator("#paper-trades li").wait_for()
+            assert "매수 · 체결" in page.locator("#paper-trades li").inner_text()
+            assert "직접 관측" in page.locator("#paper-trades li").inner_text()
+            assert "보유 중" in page.locator("#paper-risk").inner_text()
+            assert page.locator("#health.good").is_visible()
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            page.locator('nav [href="#home"]').click()
             page.locator("#profile").click()
             page.get_by_text("체험 계정 생성",exact=True).click()
             code=page.locator("#new-code").inner_text()
