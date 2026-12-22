@@ -322,7 +322,13 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .probability b{display:block;margin-top:4px;font-size:16px}
 .model-cards .track{margin:10px 0 14px}
 .model-cards article>small{display:block;border-top:1px solid var(--border);margin-top:12px;padding-top:10px;font-size:12px}
-#model-review article p:first-of-type{font-weight:600;color:#394d6a}
+#model-review article .vote-diagnostics{border-top:1px solid var(--border);margin-top:12px}
+#model-review .vote-diagnostics summary{padding:12px 0 2px}
+#model-review .vote-explanation{border-radius:8px;background:#f5f7fb;margin-top:9px;padding:11px;font-size:13px;line-height:1.65;word-break:keep-all;overflow-wrap:anywhere}
+#model-review .vote-explanation p{font-size:12px;color:#526381;margin-top:5px}
+#model-review .vote-explanation .vote-blocked{color:#8a5000}
+#report-models .vote-explanation,.saved-meeting .vote-explanation{border-left:2px solid #b4c7f9;padding-left:8px;word-break:keep-all;overflow-wrap:anywhere}
+#model-review article>p:first-of-type{font-weight:600;color:#394d6a}
 @media(max-width:960px){
   #rounds ol,.model-cards,.score-cards{grid-template-columns:1fr;gap:9px}
   #rounds li,.model-cards article,.score-cards article{padding:14px}

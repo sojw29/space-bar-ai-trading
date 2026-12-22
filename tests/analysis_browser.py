@@ -235,11 +235,12 @@ def check_chart_recovery(page, app, clock):
     orbit = page.locator("#report-models .saved-model").nth(1)
     expect(orbit).to_contain_text("입력값 없음")
     assert "중립 " not in orbit.inner_text()
+    assert orbit.locator(".vote-explanation").count()==0
     expect(page.locator("#report-models .model-alignment")).to_contain_text("규칙 방향 제안 없음")
     page.locator('nav [href="#meeting"]').click()
     card = page.locator(".model-cards article").nth(1)
     expect(card).to_contain_text("입력값 없음")
-    assert card.locator(".model-inputs,.probability").count()==0
+    assert card.locator(".model-inputs,.probability,.vote-diagnostics").count()==0
     page.locator('nav [href="#home"]').click()
     expect(records.locator(".recovered")).to_have_count(1)
     assert "복구 미확인" not in page.locator("#notice").inner_text()
@@ -619,6 +620,14 @@ def run_workspace(observers,mobile_webkit):
                         assert page.locator(".model-inputs dd").all_text_contents()==[
                             "+0.5030%","+0.9601%","+1.5393%","+0.8182","+0.0100%","+0.0182",
                             "+1.0825","예","아니요"]
+                        details=page.locator("#model-review .vote-diagnostics")
+                        assert details.count()==3
+                        details.evaluate_all("items=>items.forEach(d=>d.open=true)")
+                        assert details.locator(".vote-explanation").count()==6
+                        assert "주요 입력 MA 50 대비 MA 20 → 하락" in details.first.inner_text()
+                        assert "하락 표 · 기준 충족" in details.first.inner_text()
+                        assert "확률 1.53%p / 격차 0.29%p 부족" in details.nth(1).inner_text()
+                        assert "이 학습 상태에서 상승 표 불가" in details.nth(1).inner_text()
                         assert "218개 대조" in page.locator("#model-review").inner_text()
                         assert page.locator(".model-cards article").evaluate_all(
                             "cards=>cards.every(el=>el.scrollWidth===el.clientWidth)")
@@ -691,6 +700,9 @@ def run_workspace(observers,mobile_webkit):
             assert report["market"]["model_check"]["status"]=="VERIFIED"
             assert page.locator("#report-models .model-alignment").inner_text()==alignment
             assert "모델 간 방향 충돌" in page.locator("#report-models").inner_text()
+            assert page.locator("#report-models .vote-explanation").count()==6
+            assert "확률 1.53%p / 격차 0.29%p 부족" in page.locator("#report-models").inner_text()
+            assert report["market"]["model_check"]["diagnostics"]==app.latest["model_check"]["diagnostics"]
             assert "거래량 가중값 +0.0182" in page.locator("#report-models").inner_text()
             assert "5개 봉 가격 변화" in page.locator("#report-rule-inputs").inner_text()
             assert report["market"]["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
@@ -819,6 +831,8 @@ def run_workspace(observers,mobile_webkit):
             # Tuples of model features are arrays on the wire.
             assert saved["models"]==json.loads(json.dumps(app.latest["models"],allow_nan=False))
             assert archive.locator(".model-values").count()==3
+            assert archive.locator(".vote-explanation").count()==6
+            assert saved["model_check"]["diagnostics"]==app.latest["model_check"]["diagnostics"]
             trend = saved["models"]["votes"][0]["features"][0]
             assert f"5봉 전 대비 {trend:+.4f}%" in saved_text
             assert "규칙 방향 제안 없음" in saved_text
@@ -900,7 +914,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#meeting .analyst").count()==6
             assert page.locator("#health.good").is_visible()
             assert "보류" in page.locator("#rounds").inner_text()
-            assert page.locator("#meeting .model-alignment,#meeting .model-inputs").count()==0
+            assert page.locator("#meeting .model-alignment,#meeting .model-inputs,#meeting .vote-diagnostics").count()==0
             # A later verified window permits recovery and a strictly prior daily refit.
             for i in (155,288):
                 clock[0] = NOW + timedelta(minutes=5*i)

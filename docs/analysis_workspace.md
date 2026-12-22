@@ -596,6 +596,26 @@ Class probabilities refer to the move between the next open and the
 open six bars later, with ±0.19% inclusive classified as neutral.
 They do not measure the likelihood of a profitable trade.
 
+Open **방향별 투표 근거** on a model card to see the two directional
+tests, even when the rules abstain. Each direction is compared with
+the highest-probability alternative, which can be neutral. A vote
+requires both 50% probability and a lead of 10 percentage points.
+Shortfalls are computed from unrounded probabilities. When a rival
+leads, the shortfall includes that deficit. The separate fit bounds
+can rule out a vote for the duration of this fit. Passing a bound
+does not establish that a vote can occur.
+
+The workspace reuses the journal's pairwise log-probability check.
+It reports which class the intercept favors and the direction of
+the single largest absolute market term in the score difference.
+A tie or all-zero market terms produce no featured input. If the
+log ratio cannot be reconciled, neither attribution is displayed.
+These comparisons explain the model's score, not market causality.
+They never issue a forecast or update a fit. The display stores
+the limited summary in `model_check.diagnostics` with no coefficients
+or raw score terms. Older saved records do not acquire explanations
+from a subsequent fit.
+
 The account snapshot and report JSON include the model check status.
 The in-memory view is evaluated on demand. It never creates or extends
 a forecast journal, and the separate supervised observation is unchanged.
