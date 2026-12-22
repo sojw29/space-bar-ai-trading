@@ -323,7 +323,8 @@ def check_report_layout(page, report):
         page.set_viewport_size({"width":width,"height":820})
         assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
                             "#report-journal-news, #report-journal-news .journal-news, "
-                            "#report-risk, #report-risk article, #report-venues, "
+                            "#report-risk, #report-risk article, #report-venues, #report-polls, "
+                            "#report-polls :is(article,.poll-summary,.forecast-clock), "
                             "#report-venues :is(th,td,.recount), #report-delayed, "
                             "#report-delayed :is(article,th,td,.delay-breakdown)").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
@@ -565,6 +566,9 @@ def run_workspace(observers,mobile_webkit):
             assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
             assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
             assert "요청 제한" in page.locator("#venue-logs .incident").inner_text()
+            expect(page.locator("#venue-logs .incident")).to_contain_text("첫 실패 2025-01-01 21:00:10")
+            expect(page.locator("#venue-logs .incident")).to_contain_text("복구 대기")
+            expect(page.locator("#venue-logs .forecast-clock")).to_contain_text("기록 기한까지 최소 여유 290.000초")
             assert page.locator("#venue-logs .recovered").count()==1
             assert "복구한 봉 마감 · 20:55" in page.locator("#venue-logs").inner_text()
             assert "시세 0 / 289개" in page.locator("#venue-logs").inner_text()
@@ -577,6 +581,11 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#paper-message.warning").wait_for()
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
+            page.locator("#paper-polls summary").tap()
+            polls = page.locator("#paper-poll-detail")
+            expect(polls).to_contain_text("장애 1건")
+            expect(polls).to_contain_text("복구 대기")
+            expect(polls.locator(".forecast-clock")).to_have_count(0)
             journal = page.locator("#paper-news")
             expect(journal).to_contain_text("과거 기록")
             expect(journal).to_contain_text("시세 수집 실패로 미확인")
@@ -589,6 +598,10 @@ def run_workspace(observers,mobile_webkit):
             page.locator('#paper-venue button[data-venue="okx"]').tap()
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
+            expect(polls).to_contain_text("기록된 요청 실패가 없습니다")
+            expect(polls).to_contain_text("마감 → 기록 10.000초 · 95백분위 10.000초")
+            expect(polls.locator(".incident")).to_have_count(0)
+            page.locator("#paper-polls summary").tap()
             expect(journal).to_contain_text("마지막 요청 및 저장 2025-01-01 21:00:10 KST")
             expect(journal).to_contain_text("총 2건 · 최초 관측 2건 · 제목 변경 0건")
             expect(journal).to_contain_text("CoinDesk 정상 / Cointelegraph 정상")
@@ -938,6 +951,12 @@ def run_workspace(observers,mobile_webkit):
             assert "ORBIT · 303개 채점 · 상승 +0.00175" in page.locator("#report-class-errors").inner_text()
             assert "상승 합의 불가 0 / 2구간" in page.locator("#report-evaluation").inner_text()
             assert report["observations"]["bybit"]["status"]=="FAILED"
+            recorded_polls = page.locator("#report-polls")
+            expect(recorded_polls.locator("article")).to_have_count(2)
+            expect(recorded_polls).to_contain_text("첫 실패 2025-01-01 12:00:10")
+            expect(recorded_polls).to_contain_text("수집 기록 · UTC")
+            expect(recorded_polls.locator(".forecast-clock")).to_contain_text("수집 → 기록 0.000초")
+            assert report["observations"]["bybit"]["recovery"]==app.observations["bybit"]["recovery"]
             recorded_news = page.locator("#report-journal-news")
             expect(recorded_news).to_contain_text("시세 수집 실패로 미확인")
             expect(recorded_news).to_contain_text("마지막 요청 및 저장 2025-01-01 12:00:10 UTC")

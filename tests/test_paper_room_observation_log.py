@@ -74,6 +74,25 @@ class ObservationLogTests(unittest.TestCase):
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
 
+    def test_forecast_clock_counts_only_recorded_votes_even_after_a_new_direct_close(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        model = DailyModels.from_history(read_history(seed))
+        observation(self.root,"bybit",1)
+        issued = NOW+timedelta(minutes=5,seconds=21,microseconds=4321)
+        record(*self.paths,journal,model,clock=lambda:issued)
+        observation(self.root,"bybit",2)
+        now = NOW+timedelta(minutes=10)
+        view = reader.read(lambda:now)
+        timing = view["forecasts"]["forecast_timing"]
+        self.assertEqual(timing,inspect(*self.paths,journal,model,clock=lambda:now)["forecast_timing"])
+        self.assertEqual((view["observations"],timing["samples"]),(3,2))
+        self.assertEqual(timing["latest"]["signal_ms"]+600000,view["close_ms"])
+        self.assertEqual(timing["latest"]["close_to_observation_us"],10_000_000)
+        self.assertEqual(timing["latest"]["observation_to_issue_us"],21_004_321)
+        self.assertEqual(timing["p95_elapsed_us"],31_004_321)
+        self.assertEqual(timing["tightest"]["remaining_us"],268_995_679)
+
     def test_delayed_projection_reuses_receipts_and_keeps_the_book_separate(self):
         before = self.read()
         self.assertNotIn("delayed",before)
@@ -404,6 +423,34 @@ class ObservationLogTests(unittest.TestCase):
         stale = observation_status(view, now + timedelta(days=1))
         self.assertEqual(stale["status"], "DELAYED")
         self.assertEqual(stale["coverage"], view["coverage"])
+
+    def test_failure_groups_preserve_first_and_last_error_and_count_duplicate_recovery(self):
+        self.assertEqual(self.read()["recovery"],dict(total=0,same_slot=0,later_slot=0,
+                                                     last_failure_utc=None,duplicates=0))
+        append(self.paths,failure(NOW,"NETWORK_TIMEOUT"))
+        observation(self.root,"bybit")
+        retry = self.read()
+        self.assertFalse(retry["incident"]["inserted"])
+        self.assertEqual(retry["recovery"]["duplicates"],1)
+        first = NOW+timedelta(minutes=5)
+        last = first+timedelta(seconds=7)
+        append(self.paths,failure(first))
+        append(self.paths,failure(last,"private provider detail"))
+        pending = self.read(last)
+        self.assertEqual(pending["status"],"FAILED")
+        self.assertEqual(pending["recovery"],dict(total=2,same_slot=1,later_slot=0,
+                                                  last_failure_utc=last.isoformat(),duplicates=1))
+        self.assertEqual(pending["incident"]["first_code"],"MARKET_RATE_LIMITED")
+        self.assertEqual(pending["incident"]["last_code"],"UNCLASSIFIED")
+        self.assertNotIn("private provider detail",json.dumps(pending))
+        observation(self.root,"bybit",2)
+        view = self.read(NOW+timedelta(minutes=10))
+        self.assertEqual((view["attempts"],view["failures"],view["observations"]),(6,3,2))
+        self.assertEqual(view["recovery"],dict(pending["recovery"],later_slot=1))
+        self.assertTrue(view["incident"]["inserted"])
+        self.assertEqual(view["incident"]["first_failure_utc"],first.isoformat())
+        self.assertEqual(view["incident"]["failures"],2)
+        self.assertEqual(view["incident"]["elapsed_ms"],300000)
 
     def test_failed_poll_and_retry_cannot_create_new_direct_closes(self):
         first = self.read()
