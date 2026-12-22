@@ -181,6 +181,8 @@ def run_workspace(observers,mobile_webkit):
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
             expect(page.locator("#delayed")).to_be_hidden()
+            proposal = page.locator("#proposal-review")
+            expect(proposal).to_be_hidden()
             forward = page.locator("#forward")
             expect(forward).to_be_hidden()
             page.locator('#paper-venue button[data-venue="okx"]').tap()
@@ -197,10 +199,25 @@ def run_workspace(observers,mobile_webkit):
             assert not page.locator(".exit-levels").count()
             expect(forward).to_contain_text("예측 기록 1회 · 채점 완료 0구간 · 결과 대기 1구간")
             expect(forward).to_contain_text("2025-01-01 21:40 KST")
+            expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
+            assert proposal.locator(".proposal-votes span").count()==6
+            assert proposal.locator("article strong").all_text_contents()==["하락","관망","상승"]
+            assert proposal.locator(".stats b").all_text_contents()==[
+                "5.96%","86.14%","44.36%","42.63%","56.69%","30.93%"]
+            assert "격차 기준 부족분 90.19%p" in proposal.inner_text()
+            assert "확률 상한 99.20%" in proposal.inner_text()
+            assert not proposal.locator(".proposal-warning").count()
+            selector = page.locator("#proposal-select")
+            selector.select_option(index=1)
+            stamp = selector.input_value()
+            assert stamp=="1735732800000"
             assert forward.locator(".stats b").all_text_contents()==["—"]*6
             assert forward.locator("article .row b").all_text_contents()==["ATLAS","ORBIT","ECHO"]
             page.locator("#zone").click()
             expect(forward).to_contain_text("2025-01-01 12:40 UTC")
+            expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
+            assert selector.input_value()==stamp
+            expect(proposal).to_contain_text("예측 기록 2025-01-01 12:00:10 UTC")
             page.locator("#zone").click()
             comparison = page.locator("#delay-results")
             status = page.locator("#delay-status")
@@ -219,6 +236,8 @@ def run_workspace(observers,mobile_webkit):
             expect(status).to_contain_text("예측 기록을 검산할 수 없어")
             expect(forward).to_be_hidden()
             assert not page.locator("#forward-body").inner_html()
+            expect(proposal).to_be_hidden()
+            assert not page.locator("#proposal-body").inner_html() and not selector.inner_html()
             assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
             assert page.locator("#paper-equity").inner_text()==original
             with app.lock:
@@ -236,6 +255,7 @@ def run_workspace(observers,mobile_webkit):
             assert "이전 검산 기록" in levels.inner_text()
             assert "이전 검산 기록" in status.inner_text()
             assert "이전 검산 기록" in forward.inner_text()
+            assert "이전 검산 기록" in proposal.inner_text() and selector.input_value()==stamp
             page.context.set_offline(False)
             page.locator("#health.good").wait_for()
             page.locator('nav [href="#home"]').click()

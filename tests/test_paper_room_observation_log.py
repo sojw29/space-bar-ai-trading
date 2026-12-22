@@ -11,8 +11,9 @@ from unittest.mock import patch
 from agents.analysis_app import Research
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
+from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_forward_votes import inspect, record
-from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing
+from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _recent_proposals
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -115,6 +116,68 @@ class ObservationLogTests(unittest.TestCase):
                            delayed["scenarios"]["base"]["rules"]["costs"])
         for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights"):
             self.assertNotIn(token,json.dumps(delayed))
+
+    def test_recorded_proposal_keeps_rule_ballots_and_only_public_contrasts(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        model = DailyModels.from_history(read_history(seed))
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        f = reader.read(lambda:NOW)["forecasts"]
+        proposal, = f["proposals"]
+        reference = inspect(*self.paths,journal,model,clock=lambda:NOW)
+        last = reference["last_proposal"]
+        self.assertEqual(proposal["close_ms"],last["signal_ms"]+300000)
+        self.assertEqual(proposal["observed_utc"],NOW.isoformat())
+        self.assertEqual(proposal["recorded_utc"],last["recorded_utc"])
+        self.assertEqual(proposal["proposal"],"LONG")
+        self.assertEqual(proposal["reason"],"DISAGREEMENT")
+        self.assertEqual(proposal["decision"],"WAIT")
+        self.assertEqual(len(proposal["rules"]),6)
+        limits = reference["fit_scores"][0]["joint_vote_limits"]
+        for row,expected in zip(proposal["traders"],last["traders"],strict=True):
+            self.assertEqual(row["decision"],expected["decision"])
+            self.assertEqual(row["bound"],limits["bounds"][expected["agent"]]["LONG"])
+            self.assertEqual(row["contrast"],{k:v for k,v in expected["contrast"].items()
+                                               if k not in ("terms","log_ratio")})
+        observation(self.root,"bybit",1)
+        self.assertEqual(reader.read(lambda:NOW+timedelta(minutes=5))["forecasts"]["proposals"],[proposal])
+        for token in ("terms","training_sha256","features","weights","log_ratio"):
+            self.assertNotIn(token,json.dumps(proposal))
+
+    def test_proposal_selection_uses_its_own_fit_and_only_recorded_directions(self):
+        rows = history(2016+293)
+        bars = rows[2016-54:]
+        models = DailyModels.from_history(rows[:2016]).bind(bars)
+        self.assertEqual(len(models.panels),2)
+        fits = [dict(training_sha256=p.training_sha256,joint_vote_limits=joint_vote_limits(p))
+                for p in models.panels]
+        steps = [None]*(len(bars)-54)
+        receipts,records = {},{}
+        evidence = bars,steps,receipts
+        self.assertEqual(_recent_proposals(evidence,records,models,fits),[])
+        for i in range(len(bars)-14,len(bars)):
+            side = "WAIT" if i==len(bars)-2 else "SHORT" if i%2 else "LONG"
+            steps[i-54] = dict(meeting=dict(verdict=side,analysis=dict(agents=[])))
+            if i==len(bars)-3:
+                continue
+            t = bars[i]["timestamp_ms"]
+            when = NOW+timedelta(minutes=i*5)
+            receipts[i] = (when,None)
+            window = bars[i-54:i+1]
+            if i==len(bars)-1:
+                window[-1] = dict(window[-1],volume=0.)
+            records[i] = when,models.discuss(window,side,False)
+        recent = _recent_proposals(evidence,records,models,fits)
+        selected = [i for i in reversed(records) if steps[i-54]["meeting"]["verdict"]!="WAIT"][:8]
+        self.assertEqual([x["close_ms"] for x in recent],[bars[i]["timestamp_ms"]+300000 for i in selected])
+        self.assertEqual(len(set(x["trained_close_ms"] for x in recent)),2)
+        self.assertIsNone(recent[0]["traders"][1]["contrast"])
+        for item in recent:
+            panel = models.panel_for(item["close_ms"]-300000)
+            self.assertEqual(item["trained_close_ms"],panel.models[0].trained_through_ms+300000)
+            limits = joint_vote_limits(panel)
+            self.assertEqual(item["excluded"],item["proposal"] in limits["excluded_consensus"])
+            for row in item["traders"]:
+                self.assertEqual(row["bound"],limits["bounds"][row["agent"]][item["proposal"]])
 
     def test_forward_scores_wait_for_exit_and_reconcile_each_forecast(self):
         journal,seed = journal_fixture(self.root,self.paths)

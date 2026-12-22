@@ -153,17 +153,24 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #paper-ledger .stats{padding:15px 0;border-bottom:1px solid var(--border)}
 #paper-ledger .stats div{min-width:0}
 #paper-ledger p:not(.paper-decision){margin-top:10px}
-#paper-trades,#paper-levels,#delayed,#forward{grid-column:1/-1}
-#forward .row{flex-wrap:wrap}
+#paper-trades,#paper-levels,#delayed,#forward,#proposal-review{grid-column:1/-1}
+#proposal-select{max-width:100%;min-height:42px;padding:6px 9px;background:#f4f7ff;color:#274ba3;border:1px solid #d0defa;border-radius:9px;font:inherit;font-size:16px}
+#proposal-state{font-weight:600;color:#2547a2}
+.proposal-votes{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
+.proposal-votes span{border:1px solid var(--border);border-radius:8px;background:white;padding:6px 10px;color:#405677;font-size:13px}
+.proposal-warning{color:#805000;background:#fff6dc;padding:10px 14px;border-radius:10px}
+.proposal-limit{border-top:1px solid var(--border);padding-top:10px;font-size:12px;color:#405677}
+#proposal-review article strong{font-size:14px}
+:is(#forward,#proposal-review) .row{flex-wrap:wrap}
 #forward .band{white-space:nowrap}
 #forward-body>p{text-wrap:pretty}
 #forward-stamp{color:var(--muted)}
-#forward .score-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr))}
-#forward article{background:#f9fbff}
-#forward article small{color:#405677}
-#forward article .row b{display:flex;align-items:center;gap:8px;color:#244db1}
-#forward .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
-#forward .stats b{font-size:17px}
+:is(#forward,#proposal-review) .score-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr))}
+:is(#forward,#proposal-review) article{background:#f9fbff}
+:is(#forward,#proposal-review) article small{color:#405677}
+:is(#forward,#proposal-review) article .row b{display:flex;align-items:center;gap:8px;color:#244db1}
+:is(#forward,#proposal-review) .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+:is(#forward,#proposal-review) .stats b{font-size:17px}
 #forward .forward-result{background:#eff4ff;color:#24428c;border-radius:10px;padding:12px 14px}
 #forward .forward-result span{display:block;margin-top:4px}
 #forward .forward-limit{color:#87510c}
