@@ -13,7 +13,7 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_forward_votes import inspect, record
-from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _recent_proposals
+from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _delayed_pair, _recent_proposals
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -104,6 +104,14 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual((delayed["market_gaps"],delayed["missing_records"],delayed["awaiting_record"]),(1,1,0))
         self.assertFalse(delayed["used_for_book"] or delayed["orders_enabled"] or delayed["validated_edge"])
         for cost in ("base","double_cost"):
+            pair = delayed["scenarios"][cost]
+            self.assertEqual(pair["realized_increment_usdt"],expected["scenarios"][cost]["realized_increment_usdt"])
+            self.assertEqual(pair["increment_pct_points"],expected["scenarios"][cost]["increment_pct_points"])
+            self.assertEqual(pair["realized_increment_usdt"],0)
+            self.assertNotEqual(pair["increment_pct_points"],0)
+            self.assertTrue(pair["rules"]["open"])
+            self.assertGreater(pair["rules"]["costs"],0)
+            self.assertFalse(any(pair["rules"]["closed_parts"].values()))
             for name in ("rules","reviewed"):
                 item = delayed["scenarios"][cost][name]
                 ref = expected["scenarios"][cost][name]
@@ -114,8 +122,38 @@ class ObservationLogTests(unittest.TestCase):
                 self.assertEqual(item["recovered"],ref["reconstructed_attempts"])
         self.assertGreater(delayed["scenarios"]["double_cost"]["rules"]["costs"],
                            delayed["scenarios"]["base"]["rules"]["costs"])
-        for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights"):
+        for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights",
+                      "closed_reviews","last_execution","veto_votes","open_positions","quantity"):
             self.assertNotIn(token,json.dumps(delayed))
+
+    def test_delayed_comparison_reconciles_retry_gap_and_veto_without_position_details(self):
+        from agents.paper_room_delayed import compare
+        if __package__:
+            from .test_paper_room import candles
+            from .test_paper_room_delayed import sample
+        else:
+            from test_paper_room import candles
+            from test_paper_room_delayed import sample
+        rows = candles(64)
+        rows[56].update(low=103.,close=103.,volume=0.)
+        for gaps,decision,group in (((),"WAIT","vetoed"),((),"LONG","confirmed"),((58,),"WAIT","gap")):
+            report = compare(*sample(rows,gaps=gaps,decision=decision))
+            for raw in report["scenarios"].values():
+                pair = _delayed_pair(raw)
+                control = pair["rules"]
+                parts = control["closed_parts"]
+                self.assertNotEqual(parts["retry_move"],0)
+                self.assertAlmostEqual(sum(parts[k] for k in ("signal_move","entry_wait","exit_wait","retry_move"))
+                                       - parts["fees"]-parts["spread"]-parts["slippage"],control["realized"])
+                self.assertEqual(control["closed_with_gaps"],int(bool(gaps)))
+                outcomes = pair["control_outcomes"]
+                self.assertEqual(sum(g["closed"] for g in outcomes.values()),control["closed"])
+                self.assertEqual(outcomes[group]["closed"],1)
+                self.assertAlmostEqual(outcomes[group]["realized_pnl"],control["realized"],delta=1e-8)
+                self.assertAlmostEqual(pair["realized_increment_usdt"],
+                                       pair["reviewed"]["realized"]-control["realized"],delta=1e-8)
+                self.assertNotIn("latest",json.dumps(pair))
+                self.assertNotIn("veto_votes",json.dumps(pair))
 
     def test_recorded_proposal_keeps_rule_ballots_and_only_public_contrasts(self):
         journal,seed = journal_fixture(self.root,self.paths)

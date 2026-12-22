@@ -1087,6 +1087,65 @@ let delayCost='base'
 const delayFailures={LOW_SAMPLE:'청산 표본 부족',NONPOSITIVE_RESULT:'수익 기준 미달',RISK_HALT:'낙폭 중단',
   OPEN_EXPOSURE:'미청산 보유',REJECTED_FILL:'체결 거절',PENDING_ACTION:'체결 대기',ACTIVE_GUARD:'한도 작동',
   NO_INCREMENTAL_RETURN:'모델 개선 효과 미확인'}
+const delayNotes=run=>run.failures.map(key=>delayFailures[key]||'추가 확인 필요').join(' · ')
+const delayScreen=d=>(d.screen==='BLOCKED'?'성과 판단 보류':'추가 검토 필요')+
+  ' · 청산 표본 기준은 조건별 '+count(d.minimum_closed_trades)+'건입니다.'
+const delayMethod='판단 봉 마감 5분 뒤의 시가를 가정합니다. 두 조건 모두 진입 전에 예측 기록이 필요합니다. 모델 확인 조건은 상승 합의가 있어야 진입합니다. 기본 원장은 바뀌지 않습니다.'
+const delayFootnote='금액은 USDT 기준입니다. 판단 종가 차이는 진입 판단부터 첫 청산 판단까지의 종가 변화에 수량을 곱한 값입니다. 대기와 재시도는 그동안의 가격 변화를 반영합니다. 청산한 거래의 수수료·스프레드·슬리피지는 실현 손익에 포함됐습니다. 이 차이만으로 모델의 효과를 판단할 수 없습니다.'
+
+function delayCoverage(d) {
+  return '<p>최초 판단 봉 마감 '+time(d.first_signal_ms+300000)+' · 검산 '+time(d.checked)+' '+$('zone').textContent+
+    ' · '+count(d.bars)+'개 봉 · 예측 '+count(d.recorded)+'건</p>'+
+    '<p>관측 공백 '+count(d.market_gaps)+'개 · 예측 누락 '+count(d.missing_records)+'건 · 검산 당시 기록 대기 '+count(d.awaiting_record)+'건</p>'
+}
+
+function delayBreakdown(pair,label,report=false) {
+  const {rules,reviewed,control_outcomes:outcomes}=pair
+  const row=(title,value,cls='')=>'<tr class="'+cls+'"><th scope="row">'+title+'</th><td>'+value(rules)+'</td><td>'+value(reviewed)+'</td></tr>'
+  const part=key=>run=>run.closed?money(run.closed_parts[key]):'—'
+  const costs=({fees,spread,slippage})=>fees+spread+slippage
+  const settled=rules.closed || reviewed.closed
+  const extra=report?row('진입 후보',r=>count(r.candidates)+'건')+
+    row('모델 보류',r=>r===rules?'—':count(r.vetoes)+'건')+
+    row('미실현 손익',r=>money(r.unrealized))+row('최대 낙폭',r=>number(r.drawdown_pct,4)+'%'):''
+  const parts=settled?row('판단 종가 차이',part('signal_move'))+row('진입 대기',part('entry_wait'))+
+    row('청산 대기',part('exit_wait'))+row('청산 재시도',part('retry_move'))+
+    row('왕복 비용 차감',r=>r.closed?money(-costs(r.closed_parts)):'—'):''
+  const table='<table><caption>'+label+' · 청산 손익 분석</caption><thead><tr><th scope="col">항목</th>'+
+    '<th scope="col">규칙만</th><th scope="col">모델 확인</th></tr></thead><tbody>'+extra+
+    row('청산',r=>count(r.closed)+'건')+row('공백 포함',r=>count(r.closed_with_gaps)+'건')+
+    parts+row('실현 손익',r=>money(r.realized),'delay-net')+'</tbody></table>'
+  const difference='<div class="delay-difference"><b>모델 확인 − 규칙만</b><br>실현 손익 차이 '+money(pair.realized_increment_usdt)+
+    ' USDT<br>미실현 포함 수익률 차이 '+money(pair.increment_pct_points)+'%p</div>'
+  const outcome=(title,group)=>title+' '+count(group.closed)+'건'+(group.closed?' ('+money(group.realized_pnl)+')':'')
+  const split=rules.closed?'<p>규칙 청산을 진입 당시 모델 판단별로 구분한 결과입니다. '+
+    [outcome('상승 합의',outcomes.confirmed),outcome('보류',outcomes.vetoed),outcome('관측 공백',outcomes.gap)].join(' · ')+
+    '. 공백이 있는 거래는 따로 집계했습니다.</p>':''
+  const flags=report?[['규칙만',rules],['모델 확인',reviewed]].map(([name,r])=>
+    r.failures.length?'<p class="delay-flag">'+name+' · '+delayNotes(r)+'</p>':'').join(''):''
+  return '<div class="delay-breakdown">'+table+difference+split+flags+'</div>'
+}
+
+function reportDelayed(observations) {
+  const sections=[]
+  for (const [venue,view] of Object.entries(observations)) {
+    const d=view.delayed
+    if (!d) continue
+    const title='<b>'+venueLabel[venue]+' · '+logStatus[view.status]+'</b>'
+    if (d.status!=='VERIFIED') {
+      sections.push('<article>'+title+'<p>예측 기록 검산 실패 · 비교 수치 미제공</p></article>')
+      continue
+    }
+    sections.push('<article>'+title+'<p class="delay-flag">'+delayScreen(d)+'</p>'+delayCoverage(d)+
+      '<div class="delay-tables">'+delayBreakdown(d.scenarios.base,'기본 비용',true)+
+      delayBreakdown(d.scenarios.double_cost,'비용 2배',true)+'</div></article>')
+  }
+  if (!sections.length) return ''
+  // Keep the method and footnote with their adjacent tables when printed.
+  sections[0]='<h3>모의 원장 · 지연 체결 비교</h3><p>'+delayMethod+'</p>'+sections[0]
+  sections[sections.length-1]+='<p>'+delayFootnote+'</p>'
+  return '<div id="report-delayed">'+sections.map(block=>'<div>'+block+'</div>').join('')+'</div>'
+}
 
 function delayedResults(d,current) {
   $('delayed').hidden=!d
@@ -1100,23 +1159,20 @@ function delayedResults(d,current) {
     return
   }
   const pair=d.scenarios[delayCost]
-  status.textContent=(current?'':'이전 검산 기록 · ')+(d.screen==='BLOCKED'?'성과 판단 보류':'추가 검토 필요')+
-    ' · 청산 표본 기준은 조건별 '+d.minimum_closed_trades+'건입니다.'
+  status.textContent=(current?'':'이전 검산 기록 · ')+delayScreen(d)
   function card(title,run,review) {
-    const notes=run.failures.map(key=>delayFailures[key]||'추가 확인 필요')
+    const notes=delayNotes(run)
     return '<article><div class="row"><b>'+title+'</b><span>청산 '+run.closed+'건</span></div>'+
       stats([['실현 손익',number(run.realized,4)],['미실현 손익',number(run.unrealized,4)],
         ['누적 비용',number(run.costs,4)],['최대 낙폭',number(run.drawdown_pct,4)+'%']])+
       '<p>진입 후보 '+run.candidates+'건'+(review?' · 모델 보류 '+run.vetoes+'건':'')+
+      ' · 예측 미기록으로 제외 '+run.unrecorded_candidates+'건'+
       ' · 복구 봉 체결 시도 '+run.recovered+'건</p>'+
-      (notes.length?'<small>'+notes.join(' · ')+'</small>':'')+'</article>'
+      (notes?'<small>'+notes+'</small>':'')+'</article>'
   }
-  result.innerHTML='<p>두 실험은 판단 봉 마감 5분 뒤의 시가를 가정합니다. 모델 확인 조건에서는 상승 합의를 얻은 진입만 허용합니다. 기본 원장은 바뀌지 않습니다.</p>'+
+  result.innerHTML='<p>'+delayMethod+'</p>'+
     '<div class="delay-grid">'+card('규칙만 적용',pair.rules,false)+card('모델 확인 추가',pair.reviewed,true)+'</div>'+
-    '<p>최초 판단 봉 마감 '+time(d.first_signal_ms+300000)+' · 검산 '+time(d.checked)+' '+$('zone').textContent+
-    ' · '+d.bars+'개 봉 · 예측 '+d.recorded+'건</p>'+
-    '<p>관측 공백 '+d.market_gaps+'개 · 예측 누락 '+d.missing_records+'건 · 검산 당시 기록 대기 '+d.awaiting_record+'건</p>'+
-    '<p>금액 단위는 USDT입니다. 손익에는 수수료, 슬리피지와 스프레드를 반영했습니다. 미실현 손익만으로 모델의 효과를 판단할 수 없습니다.</p>'
+    delayBreakdown(pair,delayCost==='base'?'기본 비용':'비용 2배')+delayCoverage(d)+'<p>'+delayFootnote+'</p>'
 }
 
 const proposalChoices=new Map()
@@ -1804,6 +1860,7 @@ function showReport() {
     reportRisk(frozen.observations)+
     reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+
+    reportDelayed(frozen.observations)+
     reportForwardErrors(frozen.observations)+
     reportTrials(trials)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+

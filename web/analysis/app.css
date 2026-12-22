@@ -217,6 +217,23 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #delayed .stats b{font-size:15px}
 #delay-cost button{min-height:36px}
 .delay-grid small{color:#805000;line-height:1.7;overflow-wrap:anywhere}
+.delay-tables{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.delay-breakdown{min-width:0;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+.delay-breakdown table{table-layout:fixed;white-space:normal;font-variant-numeric:tabular-nums}
+.delay-breakdown caption{text-align:left;padding:9px 0;font-weight:700;color:#233e72}
+.delay-breakdown :is(th,td){position:static;word-break:keep-all;padding:7px 9px}
+.delay-breakdown tbody th{background:transparent;color:#465d7d;font-weight:500}
+.delay-breakdown .delay-net :is(th,td){color:#254ab6;font-weight:700;background:#f1f5ff}
+.delay-difference{margin-top:10px;border-left:3px solid #486ac4;padding:8px 12px;color:#304e82;background:#f5f8ff}
+#delay-results .delay-breakdown{max-width:750px}
+#report-delayed article{margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:10px}
+#sheet #report-delayed .delay-flag{color:#805000}
+@media screen and (max-width:850px){.delay-tables{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){
+  #report-delayed article{padding:9px}
+  .delay-breakdown :is(th,td){padding:7px 2px;font-size:12px}
+  .delay-difference{font-size:12px;padding:7px 8px}
+}
 #paper-levels article{margin:14px 0;padding:14px;background:var(--wash);border-radius:12px}
 #paper-levels article span{font-size:12px;color:var(--muted);font-weight:600}
 #paper-levels article .warning{color:#8c5400;background:#fff0c9;padding:4px 8px;border-radius:6px}
@@ -551,6 +568,11 @@ dialog::backdrop{background:#16233a69}
   #report-journal-news .journal-news{font-size:12px;padding:8px 10px}
   #sheet #report-journal-news .journal-news p{font-size:11px;margin:3px 0}
   #report-assumptions{break-inside:avoid}
+  #report-delayed>div{break-inside:avoid}
+  #report-delayed article{padding:8px;margin-top:8px;font-size:12px}
+  #sheet #report-delayed :is(th,td,caption){font-size:11px;line-height:1.4;padding:3px 4px}
+  #sheet #report-delayed :is(p,.delay-difference){font-size:11px;line-height:1.45;margin:4px 0}
+  #report-delayed .delay-difference{padding:5px 8px}
   #report-venues{break-inside:avoid}
   #sheet #report-venues :is(th,td){padding:3px 6px;font-size:11px}
   #sheet #report-venues :is(p,.pair-evidence,.recount){font-size:11px;line-height:1.45;margin:4px 0}
