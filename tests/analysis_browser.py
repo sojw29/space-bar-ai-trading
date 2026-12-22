@@ -390,6 +390,13 @@ def check_rejected_exit(page, app):
         expect(card.locator(".fill-leg")).to_contain_text("시가보다 약 10.000초 늦음")
         expect(card.locator(".fill-leg")).to_contain_text("가격 봉 복구 · 직접 관측 시각 없음")
         assert "가격 봉 수집" not in card.inner_text()
+        pending = card.locator(".exit-review.awaiting")
+        expect(pending).to_contain_text("모의 청산 대기 · 일일 손실 한도 도달 · 거절 1회")
+        expect(pending).to_contain_text("마감 · 복구 봉")
+        review = book["entry"]["exit_review"]
+        assert pending.locator("dd").all_text_contents()==[
+            f'{review["unrealized"]:+,.4f}', f'{review["price_move"]:+,.4f}',
+            "미확정", f'{book["costs"]["unrealized"]:+,.4f}']
         expect(card).to_contain_text(f'보유 {book["quantity"]:.6f} BTC')
         expect(card).to_contain_text(f'미실현 손익 {book["costs"]["unrealized"]:+,.4f}')
         expect(card.locator(".risk-limit").first).to_contain_text("중단 유지")
@@ -405,6 +412,7 @@ def check_rejected_exit(page, app):
         expect(card).to_contain_text("청산 거절 1회")
         page.locator("#reissue").click()
         expect(card).to_contain_text("검증된 한도 자료가 없습니다")
+        expect(pending).to_have_count(0)
         assert "BTC" not in card.inner_text() and not card.locator(".risk-limit").count()
     finally:
         with app.lock:
@@ -497,6 +505,13 @@ def check_resolved_forecast(page, app, paths):
     trade, = app.observations["okx"]["ledger"]["closed"]["recent"]
     detail = page.locator("#closed-detail")
     expect(detail).to_contain_text("60분 보유")
+    review = trade["exit_review"]
+    bridge = detail.locator(".exit-review")
+    expect(bridge).to_contain_text("모의 청산 완료 · 보유 기한 도달")
+    expect(bridge).to_contain_text("마감 · 직접 관측")
+    assert bridge.locator("dd").all_text_contents()==[
+        f'{review["unrealized"]:+,.4f}', f'{review["price_move"]:+,.4f}',
+        f'−{review["exit_cost"]:,.4f}', f'{trade["net_pnl"]:+,.4f}']
     expect(detail).to_contain_text("진입 판단부터 청산까지 직접 관측")
     expect(detail.locator(".receipt-times")).to_have_count(2)
     for leg in detail.locator(".receipt-times").all():
@@ -522,6 +537,7 @@ def check_resolved_forecast(page, app, paths):
     expect(page.locator("#report-closed")).to_contain_text(f'실현 손익 {trade["net_pnl"]:+,.4f} USDT')
     expect(page.locator("#report-closed")).to_contain_text(f'최근 청산 1건 · {trade["net_pnl"]:+,.4f} USDT')
     assert page.locator("#report-closed .fill-leg").all_text_contents()==detail.locator(".fill-leg").all_text_contents()
+    assert page.locator("#report-closed .exit-review").text_content()==bridge.text_content()
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
     assert "Bybit" not in page.locator("#report-forward").inner_text()
