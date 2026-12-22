@@ -4,32 +4,42 @@ from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import socket
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import compare_venues, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
-from agents.paper_room_advisors import TRAIN_BARS
+from agents.analysis_app import compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.paper_room_advisors import Panel, TRAIN_BARS
+from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_news import collect_news
 
 if __package__:
     from .test_paper_room_observer import NOW, market, rss
     from .test_paper_room_seed import okx
     from .test_paper_room_news_health import partial as partial_feed
+    from .test_paper_room_daily import seed_data
     from .test_paper_room_advisors import history
 else:
     from test_paper_room_observer import NOW, market, rss
     from test_paper_room_seed import okx
     from test_paper_room_news_health import partial as partial_feed
+    from test_paper_room_daily import seed_data
     from test_paper_room_advisors import history
+
+
+def workspace_seed():
+    rows = seed_data()
+    rows[-218:] = completed_bars("BTCUSDT",lambda _:market(),now=NOW,strict=True)[:-1]
+    return rows
 
 
 class WorkspaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.archive = Research(history(TRAIN_BARS), clock=lambda: NOW)
+        cls.archive = Research(history(TRAIN_BARS), training=workspace_seed(), clock=lambda: NOW)
 
     def setUp(self):
         self.now = NOW
@@ -84,6 +94,72 @@ class WorkspaceTests(unittest.TestCase):
         self.update(corrected)
         self.assertFalse(self.app.failed)
         self.assertEqual(self.app.report()["status"],"CURRENT")
+
+    def test_isolated_review_matches_fixed_panel_and_rechecks_each_vote(self):
+        with patch("agents.paper_room_workers.subprocess.run",wraps=subprocess.run) as run:
+            self.update(market())
+        view = self.app.latest
+        self.assertEqual(run.call_count,3)
+        for call in run.call_args_list:
+            body = json.loads(call.kwargs["input"])
+            self.assertEqual(len(body["models"]),1)
+            self.assertEqual(len(body["bars"]),55)
+            self.assertEqual(call.kwargs["env"],{})
+        check = view["model_check"]
+        self.assertEqual(check["status"],"VERIFIED")
+        self.assertFalse(check["used_for_book"])
+        self.assertEqual(check["overlap"],218)
+        meeting = view["meeting"]
+        expected = self.app.advisory.panel.discuss(view["bars"][-55:],meeting["verdict"],
+                                                    meeting["analysis"]["commander"]["risk_veto"])
+        self.assertEqual(view["models"],expected)
+        expected["peer_reviews"][1]["support"] = ["ORBIT"]
+        with patch.object(Panel,"discuss",return_value=expected):
+            self.update(market())
+        self.assertIsNone(self.app.latest["models"])
+        self.assertEqual(self.app.latest["model_check"]["status"],"UNVERIFIED")
+        self.assertEqual(self.app.latest["meeting"],meeting)
+
+    def test_worker_timeout_cannot_create_a_smaller_quorum(self):
+        original = subprocess.run
+        def fail_one(command,**kwargs):
+            if json.loads(kwargs["input"])["models"][0]["name"]=="ORBIT":
+                raise subprocess.TimeoutExpired(command,5)
+            return original(command,**kwargs)
+        with patch("agents.paper_room_workers.subprocess.run",side_effect=fail_one):
+            self.update(market())
+        report = self.app.report()
+        self.assertEqual(report["status"],"CURRENT")
+        self.assertIsNone(report["market"]["models"])
+        self.assertEqual(report["market"]["model_check"]["status"],"UNVERIFIED")
+        self.assertFalse(report["orders_enabled"])
+
+    def test_training_temporal_and_overlap_limits_before_worker_start(self):
+        rows = completed_bars("BTCUSDT",lambda _:market(),now=NOW,strict=True)
+        meeting = market_view(rows)["meeting"]
+        fit = self.app.advisory
+        training = self.app.training
+        changed = dict(training)
+        stamp = rows[0]["timestamp_ms"]
+        changed[stamp] = dict(training[stamp],volume=0)
+        expired = [dict(r,timestamp_ms=r["timestamp_ms"]+86400000) for r in rows]
+        with patch("agents.analysis_app.isolated",side_effect=AssertionError("unexpected inference")):
+            for bars,seed,status in [(rows[:-1],training,"AWAITING_BAR"),
+                                     (expired,training,"EXPIRED"),
+                                     (rows,{},"UNMATCHED_HISTORY"),
+                                     (rows,changed,"UNMATCHED_HISTORY")]:
+                with self.subTest(status=status):
+                    panel,check = model_review(bars,meeting,fit,seed)
+                    self.assertIsNone(panel)
+                    self.assertEqual(check["status"],status)
+
+    def test_changed_rule_evidence_is_rejected_before_rendering(self):
+        rows = completed_bars("BTCUSDT",lambda _:market(),now=NOW,strict=True)
+        meeting = market_view(rows)["meeting"]
+        meeting["analysis"]["metrics"]["volume_ratio"] = 99.0
+        with patch("agents.analysis_app.replay",return_value={"latest":{"meeting":meeting}}):
+            with self.assertRaisesRegex(ValueError,"RULE_METRIC_MISMATCH"):
+                market_view(rows)
 
     def test_metadata_quality_and_expired_response_fail_closed(self):
         for cause in ("wrong","gap","expired","future"):

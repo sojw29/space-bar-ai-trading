@@ -45,11 +45,10 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   be reconciled by this display. For evidence of continuous collection,
   use the existing supervised paper journal.
 * Six V26 rule votes pass through the original deterministic risk and
-  volume review. Three logistic classifiers train on the last 2,016 CSV
-  bars. They can review subsequent bars only. Their views and peer
-  conflicts are displayed separately. The backtest never consumes these
-  views or headlines. Models can age, and historical overlap checks
-  cannot validate training provenance when the windows are disjoint.
+  volume review. The app independently checks the rule inputs, tally,
+  risk veto and review before publishing each market view. Three local
+  logistic models review later bars separately. The backtest never
+  consumes these opinions or headlines.
 * The backtest begins flat with 10,000 USDT. It uses the existing policy,
   54 warm-up bars, next-open simulated fills and a separate double-cost
   replay. Both traces are reconciled against risk, settlement and equity
@@ -66,6 +65,36 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   The browser verifies the trial resource digest and reuses it in memory.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
+
+## Verified local review
+
+With `--public`, optionally pass `--training-btc /path/to/recent.csv`
+for a separate Bybit BTCUSDT five-minute training history. The backtest
+continues to use `--history`. Without a separate file, that history is
+also the training source. Use only trusted CSVs with 2,016 to 10,000
+completed contiguous candles. The fit uses the last 2,016 candles.
+Never mix venues. Matching candles do not authenticate a CSV.
+
+The rules and local models have separate roles in **AI 회의록**.
+Model review requires a bar strictly after the training cutoff, at
+most 24 hours later. There must also be at least one timestamp shared
+with the current public window and all shared OHLCV values must match.
+A fixed fit can become unavailable before 24 hours when these windows
+separate. To replace a fixed fit, restart with a new verified CSV.
+An overlap with conflicting backtest data still blocks the primary
+market view, independently of the training file.
+
+For each new eligible Bybit view, one local subprocess per trader
+receives only its coefficients and the latest 55 candles. The parent
+reconstructs each model input and distribution and checks the tally,
+peer support, opposition and abstentions. Failure of one worker
+suppresses the three-model review for that bar. There is no partial
+quorum. Missing model evidence can lead to a verified abstention.
+A verified calculation does not establish predictive accuracy.
+
+The account snapshot and report JSON include the model check status.
+The in-memory view is evaluated on demand. It never creates or extends
+a forecast journal, and the separate supervised observation is unchanged.
 
 ## Optional OKX price comparison
 
