@@ -509,6 +509,38 @@ to capture a new snapshot.
   contextual only. These checks do not verify the truth of a story, its
   market impact or rights to redistribute it.
 
+### Reading source checks
+
+On the news page and in the frozen report, distinguish the check time
+from the collection time of the headlines still displayed. The latest
+check may have failed while an older collection remains visible.
+`news_health.accepted` counts unique, validated articles per source at
+the check, before the 12-story display cap, client expiry and topic
+filter. Zero accepted articles from an unavailable source says nothing
+about what the publisher actually posted. A degraded empty collection
+is flagged separately on screen.
+
+For transport failures, `news_health.failures` contains only a fixed
+reason, whether a request was attempted and, when applicable, the
+minimum remaining wait in seconds at check time. No URLs, headers or
+exception text are retained here. HTTP refusal, redirects, timeouts,
+DNS and TLS errors are distinguished from invalid RSS. These describe
+what this client observed. They cannot identify who caused a failure
+or reconstruct the cause of an earlier generic outage.
+
+The private web worker checks sources at the existing five-minute
+cadence. HTTP 429 sets a per-source wait of at least five minutes from
+the failure. Longer Retry-After instructions and valid Retry-After
+values on HTTP 503 are respected, using seconds or HTTP dates. A delay
+with more than 12 significant decimal digits blocks that source for
+the process lifetime and reports null seconds. A wait can skip a whole
+collection cycle. A skipped source retains the previous reason with
+`attempted: false`. This never extends its deadline. The other primary
+and the existing conditional fallback remain independent. A skipped
+or failed source does not contribute new headlines. The waits apply
+only to this process's web reads. Paper observation evidence, trading
+inputs and the news coverage gate remain unchanged.
+
 The news page filters the current list locally. **BTC 언급** uses
 explicit Bitcoin or BTC mentions from V128. **규제·보안** uses the
 regulation and exchange security categories. The original headline stays

@@ -1,4 +1,4 @@
-"""Per-process admission times for public chart reads. The caller holds the report lock."""
+"""Public HTTP retry delays and per-process chart admission times."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import ceil, inf
@@ -30,6 +30,14 @@ def _retry_seconds(value, now):
         return None
 
 
+def http_wait(error, clock):
+    """Seconds before a chart or RSS read may be retried. Zero imposes no extra wait."""
+    if error.code not in (429, 503):
+        return 0
+    delay = _retry_seconds((error.headers or {}).get("Retry-After"), clock()) or 0
+    return max(_INTERVAL, delay) if error.code == 429 else delay
+
+
 class MarketWaits:
     """Use elapsed time after admission. Refreshes and wall-clock jumps cannot shorten it."""
 
@@ -44,12 +52,11 @@ class MarketWaits:
     def failed(self, venue, exc, clock, tick):
         if isinstance(exc, ValueError) and str(exc) == "MARKET_RATE_LIMITED":
             self._extend(venue, tick+_INTERVAL, "MARKET_RATE_LIMITED", "CHART")
-        elif isinstance(exc, HTTPError) and exc.code in (429, 503):
-            delay = _retry_seconds((exc.headers or {}).get("Retry-After"), clock())
-            if exc.code == 429:
-                self._extend(venue, tick+max(_INTERVAL, delay or 0), "HTTP_RATE_LIMITED", "CHART")
-            elif delay:
-                self._extend(venue, tick+delay, "HTTP_UNAVAILABLE", "CHART")
+        elif isinstance(exc, HTTPError):
+            delay = http_wait(exc, clock)
+            if delay:
+                reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
+                self._extend(venue, tick+delay, reason, "CHART")
 
     def observed(self, venue, view, tick):
         incident = view["incident"]

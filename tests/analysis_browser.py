@@ -66,7 +66,7 @@ def check_news_report(page):
     page.get_by_role("button",name="BTC 언급").click()
     # Wall time can advance while a sleeping device pauses performance.now().
     page.evaluate("() => {window.originalWall=Date.now;Date.now=()=>window.originalWall()+305000}")
-    expect(page.locator("#news-detail")).to_contain_text("갱신 지연 · 전체 2건")
+    expect(page.locator("#news-detail")).to_contain_text("갱신 지연 · 표시 2건")
     expect(page.locator("#sources .warning")).to_contain_text("CoinDesk 이전 확인")
     expect(page.locator("#articles .story")).to_have_count(1)
     page.locator("#export").click()
@@ -295,6 +295,31 @@ def run_workspace(observers,mobile_webkit):
             assert "onerror" in page.locator("#brief").inner_text()
             page.locator('nav [href="#news"]').click()
             assert "CoinDesk 응답 없음" in page.locator("#sources .warning").inner_text()
+            # The latest attempt can fail without changing the older collection.
+            wait = dict(reason="RATE_LIMIT",attempted=False,remaining_seconds=420)
+            with app.lock:
+                app.news_check = dict(checked=(NOW+timedelta(seconds=2)).isoformat(),
+                                      sources={"coindesk":"UNAVAILABLE"},failures={"coindesk":wait})
+            page.locator("#refresh").click()
+            expect(page.locator("#sources .warning")).to_contain_text("CoinDesk 요청 제한 · 요청 생략")
+            expect(page.locator("#news-detail")).to_contain_text("출처 확인")
+            page.locator("#export").click()
+            source_note = page.locator("#report-feeds")
+            expect(source_note).to_contain_text("확인 당시 420초 대기")
+            with page.expect_download() as news_file:
+                page.locator("#json").click()
+            outage = json.loads(news_file.value.path().read_bytes())
+            assert outage["news_health"]["failures"]=={"coindesk":wait}
+            assert outage["news"]["observed"]!=outage["news_health"]["checked"]
+            with app.lock:
+                app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"UNAVAILABLE"},
+                                      failures={"coindesk":dict(reason="TIMEOUT",attempted=True)})
+            with page.expect_response("**/api/analysis"):
+                page.locator("#refresh").click()
+            page.locator("#health.good").wait_for()
+            expect(source_note).to_contain_text("확인 당시 420초 대기")
+            page.locator('nav [href="#news"]').click()
+            expect(page.locator("#sources .warning")).to_contain_text("응답 시간 초과")
             assert "OTHER_UNCLASSIFIED" not in page.locator("#articles").inner_text()
             page.get_by_role("button",name="BTC 언급").click()
             assert page.locator("#articles .story").count()==1
@@ -304,9 +329,10 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#articles .tags").inner_text()=="규제"
             with app.lock:
                 app.failed.clear()
-                app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"OK"})
+                app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"OK"},accepted={"coindesk":1})
             page.locator("#refresh").click()
             page.get_by_text("CoinDesk 정상",exact=False).wait_for()
+            expect(page.locator("#sources")).to_contain_text("검증 1건")
             assert page.locator("#articles .story").count()==1
             page.locator("#topics button").first.click()
             assert page.locator("#articles .story").count()==3
