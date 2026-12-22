@@ -2279,7 +2279,19 @@ times of the book and JSONL file. The observer can continue to commit.
 If the inputs changed, a new vote and journal head roll back together.
 A duplicate attempt also needs the same inputs. Any such conflict reports
 `UNVERIFIED`. Re-evaluate only while the original time window is still
-open. The recorder checks the clock again after the final input check.
+open. The issue time must be at least the time sampled for journal
+verification. The recorder checks the clock again after the final input
+check, including when confirming a duplicate.
+
+A reader can hold a shared lock even after the recorder begins its
+write transaction. At commit the recorder disables SQLite's internal
+lock wait. If a reader blocks that commit with `SQLITE_BUSY`, the
+recorder retries the same pending transaction with a three-second wait
+budget. Each retry checks the observer, poll log and clock again. The
+issue time and payload stay fixed. A clock rollback, reaching the next
+entry open, an input change or a persistent lock aborts the write.
+Only a successful commit publishes the verified vote head to the
+session checkpoint.
 
 During replay the latest logged market attempt at or before the stored
 forecast time must have succeeded. Equal timestamps follow poll log
