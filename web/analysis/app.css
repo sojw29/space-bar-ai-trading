@@ -102,6 +102,13 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #quality-label.paired{color:#08775f}
 #quality-label.warning,#pair-review.warning{color:#8c5400}
 #quality .evidence{background:#f5f8fc;border-radius:10px;padding:14px 16px;display:grid;gap:8px}
+#chart-incidents{display:grid;gap:8px}
+#chart-incidents p{padding:10px 12px;border-radius:8px;background:#fff3d8;color:#774600}
+#chart-incidents p.recovered{color:#205b54;background:#e1f4ef}
+#chart-incidents b{display:block;margin-bottom:4px}
+#chart-incidents p>span{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:6px;font-size:12px;line-height:1.8}
+#chart-incidents span span{max-width:145px;text-align:right}
+#report-incidents{white-space:pre-line;break-inside:avoid}
 #quality .stats{padding:12px 0;margin:10px 0;border-bottom:1px solid var(--border)}
 #quality .stats b{font-size:14px}
 #pair-review{font-weight:600;color:#253c66}

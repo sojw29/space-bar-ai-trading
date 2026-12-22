@@ -101,9 +101,25 @@ let qualityKey
 function quality() {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,market.close_ms,market.checked,pair.status,pair.checked,zone].join('/')
+  const key=[status,market.close_ms,market.checked,pair.status,pair.checked,zone,JSON.stringify(data.chart_incidents)].join('/')
   if (qualityKey===key) return
   qualityKey=key
+  const records=chartIncidents(data.chart_incidents)
+  const box=$('chart-incidents')
+  box.hidden=!records.length
+  box.replaceChildren(...records.map(record=>{
+    const row=document.createElement('p'), heading=document.createElement('b')
+    if (record.recovered) row.className='recovered'
+    heading.textContent=record.title+' · '+$('zone').textContent
+    row.append(heading)
+    for (const [name,value] of record.rows) {
+      const line=document.createElement('span'), cell=document.createElement('span')
+      cell.textContent=value
+      line.append(name,cell)
+      row.append(line)
+    }
+    return row
+  }))
   const label=$('quality-label')
   const paired=pair.status==='PAIRED'
   const conflict=paired && pair.primary_verdict!==pair.reference_verdict
@@ -863,6 +879,31 @@ function currentBar(now=viewTime()) {
   return data.status==='CURRENT' && age>=0 && age<300000
 }
 
+const chartReasons={...newsErrors,REJECTED:'거래소 응답 거절',INVALID_RESPONSE:'응답 형식 오류',
+  IDENTITY:'종목 정보 불일치 또는 누락',CLOCK:'시각 검증 실패',SHORT_HISTORY:'봉 수 부족',
+  STALE_OR_SHORT:'시세 지연 또는 봉 수 부족',INVALID_BAR:'봉 값 오류',DUPLICATE:'중복 봉',
+  GAP:'봉 간격 불연속',STALE:'최신 확정봉 누락',WINDOW_CHANGED:'검증 중 기준 봉 변경',
+  HISTORY_CONFLICT:'과거 자료와 불일치',REVISED:'기존 확정봉 값 변경',UNVERIFIED:'시세 검증 실패'}
+
+function chartIncidents(incidents) {
+  const records=[]
+  const stamp=value=>time(value,true,true)
+  for (const [venue,label] of Object.entries(venueLabel)) {
+    const issue=incidents?.[venue]
+    if (!issue) continue
+    const recovered=issue.status==='RECOVERED'
+    const reason=chartReasons[issue.reason]||chartReasons.UNVERIFIED
+    const title=label+' 차트 · '+(recovered?'재검증 성공':'복구 미확인')+' · '+count(issue.attempts)+'회 실패'
+    const rows=[['마지막 사유',reason]]
+    if (issue.attempts>1) rows.push(['첫 시도',stamp(issue.first_attempt)])
+    rows.push(['마지막 실패 요청',stamp(issue.last_attempt)],
+      ['당시 유지한 봉 마감',issue.retained_close_ms===null?'이전 검증 봉 없음':stamp(issue.retained_close_ms)])
+    if (recovered) rows.push(['복구 확인',stamp(issue.recovered_at)],['복구 봉 마감',stamp(issue.recovered_close_ms)])
+    records.push({venue,recovered,title,rows,alert:label+' 차트 · '+reason+' · 복구 미확인'})
+  }
+  return records
+}
+
 function marketWaitMessages(waits,elapsed=0) {
   const messages=[]
   for (const [venue,label] of Object.entries(venueLabel)) {
@@ -893,8 +934,14 @@ function health() {
   if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
-  if (data && !lost && !checking) alerts.push(...marketWaitMessages(data.market_waits,performance.now()-received))
-  if (data?.failed.includes('market') && !data.market_waits?.bybit) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
+  if (data && !lost && !checking) {
+    alerts.push(...marketWaitMessages(data.market_waits,performance.now()-received))
+    for (const issue of chartIncidents(data.chart_incidents)) {
+      if (!issue.recovered && !data.market_waits?.[issue.venue]) alerts.push(issue.alert)
+    }
+    if (data.failed.includes('market') && !data.market_waits?.bybit && !data.chart_incidents?.bybit)
+      alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
+  }
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
   if (data && page==='home') {
     quality()
@@ -1134,6 +1181,7 @@ function showReport() {
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
+      chart_incidents:data.chart_incidents||{},
       close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
@@ -1167,7 +1215,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
-    '<p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
+    '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
@@ -1177,6 +1225,9 @@ function showReport() {
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+  const records=chartIncidents(frozen.chart_incidents)
+  $('report-incidents').hidden=!records.length
+  $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')
   const waits=marketWaitMessages(frozen.market_waits)
   $('report-waits').hidden=!waits.length
   $('report-waits').textContent=waits.length?'조회 당시 '+waits.join(' / '):''

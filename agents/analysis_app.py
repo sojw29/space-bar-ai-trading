@@ -20,7 +20,7 @@ from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
-from agents.analysis_market_waits import MarketWaits
+from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests
 from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
@@ -226,10 +226,11 @@ class Research:
         self.pending = set()
         self.failed = set()
         self.market_waits = MarketWaits()
+        self.chart_incidents = {}
         self.initial_audit_until = None
 
-    def read_market(self, provider="bybit"):
-        before = self.clock()
+    def read_market(self, provider="bybit", *, before=None):
+        before = before or self.clock()
         raw = check_market_status(fetch_public("BTCUSDT", provider), provider)
         bars = completed_bars("BTCUSDT", lambda _: raw, provider=provider, now=before, strict=True)
         validate_candles(bars, now=before, min_bars=200)
@@ -332,6 +333,7 @@ class Research:
         return feed, dict(check, status=status)
 
     def update(self, key):
+        started = None
         try:
             if key in self.observers:
                 view = self.observers[key].read(self.clock)
@@ -347,12 +349,18 @@ class Research:
                 with self.lock:
                     if self.market_waits.active(CHART_VENUES[key], monotonic()):
                         return
-                result, staged = self.read_market(CHART_VENUES[key])
+                started = self.clock()
+                result, staged = self.read_market(CHART_VENUES[key],before=started)
             else:
                 result = self.read_news()
             with self.lock:
                 if key in ("market","reference"):
                     self.publish_market(key, result)
+                    venue = CHART_VENUES[key]
+                    issue = self.chart_incidents.get(venue)
+                    if issue and issue["status"]=="OPEN":
+                        self.chart_incidents[venue] = dict(issue,status="RECOVERED",
+                            recovered_at=result["checked"], recovered_close_ms=result["close_ms"])
                     if key == "market" and staged is not None:
                         self.advisory, self.training = staged
                 else:
@@ -367,7 +375,12 @@ class Research:
             with self.lock:
                 self.failed.add(key)
                 if key in CHART_VENUES:
-                    self.market_waits.failed(CHART_VENUES[key], exc, self.clock, monotonic())
+                    venue = CHART_VENUES[key]
+                    if started is not None:
+                        prior = self.latest if key=="market" else self.reference
+                        self.chart_incidents[venue] = chart_failure(self.chart_incidents.get(venue),
+                            exc, started, prior["close_ms"] if prior else None)
+                    self.market_waits.failed(venue, exc, self.clock, monotonic())
                 if key in self.observers:
                     self.observations.pop(key, None)
                 if key == "news":
@@ -417,6 +430,7 @@ class Research:
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
                         market_waits=self.market_waits.report(tick),
+                        chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),
                         observations=observations,

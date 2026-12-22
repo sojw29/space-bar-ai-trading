@@ -2,13 +2,67 @@
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from math import ceil, inf
-from urllib.error import HTTPError
+from http.client import HTTPException
+from socket import gaierror
+from ssl import SSLError
+from urllib.error import HTTPError, URLError
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
 _INTERVAL = INTERVAL_MS // 1000
 _LIMITS = {"MARKET_RATE_LIMITED", "HTTP_RATE_LIMITED"}
+
+
+def transport_reason(error):
+    if isinstance(error, HTTPError):
+        if error.code == 429:
+            return "RATE_LIMIT"
+        if error.code in (401, 403):
+            return "ACCESS_DENIED"
+        if 300 <= error.code < 400:
+            return "REDIRECT"
+        return "SERVER" if 500 <= error.code < 600 else "HTTP"
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, TimeoutError):
+        return "TIMEOUT"
+    if isinstance(error, gaierror):
+        return "DNS"
+    if isinstance(error, SSLError):
+        return "TLS"
+    return "NETWORK"
+
+
+_CHART_ERRORS = {
+    "MARKET_RATE_LIMITED":"RATE_LIMIT", "MARKET_TIMEOUT":"TIMEOUT",
+    "MARKET_SERVER_ERROR":"SERVER", "MARKET_REJECTED":"REJECTED",
+    "MARKET_STATUS_INVALID":"INVALID_RESPONSE", "OHLCV_SOURCE_UNAVAILABLE":"INVALID_RESPONSE",
+    "OHLCV_RESPONSE_TOO_LARGE":"INVALID_RESPONSE", "INVALID_MARKET_IDENTITY":"IDENTITY",
+    "MISSING_MARKET_METADATA":"IDENTITY", "INVALID_MARKET_CLOCK":"CLOCK",
+    "MARKET_CLOCK_AHEAD":"CLOCK", "MARKET_CLOCK_ROLLBACK":"CLOCK",
+    "INSUFFICIENT_OHLCV":"SHORT_HISTORY", "STALE_OR_INSUFFICIENT_CANDLES":"STALE_OR_SHORT",
+    "INVALID_OKX_CANDLE":"INVALID_BAR", "INVALID_OHLCV_ROW":"INVALID_BAR",
+    "INVALID_CANDLE_TIMESTAMP":"INVALID_BAR", "INVALID_OHLCV_VALUE":"INVALID_BAR",
+    "INVALID_OHLC_ORDER":"INVALID_BAR", "INVALID_CANDLE_VALUE":"INVALID_BAR",
+    "NONFINITE_CANDLE":"INVALID_BAR", "DUPLICATE_CANDLE":"DUPLICATE",
+    "NON_CONTIGUOUS_CANDLES":"GAP", "STALE_MARKET":"STALE",
+    "MARKET_WINDOW_EXPIRED":"WINDOW_CHANGED", "HISTORY_CONFLICT":"HISTORY_CONFLICT",
+    "CLOSED_BAR_CHANGED":"REVISED",
+}
+
+
+def chart_failure(previous, error, started, retained):
+    """Summarize actual rejected chart reads without echoing payloads or exception text."""
+    reason = "UNVERIFIED"
+    if isinstance(error,(OSError,HTTPException)):
+        reason = transport_reason(error)
+    elif isinstance(error,ValueError) and len(error.args)==1 and type(error.args[0]) is str:
+        reason = _CHART_ERRORS.get(error.args[0],reason)
+    ongoing = previous and previous["status"]=="OPEN"
+    return dict(status="OPEN", reason=reason, attempts=previous["attempts"]+1 if ongoing else 1,
+                first_attempt=previous["first_attempt"] if ongoing else started.isoformat(),
+                last_attempt=started.isoformat(), retained_close_ms=retained)
 
 
 def _retry_seconds(value, now):
