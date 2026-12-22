@@ -1,7 +1,8 @@
 from copy import copy
 from datetime import timedelta
 from email.utils import format_datetime
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from ssl import SSLError
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -50,6 +51,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app.clock = lambda:self.now
         self.app.failed = set()
         self.app.market_waits = MarketWaits()
+        self.app.news_deadlines = {}
         self.app.pending = set()
         self.app.next_attempt = dict(market=0, news=0, reference=0)
 
@@ -415,9 +417,90 @@ class WorkspaceTests(unittest.TestCase):
             compare_venues(self.app.latest,shuffled)
 
     def news_update(self, fetch):
-        with patch("agents.analysis_app.collect_news", side_effect=lambda **kw: collect_news(fetch=fetch,**kw)):
+        with patch("agents.analysis_news.fetch_rss", side_effect=fetch):
             self.app.update("news")
         return self.app.report()
+
+    def test_news_failure_labels_do_not_echo_transport_details(self):
+        for error,reason in (
+                (HTTPError("secret",403,"private",{},None),"ACCESS_DENIED"),
+                (HTTPError("secret",302,"private",{"Location":"sensitive"},None),"REDIRECT"),
+                (HTTPError("secret",404,"private",{},None),"HTTP"),
+                (HTTPError("secret",502,"private",{},None),"SERVER"),
+                (URLError(TimeoutError("private")),"TIMEOUT"),
+                (URLError(socket.gaierror("private")),"DNS"),
+                (URLError(SSLError("private")),"TLS"),
+                (ConnectionError("private"),"NETWORK")):
+            with self.subTest(reason=reason):
+                def fetch(source):
+                    if source=="coindesk":
+                        raise error
+                    return partial_feed(source) if source=="theblock" else rss(source)
+                report = self.news_update(fetch)
+                check = report["news_health"]
+                self.assertEqual(check["status"],"PARTIAL")
+                self.assertEqual(check["failures"],{"coindesk":dict(reason=reason,attempted=True)})
+                self.assertEqual(check["accepted"],dict(coindesk=0,cointelegraph=1,theblock=1))
+                self.assertNotRegex(json.dumps(check),"secret|private|sensitive")
+                self.assertEqual(report["news"]["sources"]["coindesk"],dict(status="UNAVAILABLE"))
+
+    def test_rss_wait_skips_only_the_blocked_source_and_expires_once(self):
+        calls = []
+        def fetch(source):
+            calls.append(source)
+            if source=="coindesk" and calls.count(source)==1:
+                raise HTTPError("private",429,"private",{"Retry-After":"720"},None)
+            return partial_feed(source) if source=="theblock" else rss(source)
+        with patch("agents.analysis_news.monotonic",return_value=10) as tick:
+            first = self.news_update(fetch)["news_health"]
+            self.assertEqual(first["failures"]["coindesk"],
+                             dict(reason="RATE_LIMIT",attempted=True,remaining_seconds=720))
+            for elapsed in (300,600,719.9):
+                self.now = NOW+timedelta(seconds=elapsed)
+                tick.return_value = 10+elapsed
+                check = self.news_update(fetch)["news_health"]
+                self.assertEqual(check["status"],"PARTIAL")
+                self.assertEqual(check["failures"]["coindesk"],
+                                 dict(reason="RATE_LIMIT",attempted=False,remaining_seconds=720-int(elapsed)))
+                self.assertEqual(calls.count("coindesk"),1)
+                self.assertEqual(calls[-2:],["cointelegraph","theblock"])
+            tick.return_value = 730
+            self.now = NOW+timedelta(seconds=720)
+            check = self.news_update(fetch)["news_health"]
+            self.assertEqual(check["failures"],{})
+            self.assertEqual(check["status"],"OK")
+            self.assertEqual(calls[-2:],["coindesk","cointelegraph"])
+            self.assertEqual(first["failures"]["coindesk"]["remaining_seconds"],720)
+            self.assertEqual(self.app.news_deadlines,{})
+
+    def test_rss_backup_wait_keeps_original_check_separate_from_cached_news(self):
+        cached = self.news_update(rss)["news"]
+        def fail(source):
+            if source=="theblock":
+                header = format_datetime(NOW+timedelta(seconds=800))
+                raise HTTPError("private",503,"private",{"Retry-After":header},None)
+            raise TimeoutError()
+        with patch("agents.analysis_news.monotonic",return_value=0) as tick:
+            first = self.news_update(fail)
+            tick.return_value = 300
+            self.now += timedelta(minutes=5)
+            report = self.news_update(fail)
+            self.assertEqual(report["news"],cached)
+            self.assertEqual(report["news_health"]["status"],"UNAVAILABLE")
+            self.assertEqual(report["news_health"]["failures"]["theblock"],
+                             dict(reason="SERVER",attempted=False,remaining_seconds=500))
+            self.assertEqual(first["news_health"]["failures"]["theblock"]["remaining_seconds"],800)
+            self.assertFalse(self.news_update(rss)["news_health"]["failures"])
+            self.assertFalse(self.news_update(fail)["news_health"]["failures"]["theblock"]["attempted"])
+
+    def test_accepted_news_counts_precede_display_slice_and_follow_deduplication(self):
+        def many(source):
+            items = [rss(source,count=2).split(b"<channel>")[1].split(b"</channel>")[0]
+                     .replace(b"/article",f"/article-{i}".encode()) for i in range(9)]
+            return b"<rss><channel>"+b"".join(items)+b"</channel></rss>"
+        report = self.news_update(many)
+        self.assertEqual(len(report["news"]["articles"]),12)
+        self.assertEqual(report["news_health"]["accepted"],dict(coindesk=9,cointelegraph=9))
 
     def test_news_outage_preserves_last_verified_headlines_until_expiry(self):
         self.assertEqual(self.app.report()["news_health"]["status"],"DISABLED")

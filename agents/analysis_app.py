@@ -1,5 +1,6 @@
 """Private BTC research workspace. Bybit primary, optional read-only OKX comparison."""
 import argparse
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.cookies import CookieError
@@ -18,6 +19,7 @@ from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_evaluation import evaluate
 from agents.analysis_market_waits import MarketWaits
+from agents.analysis_news import NewsRequests
 from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
@@ -204,6 +206,7 @@ class Research:
         self.latest = None
         self.news = None
         self.news_check = None
+        self.news_deadlines = {}
         self.lock = Lock()
         self.next_attempt = {"market": 0, "reference": 0, "news": 0}
         self.observers = {venue: ObservationLog(venue, *paths)
@@ -281,14 +284,17 @@ class Research:
 
     def read_news(self):
         started = self.clock()
-        result = collect_news(clock=self.clock)
+        requests = NewsRequests(self.news_deadlines, self.clock)
+        result = collect_news(fetch=requests.fetch, clock=self.clock)
         checked = self.clock()
         if not 0 <= (checked-started).total_seconds() < 300:
             raise ValueError("INVALID_NEWS_WINDOW")
         # Validate the complete collection before taking the display slice.
         NewsHistory().append(result, started, checked)
         states = source_states(result["sources"])
-        check = dict(checked=checked.isoformat(), sources=states)
+        counts = Counter(row["source"] for row in result["articles"])
+        check = dict(checked=checked.isoformat(), sources=states, failures=requests.diagnostics(),
+                     accepted={source:counts[source] for source in states})
         if all(status in ("INVALID", "UNAVAILABLE") for status in states.values()):
             return check, None
         feed = dict(sources=result["sources"], articles=result["articles"][:12],

@@ -346,6 +346,26 @@ let topic=0
 const feedLabels={OK:'정상',PARTIAL:'일부 수집',STALE:'기간 초과',EMPTY:'기사 없음',INVALID:'검증 실패',UNAVAILABLE:'응답 없음'}
 const newsLabels={OK:'수집 완료',PARTIAL:'일부 출처만 확인',DELAYED:'갱신 지연',EMPTY:'최근 기사 없음',
   UNAVAILABLE:'수집 실패',PENDING:'수집 중',DISABLED:'수집 꺼짐',OFFLINE:'연결 확인 대기'}
+const newsErrors={RATE_LIMIT:'요청 제한',SERVER:'서버 오류',ACCESS_DENIED:'접근 거부',REDIRECT:'이동 응답 차단',
+  TIMEOUT:'응답 시간 초과',DNS:'주소 확인 실패',TLS:'보안 연결 실패',HTTP:'HTTP 오류',NETWORK:'통신 오류'}
+
+function newsState(check,feed) {
+  return check.status==='EMPTY' && feed?.degraded?'일부 출처 미확인 · 표시할 기사 없음':newsLabels[check.status]
+}
+
+function sourceResults(check) {
+  const stale=check.status==='OFFLINE' || check.status==='DELAYED'
+  return Object.entries(check.sources||{}).map(([key,value])=>{
+    const failure=check.failures?.[key]
+    const count=check.accepted?.[key]
+    const parts=[(stale?'이전 확인 · ':'')+(newsErrors[failure?.reason]||feedLabels[value])]
+    if (failure?.attempted===false) parts.push('요청 생략')
+    if (failure?.remaining_seconds===null) parts.push('재요청 보류')
+    else if (failure?.remaining_seconds>0) parts.push('확인 당시 '+number(failure.remaining_seconds,0)+'초 대기')
+    if (Number.isInteger(count) && value!=='UNAVAILABLE' && value!=='INVALID') parts.push('검증 '+count+'건')
+    return {text:publishers[key]+' '+parts.join(' · '),warning:stale || value!=='OK'}
+  })
+}
 
 function elapsedMs() {
   // Some mobile browsers suspend the monotonic clock during sleep.
@@ -377,26 +397,25 @@ function news(force=false) {
   const {news:feed,news_health:check}=visibleNews()
   const items=feed?.articles||[]
   const {status}=check
-  const key=JSON.stringify([status,items,feed?.observed,check.checked,check.sources,data.pending.includes('news'),zone,topic])
+  const key=JSON.stringify([check,items,feed?.observed,data.pending.includes('news'),zone,topic])
   if (!force && shownNews===key) return
   shownNews=key
-  const state=newsLabels[status]
+  const state=newsState(check,feed)
   const label=$('news-status')
   label.textContent=state+(feed?' · '+time(feed.observed,false):'')
-  label.classList.toggle('warning',['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
+  label.classList.toggle('warning',feed?.degraded || ['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
   $('sources').replaceChildren()
-  for (const [key,value] of Object.entries(check.sources||{})) {
+  for (const {text,warning} of sourceResults(check)) {
     const source=document.createElement('small')
-    const stale=status==='OFFLINE' || status==='DELAYED'
-    source.textContent=publishers[key]+' '+(stale?'이전 확인 · ':'')+feedLabels[value]
-    source.classList.toggle('warning',stale || value!=='OK')
+    source.textContent=text
+    source.classList.toggle('warning',warning)
     $('sources').append(source)
   }
-  $('news-detail').textContent=[state,feed?'전체 '+items.length+'건':'',feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
-    check.checked && check.checked!==feed?.observed?'수집 시도 '+time(check.checked):''].filter(Boolean).join(' · ')
+  $('news-detail').textContent=[state,feed?'표시 '+items.length+'건':'',feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
+    check.checked && check.checked!==feed?.observed?'출처 확인 '+time(check.checked)+' '+$('zone').textContent:''].filter(Boolean).join(' · ')
   const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
-    DELAYED:'뉴스 갱신이 지연되고 있습니다.'}
+    DELAYED:'뉴스 갱신이 지연되고 있습니다.',EMPTY:feed?.degraded?'확인한 출처에서 표시할 기사가 없습니다.':''}
   for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
     el.replaceChildren()
     if (!items.length) el.textContent=emptyMessage[status]||
@@ -990,7 +1009,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
-    '<p id="report-waits" hidden></p><p id="report-news"></p>'+
+    '<p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
@@ -1002,10 +1021,14 @@ function showReport() {
   $('report-waits').hidden=!waits.length
   $('report-waits').textContent=waits.length?'조회 당시 '+waits.join(' / '):''
   const feed=frozen.news
-  const newsStatus=frozen.news_health.status
-  $('report-news').textContent='뉴스 · '+newsLabels[newsStatus]+
+  const check=frozen.news_health
+  $('report-news').textContent='뉴스 · '+newsState(check,feed)+
     (feed?' · '+feed.articles.length+'건 · 수집 '+time(feed.observed)+' '+$('zone').textContent:'')+
     ' · 매매 판단에 미사용'
+  const sources=sourceResults(check)
+  $('report-feeds').hidden=!sources.length
+  $('report-feeds').textContent=sources.length?'출처 확인 '+time(check.checked)+' '+$('zone').textContent+
+    ' · 표시 전 검증 결과 / '+sources.map(s=>s.text).join(' / '):''
 }
 $('reissue').onclick=()=>{frozen=null;showReport()}
 $('print').onclick=()=>window.print()
