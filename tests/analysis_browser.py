@@ -597,12 +597,24 @@ def run_workspace(observers,mobile_webkit):
                         orbit = page.locator("#fit-cards article").nth(1)
                         assert orbit.locator(".fit-direction").first.locator("dd").all_text_contents()==[
                             "관측 최고","학습 상한","43.55%","47.02%","0.23%p","0.67%p"]
+                        page.locator('#class-agent button[value="ORBIT"]').click()
+                        class_panel=page.locator("#class-comparison")
+                        assert class_panel.locator(".class-result").count()==3
+                        assert "16개 중 15개 채점" in page.locator("#class-coverage").inner_text()
+                        assert class_panel.locator(".class-result").first.locator(".class-bar b").all_text_contents()==[
+                            "43.53%", "0.00%", "48.06%"]
+                        assert class_panel.locator(".class-result").first.locator("dd").all_text_contents()==[
+                            "0.18951", "0.23093", "-0.04142"]
+                        assert class_panel.locator(".class-result,.class-bar").evaluate_all(
+                            "els=>els.every(el=>el.scrollWidth<=el.clientWidth)")
                         assert "입력 부족 1개" in orbit.inner_text() and "채점 15개" in orbit.inner_text()
                         assert "표본 부족" in orbit.inner_text()
                         assert page.locator("#fit-cards article").evaluate_all(
                             "cards=>cards.every(n=>n.scrollWidth<=n.clientWidth)")
                         select.select_option(index=1)
                         assert "채점 288개" in orbit.inner_text()
+                        assert "구간 1 · ORBIT · 288개 중 288개 채점" in page.locator("#class-coverage").inner_text()
+                        assert "50.00%" in class_panel.locator(".observed").first.inner_text()
                         assert fit_buttons.first.get_attribute("aria-pressed")=="true"
                         assert fit_buttons.nth(1).get_attribute("aria-pressed")=="false"
                         assert "-0.21%p" in orbit.inner_text()
@@ -613,6 +625,8 @@ def run_workspace(observers,mobile_webkit):
                         assert select.evaluate("el=>el.selectedIndex")==0
                         assert "투표 불가 2 / 2구간" in orbit.inner_text()
                         assert "채점 303개" in orbit.inner_text()
+                        assert "전체 · ORBIT · 304개 중 303개 채점" in page.locator("#class-coverage").inner_text()
+                        assert "47.52%" in class_panel.locator(".observed").first.inner_text()
                         page.locator("#evaluation summary").click()
                         assert page.locator("#evaluation tbody tr").count()==7
                         table = page.locator("#evaluation .scroll")
@@ -693,6 +707,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#fills tbody tr").count()==len(trial["executions"])
             assert page.locator("#fit-select").evaluate("el=>el.selectedIndex")==2
             assert "채점 15개" in page.locator("#fit-cards").inner_text()
+            assert "구간 2 · ORBIT" in page.locator("#class-coverage").inner_text()
             assert "11bp" in page.locator("#trial").inner_text()
             assert "UTC" in page.locator("#evaluation-period").inner_text()
             assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
@@ -726,6 +741,7 @@ def run_workspace(observers,mobile_webkit):
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
             assert "결과 확인 304개" in page.locator("#report-evaluation").inner_text()
+            assert "ORBIT · 303개 채점 · 상승 +0.00175" in page.locator("#report-class-errors").inner_text()
             assert "상승 합의 불가 0 / 2구간" in page.locator("#report-evaluation").inner_text()
             assert report["observations"]["bybit"]["status"]=="FAILED"
             assert (report["observations"]["bybit"]["ledger"]["recent"]==

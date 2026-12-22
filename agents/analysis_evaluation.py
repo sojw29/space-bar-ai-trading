@@ -26,6 +26,58 @@ def _pool(groups, name):
                 brier=mean("brier"), frequency_brier=mean("frequency_brier"))
 
 
+# The three additive terms of multiclass Brier loss. Compare the model
+# and its issuance-time reference on exactly the same scored observations.
+def _class_errors(score, samples, reference):
+    n = score["scored"]
+    if len(samples) != n:
+        raise ValueError("FORECAST_SAMPLE_MISMATCH")
+    if not n:
+        return None
+    profile = score["forecast_profile"]
+    result = {}
+    for side, ref in zip(CLASSES, reference, strict=True):
+        result[side] = dict(
+            mean_probability=profile["mean_probabilities"][side],
+            mean_reference=profile["mean_reference"][side],
+            observed_frequency=profile["observed_frequencies"][side],
+            brier=fsum((p[side] - int(y == side))**2 for y,p in samples) / n,
+            frequency_brier=fsum((ref - int(y == side))**2 for y,_ in samples) / n,
+        )
+    _check_loss_terms(score, result)
+    return result
+
+
+def _check_loss_terms(score, errors):
+    for key in ("brier", "frequency_brier"):
+        if not isclose(fsum(row[key] for row in errors.values()), score[key],
+                       rel_tol=0, abs_tol=1e-12):
+            raise ValueError("FORECAST_CLASS_LOSS_MISMATCH")
+
+
+def _pooled_errors(periods, grids, name, total):
+    n = total["scored"]
+    if not n:
+        return None
+    fits = [p["agents"][name] for p in periods if p["agents"][name]["scored"]]
+    offsets = [g["agents"][name] for g in grids if g["agents"][name]["scored"]]
+    result = {}
+    for side in CLASSES:
+        result[side] = {
+            key: fsum(a["scored"] * a["class_errors"][side][key] for a in fits) / n
+            for key in fits[0]["class_errors"][side]
+        }
+        # The delayed replay partitions the same observations by start offset.
+        for key, field in (("mean_probability", "mean_probabilities"),
+                           ("mean_reference", "mean_reference"),
+                           ("observed_frequency", "observed_frequencies")):
+            check = fsum(a["scored"] * a["forecast_profile"][field][side] for a in offsets) / n
+            if not isclose(check, result[side][key], rel_tol=0, abs_tol=1e-12):
+                raise ValueError("FORECAST_CLASS_MEAN_MISMATCH")
+    _check_loss_terms(total, result)
+    return result
+
+
 def _record_directions(directions, vote):
     """Measure each direction against the strongest rival on the same bar."""
     probabilities = vote["probabilities"]
@@ -91,6 +143,9 @@ def _fit_diagnostics(rows, count, run, pooled):
             agents[name] = {key: score[key] for key in ("scored", "directional", "brier", "frequency_brier")}
             agents[name]["reasons"] = dict(reasons[name])
             agents[name]["directions"] = directions[name]
+            digest = panel.training_sha256
+            agents[name]["class_errors"] = _class_errors(
+                score, scores.samples[name].get(digest, ()), daily.references[digest])
             if score["directional"] != sum(d["votes"] for d in directions[name].values()):
                 raise ValueError("FORECAST_DIRECTION_MISMATCH")
         periods.append(dict(first_close_ms=rows[start]["timestamp_ms"]+INTERVAL_MS,
@@ -136,10 +191,13 @@ def evaluate(rows, *, now):
                      for name in FEATURES})
         for g in groups
     ]
+    periods = _fit_diagnostics(rows, count, run, pooled)
+    for name, total in pooled.items():
+        total["class_errors"] = _pooled_errors(periods, groups, name, total)
     return dict(input_sha256=run["input_sha256"], bars=len(rows), daily_fits=run["daily_fits"],
                 first_close_ms=rows[TRAIN_BARS]["timestamp_ms"] + INTERVAL_MS,
                 last_close_ms=rows[-pending-1]["timestamp_ms"] + INTERVAL_MS,
                 windows=count, pending=pending, agents=pooled, offsets=offsets,
-                periods=_fit_diagnostics(rows, count, run, pooled),
+                periods=periods,
                 outcomes={k: sum(g["class_counts"][k] for g in groups) for k in CLASSES},
                 historical_only=True, validated_edge=False, used_for_book=False, orders_enabled=False)

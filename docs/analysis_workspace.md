@@ -541,6 +541,24 @@ percentage points. Reconciliation checks the unrounded observations
 against the bounds before displaying the evaluation. Bounds use only
 the fit available at the time. No threshold is chosen from the results.
 
+**분류별 예측 오차** compares an analyst's mean probabilities for
+up, neutral and down with the observed shares and the training
+frequencies used at issuance. The model selector follows the chosen
+period. Only forecasts with probabilities enter any of the three bars.
+Different analysts can have different denominators. Missing all
+forecasts yields no comparison. Mean gaps alone do not measure
+calibration at individual probability levels.
+
+In `agents.<name>.class_errors` each class contributes its mean squared
+error against a binary outcome indicator. The three terms sum to the
+existing multiclass Brier score. The same calculation uses the original
+training frequency at issuance as a reference. A positive difference
+means higher model loss. Period means are weighted by scored counts.
+The workspace checks the totals and compares all three pooled means
+against the seven-offset replay before returning them. The print sheet
+shows full-period loss differences for each analyst. Differences use
+unrounded losses, so the displayed components can differ by rounding.
+
 The frozen JSON includes the compact results and normalized input digest.
 The sandbox record retains the digest only. The print sheet remains
 focused on the selected market close. This is hypothetical replay and
