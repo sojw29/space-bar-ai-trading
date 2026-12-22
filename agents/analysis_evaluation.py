@@ -1,13 +1,19 @@
 """Compact, offline forecast diagnostics for the private analysis workspace."""
-from math import fsum
+from collections import Counter
+from math import fsum, isclose
+from types import MappingProxyType
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
-from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, TRAIN_BARS
+from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, HISTORY, TRAIN_BARS, label
+from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_delayed import historical
+from agents.paper_room_minutes import verify_prediction
+from agents.paper_room_scoring import PairedScores
+from agents.paper_room_vote_bounds import joint_vote_limits
 
 
 def _pool(groups, name):
-    """The seven offsets partition the sample. Weight by scored predictions, not grids."""
+    """Pool disjoint groups by scored prediction count."""
     samples = [g["agents"][name] for g in groups]
     n = sum(s["scored"] for s in samples)
 
@@ -18,6 +24,62 @@ def _pool(groups, name):
 
     return dict(scored=n, directional=sum(s["directional"] for s in samples),
                 brier=mean("brier"), frequency_brier=mean("frequency_brier"))
+
+
+def _fit_diagnostics(rows, count, run, pooled):
+    """Recheck ballots by training period against the frozen seven-grid replay."""
+    # DailyModels reuses the replay's cached fits. Do not touch live models
+    # or regenerate trading decisions. The final fit can be entirely pending.
+    daily = DailyModels.from_history(rows[:TRAIN_BARS]).bind(rows[TRAIN_BARS-HISTORY+1:])
+    if len(daily.panels) != run["daily_fits"]:
+        raise ValueError("INVALID_FIT_COUNT")
+    rows = tuple(MappingProxyType(row) for row in rows)
+    periods = []
+    for offset in range(0, count, DAY_BARS):
+        start = TRAIN_BARS + offset
+        stop = min(start + DAY_BARS, TRAIN_BARS + count)
+        panel = daily.panel_for(rows[start]["timestamp_ms"])
+        original = run["fit_limits"][offset//DAY_BARS]
+        cutoff = rows[start-1]["timestamp_ms"]
+        if (original["training_sha256"] != panel.training_sha256
+                or original["trained_through_ms"] != cutoff
+                or any(m.trained_through_ms != cutoff for m in panel.models)):
+            raise ValueError("INVALID_FIT_WINDOW")
+        outcomes = Counter()
+        scores = PairedScores(daily.references)
+        reasons = {name: Counter() for name in FEATURES}
+        for i in range(start, stop):
+            window = rows[i-HISTORY+1:i+1]
+            votes = []
+            for model in panel.models:
+                vote = model.predict(window)
+                verify_prediction(vote, FEATURES[model.name](window), model)
+                reasons[model.name][vote["reason"]] += 1
+                votes.append(vote)
+            outcome = label(rows, i+1)
+            outcomes[outcome] += 1
+            scores.add(dict(votes=votes, training_sha256=panel.training_sha256), outcome)
+        agents = {}
+        for name, score in scores.report().items():
+            agents[name] = {key: score[key] for key in ("scored", "directional", "brier", "frequency_brier")}
+            agents[name]["reasons"] = dict(reasons[name])
+        periods.append(dict(first_close_ms=rows[start]["timestamp_ms"]+INTERVAL_MS,
+                            last_close_ms=rows[stop-1]["timestamp_ms"]+INTERVAL_MS,
+                            trained_through_ms=cutoff, windows=stop-start, agents=agents,
+                            outcomes={k: outcomes[k] for k in CLASSES},
+                            excluded_consensus=joint_vote_limits(panel)["excluded_consensus"]))
+
+    grids = run["timing_sensitivity"]["grids"]
+    for outcome in CLASSES:
+        if sum(p["outcomes"][outcome] for p in periods) != sum(g["class_counts"][outcome] for g in grids):
+            raise ValueError("FORECAST_OUTCOME_MISMATCH")
+    for name, total in pooled.items():
+        combined = _pool(periods, name)
+        for key, value in combined.items():
+            if value != total[key] and (value is None or total[key] is None or
+                    not isclose(value, total[key], rel_tol=0, abs_tol=1e-12)):
+                raise ValueError("FORECAST_SCORE_MISMATCH")
+    return periods
 
 
 def evaluate(rows, *, now):
@@ -48,5 +110,6 @@ def evaluate(rows, *, now):
                 first_close_ms=rows[TRAIN_BARS]["timestamp_ms"] + INTERVAL_MS,
                 last_close_ms=rows[-pending-1]["timestamp_ms"] + INTERVAL_MS,
                 windows=count, pending=pending, agents=pooled, offsets=offsets,
+                periods=_fit_diagnostics(rows, count, run, pooled),
                 outcomes={k: sum(g["class_counts"][k] for g in groups) for k in CLASSES},
                 historical_only=True, validated_edge=False, used_for_book=False, orders_enabled=False)

@@ -148,7 +148,25 @@ frequencies from the training window active when the forecast was made.
 Pool by scored forecast counts, including neutral predictions but excluding
 missing probabilities. Do not count missing probabilities as abstentions.
 With incomplete coverage the card withholds its overall comparison and
-count of better offsets. The expandable table shows all seven offsets.
+count of better offsets. The expandable table always shows all seven offsets for the full study.
+
+Use **학습 구간별 평가** to inspect forecasts made under a particular
+fit. The selector and JSON `periods` include only fits with at least
+one mature outcome. The total fit count includes pending fits.
+`trained_through_ms` identifies the last training bar by its open.
+The displayed range uses the first and last scored decision times
+(bar closes), including decisions missing a model probability.
+The server checks the fit digest and cutoff, outcome counts and pooled
+losses against the seven-offset replay before returning a report.
+
+The cards separate neutral winners from directions below 50% probability
+or a 10 percentage point lead. Missing inputs and insufficient training
+are reported separately. A direction is flagged as impossible for
+consensus when the probability or lead bounds exclude at least two
+models. Absence of a flag does not establish that consensus is possible.
+Short periods can differ from the overall result and should not be used
+to select a trading strategy.
+
 The frozen JSON includes the compact results and normalized input digest.
 The sandbox record retains the digest only. The print sheet remains
 focused on the selected market close. This is hypothetical replay and
