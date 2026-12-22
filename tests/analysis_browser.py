@@ -216,11 +216,14 @@ def check_chart_recovery(page, app, clock):
     expect(report).to_contain_text("복구 미확인")
     original = report.inner_text()
     clock[0] += timedelta(seconds=30)
-    with patch("agents.analysis_app.fetch_public",return_value=market(290)):
+    recovered = market(290)
+    recovered["result"]["list"][1][5] = 0  # No current volume for ORBIT.
+    with patch("agents.analysis_app.fetch_public",return_value=recovered):
         app.update("market")
     page.locator("#refresh").click()
     page.locator("#health.good").wait_for()
     assert report.inner_text()==original
+    assert "입력값 없음" not in page.locator("#report-models").inner_text()
     with page.expect_download() as out:
         page.locator("#json").click()
     frozen=json.loads(out.value.path().read_bytes())
@@ -229,6 +232,14 @@ def check_chart_recovery(page, app, clock):
     page.locator("#reissue").click()
     expect(report).to_contain_text("재검증 성공")
     expect(report).to_contain_text("복구 봉 마감")
+    orbit = page.locator("#report-models .saved-model").nth(1)
+    expect(orbit).to_contain_text("입력값 없음")
+    assert "중립 " not in orbit.inner_text()
+    expect(page.locator("#report-models .model-alignment")).to_contain_text("규칙 방향 제안 없음")
+    page.locator('nav [href="#meeting"]').click()
+    card = page.locator(".model-cards article").nth(1)
+    expect(card).to_contain_text("입력값 없음")
+    assert card.locator(".model-inputs,.probability").count()==0
     page.locator('nav [href="#home"]').click()
     expect(records.locator(".recovered")).to_have_count(1)
     assert "복구 미확인" not in page.locator("#notice").inner_text()
@@ -603,6 +614,11 @@ def run_workspace(observers,mobile_webkit):
                         assert page.locator("#meeting .analyst").count()==9
                         assert page.locator("#rounds li").count()==3
                         assert page.locator(".model-cards .probability b").count()==9
+                        alignment="규칙 상승 제안 · 지지 ECHO · 반대 ATLAS · 관망 ORBIT"
+                        assert page.locator("#model-review .model-alignment").inner_text()==alignment
+                        assert page.locator(".model-inputs dd").all_text_contents()==[
+                            "+0.5030%","+0.9601%","+1.5393%","+0.8182","+0.0100%","+0.0182",
+                            "+1.0825","예","아니요"]
                         assert "218개 대조" in page.locator("#model-review").inner_text()
                         assert page.locator(".model-cards article").evaluate_all(
                             "cards=>cards.every(el=>el.scrollWidth===el.clientWidth)")
@@ -673,6 +689,12 @@ def run_workspace(observers,mobile_webkit):
             assert label in page.locator("#report-studies").inner_text()
             assert report["market"]["studies"]==app.latest["studies"]
             assert report["market"]["model_check"]["status"]=="VERIFIED"
+            assert page.locator("#report-models .model-alignment").inner_text()==alignment
+            assert "모델 간 방향 충돌" in page.locator("#report-models").inner_text()
+            assert "거래량 가중값 +0.0182" in page.locator("#report-models").inner_text()
+            assert "5개 봉 가격 변화" in page.locator("#report-rule-inputs").inner_text()
+            assert report["market"]["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
+            assert "bars" not in report["market"]
             assert report["market"]["model_check"]["limits"]["excluded_consensus"]==[]
             assert "합의 불가" not in page.locator("#sheet").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
@@ -796,6 +818,10 @@ def run_workspace(observers,mobile_webkit):
             assert saved["meeting"]==app.latest["meeting"]
             # Tuples of model features are arrays on the wire.
             assert saved["models"]==json.loads(json.dumps(app.latest["models"],allow_nan=False))
+            assert archive.locator(".model-values").count()==3
+            trend = saved["models"]["votes"][0]["features"][0]
+            assert f"5봉 전 대비 {trend:+.4f}%" in saved_text
+            assert "규칙 방향 제안 없음" in saved_text
             assert saved["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
             assert saved["orders_enabled"] is False and code not in json.dumps(saved)
             assert not set(saved).intersection({"news","account","history","receipts","bars","observations"})
@@ -874,6 +900,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#meeting .analyst").count()==6
             assert page.locator("#health.good").is_visible()
             assert "보류" in page.locator("#rounds").inner_text()
+            assert page.locator("#meeting .model-alignment,#meeting .model-inputs").count()==0
             # A later verified window permits recovery and a strictly prior daily refit.
             for i in (155,288):
                 clock[0] = NOW + timedelta(minutes=5*i)
