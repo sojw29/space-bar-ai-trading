@@ -61,6 +61,21 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+## Preview server capacity
+
+The private app requests a 32-connection listen backlog and accepts at
+most 16 active HTTP connections per process. On saturation the accept
+loop waits briefly for a free worker while connections stay in the OS
+queue. The OS can clamp this backlog. Socket inactivity times out after
+five seconds, including while reading headers. The timeout covers idle
+I/O only. Slow continuous transfers can still occupy a worker.
+
+These limits address local bursts when a browser starts the app and
+loads the optional room. Public market and news reads remain independently
+coalesced. A production service still needs an authenticated gateway,
+absolute request deadlines, per-user rate limits and deployment-specific
+load testing. Keep the preview private.
+
 ## Checks
 
 ```sh

@@ -10,7 +10,7 @@ from threading import Thread
 import unittest
 
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
-from agents.analysis_app import handler, ThreadingHTTPServer
+from agents.analysis_app import handler, WorkspaceServer
 
 
 class AccountTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class AccountTests(unittest.TestCase):
             self.call("approve_test",a,account=owner,version=3,amount=100)
 
     def test_exact_origin_no_credentials_in_requests_and_bounded_input(self):
-        with ThreadingHTTPServer(("127.0.0.1",0),handler(self,self.store)) as server:
+        with WorkspaceServer(("127.0.0.1",0),handler(self,self.store)) as server:
             thread = Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:

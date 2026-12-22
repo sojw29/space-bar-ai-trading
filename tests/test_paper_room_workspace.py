@@ -3,13 +3,14 @@ from datetime import timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
+import socket
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import Research, ThreadingHTTPServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.analysis_app import Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import TRAIN_BARS
 
 if __package__:
@@ -125,8 +126,57 @@ class WorkspaceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"UNVERIFIED_THREE_ASSET"):
                     three_assets(root)
 
+    def test_idle_reader_releases_capacity_for_queued_request(self):
+        admitted = threading.Event()
+        queued = threading.Event()
+
+        class SingleReader(WorkspaceServer):
+            worker_limit = 1
+
+            def get_request(self):
+                try:
+                    return super().get_request()
+                except BlockingIOError:
+                    queued.set()
+                    raise
+
+        class Reader(handler(self.app)):
+            timeout = .7
+
+            def setup(self):
+                super().setup()
+                admitted.set()
+
+        with SingleReader(("127.0.0.1",0),Reader) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                with socket.create_connection(server.server_address,timeout=4) as idle:
+                    self.assertTrue(admitted.wait(2))
+                    client=HTTPConnection(*server.server_address,timeout=4)
+                    try:
+                        client.request("GET","/api/analysis")
+                        self.assertTrue(queued.wait(2))
+                        response=client.getresponse()
+                        self.assertEqual(response.status,200)
+                        self.assertFalse(json.loads(response.read())["orders_enabled"])
+                        self.assertEqual(idle.recv(1),b"")
+                    finally:
+                        client.close()
+            finally:
+                server.shutdown()
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+
+    def test_failed_accept_returns_the_reserved_worker(self):
+        with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
+            with patch("socket.socket.accept",side_effect=ConnectionAbortedError()):
+                for _ in range(server.worker_limit+1):
+                    with self.assertRaises(ConnectionAbortedError):
+                        server.get_request()
+
     def test_http_allowlist_and_security_headers(self):
-        with ThreadingHTTPServer(("127.0.0.1",0),handler(self.app)) as server:
+        with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:

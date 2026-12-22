@@ -9,7 +9,7 @@ import logging
 import os
 import sqlite3
 from pathlib import Path
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
 from agents.analysis_accounts import Accounts
@@ -168,9 +168,39 @@ def three_assets(directory):
     return assets
 
 
+class WorkspaceServer(ThreadingHTTPServer):
+    """Leave bursts queued by the OS until a request worker is available."""
+
+    request_queue_size = 32
+    worker_limit = 16
+
+    def __init__(self, address, request_handler):
+        self._slots = BoundedSemaphore(self.worker_limit)
+        super().__init__(address, request_handler)
+
+    def get_request(self):
+        # BaseServer retries a transient accept failure on the next selector
+        # iteration. Bound the wait so shutdown still works at full capacity.
+        if not self._slots.acquire(timeout=.1):
+            raise BlockingIOError()
+        try:
+            return super().get_request()
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            self._slots.release()
+
+
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
     class Workspace(BaseHTTPRequestHandler):
+        timeout = 5  # Socket inactivity during headers, body and response writes.
+
         def reply(self, code, content=b"", mime="text/plain", cookie=None):
             self.send_response(code)
             if cookie:
@@ -217,7 +247,6 @@ def handler(research, accounts=None, *, three_dir=None):
                 lengths = self.headers.get_all("Content-Length",[])
                 if len(lengths)!=1 or not lengths[0].isdigit() or not 1 <= int(lengths[0]) <= 512:
                     return self.reply(413)
-                self.connection.settimeout(5)
                 body = self.rfile.read(int(lengths[0]))
                 request = json.loads(body.decode("utf-8"))
                 result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
@@ -250,7 +279,7 @@ def main():
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
     accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
-    with ThreadingHTTPServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd:
+    with WorkspaceServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd:
         httpd.serve_forever()
 
 

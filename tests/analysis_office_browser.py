@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
-from agents.analysis_app import Research, ThreadingHTTPServer, handler
+from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
@@ -19,7 +19,7 @@ def run():
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         research.update("market")
     package=Path(os.environ.get("THREE_DIR","web/e2e/node_modules/three"))
-    with ThreadingHTTPServer(("127.0.0.1",0),handler(research,three_dir=package)) as server, sync_playwright() as pw:
+    with WorkspaceServer(("127.0.0.1",0),handler(research,three_dir=package)) as server, sync_playwright() as pw:
         thread=Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
