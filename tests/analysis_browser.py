@@ -678,6 +678,7 @@ def run_workspace(observers,mobile_webkit):
             expect(entry_review).to_contain_text("규칙 매수 판단 · 2025-01-01 21:00 KST")
             expect(entry_review).to_contain_text("AI 관망 · 모델 간 방향 충돌")
             expect(entry_review).to_contain_text("가정 시가보다 약 10.000초 늦음")
+            expect(entry_review.locator("time")).to_have_attribute("datetime","PT10.000000S")
             assert entry_review.locator("span").all_text_contents()==["ATLAS 하락","ORBIT 관망","ECHO 상승"]
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
             summary = proposal.locator("#proposal-summary")

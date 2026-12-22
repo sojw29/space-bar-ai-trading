@@ -1105,7 +1105,8 @@ function entryReview(f,stamp) {
   const lag=signalTiming({signal_lag_us:r.lag_us})
   return header+'<p>AI '+decision[r.decision]+' · '+reason[r.reason]+constraint+'</p>'+
     '<div class="entry-votes">'+ballots+'</div>'+
-    '<small>AI 기록 '+time(r.recorded_utc,true,true)+' '+zone+' · 가정 '+lag+
+    '<small>AI 기록 '+time(r.recorded_utc,true,true)+' '+zone+' · '+
+    '<time datetime="PT'+(r.lag_us/1e6).toFixed(6)+'S">가정 '+lag+'</time>'+
     '<br>모의 매수는 규칙으로만 결정했습니다.</small></div>'
 }
 
