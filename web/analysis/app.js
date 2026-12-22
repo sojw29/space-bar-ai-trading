@@ -218,6 +218,10 @@ function modelInputs({agent,features:f}) {
 const gap=value=>value>0&&value<.005?'0.01%p 미만':number(value,2)+'%p'
 const diagnosticGuide='방향 확률 50%와 가장 강한 대안 대비 격차 10%p가 기준입니다. 기본값은 학습된 절편이며, 주요 입력은 두 분류의 점수 차이에 가장 크게 기여한 시장 입력입니다. 상한이 기준 이상이어도 투표 가능성이 보장되지는 않습니다.'
 
+function voteBlocked(bound) {
+  return bound && (bound.probability_bp<5000 || bound.lead_bp<1000)
+}
+
 function voteDiagnostics(check,vote) {
   const rows=check?.diagnostics?.[vote.agent]
   if (check?.status!=='VERIFIED' || !rows || !vote.probabilities) return []
@@ -234,7 +238,7 @@ function voteDiagnostics(check,vote) {
     const factors=['비교 대상 '+rival]
     if (row.bias_for) factors.push('기본값 → '+outcomeLabel[row.bias_for])
     if (Object.hasOwn(featureNames,row.feature)) factors.push('주요 입력 '+featureNames[row.feature]+' → '+outcomeLabel[row.feature_for])
-    const blocked=bound && (bound.probability_bp<5000 || bound.lead_bp<1000)
+    const blocked=voteBlocked(bound)
     const limit=bound?'확률 상한 '+number(bound.probability_bp/100,2)+'% · 격차 상한 '+number(bound.lead_bp/100,2)+'%p':'상한 산출 불가'
     lines.push({title,factors:factors.join(' · '),limit:limit+(blocked?' · 이 학습 상태에서 '+target+' 표 불가':''),blocked})
   }
@@ -389,16 +393,64 @@ function curve(values,trial) {
 }
 const count=n=>number(n,0)
 const loss=v=>v==null?'—':number(v,5)
+const directions=['LONG','SHORT']
+
+function fitSummary(study) {
+  const total=study.periods.length
+  return directions.map(side=>{
+    const blocked=study.periods.filter(p=>p.excluded_consensus.includes(side)).length
+    return decision[side]+' 합의 불가 '+blocked+' / '+total+'구간'
+  }).join(' · ')
+}
+
+function fitMap(periods) {
+  return periods.map((period,i)=>{
+    const sides=directions.map(side=>{
+      const rows=Object.values(period.agents).map(agent=>agent.directions[side])
+      const blocked=rows.filter(row=>voteBlocked(row.bound)).length
+      const unknown=rows.filter(row=>!row.bound).length
+      return '<span'+(blocked>=2?' class="excluded"':'')+'>'+decision[side]+' '+blocked+'개'+
+        (unknown?' (미산출 '+unknown+')':'')+'</span>'
+    }).join('')
+    return '<button type="button" aria-controls="fit-cards" aria-pressed="false">'+
+      '<b>구간 '+(i+1)+'</b>'+sides+'</button>'
+  }).join('')
+}
+
+function directionHistory(fits,name,selected) {
+  const peak=(v,unit)=>v===null?'—':number(100*v,2)+unit
+  return directions.map(side=>{
+    const rows=fits.map(fit=>fit.agents[name].directions[side])
+    const votes=rows.reduce((sum,row)=>sum+row.votes,0)
+    const blocked=rows.filter(row=>voteBlocked(row.bound)).length
+    const unknown=rows.filter(row=>!row.bound).length
+    const label=selected?(unknown?'상한 미산출':blocked?'투표 불가':'상한으로 배제 못함'):
+      '투표 불가 '+blocked+' / '+rows.length+'구간'+(unknown?' · 상한 미산출 '+unknown+'구간':'')
+    const title='<div class="row"><b>'+decision[side]+' '+count(votes)+'표</b><small'+(blocked?' class="warning"':'')+'>'+label+'</small></div>'
+    if (!selected) return '<div class="fit-direction">'+title+'</div>'
+    const {bound,peak_probability:p,peak_lead:lead}=rows[0]
+    const metric=(key,value,upper,unit)=>'<div><dt>'+key+'</dt><dd>'+peak(value,unit)+'</dd><dd>'+
+      (bound?number(upper/100,2)+unit:'—')+'</dd></div>'
+    return '<div class="fit-direction">'+title+'<dl><div><dt>항목</dt><dd>관측 최고</dd><dd>학습 상한</dd></div>'+
+      metric('확률',p,bound?.probability_bp,'%')+metric('격차',lead,bound?.lead_bp,'%p')+'</dl></div>'
+  }).join('')
+}
+
 function forecastCards(study) {
   const selected=study.periods[$('fit-select').selectedIndex-1]
   const fits=selected?[selected]:study.periods
   const {windows,outcomes,agents,first_close_ms,last_close_ms}=selected||study
   $('evaluation-period').textContent=time(first_close_ms)+' ~ '+time(last_close_ms)+' '+$('zone').textContent+' 마감'
   $('fit-outcomes').textContent='실제 가격 변화 · 상승 '+count(outcomes.LONG)+'개 · 중립 '+count(outcomes.WAIT)+'개 · 하락 '+count(outcomes.SHORT)+'개'
-  const blocked=fits.filter(fit=>fit.excluded_consensus.length===2).length
+  $('fit-map').querySelectorAll('button').forEach((button,i)=>{
+    button.setAttribute('aria-pressed',String(study.periods[i]===selected))
+  })
+  $('fit-guide').textContent=selected?
+    '관측 최고는 채점한 봉에서 측정한 최댓값입니다. 격차는 해당 방향 확률에서 가장 강한 대안의 확률을 뺀 값이며, 두 최댓값은 서로 다른 봉에서 나올 수 있습니다. 대시는 자료가 없음을 뜻합니다.':
+    '구간을 선택하면 각 방향의 관측 최고 확률과 격차를 당시 학습 상한과 비교할 수 있습니다. 같은 구간을 다시 누르면 전체로 돌아갑니다.'
   const excluded=selected?.excluded_consensus.map(side=>decision[side]).join('·')
   const warning=selected?(excluded?excluded+' 합의 불가':''):
-    blocked?'상승·하락 모두 합의 불가 · 평가 구간 '+blocked+' / '+fits.length+'개':''
+    fits.some(fit=>fit.excluded_consensus.length)?fitSummary(study):''
   $('fit-warning').hidden=!warning
   $('fit-warning').textContent=warning?warning+' · 해당 방향의 투표 기준을 충족할 수 있는 모델이 2개 미만입니다.':''
   $('fit-cards').innerHTML=Object.entries(agents).map(([name,a])=>{
@@ -415,7 +467,7 @@ function forecastCards(study) {
       '<p>채점 '+count(a.scored)+'개 · 방향 판단 '+count(a.directional)+'개</p>'+
       '<div class="abstentions"><b>관망 '+count(a.scored-a.directional)+'개</b>'+
       '<p>중립 우세 '+tally('NEUTRAL_CLASS')+'개 · 확신 부족 '+tally('WEAK_MARGIN')+'개</p></div>'+
-      missing+detail+'</article>'
+      missing+directionHistory(fits,name,selected)+detail+'</article>'
   }).join('')
 }
 function forecastEvaluation(study) {
@@ -437,8 +489,11 @@ function forecastEvaluation(study) {
   $('evaluation-body').innerHTML='<p>CSV 전체 · 일일 학습 '+daily_fits+'회 · 결과 확인 '+count(windows)+'개 · 마지막 '+pending+'개 제외</p>'+
     '<div class="row fit-filter"><label for="fit-select">학습 구간별 평가</label>'+
     '<select id="fit-select"><option>전체 · '+count(windows)+'개</option>'+options+'</select></div>'+
-    '<div aria-live="polite"><p id="fit-outcomes"></p><p id="fit-warning" hidden></p>'+
+    '<p id="fit-map-label">구간별 투표 불가 모델 수 · 전체 3개 모델</p>'+
+    '<div id="fit-map" role="group" aria-labelledby="fit-map-label">'+fitMap(periods)+'</div>'+
+    '<div aria-live="polite"><p id="fit-guide"></p><p id="fit-outcomes"></p><p id="fit-warning" hidden></p>'+
     '<div id="fit-cards" class="score-cards"></div></div>'+
+    '<p>학습 상한이 확률 50% 또는 격차 10%p 기준 중 하나라도 밑돌면 해당 방향으로 투표할 수 없습니다. 상한이 기준 이상이어도 투표 가능성이 보장되지는 않습니다.</p>'+
     '<p>중립 확률이 가장 높으면 관망합니다. 상승 또는 하락이 우세해도 확률이 50% 미만이거나 2위와의 차이가 10%p 미만이면 확신 부족으로 관망합니다.</p>'+
     '<p>브라이어 점수는 상승·하락·중립의 예측 확률과 실제 결과의 차이를 제곱해 더한 뒤 평균한 값입니다. 낮을수록 오차가 작습니다. 각 모델의 학습 기간에 관측한 세 범주의 빈도를 비교 기준으로 사용합니다.</p>'+
     '<details><summary>전체 기간 · 7개 시작점의 오차와 평가 방법</summary>'+
@@ -448,6 +503,13 @@ function forecastEvaluation(study) {
     '<p>첫 2,016개 봉으로 학습한 뒤 288봉마다 직전 7일 자료로 갱신합니다. 판단 봉 이후 두 번째 봉과 여덟 번째 봉의 시가를 비교해 ±0.19% 이내를 중립으로 분류합니다. 채점하지 못한 예측은 평균과 관망 수에서 제외합니다.</p></details>'+
     '<p>인접한 평가 시점의 가격 구간은 겹칩니다. 과거 자료를 재생한 결과이며 실시간 예측 실적이나 수익성을 보장하지 않습니다.</p>'
   $('fit-select').onchange=()=>forecastCards(study)
+  $('fit-map').querySelectorAll('button').forEach((button,i)=>{
+    button.onclick=()=>{
+      const select=$('fit-select')
+      select.selectedIndex=select.selectedIndex===i+1?0:i+1
+      forecastCards(study)
+    }
+  })
   forecastCards(study)
   box.dataset.input=study.input_sha256
 }
@@ -1330,6 +1392,8 @@ function showReport() {
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
+    (frozen.evaluation?'<p id="report-evaluation">AI 예측 검증 · 별도 CSV 전체 · 결과 확인 '+count(frozen.evaluation.windows)+'개<br>'+
+      fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>':'')+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
   appendModelRecord($('report-models'),market)

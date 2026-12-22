@@ -272,12 +272,29 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #evaluation-body{margin-top:12px}
 .fit-filter{margin:15px 0 8px;border-top:1px solid var(--border);padding-top:14px;font-weight:600}
 #fit-select{font:inherit;font-size:14px;color:#254ab6;background:#eff4ff;border:1px solid #dce5fc;border-radius:9px;padding:0 10px;min-height:40px}
+#fit-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:7px;margin:9px 0}
+#fit-map button{display:flex;flex-wrap:wrap;gap:6px 10px;background:#f5f7fc;border:1px solid #e3e8f3;border-radius:10px;padding:10px;font-size:13px}
+#fit-map button:hover,#fit-map button[aria-pressed=true]{border-color:var(--blue);background:#edf3ff}
+#fit-map button[aria-pressed=true] b{color:#244db1}
+#fit-map span{color:#53637b}
+#fit-map .excluded{color:#8a5000}
+#fit-guide{margin:8px 0}
+.fit-direction{font-size:13px;border-top:1px solid var(--border);padding:10px 0}
+.fit-direction dl{margin:8px 0 0;background:white;border-radius:8px;padding:8px;font-size:12px}
+.fit-direction dl div{display:grid;grid-template-columns:auto 1fr 1fr;gap:3px;padding:3px 0}
+.fit-direction dl div:first-child{color:#53637b}
+.fit-direction dd{margin:0;text-align:right}
+#report-evaluation{break-inside:avoid}
 #fit-warning{margin-top:10px;background:#fff6dc;color:#8c5400;padding:10px 14px;border-radius:10px}
 #fit-cards .abstentions{margin:10px 0;border-top:1px solid var(--border);padding-top:10px;font-size:13px}
 #fit-cards .abstentions p{margin-top:4px}
 #fit-cards .missing-score{color:#925205}
 #evaluation-body>p+p{margin-top:7px}
-@media(max-width:620px){#fit-select{font-size:16px}}
+@media(max-width:620px){
+  #fit-select{font-size:16px}
+  #fit-map{grid-template-columns:repeat(auto-fit,minmax(78px,1fr))}
+  #fit-map button{flex-direction:column;gap:3px;padding:9px 4px;word-break:keep-all}
+}
 #evaluation-body article{background:#f9fbff}
 #evaluation-body article .row small{color:#3052a3;font-weight:600}
 #evaluation-body article .row small.warning{color:#925205}

@@ -587,17 +587,31 @@ def run_workspace(observers,mobile_webkit):
                         assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
                         select = page.locator("#fit-select")
                         assert select.locator("option").count()==3
-                        select.select_option(index=2)
+                        fit_buttons = page.locator("#fit-map button")
+                        assert fit_buttons.count()==2
+                        assert page.locator("#fit-cards .fit-direction").count()==6
+                        assert page.locator("#fit-cards dl").count()==0
+                        fit_buttons.nth(1).click()
+                        assert select.evaluate("el=>el.selectedIndex")==2
+                        assert fit_buttons.nth(1).get_attribute("aria-pressed")=="true"
                         orbit = page.locator("#fit-cards article").nth(1)
+                        assert orbit.locator(".fit-direction").first.locator("dd").all_text_contents()==[
+                            "관측 최고","학습 상한","43.55%","47.02%","0.23%p","0.67%p"]
                         assert "입력 부족 1개" in orbit.inner_text() and "채점 15개" in orbit.inner_text()
                         assert "표본 부족" in orbit.inner_text()
                         assert page.locator("#fit-cards article").evaluate_all(
                             "cards=>cards.every(n=>n.scrollWidth<=n.clientWidth)")
                         select.select_option(index=1)
                         assert "채점 288개" in orbit.inner_text()
+                        assert fit_buttons.first.get_attribute("aria-pressed")=="true"
+                        assert fit_buttons.nth(1).get_attribute("aria-pressed")=="false"
+                        assert "-0.21%p" in orbit.inner_text()
+                        assert "46.92%" in orbit.inner_text()
                         assert "입력 부족" not in orbit.inner_text()
                         assert "중립 우세" in orbit.inner_text() and "확신 부족" in orbit.inner_text()
-                        select.select_option(index=0)
+                        fit_buttons.first.click()
+                        assert select.evaluate("el=>el.selectedIndex")==0
+                        assert "투표 불가 2 / 2구간" in orbit.inner_text()
                         assert "채점 303개" in orbit.inner_text()
                         page.locator("#evaluation summary").click()
                         assert page.locator("#evaluation tbody tr").count()==7
@@ -708,9 +722,11 @@ def run_workspace(observers,mobile_webkit):
             assert report["market"]["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
             assert "bars" not in report["market"]
             assert report["market"]["model_check"]["limits"]["excluded_consensus"]==[]
-            assert "합의 불가" not in page.locator("#sheet").inner_text()
+            assert "합의 불가" not in page.locator("#report-models").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
+            assert "결과 확인 304개" in page.locator("#report-evaluation").inner_text()
+            assert "상승 합의 불가 0 / 2구간" in page.locator("#report-evaluation").inner_text()
             assert report["observations"]["bybit"]["status"]=="FAILED"
             assert (report["observations"]["bybit"]["ledger"]["recent"]==
                     app.observations["bybit"]["ledger"]["recent"])
@@ -934,7 +950,7 @@ def run_workspace(observers,mobile_webkit):
             assert "상승·하락 합의 불가" in page.locator("#rounds").inner_text()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             page.locator("#export").click()
-            page.locator("#sheet").filter(has_text="상승·하락 합의 불가").wait_for()
+            page.locator("#report-models").filter(has_text="상승·하락 합의 불가").wait_for()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             page.locator('nav [href="#home"]').click()
             check_chart_recovery(page,app,clock)
