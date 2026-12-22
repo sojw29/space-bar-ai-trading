@@ -14,6 +14,7 @@ from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
+from test_paper_room_seed import okx
 
 
 def run():
@@ -21,6 +22,13 @@ def run():
     app = Research(history(TRAIN_BARS),clock=lambda:clock[0])
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         app.update("market")
+    app.compare_okx=True
+    peer=market()["result"]["list"][1:]
+    for i,row in enumerate(peer):
+        price=100+i*.05
+        row[1:5]=[price+.01,price+.02,price-.02,price]
+    with patch("agents.analysis_app.fetch_public",return_value=okx(peer)):
+        app.update("reference")
     app.news = dict(observed=NOW.isoformat(),sources={},degraded=False,articles=[
         dict(source="coindesk",title="<img src=x onerror=alert(1)>",published_claim_utc=NOW.isoformat(),
              categories=["ETF"],assets=["BTC"]),
@@ -45,6 +53,16 @@ def run():
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            page.locator("#quality summary").click()
+            assert "OKX 대비 -10.00 bp" in page.locator("#quality-label").inner_text()
+            assert "200개 마감 시각 일치" in page.locator("#pair-method").inner_text()
+            assert "ATLAS" in page.locator("#pair-votes").inner_text()
+            assert "ORBIT 기준 1.3배" in page.locator("#pair-volume").inner_text()
+            page.context.set_offline(True)
+            page.locator("#comparison").wait_for(state="hidden")
+            assert "bp" not in page.locator("#quality-label").inner_text()
+            page.context.set_offline(False)
+            page.locator("#comparison").wait_for()
             assert not page.locator("#brief img").count()
             assert "onerror" in page.locator("#brief").inner_text()
             # An outage must not re-date earlier headlines or masquerade as an empty feed.
@@ -77,6 +95,10 @@ def run():
                     page.locator(f'nav [href="#{key}"]').click()
                     page.locator("#"+key).wait_for()
                     assert page.evaluate("document.body.scrollWidth<=innerWidth"),(key,width)
+                    if key=="home":
+                        assert page.locator("#pair-prices").evaluate("""el=>
+                            el.querySelector('.stats').clientWidth===el.clientWidth &&
+                            [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
                     if key=="meeting":
                         assert page.locator("#meeting .analyst").count()==9
             page.locator('[data-hours="1"]').click()
@@ -101,6 +123,9 @@ def run():
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
             assert report["news_health"]["status"]=="OK"
+            assert report["comparison"]["paired_bars"]==200
+            assert not report["comparison"]["used_for_decisions"]
+            assert "OKX 종가 100.00" in page.locator("#sheet").inner_text()
             assert len(report["closes_6h"])==73
             assert report["closes_6h"][-1]==report["close"]
             before=page.locator("#sheet").inner_text()
@@ -111,6 +136,7 @@ def run():
             assert page.locator("#sheet").inner_text()==before
             page.locator("#reissue").click()
             assert "수집 지연" in page.locator("#sheet").inner_text()
+            assert "OKX 종가" not in page.locator("#sheet").inner_text()
             page.context.set_offline(True)
             page.get_by_text("연결 끊김",exact=True).wait_for()
             assert page.locator("#reissue").is_disabled()
