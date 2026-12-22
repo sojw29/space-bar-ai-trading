@@ -335,6 +335,37 @@ follow UTC even if display times use KST. Model votes and news never
 enter the simulation. No real funds, exchange account or orders are
 involved.
 
+### Reconciling closed paper trades
+
+Open **모의 청산 손익** to review completed long trades in the selected
+venue's rule ledger. The summary covers every closed trade in this audit.
+The selector follows the most recent exit by default. It also lets you
+pin a specific exit by its UTC timestamp among the last eight. Changing
+venue or time zone retains this choice for each venue. If a selected
+exit drops out of that window, the page asks you to select another one.
+
+- Pair each successful buy with the successful sale of the same quantity.
+  Count failed exit attempts between them, even when the entry has left
+  the separate eight-attempt list. Pending and rejected attempts cannot
+  create realized P&L. Costs of a still-open entry remain in unrealized P&L.
+- Gross P&L equals the difference between the assumed exit and entry bar
+  opens times the filled BTC quantity. Subtract both legs' fees, spread
+  and slippage once. Alternatively, the simulated fill prices already
+  include spread and slippage, so subtract only fees from the fill-price
+  difference times quantity. Net values use unrounded amounts. The
+  cost-erased count requires strictly positive gross and nonpositive net.
+- A recovery flag includes any missing direct receipt from the entry
+  signal through the filled exit, inclusive. Even full coverage does not
+  establish that execution was possible at those opens. These records
+  remain separate from the delayed comparison and historical CSV tests.
+
+The frozen report includes dated totals for each reconciled ledger with
+closed trades. The JSON field `observations[venue].ledger.closed` adds
+`totals`, `with_recovery` and newest-first `recent` rows with entry and
+exit times, gross and net amounts, costs, holding bars, exit reason,
+rejections and recovery count. A failed audit clears this view. Stale
+data is labeled with its prior status.
+
 ### When a paper attempt was observed
 
 The open time in each attempt is the **assumed** next-bar open. The

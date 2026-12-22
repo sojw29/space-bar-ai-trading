@@ -424,6 +424,51 @@ class ObservationLogTests(unittest.TestCase):
         self.assertAlmostEqual(costs["unrealized"],(book["close"]-99.99)*book["quantity"]-costs["total"])
         self.assertAlmostEqual(book["equity"],book["initial"]+costs["unrealized"])
 
+    def test_closed_trades_reconcile_full_book_and_keep_only_eight_newest(self):
+        from agents.analysis_observers import _closed_trades
+        from agents.paper_room import replay
+        from agents.paper_room_attribution import attribute, signal_regimes
+        from agents.paper_room_checks import verify_risk
+        if __package__:
+            from .test_paper_room import candles
+        else:
+            from test_paper_room import candles
+        bars = candles(300)
+        for i in range(54,len(bars),22):
+            bars[i]["volume"] = 3000.
+        for stress in (False,True):
+            run = replay(bars,trace=True,stress=stress)
+            steps = run["timeline"]
+            checks = verify_risk(steps,bars,stress=stress)
+            report = dict(summary=run["summary"], risk_checks=checks,
+                          _evidence=(bars,steps,set(range(len(bars)))))
+            result = _closed_trades(report)
+            self.assertGreater(result["totals"]["closed_trades"],8)
+            self.assertEqual(result["totals"],attribute(run,signal_regimes(bars))["closed"])
+            self.assertEqual(result["with_recovery"],0)
+            exits = [e["timestamp_ms"] for e in run["executions"]
+                     if e["status"]=="FILLED" and e["fill"]["side"]=="SELL"]
+            self.assertEqual([r["exit_ms"] for r in result["recent"]],exits[::-1][:8])
+            checks["settlement"]["spread"] += .01
+            with self.assertRaisesRegex(ValueError,"CLOSED_TRADE_COST_MISMATCH"):
+                _closed_trades(report)
+
+    def test_recovered_round_trip_marks_gaps_even_if_both_fills_were_direct(self):
+        first = self.step(1)
+        self.assertEqual(first["closed"]["recent"],[])
+        self.assertGreater(first["costs"]["total"],0)
+        self.assertEqual(first["closed"]["totals"]["fees"],0)
+        book = self.step(13)
+        trade, = book["closed"]["recent"]
+        self.assertEqual(book["closed"]["with_recovery"],1)
+        self.assertEqual((trade["recovered_bars"],trade["held_bars"],trade["rejected_exits"]),(11,12,0))
+        self.assertEqual(trade["entry_ms"],first["entry"]["open_ms"])
+        self.assertEqual(trade["exit_ms"],book["recent"][0]["open_ms"])
+        self.assertAlmostEqual(trade["gross_pnl"],trade["quantity"]*(trade["exit_open"]-trade["entry_open"]))
+        self.assertAlmostEqual(trade["net_pnl"],trade["gross_pnl"]-book["costs"]["total"])
+        self.assertAlmostEqual(trade["net_pnl"],book["costs"]["realized"])
+        self.assertEqual(trade["reason"],"TIME_LIMIT")
+
     def test_optional_levels_preserve_the_default_audit_and_follow_actual_fills(self):
         before = self.read()["ledger"]["levels"]
         self.assertIsNone(before["protection"])
@@ -457,12 +502,28 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(attempt["signal_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertTrue(all(attempt[k] is None for k in ("price","fee","quantity")))
         self.assertEqual(second["pending"],"SELL")
+        self.assertEqual(second["closed"]["totals"]["closed_trades"],0)
         last = self.step(3,drop=70.,dry=1)
         self.assertEqual((last["sells"],last["rejected"],last["guard"]),(1,1,"DAILY_STOP"))
         self.assertEqual((last["entry"],last["pending"],last["quantity"]),(None,None,0))
         self.assertAlmostEqual(last["costs"]["realized"],last["equity"]-last["initial"])
         self.assertEqual(last["costs"]["unrealized"],0)
         self.assertIsNone(last["levels"]["protection"])
+        trade, = last["closed"]["recent"]
+        self.assertEqual((trade["rejected_exits"],trade["held_bars"],trade["recovered_bars"]),(1,2,0))
+        self.assertAlmostEqual(trade["fees"],last["costs"]["fees"])
+        self.assertAlmostEqual(trade["net_pnl"],last["costs"]["realized"])
+        self.assertGreater(trade["gross_pnl"],0)
+        self.assertGreater(trade["net_pnl"],0)
+        self.assertEqual(last["closed"]["totals"]["wins_erased_by_costs"],0)
+
+    def test_fees_and_impact_can_erase_a_positive_reference_move(self):
+        self.step(1,drop=70.)
+        last = self.step(2,drop=70.)
+        trade, = last["closed"]["recent"]
+        self.assertGreater(trade["gross_pnl"],0)
+        self.assertLess(trade["net_pnl"],0)
+        self.assertEqual(last["closed"]["totals"]["wins_erased_by_costs"],1)
 
     def test_entry_survives_recent_attempt_limit_and_drawdown_halt(self):
         book = self.step(11,drop=10.,dry=11)

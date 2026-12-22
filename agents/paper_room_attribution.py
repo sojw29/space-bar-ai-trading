@@ -24,48 +24,59 @@ def _reconcile(actual, expected):
         raise ValueError("ATTRIBUTION_MISMATCH")
 
 
-def attribute(result, regimes):
-    """Pair only filled long round trips. Reference-price P&L uses actual simulated size."""
+def _accumulate(bucket, parts):
+    bucket["closed_trades"] += 1
+    for key, value in parts.items():
+        bucket[key] += value
+    bucket["net_wins"] += int(parts["net_pnl"] > 0)
+    bucket["wins_erased_by_costs"] += int(parts["gross_pnl"] > 0 and parts["net_pnl"] <= 0)
+
+
+def closed_totals(executions, summary, visit):
+    """Reconcile each filled long round trip and the whole ledger, including an open entry."""
     total = _bucket()
-    groups = {name: _bucket() for name in ("UPTREND", "DOWNTREND", "SIDEWAYS", "HIGH_VOLATILITY")}
     entry = None
-    for event in result["executions"]:
+    for event in executions:
         if event["status"] in ("CAPACITY_REJECTED", "EXPOSURE_REJECTED"):
             continue
         if event["status"] != "FILLED" or event["intent"]["side"] != event["fill"]["side"]:
             raise ValueError("INVALID_EXECUTION")
         fill = event["fill"]
         if fill["side"] == "BUY" and entry is None:
-            entry = fill
-            # Candle timestamps are opens. This signal closed at the fill timestamp.
-            regime = regimes[event["timestamp_ms"] - INTERVAL_MS]
+            entry = event
             _reconcile(event["realized_pnl"], 0.)
             continue
-        if fill["side"] != "SELL" or entry is None or entry["quantity"] != fill["quantity"]:
+        if fill["side"] != "SELL" or entry is None or entry["fill"]["quantity"] != fill["quantity"]:
             raise ValueError("INVALID_ROUND_TRIP")
-        gross = fill["quantity"] * (fill["reference_price"] - entry["reference_price"])
-        fees = entry["fee"] + fill["fee"]
-        spread = entry["spread_cost"] + fill["spread_cost"]
-        slippage = entry["slippage_cost"] + fill["slippage_cost"]
+        buy = entry["fill"]
+        gross = fill["quantity"] * (fill["reference_price"] - buy["reference_price"])
+        fees = buy["fee"] + fill["fee"]
+        spread = buy["spread_cost"] + fill["spread_cost"]
+        slippage = buy["slippage_cost"] + fill["slippage_cost"]
         net = event["realized_pnl"]
         _reconcile(gross - fees - spread - slippage, net)
-        for bucket in (groups[regime], total):
-            bucket["closed_trades"] += 1
-            bucket["gross_pnl"] += gross
-            bucket["fees"] += fees
-            bucket["spread_cost"] += spread
-            bucket["slippage_cost"] += slippage
-            bucket["net_pnl"] += net
-            bucket["net_wins"] += int(net > 0)
-            bucket["wins_erased_by_costs"] += int(gross > 0 and net <= 0)
+        parts = dict(gross_pnl=gross, fees=fees, spread_cost=spread, slippage_cost=slippage, net_pnl=net)
+        _accumulate(total, parts)
+        visit(entry, event, parts)
         entry = None
-    summary = result["summary"]
-    deferred = entry["fee"] if entry else 0.
+    pending = entry["fill"] if entry else {}
     _reconcile(total["closed_trades"], summary["closed_trades"])
     _reconcile(total["net_pnl"], summary["realized_pnl"])
-    _reconcile(total["fees"] + deferred, summary["total_fees"])
-    _reconcile(entry["quantity"] if entry else 0., summary["open_quantity"])
-    return {"closed": total, "by_entry_signal": groups, "deferred_entry_fee": deferred}
+    _reconcile(total["fees"] + pending.get("fee", 0.), summary["total_fees"])
+    _reconcile(pending.get("quantity", 0.), summary["open_quantity"])
+    return total, pending
+
+
+def attribute(result, regimes):
+    """Group by the signal that preceded the entry fill."""
+    groups = {name: _bucket() for name in ("UPTREND", "DOWNTREND", "SIDEWAYS", "HIGH_VOLATILITY")}
+
+    def group(entry, exit_event, parts):
+        regime = regimes[entry["timestamp_ms"] - INTERVAL_MS]
+        _accumulate(groups[regime], parts)
+
+    total, pending = closed_totals(result["executions"], result["summary"], group)
+    return {"closed": total, "by_entry_signal": groups, "deferred_entry_fee": pending.get("fee", 0.)}
 
 
 def passive_comparison(sample, result):

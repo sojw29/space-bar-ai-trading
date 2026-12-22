@@ -160,8 +160,14 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #paper-ledger .stats{padding:15px 0;border-bottom:1px solid var(--border)}
 #paper-ledger .stats div{min-width:0}
 #paper-ledger p:not(.paper-decision){margin-top:10px}
-#paper-trades,#paper-levels,#delayed,#forward,#proposal-review{grid-column:1/-1}
-#proposal-select{max-width:100%;min-height:42px;padding:6px 9px;background:#f4f7ff;color:#274ba3;border:1px solid #d0defa;border-radius:9px;font:inherit;font-size:16px}
+#paper-closed,#paper-trades,#paper-levels,#delayed,#forward,#proposal-review{grid-column:1/-1}
+#paper-closed .row{flex-wrap:wrap;gap:10px}
+#closed-detail article{margin-top:14px;padding:16px;border:1px solid var(--border);border-radius:12px;background:#f9fbff}
+#closed-detail strong{font-variant-numeric:tabular-nums}
+.trade-legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:14px 0}
+.trade-legs div{background:white;border-radius:9px;padding:12px;font-size:13px}
+#report-closed{break-inside:avoid}
+#closed-select,#proposal-select{max-width:100%;min-height:42px;padding:6px 9px;background:#f4f7ff;color:#274ba3;border:1px solid #d0defa;border-radius:9px;font:inherit;font-size:16px}
 #proposal-state{font-weight:600;color:#2547a2}
 .proposal-votes{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
 .proposal-votes span{border:1px solid var(--border);border-radius:8px;background:white;padding:6px 10px;color:#405677;font-size:13px}

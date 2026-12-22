@@ -1,13 +1,14 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
+from collections import deque
 from datetime import datetime, timedelta, timezone
 import logging
 from math import isclose
 
 from agents.analysis_evaluation import class_errors
-
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
+from agents.paper_room_attribution import closed_totals
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_daily import DailyModels
@@ -37,6 +38,37 @@ def _attempt_timing(receipts, index, open_ms):
                 signal_observed_utc=signal.astimezone(timezone.utc).isoformat() if signal else None,
                 price_observed_utc=price.astimezone(timezone.utc).isoformat() if price else None,
                 signal_lag_us=lag)
+
+
+def _closed_trades(result):
+    """Bound the displayed history, never the reconciliation or the paired entry lookup."""
+    history, steps, receipts = result["_evidence"]
+    start = history[0]["timestamp_ms"]
+    recent = deque(maxlen=8)
+    recovered = 0
+
+    def visit(entry, sale, parts):
+        nonlocal recovered
+        first = (entry["timestamp_ms"] - start) // INTERVAL_MS
+        last = (sale["timestamp_ms"] - start) // INTERVAL_MS
+        # Include the entry signal and every bar through the filled sale.
+        gaps = sum(i not in receipts for i in range(first-1, last+1))
+        recovered += int(gaps > 0)
+        rejects = sum(1 for i in range(first+1, last) if steps[i-LOOKBACK+1]["execution"])
+        recent.appendleft(dict(entry_ms=entry["timestamp_ms"], exit_ms=sale["timestamp_ms"],
+                               entry_price=entry["fill"]["fill_price"], exit_price=sale["fill"]["fill_price"],
+                               entry_open=entry["fill"]["reference_price"], exit_open=sale["fill"]["reference_price"],
+                               quantity=sale["fill"]["quantity"], reason=sale["intent"]["reason"],
+                               held_bars=last-first, rejected_exits=rejects, recovered_bars=gaps, **parts))
+
+    events = (step["execution"] for step in steps if step["execution"])
+    total, pending = closed_totals(events, result["summary"], visit)
+    costs = result["risk_checks"]["settlement"]
+    for key, field, source in (("fees","fee","fees"), ("spread_cost","spread_cost","spread"),
+                               ("slippage_cost","slippage_cost","slippage")):
+        if not isclose(total[key]+pending.get(field, 0.), costs[source], rel_tol=1e-12, abs_tol=1e-8):
+            raise ValueError("CLOSED_TRADE_COST_MISMATCH")
+    return dict(totals=total, with_recovery=recovered, recent=list(recent))
 
 
 def _ledger(result):
@@ -72,7 +104,7 @@ def _ledger(result):
                 buys=risk["buys"], sells=risk["sells"], rejected=risk["rejected"],
                 guard=risk["active_guard"], guarded_bars=risk["guarded_bars"],
                 checked_bars=risk["checked_bars"], pending=pending["side"] if pending else None,
-                reason=latest["reason"], recent=recent,
+                reason=latest["reason"], recent=recent, closed=_closed_trades(result),
                 limits={k:POLICY[k] for k in ("drawdown","daily_loss","max_holding_bars","stop","take")})
 
 
