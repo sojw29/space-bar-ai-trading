@@ -222,14 +222,38 @@ def _delayed_pair(pair):
                                   for group in ("confirmed","vetoed","gap")})
 
 
-def _matched_samples(evidence, records, review):
+def _matched_samples(evidence, records, review, now):
     """Independently match only journaled, mature, directly observed targets."""
     history, _, receipts = evidence
     groups = {name: {} for name in review["agents"]}
     counts = dict.fromkeys(review["class_counts"], 0)
+    # A single missing receipt can invalidate two neighbouring score windows.
+    # Count the receipt once, but retain it in each affected window's evidence.
+    recovered = set()
+    recent = deque(maxlen=8)
+    reasons = dict(RECOVERED_SIGNAL=0, UNRECORDED_SIGNAL=0, INTERRUPTED=0)
+    pending = awaiting = early_missing = 0
     # The first issue anchors every seventh bar, even across gaps and refits.
-    for i in range(min(records), len(history)-EXIT_OFFSET-1, EXIT_OFFSET):
-        if i not in records or not all(j in receipts for j in range(i, i+EXIT_OFFSET+2)):
+    for i in range(min(records), len(history), EXIT_OFFSET):
+        close = history[i]["timestamp_ms"] + INTERVAL_MS
+        end = i + EXIT_OFFSET + 1
+        if end >= len(history):
+            if i in records:
+                pending += 1
+            elif i == len(history)-1 and slot_ms(now) == close:
+                awaiting += 1
+            else:
+                early_missing += 1
+            continue
+        gaps = [history[j]["timestamp_ms"] + INTERVAL_MS
+                for j in range(i, end+1) if j not in receipts]
+        if i not in records or gaps:
+            reason = ("INTERRUPTED" if i in records else
+                      "UNRECORDED_SIGNAL" if i in receipts else "RECOVERED_SIGNAL")
+            reasons[reason] += 1
+            recovered.update(gaps)
+            recent.appendleft(dict(close_ms=close, reason=reason, recovered_closes_ms=gaps,
+                                   recorded_utc=records[i][0].isoformat() if i in records else None))
             continue
         discussion = records[i][1]
         target = label(history, i+1)
@@ -240,7 +264,16 @@ def _matched_samples(evidence, records, review):
                 by_fit.setdefault(discussion["training_sha256"], []).append((target, vote["probabilities"]))
     if counts != review["class_counts"] or sum(counts.values()) != review["matured"]:
         raise ValueError("FORWARD_CLASS_MISMATCH")
-    return groups
+    total = sum(reasons.values())
+    uncertainty = review["gain_uncertainty"]
+    if (review["gap"] != reasons["INTERRUPTED"]
+            or review["missing"] != total - reasons["INTERRUPTED"] + early_missing
+            or review["pending"] != pending or review["awaiting_record"] != awaiting
+            or uncertainty["elapsed_windows"] != total + review["matured"]
+            or (uncertainty["status"] == "MISSING_WINDOWS") != bool(total)):
+        raise ValueError("FORWARD_COVERAGE_MISMATCH")
+    return groups, dict(total=total, reasons=reasons, recovered_bars=len(recovered),
+                        early_missing=early_missing, recent=list(recent))
 
 
 def _forward_scores(review, now, evidence, records, references):
@@ -251,7 +284,7 @@ def _forward_scores(review, now, evidence, records, references):
         "used_for_book", "validated_edge")}
     scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
                   label_band_pct=100*LABEL_BAND, agents={})
-    samples = _matched_samples(evidence, records, review)
+    samples, scores["exclusions"] = _matched_samples(evidence, records, review, now)
     uncertainty = review["gain_uncertainty"]
     scores["uncertainty"] = {k: uncertainty[k] for k in (
         "status", "elapsed_windows", "method", "family_coverage", "comparisons", "streams")}

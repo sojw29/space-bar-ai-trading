@@ -760,6 +760,29 @@ figures. An older verified snapshot carries its audit timestamp.
   shows its recorded votes and underlying price move before transaction
   costs. A score difference alone cannot establish profitability.
 
+In **채점 제외 근거**, the denominator includes only scoring windows
+whose final comparison bar has closed in the audited history. Each
+excluded window gets one reason, in the following order.
+
+1. **판단 봉 복구** means the signal candle was reconstructed later.
+   It could never receive a backdated prediction.
+2. **직접 관측 후 예측 미기록** means the signal was received directly
+   but no timely prediction was recorded.
+3. **예측 기록 후 관측 공백** means a prediction was recorded and at
+   least one subsequent candle in the scoring window lacked a direct receipt.
+
+The panel counts distinct recovered candles across excluded windows,
+including signal candles. It lists the latest eight exclusions, with
+signal close, issue time when recorded, comparison opens and recovered
+candle closes. A candle can appear twice in these lists. The aggregate
+counts cover all elapsed windows, including those outside the list.
+The frozen report summarizes the reasons. The JSON includes the same
+evidence under `forecasts.exclusions`. The separate `early_missing`
+count covers absent predictions whose outcome windows have yet to
+finish. It does not include forecasts still eligible for issuance.
+Every scored interval requires a recorded vote and direct receipts
+from its signal candle through the final comparison candle.
+
 Under **기록된 예측 · 분류별 오차**, choose an analyst separately for each
 venue. For each class, `agents[name].class_errors` shows the mean predicted
 probability, observed share, mean training frequency and the two mean

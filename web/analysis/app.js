@@ -1511,15 +1511,52 @@ function forwardClasses(f) {
   show(forwardAgents.get(selectedBook)||buttons[0].value)
 }
 
+const openExclusions=new Set()
+const exclusionLabels={
+  RECOVERED_SIGNAL:'판단 봉 복구',
+  UNRECORDED_SIGNAL:'직접 관측 후 예측 미기록',
+  INTERRUPTED:'예측 기록 후 관측 공백'
+}
+
+function exclusionSummary(detail) {
+  return Object.entries(exclusionLabels).map(([key,label])=>label+' '+count(detail.reasons[key])+'구간').join(' · ')
+}
+
+function exclusionEvidence(f) {
+  const d=f.exclusions
+  if (!d) return ''
+  const early=d.early_missing?'결과 확인 시점 전 예측 미기록 '+count(d.early_missing)+'구간 · ':''
+  const waiting='<p>'+early+'검산 당시 예측 기록 대기 '+count(f.awaiting_record)+'구간</p>'
+  if (!d.total) return waiting
+  const tz=$('zone').textContent
+  const cards=d.recent.map(row=>{
+    const stamp=time(row.close_ms)
+    const clock=ms=>time(ms).startsWith(stamp.slice(0,10))?time(ms,false):time(ms)
+    const issued=row.recorded_utc?'예측 기록 '+time(row.recorded_utc,true,true).slice(11):'예측 기록 없음'
+    const gaps=row.recovered_closes_ms
+    return '<li><b>'+exclusionLabels[row.reason]+'</b><span>판단 봉 마감 '+stamp+'</span><span>'+issued+
+      '</span><span>비교 시가 '+clock(row.close_ms+300000)+' → '+clock(row.close_ms+f.stride*300000)+
+      '</span><span>복구 봉 마감 '+(gaps.length?gaps.map(clock).join(' · '):'없음')+'</span></li>'
+  })
+  return '<details id="forward-exclusions"'+(openExclusions.has(selectedBook)?' open':'')+'>'+
+    '<summary>채점 제외 근거 · '+count(f.uncertainty.elapsed_windows)+'구간 중 '+count(d.total)+'구간 제외</summary>'+
+    '<p>'+exclusionSummary(d)+'</p><p>제외 구간에서 복구한 봉은 중복을 뺀 '+count(d.recovered_bars)+
+    '개입니다. 같은 봉이 두 구간에 걸칠 수 있습니다. 판단 봉에 예측이 없으면 그 사유를 먼저 집계합니다.</p>'+
+    '<p>최근 제외 '+count(cards.length)+'구간 · '+tz+'</p><ul>'+cards.join('')+'</ul></details>'+waiting
+}
+
 function reportForwardErrors(observations) {
   const sections=[]
   for (const [venue,view] of Object.entries(observations)) {
     const f=view.forecasts
-    if (f?.status!=='VERIFIED' || !f.matured) continue
+    if (f?.status!=='VERIFIED' || (!f.matured && !f.exclusions?.total)) continue
     const rows=Object.entries(f.agents).map(([name,a])=>'<p>'+name+' · '+count(a.scored)+'구간 채점 · '+
       (a.scored?'오차 차이 '+classDifference(a)+' · '+intervalNote(f,a):'채점 자료 없음')+'</p>')
+    const d=f.exclusions
+    const excluded=d?.total?'<p class="report-exclusions">채점 제외 '+count(d.total)+'구간 · '+exclusionSummary(d)+
+      '<br>최근 제외 판단 봉 마감 '+time(d.recent[0].close_ms)+' '+$('zone').textContent+' · '+exclusionLabels[d.recent[0].reason]+'</p>':''
     sections.push('<div><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+
-      ' 검산 · 결과 확인 '+count(f.matured)+'구간</b>'+rows.join('')+'</div>')
+      ' 검산 · 결과 확인 '+count(f.matured)+'구간</b>'+excluded+rows.join('')+'</div>')
   }
   if (!sections.length) return ''
   return '<div id="report-forward"><h3>모의 원장 · 예측 사후 검증</h3>'+sections.join('')+
@@ -1566,9 +1603,15 @@ function forwardScores(f,current) {
     '<p>차이 = 모델 오차 − 학습 기준 오차입니다. 양수이면 모델 오차가 더 큽니다. 범위는 예측 시점별 기대 오차 차이의 평균을 추정하며, 0을 포함하면 우열을 가리기 어렵습니다.</p>'+
     '<p>시점이 지난 '+count(f.uncertainty.elapsed_windows)+'구간 중 관측이나 예측이 빠지면 세 모델 모두 범위를 표시하지 않습니다. 채점된 구간의 수치만으로 성능을 단정할 수 없습니다.</p></div>'+
     (f.next_available_ms?'<p>다음 채점 가능 시각 · '+time(f.next_available_ms)+' '+tz+' 이후</p>':'')+
-    '<p class="forward-limit">관측 공백으로 제외 '+count(f.gap)+'구간 · 예측 없음 '+count(f.missing)+'구간 · 기록 대기 '+count(f.awaiting_record)+'구간</p>'+
+    exclusionEvidence(f)+
     '<p>투표 횟수는 전체 기록 기준입니다. 첫 예측부터 '+f.stride+'개 봉마다 채점합니다. 판단 봉 마감 5분 뒤와 35분 뒤의 시가를 비교해 변동이 <span class="band">±'+number(f.label_band_pct,2)+'%</span> 이내면 중립으로 봅니다. 관측이 끊긴 구간은 채점에서 제외합니다.</p>'+
     '<p>브라이어 점수는 예측 확률의 오차를 나타내며 낮을수록 좋습니다. 각 모델의 확률과 당시 학습 기간의 빈도를 같은 구간에서 채점합니다. 대시(—)는 채점할 자료가 없다는 뜻입니다. 이 수치로 매매 수익성을 판단할 수 없습니다.</p>'
+  const detail=$('forward-exclusions'), venue=selectedBook
+  if (detail) detail.ontoggle=()=>{
+    if (!detail.isConnected) return
+    if (detail.open) openExclusions.add(venue)
+    else openExclusions.delete(venue)
+  }
   forwardClasses(f)
 }
 
