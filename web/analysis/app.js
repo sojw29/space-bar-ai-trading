@@ -248,6 +248,14 @@ function excludedDirections(market) {
   return excluded.map(side=>decision[side]).join('·')+' 합의 불가'
 }
 
+function modelSummary(market) {
+  const {models,meeting}=market
+  if (!models) return reviewMessage(market)
+  const explanation=models.reason==='NO_CONFIRMATION' && meeting.verdict==='WAIT'
+    ? '규칙 방향 제안 없음' : reason[models.reason]
+  return [explanation,excludedDirections(market)].filter(Boolean).join(' · ')
+}
+
 // Use the verified features from this ballot, never the latest chart or rounded metrics.
 const modelLabels=['LONG','WAIT','SHORT']
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
@@ -330,7 +338,7 @@ function appendModelRecord(parent,market) {
     add('p',reviewMessage(market))
     return
   }
-  add('p',[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · '))
+  add('p',modelSummary(market))
   add('p',modelAlignment(market)).className='model-alignment'
   let diagnosed=false
   for (const vote of models.votes) {
@@ -392,7 +400,7 @@ function reviewSteps(market) {
   const tally='상승 '+commander.long_votes+' · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+' · 하락 '+commander.short_votes
   const change=commander.decision!==meeting.verdict
   const label=models?decision[models.decision]:'미제공'
-  const summary=models?[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · '):reviewMessage(market)
+  const summary=modelSummary(market)
   return '<section id="rounds"><div class="row"><h2>판단 과정</h2><small>'+time(market.close_ms)+' '+$('zone').textContent+' 마감</small></div>'+
     '<ol><li><small>01 · 규칙 표결</small><strong>'+tally+'</strong><p>한 방향으로 3표 이상이고 반대 표가 없어야 합니다.</p></li>'+
     '<li><small>02 · 규칙 최종 판단</small><strong>'+(change?decision[commander.decision]+' → ':'')+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p></li>'+
@@ -400,12 +408,57 @@ function reviewSteps(market) {
     '<p>모의매매는 규칙 판단과 별도 위험 한도를 따릅니다. 모델 의견은 매매에 반영하지 않습니다.</p></section>'
 }
 
-function meeting() {
-  const {meeting,models} = data.market
+function ballotClock(current) {
+  const {market}=data
+  const status=checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉':data.status==='HISTORY'?'과거 CSV':'갱신 지연'
+  const clock=$('ballot-clock')
+  const label=status+' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
+  if (clock.textContent!==label) clock.textContent=label
+  clock.classList.toggle('historical',!current)
+  const prompt=current?'규칙 '+decision[market.meeting.verdict]+' · AI '+
+    (market.models?decision[market.models.decision]:'미제공'):'이전 판단 보기'
+  const jump=$('jump-ballots').firstElementChild
+  if (jump.textContent!==prompt) jump.textContent=prompt
+}
+
+$('jump-ballots').onclick=()=>{
+  $('ballot-title').focus({preventScroll:true})
+  $('ballots').scrollIntoView({block:'start'})
+}
+
+function ballotRow(rule,note,models) {
+  const {agent,decision:side}=rule
+  const model=models?.votes.find(v=>v.agent===agent)
+  const hasModel=!!model || ['ATLAS','ORBIT','ECHO'].includes(agent)
+  const label=model?decision[model.decision]:hasModel?'미제공':'—'
+  const accessible=agent+' '+role[agent]+' · 규칙 '+decision[side]+' · '+(hasModel?'AI '+label:'규칙 전용')
+  const details=['<p><b>규칙 · '+decision[side]+'</b><br>'+note+'</p>']
+  if (model) {
+    const inputs=modelInputs(model).map(pair=>pair.join(' ')).join(' · ')
+    const peer=models.peer_reviews.find(p=>p.agent===agent)
+    const scores=model.probabilities
+    const distribution=scores?modelLabels.map(key=>outcomeLabel[key]+' '+number(scores[key]*100,1)+'%').join(' · '):''
+    details.push('<p><b>AI · '+decision[model.decision]+'</b> · '+reason[model.reason]+'<br>'+
+      (inputs||'입력값 없음')+'</p><p>'+peerNote(model,peer)+'</p>'+
+      (distribution?'<p class="ballot-probability">'+distribution+'<br>'+modelTarget+'</p>':''))
+  }
+  return '<details name="home-analyst" data-agent="'+agent+'"><summary class="analyst ballot-columns '+agent+
+    '" aria-label="'+accessible+'"><span class="analyst-id"><i>'+icon(agent)+'</i><span><b>'+agent+'</b><small>'+
+    role[agent]+'</small></span></span><span class="signal '+side+'">'+decision[side]+'</span>'+
+    '<span class="model-side '+(model?model.decision:'absent')+'">'+label+'</span></summary>'+
+    '<div class="ballot-detail">'+details.join('')+'</div></details>'
+}
+
+let homeSnapshot
+function homeBallots() {
+  if (homeSnapshot===data.snapshot_id) return
+  const {meeting,models}=data.market
   const {agents,commander} = meeting.analysis
   const labels = [['상승',commander.long_votes,'up'],['관망',agents.length-commander.short_votes-commander.long_votes,''],['하락',commander.short_votes,'down']]
-  $('outcome').innerHTML='<strong>'+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p>'
-  $('votes').innerHTML='<div class="vote">'+labels.map(([k,n,c])=>'<b class="'+c+'">'+k+' '+n+'</b>').join('')+'</div><div class="track"></div>'
+  $('outcome').innerHTML='<div><small>규칙 최종 판단</small><strong>'+decision[meeting.verdict]+'</strong><p>'+
+    reason[meeting.review]+'</p></div><div><small>AI 참고 의견</small><b>'+
+    (models?decision[models.decision]:'미제공')+'</b><p>'+modelSummary(data.market)+'</p></div>'
+  $('votes').innerHTML='<div class="vote"><span>규칙 표결</span>'+labels.map(([k,n,c])=>'<b class="'+c+'">'+k+' '+n+'</b>').join('')+'</div><div class="track"></div>'
   for (const [key,count,c] of labels) {
     if (!count) continue
     const part = document.createElement('div')
@@ -414,8 +467,22 @@ function meeting() {
     part.title=key+' '+count+'표'
     $('votes').lastChild.append(part)
   }
-  $('agents').innerHTML=agents.map(v=>analyst(v)).join('')
-  if (page!=='meeting') return
+  const list=$('agents')
+  const selected=list.querySelector('details[open]')?.dataset.agent
+  const focus=list.querySelector('summary:focus')?.parentElement.dataset.agent
+  const notes=analysisNotes(data.market)
+  list.innerHTML=agents.map(v=>ballotRow(v,notes[v.agent],models)).join('')
+  for (const row of list.children) {
+    if (row.dataset.agent===selected) row.open=true
+    if (row.dataset.agent===focus) row.firstElementChild.focus({preventScroll:true})
+  }
+  homeSnapshot=data.snapshot_id
+}
+
+function meeting() {
+  if (page==='home') return homeBallots()
+  const {meeting,models}=data.market
+  const {agents}=meeting.analysis
   const notes=analysisNotes(data.market)
   const rule = '<section><h2>규칙별 근거</h2><p>상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
@@ -1555,6 +1622,7 @@ function health() {
   }
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
   if (data && page==='home') {
+    ballotClock(current)
     quality()
     observationHistory()
   }
