@@ -244,6 +244,19 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #dip-only{width:17px;height:17px;accent-color:var(--blue)}
 @media(max-width:540px){.dip-marks{grid-template-columns:1fr;gap:6px}}
 @media print{#report-drawdown{break-inside:avoid}}
+#folds .fold-state{padding:6px 10px;background:#fff3d5;color:#895400;border-radius:7px;font-size:13px}
+#folds p{margin-top:9px}
+#folds .score-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr))}
+#folds article{min-width:0;background:#f9fbff;padding:14px}
+#folds article p{font-size:13px;line-height:1.6}
+#folds article p b{color:#2c4a8b}
+#folds table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere;margin:12px 0}
+#folds :is(th,td){padding:8px 2px;font-size:13px}
+#folds th{word-break:keep-all;text-wrap:balance;position:static;font-weight:600;background:transparent;color:#546078}
+#folds .down{color:#b5324b}
+#folds .up{color:#047460}
+@media(max-width:380px){#folds article{padding:9px}#folds :is(th,td){font-size:12px}}
+@media print{#report-folds p{break-inside:avoid}}
 #meeting .analyst{display:grid;grid-template-columns:auto 75px 80px 1fr auto}
 #meeting .analyst div{font-size:13px;line-height:1.7}
 #meeting h2{margin-bottom:12px}

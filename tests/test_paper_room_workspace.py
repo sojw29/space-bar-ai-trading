@@ -16,6 +16,8 @@ from unittest.mock import Mock, patch
 
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_drawdown import drawdown_window
+from agents.analysis_folds import chronological_screen
+from agents.paper_room_research import evaluate as research
 from agents.analysis_app import _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
@@ -235,6 +237,67 @@ class WorkspaceTests(unittest.TestCase):
             self.assertAlmostEqual(window["costs"]["total"],sum(e["fill"][k] for e in attempts if "fill" in e
                                                                   for k in ("fee","spread_cost","slippage_cost")))
         self.assertEqual({k:v*2 for k,v in base["costs"].items()},stress["costs"])
+
+    def test_chronological_screen_matches_fixed_offline_diagnostics_for_both_costs(self):
+        book,stress = json.loads(self.app.trial_bytes)
+        view = book["research"]
+        expected = research(history(TRAIN_BARS))
+        self.assertNotIn("research",stress)
+        for key in ("screen","failures","minimum_closed_trades_per_fold","input_sha256"):
+            self.assertEqual(view[key],expected[key])
+        self.assertFalse(view["orders_enabled"] or view["independent_oos_verified"] or view["validated_edge"])
+        self.assertEqual(view["screen"],"BLOCKED")
+        for shown,original in zip(view["folds"],expected["folds"],strict=True):
+            self.assertEqual(shown["first_close_ms"],original["start_ms"]+300000)
+            self.assertEqual(shown["last_close_ms"],original["end_ms"]+300000)
+            for case in ("base","double_cost"):
+                facts = original[case+"_diagnostics"]
+                self.assertEqual(shown[case]["summary"],original[case])
+                self.assertEqual(shown[case]["passive"],facts["passive"])
+                self.assertEqual(shown[case]["wins_erased_by_costs"],facts["closed"]["wins_erased_by_costs"])
+                self.assertEqual(shown[case]["gross_closed_pnl"],facts["closed"]["gross_pnl"])
+        self.assertIsNone(view["folds"][0]["base"]["passive"]["excess_pct_points"])
+        self.assertTrue(view["folds"][0]["base"]["summary"]["open_quantity"])
+
+    def test_uneven_folds_cover_decision_closes_and_ignore_later_price_changes(self):
+        from agents.analysis_app import simulation
+        rows = history(TRAIN_BARS+2)
+        view = chronological_screen(rows,simulation(rows))
+        periods = view["folds"]
+        self.assertEqual([f["bars"] for f in periods],[654,655,655])
+        self.assertEqual(periods[0]["first_close_ms"],rows[54]["timestamp_ms"]+300000)
+        self.assertEqual(periods[-1]["last_close_ms"],rows[-1]["timestamp_ms"]+300000)
+        for left,right in zip(periods,periods[1:]):
+            self.assertEqual(right["first_close_ms"],left["last_close_ms"]+300000)
+        for row in rows[-500:]:
+            row["volume"]=0.
+        changed = chronological_screen(rows,simulation(rows))
+        self.assertEqual(changed["folds"][:2],periods[:2])
+        self.assertNotEqual(changed["folds"][2],periods[2])
+        self.assertNotEqual(changed["input_sha256"],view["input_sha256"])
+
+    def test_inconsistent_or_unsafe_study_cannot_supply_a_screen(self):
+        rows = history(TRAIN_BARS)
+        original = research(rows)
+        malformed = dict(original["folds"][0],bars=2)
+        for change in ({"orders_enabled":True},{"validated_edge":True},{"screen":"REVIEW_REQUIRED"},
+                       {"folds":original["folds"][:2]},{"folds":[malformed]},
+                       {"continuous":dict(original["continuous"],executions=[])}):
+            with self.subTest(field=next(iter(change))),patch("agents.analysis_folds.evaluate",
+                    return_value=dict(original,**change)), self.assertRaises(ValueError):
+                chronological_screen(rows,self.app.trials[0])
+
+    def test_invalid_screen_does_not_replace_the_verified_replays_or_retry_on_read(self):
+        with patch("agents.analysis_app.chronological_screen",side_effect=ValueError()) as run, \
+                self.assertLogs(level="WARNING"):
+            app = Research(history(TRAIN_BARS),clock=lambda:NOW)
+        for _ in range(3):
+            self.assertFalse(app.report()["orders_enabled"])
+        run.assert_called_once()
+        base,stress = json.loads(app.trial_bytes)
+        self.assertIsNone(base["research"])
+        self.assertEqual(base["summary"],self.app.trials[0]["summary"])
+        self.assertEqual(stress["summary"],self.app.trials[1]["summary"])
 
     def test_chart_indicators_have_a_fixed_causal_seed_and_match_the_csv(self):
         bars = history(220)
