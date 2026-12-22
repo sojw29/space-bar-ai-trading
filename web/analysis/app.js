@@ -221,7 +221,48 @@ function curve(values) {
   const color = values.at(-1)>=values[0]?'#00a388':'#e34e68'
   return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이" preserveAspectRatio="none"><polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
 }
+function forecastEvaluation(study) {
+  const box=$('evaluation')
+  box.hidden=!study
+  if (!study) return
+  $('evaluation-period').textContent=time(study.first_close_ms)+' ~ '+time(study.last_close_ms)+' '+$('zone').textContent+' 마감'
+  if (box.dataset.input===study.input_sha256) return
+  const {windows,pending,daily_fits,outcomes,agents,offsets}=study
+  const count=n=>number(n,0)
+  const loss=v=>v==null?'—':number(v,5)
+  const names=Object.keys(agents)
+  const cards=names.map(name=>{
+    const a=agents[name], complete=a.scored===windows
+    const delta=complete?a.brier-a.frequency_brier:null
+    const label=!complete?'표본 부족':Math.abs(delta)<.000005?'기준과 유사':delta>0?'기준보다 오차 큼':'기준보다 오차 작음'
+    const mark=complete && delta>=.000005?'warning':''
+    const detail=a.positive_grids===null?'전체 비교 불가':a.positive_grids+' / '+offsets.length+'개'
+    return '<article><div class="row"><b>'+name+'</b><small class="'+mark+'">'+label+'</small></div>'+
+      '<div class="loss-pair"><div><small>모델 오차</small><strong>'+loss(a.brier)+'</strong></div>'+
+      '<div><small>기준 오차</small><strong>'+loss(a.frequency_brier)+'</strong></div></div>'+
+      '<p>채점 '+count(a.scored)+'개 · 관망 '+count(a.scored-a.directional)+'개</p>'+
+      '<p>기준보다 오차가 작은 시작점 '+detail+'</p></article>'
+  }).join('')
+  const pairs=offsets.map(g=>'<tr><td>+'+g.offset+'봉<span class="mobile-count">'+count(g.windows)+'개</span></td><td>'+count(g.windows)+'</td>'+
+    names.map(name=>{
+      const a=g.agents[name]
+      return '<td>'+loss(a.brier)+'<span class="loss-divider"> / </span><span class="baseline">'+loss(a.frequency_brier)+'</span>'+(a.scored===g.windows?'':' <small>'+count(a.scored)+'개 채점</small>')+'</td>'
+    }).join('')+'</tr>').join('')
+  $('evaluation-body').innerHTML='<p>별도 과거 CSV · 일일 학습 '+daily_fits+'회 · 결과 확인 '+count(windows)+'개 · 마지막 '+pending+'개 제외</p>'+
+    '<p>실제 가격 변화 분류 · 상승 '+count(outcomes.LONG)+'개 · 중립 '+count(outcomes.WAIT)+'개 · 하락 '+count(outcomes.SHORT)+'개</p>'+
+    '<div class="score-cards">'+cards+'</div>'+
+    '<p>브라이어 점수는 상승·하락·중립의 예측 확률과 실제 결과의 차이를 제곱해 더한 뒤 평균한 값입니다. 낮을수록 오차가 작습니다. 각 모델의 학습 기간에 관측한 세 범주의 빈도를 비교 기준으로 사용합니다.</p>'+
+    '<details><summary>7개 시작점의 오차와 평가 방법</summary>'+
+    '<p>모델 오차 다음에 기준 오차를 표시합니다. 첫 판단 시점을 0~6봉씩 옮겨 7봉 간격으로 비교합니다. 위의 전체 점수는 채점한 개수에 따라 가중 평균했습니다.</p>'+
+    '<div class="scroll" tabindex="0" aria-label="시작점별 브라이어 점수"><table><thead><tr><th>시작점</th><th>대상</th>'+
+    names.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+pairs+'</tbody></table></div>'+
+    '<p>첫 2,016개 봉으로 학습한 뒤 288봉마다 직전 7일 자료로 갱신합니다. 판단 봉 이후 두 번째 봉과 여덟 번째 봉의 시가를 비교해 ±0.19% 이내를 중립으로 분류합니다. 채점하지 못한 예측은 평균과 관망 수에서 제외합니다.</p></details>'+
+    '<p>인접한 평가 시점의 가격 구간은 겹칩니다. 과거 자료를 재생한 결과이며 실시간 예측 실적이나 수익성을 보장하지 않습니다.</p>'
+  box.dataset.input=study.input_sha256
+}
+
 function backtest() {
+  if (page==='test') forecastEvaluation(data.evaluation)
   const base = data.trials[0], r = base.summary
   $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
     time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
@@ -489,7 +530,7 @@ function showReport() {
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
       comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
-      trial_digest:data.trials_path.split('/').at(-1),
+      evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
   const {market,close,source,asof,status,trials,comparison}=frozen
