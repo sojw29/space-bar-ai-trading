@@ -287,6 +287,15 @@ def run_workspace(observers,mobile_webkit):
             page.get_by_text("수집 지연",exact=True).wait_for()
             assert sum("/api/trials/" in url for url in resources)==1
             assert page.locator("#sheet").inner_text()==before
+            page.locator("#profile").click()
+            page.get_by_text("체험 계정 생성",exact=True).click()
+            save = page.get_by_text("현재 분석 저장",exact=True)
+            expect(save).to_be_disabled()
+            assert "보고서를 다시 작성" in page.locator("#sandbox").inner_text()
+            page.once("dialog",lambda dialog:dialog.accept())
+            page.get_by_text("계정 삭제",exact=True).click()
+            page.locator("#login-code").wait_for()
+            page.locator("#close-account").click()
             page.locator("#reissue").click()
             assert "수집 지연" in page.locator("#sheet").inner_text()
             assert "OKX 종가" not in page.locator("#sheet").inner_text()
@@ -322,7 +331,27 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#close-account").click()
             page.locator("#profile").click()
             page.get_by_text("현재 분석 저장",exact=True).click()
-            page.locator("#sandbox details").wait_for()
+            page.locator("#sandbox details summary").click()
+            archive = page.locator("#sandbox .saved-meeting")
+            archive.wait_for()
+            assert archive.locator(".saved-rule").count()==6
+            assert archive.locator(".saved-model").count()==3
+            assert archive.locator(".saved-model").filter(has_text="중립 ").count()==3
+            assert "5개 봉 가격 변화" in archive.inner_text()
+            assert "직전 20개 봉 범위" in archive.inner_text()
+            assert "UTC" in archive.inner_text()
+            assert "저장되지 않았습니다" not in archive.inner_text()
+            assert page.locator("#sandbox").evaluate("el=>el.scrollWidth<=el.clientWidth")
+            saved_text = archive.inner_text()
+            with page.expect_download() as downloaded:
+                archive.get_by_text("저장한 회의록 JSON").click()
+            saved = json.loads(downloaded.value.path().read_bytes())
+            assert saved["meeting"]==app.latest["meeting"]
+            # Tuples of model features are arrays on the wire.
+            assert saved["models"]==json.loads(json.dumps(app.latest["models"],allow_nan=False))
+            assert saved["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
+            assert saved["orders_enabled"] is False and code not in json.dumps(saved)
+            assert not set(saved).intersection({"news","account","history","receipts","bars","observations"})
             page.get_by_text("거절 테스트",exact=True).click()
             page.get_by_text("거절 처리했습니다.",exact=True).wait_for()
             page.get_by_text("승인 테스트",exact=True).click()
@@ -333,9 +362,18 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#login-code").wait_for()
             assert page.locator("#sandbox details").count()==0
             assert code not in page.content()
+            # Keep reading the saved meeting after the market has moved.
+            clock[0] = NOW + timedelta(minutes=10)
+            with patch("agents.analysis_app.fetch_public",return_value=market(2)):
+                app.update("market")
+            assert app.latest["close_ms"]!=saved["close_ms"]
+            with page.expect_response("**/api/analysis"):
+                page.evaluate("document.querySelector('#refresh').click()")
             page.locator("#login-code").fill(code)
             page.get_by_text("로그인",exact=True).click()
-            page.locator("#sandbox details").wait_for()
+            page.locator("#sandbox details summary").click()
+            archive.wait_for()
+            assert archive.inner_text()==saved_text
             assert code not in page.content()
             page.once("dialog",lambda dialog:dialog.accept())
             page.get_by_text("계정 삭제",exact=True).click()
@@ -344,7 +382,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#close-account").click()
             # A failed worker suppresses all panel claims without losing the rules.
             with patch("agents.analysis_app.isolated",side_effect=ValueError("test")), \
-                    patch("agents.analysis_app.fetch_public",return_value=market(1)):
+                    patch("agents.analysis_app.fetch_public",return_value=market(2)):
                 app.update("market")
             page.locator('nav [href="#meeting"]').click()
             page.locator("#refresh").click()

@@ -45,6 +45,35 @@ class AccountTests(unittest.TestCase):
         result,_ = self.store.handle(payload,token,lambda:dict(self.report(),asof="later"))
         self.assertEqual(result["history"][0]["asof"],"later")
 
+    def test_saved_rule_inputs_are_bounded_and_verified_before_save(self):
+        owner, token = self.call("create")
+        report = self.report()
+        report["news"] = {"articles": ["excluded headline"]}
+        bars = [dict(close=100+i, low=90+i, high=110+i) for i in range(22)]
+        bars[0]["low"] = 1
+        bars[-1]["high"] = 1000
+        report["market"]["bars"] = bars
+        doc = snapshot(report)
+        self.assertEqual(doc["rule_inputs"], dict(low_20=91, high_20=130, close_5_ago=116))
+        payload = dict(action="save", account=owner["id"], close_ms=self.stamp,
+                       snapshot_id=snapshot_id(doc))
+        for i, key, value in [(1, "low", 89), (-2, "high", 150), (-6, "close", 117)]:
+            with self.subTest(key=key):
+                previous = bars[i][key]
+                bars[i][key] = value
+                with self.assertRaises(ValueError):
+                    self.store.handle(payload, token, lambda:report)
+                bars[i][key] = previous
+        self.assertEqual(self.call("view", token)[0]["history"], [])
+        saved, _ = self.store.handle(payload, token, lambda:report)
+        self.assertEqual(saved["history"], [doc])
+        self.assertNotIn("bars", doc)
+        self.assertNotIn("news", doc)
+        bars[-6]["close"] = 117
+        payload["snapshot_id"] = snapshot_id(snapshot(report))
+        self.store.handle(payload, token, lambda:report)
+        self.assertEqual(self.call("view", token)[0]["history"], [doc])
+
     def test_generated_credentials_rotate_are_hashed_and_expire(self):
         account,token = self.call("create")
         for flag in ("Secure","HttpOnly","SameSite=Strict","__Host-","Path=/"):

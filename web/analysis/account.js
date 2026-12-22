@@ -1,11 +1,12 @@
 // Only loaded when the owner explicitly enables the isolated sandbox.
 const $ = id => document.getElementById(id)
 const labels = {approve_test:'승인',decline_test:'거절',cancel_test:'해지'}
-const verdict = {WAIT:'관망',SHORT:'하락',LONG:'상승'}
 const message = {approve_test:'승인 처리했습니다.',decline_test:'거절 처리했습니다.',cancel_test:'해지했습니다.',
   save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'체험 계정과 저장 자료를 삭제했습니다.'}
 
-export function attach(current, format) {
+export function attach(current, format, helpers) {
+  const {analysisNotes,decision:verdict,outcomeLabel,reason,number,excludedDirections,reviewMessage,downloadJSON}=helpers
+  const stamp=ms=>format(ms)+' '+$('zone').textContent
   const dialog = $('sandbox')
   const open = $('profile')
   const body = $('account-body')
@@ -23,6 +24,51 @@ export function attach(current, format) {
     const node=element('button',text,parent)
     node.onclick=()=>request(action)
     return node
+  }
+  function savedMeeting(doc) {
+    const {meeting,models}=doc
+    const {agents,commander}=meeting.analysis
+    const item=element('details','')
+    const label={CURRENT:'수집',DELAYED:'지연',HISTORY:'과거'}[doc.status]
+    element('summary',stamp(doc.close_ms)+' · '+label+' · '+verdict[meeting.verdict],item)
+    // Build long records only when opened. No current quotes or model results
+    // may replace missing evidence from an older snapshot.
+    item.ontoggle=()=>{
+      if (!item.open || item.childElementCount>1) return
+      const sheet=element('div','',item)
+      sheet.className='saved-meeting'
+      element('b',doc.source+' · BTC / USDT · '+number(doc.close)+' USDT',sheet)
+      element('p','저장 시점 '+stamp(doc.asof),sheet)
+      element('h4','규칙 표결 · '+verdict[meeting.verdict],sheet)
+      element('p','상승 '+commander.long_votes+' · 하락 '+commander.short_votes+' · 관망 '+
+        (agents.length-commander.long_votes-commander.short_votes)+' · '+reason[meeting.review],sheet)
+      element('p',commander.risk_veto?'변동성 한도 초과':'변동성 한도 이내',sheet)
+      const notes=analysisNotes(doc)
+      for (const vote of agents) {
+        const row=element('div','',sheet)
+        row.className='saved-rule'
+        element('b',vote.agent+' · '+verdict[vote.decision],row)
+        element('small',notes[vote.agent],row)
+      }
+      element('h4','모델 교차 검토 · '+(models?verdict[models.decision]:'미제공'),sheet)
+      if (models) {
+        element('p',[reason[models.reason],excludedDirections(doc)].filter(Boolean).join(' · '),sheet)
+        for (const vote of models.votes) {
+          const row=element('div','',sheet)
+          row.className='saved-model'
+          element('b',vote.agent+' · '+verdict[vote.decision],row)
+          element('small',reason[vote.reason],row)
+          if (vote.probabilities) element('small',['LONG','WAIT','SHORT'].map(side=>
+            outcomeLabel[side]+' '+number(vote.probabilities[side]*100,1)+'%').join(' · '),row)
+          const peer=models.peer_reviews.find(p=>p.agent===vote.agent)
+          if (peer?.opposition.length) element('small','반대 · '+peer.opposition.join(', '),row)
+          if (peer?.support.length) element('small','지지 · '+peer.support.join(', '),row)
+        }
+        element('p','확률은 가격 방향에 대한 모델 추정치입니다. 거래 승률을 나타내지 않습니다.',sheet)
+      } else element('p',reviewMessage(doc),sheet)
+      const download=element('button','저장한 회의록 JSON',sheet)
+      download.onclick=()=>downloadJSON(doc,'SPACE-BAR-MEETING-'+doc.close_ms+'.json')
+    }
   }
   function render(result) {
     member=result.signed_in ? result : null
@@ -62,16 +108,12 @@ export function attach(current, format) {
     const save=button('현재 분석 저장','save')
     save.className='primary'
     save.disabled=!reviewed || member.history.some(r=>r.close_ms===reviewed.market.close_ms)
-    if (reviewed) element('p',format(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])
-    if (!reviewed) element('p','연결 상태를 확인한 뒤 다시 열어주세요.')
-    for (const doc of member.history) {
-      const item=element('details','')
-      const label={CURRENT:'수집',DELAYED:'지연',HISTORY:'과거'}[doc.status]
-      element('summary',format(doc.close_ms)+' · '+label+' · '+verdict[doc.meeting.verdict],item)
-      element('p',doc.source+' BTC / USDT · '+doc.close.toLocaleString('en-US')+' USDT',item)
-      element('p',doc.meeting.analysis.agents.map(v=>v.agent+' '+verdict[v.decision]).join(' · '),item)
-      if (doc.models) element('p','모델 검토 · '+verdict[doc.models.decision],item)
-    }
+    if (reviewed) element('p',stamp(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])
+    if (!reviewed) element('p',location.hash==='#report'?
+      '보고서와 최신 분석이 일치하는지 확인할 수 없습니다. 연결을 확인하고 보고서를 다시 작성하세요.':
+      '현재 분석을 저장할 수 없습니다. 연결 상태와 최신 봉을 확인한 뒤 다시 열어주세요.')
+    element('p','마감 시점의 시세와 회의록을 저장합니다. 뉴스와 모의 원장은 포함되지 않습니다.')
+    for (const doc of member.history) savedMeeting(doc)
     element('h3','구독 결제 테스트')
     element('p','실제 청구 0원 · 자동 갱신 없음. 프리미엄은 보관 한도를 5개에서 30개로 늘립니다. 해지해도 기존 기록은 유지됩니다.')
     if (member.premium) button('해지 테스트','cancel_test')

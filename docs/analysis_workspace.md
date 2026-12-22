@@ -398,7 +398,23 @@ The HTTP loopback test cookie lacks the Secure flag.
   before insertion. On a changed analysis, reopen the dialog to review
   the new one. Reload older clients after updating the server. At most one
   immutable record is stored for each close per account. A delayed record
-  retains its source and status.
+  retains its source and status. While viewing a frozen report, saving
+  is disabled if the current primary analysis differs from the displayed
+  one. **다시 작성** creates a report for the latest loaded analysis.
+  The report JSON's `snapshot_id` refers to the primary evidence as
+  supplied by the server. It does not bind later client connectivity,
+  headlines, the secondary venue or observation logs.
+- Expand an entry under **내 분석 보관함** to review the six votes, risk
+  decision, model probabilities and peer responses at that close.
+  The only additional prices stored in `rule_inputs` are the preceding
+  20 bars' low and high and the close five bars earlier. Records saved
+  before this change stay readable and mark the missing prices. The
+  display never fills missing evidence from the current chart.
+- **저장한 회의록 JSON** downloads one saved market and model record.
+  It excludes the account identifier, login code, receipts, unrelated
+  records, news, raw candle history and paper ledger. Use the separate
+  analysis report JSON for the news and observation context at report
+  time. Store exports privately. Account deletion cannot revoke downloads.
 - The three plan controls exercise success, decline and cancellation with
   zero charge and no provider. A version check rejects concurrent replays.
   The service retains the last 20 test receipts. Approval increases the
