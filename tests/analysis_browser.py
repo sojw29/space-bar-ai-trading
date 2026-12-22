@@ -200,6 +200,8 @@ def check_chart_recovery(page, app, clock):
     assert app.latest is previous
     page.locator("#refresh").click()
     expect(page.locator("#notice")).to_contain_text("기존 확정봉 값 변경")
+    expect(page.locator("#ballot-clock")).to_contain_text("갱신 지연")
+    expect(page.locator("#jump-ballots")).to_have_text("이전 판단 보기")
     records = page.locator("#chart-incidents")
     page.locator("#quality").evaluate("el=>el.open=true")
     expect(records).to_contain_text("복구 미확인")
@@ -252,6 +254,37 @@ def check_chart_recovery(page, app, clock):
     page.locator('nav [href="#home"]').click()
     expect(records.locator(".recovered")).to_have_count(1)
     assert "복구 미확인" not in page.locator("#notice").inner_text()
+
+
+def check_home_ballots(page):
+    page.set_viewport_size({"width":320,"height":740})
+    shortcut=page.locator("#jump-ballots")
+    expect(shortcut).to_have_text("규칙 상승 · AI 관망")
+    shortcut.tap()
+    expect(page.locator("#ballot-title")).to_be_focused()
+    expect(page.locator("#ballot-clock")).to_contain_text("2025-01-01 21:00 KST")
+    expect(page.locator("#outcome strong")).to_have_text("상승")
+    expect(page.locator("#outcome b")).to_have_text("관망")
+    expect(page.locator("#outcome")).to_contain_text("모델 간 방향 충돌")
+    rows=page.locator("#agents details")
+    assert rows.locator(".model-side").all_text_contents()==["하락","관망","상승","—","—","—"]
+    expect(rows.locator(".signal")).to_have_count(6)
+    atlas=rows.first
+    atlas.locator("summary").tap()
+    expect(atlas).to_contain_text("MA 50 대비 MA 20 +1.5393%")
+    expect(atlas).to_contain_text("반대 ECHO")
+    expect(atlas).to_contain_text("확률은 거래 승률이 아닙니다.")
+    assert page.evaluate("document.body.scrollWidth<=innerWidth")
+    page.locator("#zone").click()
+    expect(page.locator("#ballot-clock")).to_contain_text("12:00 UTC")
+    expect(atlas.locator(".ballot-detail")).to_be_visible()
+    page.locator("#zone").click()
+    pulse=rows.nth(3)
+    pulse.locator("summary").press("Enter")
+    expect(atlas.locator(".ballot-detail")).to_be_hidden()
+    expect(pulse.locator(".ballot-detail")).to_contain_text("5개 봉 가격 변화")
+    expect(pulse.locator(".ballot-probability")).to_have_count(0)
+    pulse.locator("summary").press("Enter")
 
 
 def check_touch_chart(page):
@@ -551,6 +584,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            check_home_ballots(page)
             check_touch_chart(page)
             page.locator("#studies summary").tap()
             label = page.locator("#study-label").inner_text()
@@ -709,6 +743,8 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#comparison").wait_for(state="hidden")
             expect(page.locator("#pair-votes")).to_be_empty()
             assert "최근 봉 확인" not in page.locator("#observation-label").inner_text()
+            expect(page.locator("#ballot-clock")).to_contain_text("연결 끊김")
+            expect(page.locator("#jump-ballots")).to_have_text("이전 판단 보기")
             assert "24시간 충족" not in page.locator("#venue-logs").inner_text()
             assert page.locator("#venue-logs").inner_text().count("이전 검산 기록")==2
             assert "bp" not in page.locator("#quality-label").inner_text()
@@ -1195,6 +1231,11 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#health.good").is_visible()
             assert "보류" in page.locator("#rounds").inner_text()
             assert page.locator("#meeting .model-alignment,#meeting .model-inputs,#meeting .vote-diagnostics").count()==0
+            page.locator('nav [href="#home"]').click()
+            expect(page.locator("#outcome b")).to_have_text("미제공")
+            assert page.locator("#agents .model-side").all_text_contents()==["미제공"]*3+["—"]*3
+            expect(page.locator("#agents .ballot-probability")).to_have_count(0)
+            expect(page.locator("#agents .signal")).to_have_count(6)
             check_rejected_exit(page,app)
             # A later verified window permits recovery and a strictly prior daily refit.
             for i in (155,288):

@@ -40,7 +40,8 @@
       <section class="market">
         <div class="row instrument">
           <div class="pair"><svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#ff9617"/><text x="20" y="29" text-anchor="middle" fill="white" font-size="25" font-weight="bold" transform="rotate(14 20 20)">₿</text></svg>
-          <div><h2>BTC<span> / </span>USDT</h2><small id="source"></small></div></div>
+          <div><h2>BTC<span> / </span>USDT</h2><small id="source"></small></div>
+          <button id="jump-ballots" aria-controls="ballots"><span></span><i data-icon="arrow"></i></button></div>
           <div class="switch" id="ranges" aria-label="차트 표시 기간">
             <button data-hours="1">1시간</button><button data-hours="3">3시간</button><button data-hours="6" aria-pressed="true">6시간</button><button data-hours="12">12시간</button>
           </div>
@@ -86,11 +87,14 @@
           </div>
         </details>
       </section>
-      <section class="panel">
-        <div class="row"><h2><i data-icon="spark"></i>분석가 회의</h2><a href="#meeting">회의록 <i data-icon="arrow"></i></a></div>
+      <section class="panel" id="ballots" aria-labelledby="ballot-title">
+        <div class="row"><h2 id="ballot-title" tabindex="-1"><i data-icon="spark"></i>분석가 회의</h2><a href="#meeting">회의록 <i data-icon="arrow"></i></a></div>
+        <small id="ballot-clock" role="status"></small>
         <div id="outcome"></div>
         <div id="votes"></div>
+        <div class="ballot-columns ballot-head" aria-hidden="true"><span>분석가별 근거</span><span>규칙</span><span>AI</span></div>
         <div id="agents"></div>
+        <p id="ballot-note">AI 의견은 모의매매에 반영하지 않습니다. ‘—’는 해당 AI 모델이 없다는 뜻입니다.</p>
       </section>
       <section id="observation-panel" hidden>
         <div class="row"><h2><i data-icon="shield"></i>모의 운용</h2><a href="#paper">모의 원장 <i data-icon="arrow"></i></a></div>

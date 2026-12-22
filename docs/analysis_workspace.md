@@ -53,6 +53,20 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   risk veto and review before publishing each market view. Three local
   logistic models review later bars separately. The backtest never
   consumes these opinions or headlines.
+* On the home page, **분석가 회의** compares the final rule decision with
+  the advisory AI review for the same close. The vote bar totals only
+  the six rule ballots. Expand an analyst by tapping the row or pressing
+  Enter to inspect the rule evidence and, when available, the matching
+  model's inputs, vote, peer review and class probabilities. Probabilities
+  classify price movements and do not measure the chance of a winning trade.
+  A rule decision to wait supplies no directional proposal to confirm.
+  The first three rows distinguish **관망** (a recorded vote to wait)
+  from **미제공** (no verified review). A dash marks a rule-only analyst.
+* On a narrow screen the shortcut beside BTC/USDT moves focus to the
+  panel. It stops showing directional results on disconnection, during
+  reconnection or when the close expires. Historical evidence remains
+  available under its original close and status. An expanded row follows
+  that analyst across updates. Use the frozen report for a fixed close.
 * The backtest begins flat with 10,000 USDT. It uses the existing policy,
   54 warm-up bars, next-open simulated fills and a separate double-cost
   replay. Both traces are reconciled against risk, settlement and equity
