@@ -523,6 +523,24 @@ models. Absence of a flag does not establish that consensus is possible.
 Short periods can differ from the overall result and should not be used
 to select a trading strategy.
 
+Select a period under **구간별 투표 불가 모델 수** to inspect how many
+of the three models are ruled out for each direction. Select it again
+to return to all periods. A missing bound is reported separately.
+The all-period cards count blocked periods for each model and direction.
+The frozen print sheet summarizes consensus exclusions across all
+mature periods regardless of the on-screen selection.
+
+For each period, `agents.<name>.directions` holds the vote count,
+observed peak probability and peak lead for LONG and SHORT, and the
+joint probability and lead bounds for that fit. The lead is the
+direction's probability minus the larger competing probability on the
+same bar. It can be negative. The two peaks need not occur on the same
+bar. Peaks stay null without scored ballots. Stored peaks use fractions
+and bounds use basis points. The UI converts these to percentages and
+percentage points. Reconciliation checks the unrounded observations
+against the bounds before displaying the evaluation. Bounds use only
+the fit available at the time. No threshold is chosen from the results.
+
 The frozen JSON includes the compact results and normalized input digest.
 The sandbox record retains the digest only. The print sheet remains
 focused on the selected market close. This is hypothetical replay and

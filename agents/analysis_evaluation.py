@@ -26,6 +26,25 @@ def _pool(groups, name):
                 brier=mean("brier"), frequency_brier=mean("frequency_brier"))
 
 
+def _record_directions(directions, vote):
+    """Measure each direction against the strongest rival on the same bar."""
+    probabilities = vote["probabilities"]
+    if probabilities is None:
+        return
+    for side, row in directions.items():
+        probability = probabilities[side]
+        lead = probability - max(probabilities[k] for k in CLASSES if k != side)
+        bound = row["bound"]
+        if bound and (probability * 10000 > bound["probability_bp"]
+                      or lead * 10000 > bound["lead_bp"]):
+            raise ValueError("FORECAST_BOUND_MISMATCH")
+        row["votes"] += int(vote["decision"] == side)
+        if row["peak_probability"] is None or probability > row["peak_probability"]:
+            row["peak_probability"] = probability
+        if row["peak_lead"] is None or lead > row["peak_lead"]:
+            row["peak_lead"] = lead
+
+
 def _fit_diagnostics(rows, count, run, pooled):
     """Recheck ballots by training period against the frozen seven-grid replay."""
     # DailyModels reuses the replay's cached fits. Do not touch live models
@@ -45,6 +64,13 @@ def _fit_diagnostics(rows, count, run, pooled):
                 or original["trained_through_ms"] != cutoff
                 or any(m.trained_through_ms != cutoff for m in panel.models)):
             raise ValueError("INVALID_FIT_WINDOW")
+        limits = joint_vote_limits(panel)
+        directions = {
+            name: {side: dict(bound=limits["bounds"][name][side], votes=0,
+                              peak_probability=None, peak_lead=None)
+                   for side in ("LONG", "SHORT")}
+            for name in FEATURES
+        }
         outcomes = Counter()
         scores = PairedScores(daily.references)
         reasons = {name: Counter() for name in FEATURES}
@@ -54,6 +80,7 @@ def _fit_diagnostics(rows, count, run, pooled):
             for model in panel.models:
                 vote = model.predict(window)
                 verify_prediction(vote, FEATURES[model.name](window), model)
+                _record_directions(directions[model.name], vote)
                 reasons[model.name][vote["reason"]] += 1
                 votes.append(vote)
             outcome = label(rows, i+1)
@@ -63,11 +90,14 @@ def _fit_diagnostics(rows, count, run, pooled):
         for name, score in scores.report().items():
             agents[name] = {key: score[key] for key in ("scored", "directional", "brier", "frequency_brier")}
             agents[name]["reasons"] = dict(reasons[name])
+            agents[name]["directions"] = directions[name]
+            if score["directional"] != sum(d["votes"] for d in directions[name].values()):
+                raise ValueError("FORECAST_DIRECTION_MISMATCH")
         periods.append(dict(first_close_ms=rows[start]["timestamp_ms"]+INTERVAL_MS,
                             last_close_ms=rows[stop-1]["timestamp_ms"]+INTERVAL_MS,
                             trained_through_ms=cutoff, windows=stop-start, agents=agents,
                             outcomes={k: outcomes[k] for k in CLASSES},
-                            excluded_consensus=joint_vote_limits(panel)["excluded_consensus"]))
+                            excluded_consensus=limits["excluded_consensus"]))
 
     grids = run["timing_sensitivity"]["grids"]
     for outcome in CLASSES:

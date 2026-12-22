@@ -61,6 +61,11 @@ class ForecastEvaluationTests(unittest.TestCase):
         self.assertEqual(result["windows"],7)
         score = result["periods"][0]["agents"]["ORBIT"]
         self.assertEqual(score["reasons"],{"MISSING_FEATURE":7})
+        for direction in score["directions"].values():
+            self.assertIsNone(direction["peak_probability"])
+            self.assertIsNone(direction["peak_lead"])
+            self.assertIsNotNone(direction["bound"])
+            self.assertEqual(direction["votes"],0)
         self.assertIsNone(score["brier"])
         self.assertIsNone(score["frequency_brier"])
 
@@ -79,7 +84,8 @@ class ForecastEvaluationTests(unittest.TestCase):
             model_set = train(seed)
             self.assertEqual(period["trained_through_ms"],seed[-1]["timestamp_ms"])
             self.assertEqual(period["first_close_ms"],rows[start+1]["timestamp_ms"])
-            self.assertEqual(period["excluded_consensus"],joint_vote_limits(model_set)["excluded_consensus"])
+            limits = joint_vote_limits(model_set)
+            self.assertEqual(period["excluded_consensus"],limits["excluded_consensus"])
             labels = Counter(label(seed,k+1) for k in range(54,len(seed)-8))
             ref = {k:labels[k]/sum(labels.values()) for k in CLASSES}
             indices = range(start,start+period["windows"])
@@ -92,6 +98,13 @@ class ForecastEvaluationTests(unittest.TestCase):
                 scores = [(v["probabilities"],label(rows,i+1)) for i,v in zip(indices,votes)
                           if v["probabilities"] is not None]
                 self.assertEqual(agent["scored"],len(scores))
+                for side in ("LONG","SHORT"):
+                    direction = agent["directions"][side]
+                    self.assertEqual(direction["bound"],limits["bounds"][model.name][side])
+                    self.assertEqual(direction["votes"],sum(v["decision"]==side for v in votes))
+                    self.assertEqual(direction["peak_probability"],max(p[side] for p,_ in scores))
+                    leads = [min(p[side]-p[k] for k in CLASSES if k!=side) for p,_ in scores]
+                    self.assertEqual(direction["peak_lead"],max(leads))
                 self.assertEqual(agent["directional"],sum(v["decision"]!="WAIT" for v in votes))
                 self.assertAlmostEqual(agent["brier"],sum((p[k]-int(k==t))**2
                                        for p,t in scores for k in CLASSES)/len(scores))
@@ -114,6 +127,22 @@ class ForecastEvaluationTests(unittest.TestCase):
         for agent in agents.values():
             self.assertEqual(agent["reasons"],{"INSUFFICIENT_TRAINING":7})
             self.assertEqual(agent["scored"],0)
+            for d in agent["directions"].values():
+                self.assertEqual(d,dict(bound=None,peak_probability=None,peak_lead=None,votes=0))
+
+    def test_impossible_probability_or_lead_blocks_historical_diagnostics(self):
+        rows = history(TRAIN_BARS+15)
+        panel = train(rows[:TRAIN_BARS])
+        vote = panel.models[0].predict(rows[TRAIN_BARS-54:TRAIN_BARS+1])
+        side = max(vote["probabilities"],key=vote["probabilities"].get)
+        self.assertIn(side, ("LONG","SHORT"))
+        for key in ("probability_bp","lead_bp"):
+            with self.subTest(key=key):
+                limits = joint_vote_limits(panel)
+                limits["bounds"]["ATLAS"][side][key] = 0
+                with patch("agents.analysis_evaluation.joint_vote_limits",return_value=limits):
+                    with self.assertRaisesRegex(ValueError,"FORECAST_BOUND_MISMATCH"):
+                        evaluate(rows,now=NOW)
 
     def test_conflicting_original_replay_cannot_be_displayed(self):
         rows = history(TRAIN_BARS+15)
