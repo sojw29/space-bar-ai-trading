@@ -22,7 +22,7 @@
       <button id="zone" aria-label="표시 시간대 전환">KST</button>
       <button id="install" title="앱 설치 안내" aria-label="앱 설치 안내" data-icon="phone"></button>
       <button id="profile" aria-label="내 보관함" title="내 보관함" hidden data-icon="profile"></button>
-      <a id="export" href="#report"><i data-icon="news"></i>분석 보고서</a>
+      <a id="export" href="#report"><i data-icon="news"></i>시장 보고서</a>
     </div>
   </div>
 </header>
@@ -74,11 +74,15 @@
         <div id="votes"></div>
         <div id="agents"></div>
       </section>
-      <details id="observation-log" hidden>
-        <summary>모의 관측 일지 <span id="observation-label"></span></summary>
-        <div id="venue-logs"></div>
-        <p>별도 모의 운용 기록입니다. 시세와 뉴스 각각 5분 간격으로 289개 봉을 24시간 이상 연속 확인해야 합니다. 장애 후 보충한 봉은 직접 관측으로 세지 않습니다. 관측 기준 충족만으로 무인 운용을 승인하지 않습니다.</p>
-      </details>
+      <section id="observation-panel" hidden>
+        <div class="row"><h2><i data-icon="shield"></i>모의 운용</h2><a href="#paper">모의 원장 <i data-icon="arrow"></i></a></div>
+        <p id="paper-alert" role="status" hidden></p>
+        <details id="observation-log">
+          <summary>모의 관측 일지 <span id="observation-label"></span></summary>
+          <div id="venue-logs"></div>
+          <p>별도 모의 운용 기록입니다. 시세와 뉴스 각각 5분 간격으로 289개 봉을 24시간 이상 연속 확인해야 합니다. 장애 후 보충한 봉은 직접 관측으로 세지 않습니다. 관측 기준 충족만으로 무인 운용을 승인하지 않습니다.</p>
+        </details>
+      </section>
       <section class="headlines">
         <div class="row"><h2><i data-icon="news"></i>시장 뉴스</h2><a href="#news">전체 보기 <i data-icon="arrow"></i></a></div>
         <small id="news-status" role="status"></small>
@@ -88,6 +92,24 @@
         <div class="row"><h2><i data-icon="test"></i>전략 백테스트</h2><a href="#test">상세 결과 <i data-icon="arrow"></i></a></div>
         <div id="summary"></div>
       </section>
+    </div>
+    <div id="paper" hidden>
+      <section>
+        <div class="row">
+          <h2 id="paper-name"></h2>
+          <div class="switch" id="paper-venue" aria-label="모의 원장 거래소" role="group">
+            <button data-venue="bybit" aria-pressed="true">Bybit</button>
+            <button data-venue="okx" aria-pressed="false">OKX</button>
+          </div>
+        </div>
+        <p id="paper-message" role="status"></p>
+        <p>거래소별 모의 자금은 서로 독립적입니다. 실제 계정과 연결하지 않으며 모델 의견은 모의 체결에 사용하지 않습니다.</p>
+      </section>
+      <div id="paper-ledger" hidden>
+        <section id="paper-equity"></section>
+        <section id="paper-risk"></section>
+        <section id="paper-trades"></section>
+      </div>
     </div>
     <div id="office" class="grid" hidden>
       <section class="studio">

@@ -122,7 +122,27 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .story span{font-weight:500;overflow-wrap:anywhere}
 .story .tags{display:block;color:#5868ac;white-space:normal}
 .story small{margin-left:auto;white-space:nowrap;font-size:12px}
-#observation-log{grid-column:1/-1;background:white;border:1px solid var(--border);border-radius:15px;padding:14px 20px;min-width:0}
+#observation-panel{grid-column:1/-1}
+#observation-panel .row a{color:var(--blue);min-height:34px;font-weight:600}
+#observation-log{border-top:1px solid var(--border);padding-top:10px;margin-top:12px}
+#paper-message,#paper-alert,.paper-decision{padding:10px 14px;border-radius:10px;font-weight:600;margin:13px 0}
+#paper-message{background:#edf9f6;color:#08775f}
+#paper-alert,#paper-message.warning{background:#fff6dc;color:#8c5400}
+.paper-decision{background:#eff4ff;color:#254ab6}
+#paper-ledger{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;min-width:0}
+#paper-venue button{min-height:36px;min-width:62px}
+#paper-equity .row{margin:15px 0}
+#paper-equity strong{font-size:clamp(22px,2vw,28px);letter-spacing:-.035em}
+#paper-ledger .stats{padding:15px 0;border-bottom:1px solid var(--border)}
+#paper-ledger .stats div{min-width:0}
+#paper-ledger p:not(.paper-decision){margin-top:10px}
+#paper-trades{grid-column:1/-1}
+#paper-trades ol{list-style:none;margin:14px 0;padding:0;border-bottom:1px solid var(--border)}
+#paper-trades li{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--border)}
+#paper-trades li div:last-child{text-align:right}
+#paper-trades li div p{margin-top:4px}
+@media(max-width:1190px){#paper-ledger .stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){#paper-ledger{grid-template-columns:minmax(0,1fr)}}
 #observation-log summary{cursor:pointer;font-size:15px;font-weight:600;line-height:1.8}
 #observation-label{color:#08775f;font-size:13px;float:right}
 #observation-label.warning{color:#8c5400}
@@ -132,7 +152,8 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #venue-logs .incident{color:#864d00}
 #venue-logs p{margin:6px 0}
 @media(max-width:620px){
-  #observation-log{padding:12px}
+  #paper-trades li{display:grid;gap:4px}
+  #paper-trades li div:last-child{text-align:left}
   #observation-label{float:none;display:block;font-size:12px}
   #venue-logs article{padding:12px}
 }
