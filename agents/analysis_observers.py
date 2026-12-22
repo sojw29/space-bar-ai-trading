@@ -199,7 +199,7 @@ def _forward_scores(review, now, evidence, records, references):
     """Keep the precommitted scoring grid separate from every-bar paper decisions."""
     scores = {key:review[key] for key in (
         "recorded", "matured", "pending", "gap", "missing", "awaiting_record",
-        "daily_fits", "class_counts", "reference", "latest_record_utc", "orders_enabled",
+        "daily_fits", "class_counts", "reference", "latest_record_utc", "forecast_timing", "orders_enabled",
         "used_for_book", "validated_edge")}
     scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
                   label_band_pct=100*LABEL_BAND, agents={})
@@ -332,11 +332,15 @@ class ObservationLog:
             state = prefix.checkpoint()
             # Never forward log lines, headlines, file paths, account details or raw ledger rows.
             coverage = health["coverage_runs"]
+            runs = health["failure_runs"]
             view = dict(checked=checked.isoformat(), last_poll=health["last_poll_utc"],
                         close_ms=slot_ms(datetime.fromisoformat(result["latest_utc"])),
                         observations=result["observations"], backfilled=result["backfilled"],
                         attempts=health["attempts"], failures=health["failures"],
-                        incident=health["failure_runs"]["latest"],
+                        incident=runs["latest"],
+                        recovery=dict(total=runs["total"], same_slot=runs["same_slot"],
+                                      later_slot=runs["later_slot"], last_failure_utc=health["last_failure_utc"],
+                                      duplicates=health["duplicates"]),
                         market_run=coverage["market"]["bars"], news_run=coverage["news"]["bars"],
                         required_bars=coverage["required_bars"],
                         recent_closes=_recent_closes(result),

@@ -893,14 +893,67 @@ function visibleObservations(now=viewTime()) {
   return result
 }
 
-function recoveryNote(incident) {
-  if (!incident) return '<p>기록된 요청 실패가 없습니다.</p>'
-  const code=incident.last_code
-  const label=code.endsWith('RATE_LIMITED')?'요청 제한':code.includes('TIMEOUT')?'시간 초과':'수집 오류'
-  const detail=incident.recovery==='PENDING'?'복구 대기':
-    (incident.recovery==='SAME_SLOT'?'같은 봉에서 복구':'이후 봉에서 복구')+' · '+number(incident.elapsed_ms/1000,1)+'초 소요'
-  return '<p class="incident">'+time(incident.first_failure_utc)+' · '+label+'<br>'+detail+'</p>'
+function pollReason(code) {
+  if (code.endsWith('RATE_LIMITED')) return '요청 제한'
+  if (code.includes('TIMEOUT')) return '시간 초과'
+  if (code.startsWith('STALE_')) return '최신 봉 확인 실패'
+  if (code.endsWith('WINDOW_EXPIRED')) return '수집 시간 초과'
+  if (code==='NETWORK_ERROR' || code==='CONNECTION_FAILED') return '통신 오류'
+  if (code==='MARKET_SERVER_ERROR' || code==='TEMPORARY_HTTP_FAILURE') return '서버 오류'
+  if (code==='REVISED_CLOSED_CANDLE') return '확정봉 변경'
+  return code==='UNCLASSIFIED'?'원인 미분류':'수집 오류'
 }
+
+function recoveryNote(view) {
+  const {incident:r,recovery}=view
+  if (!r) return '<p>기록된 요청 실패가 없습니다.</p>'
+  const stamp=value=>time(value,true,true)
+  const last=r.failures>1 && recovery?'<br>마지막 실패 '+stamp(recovery.last_failure_utc)+' · '+pollReason(r.last_code):''
+  const pending=r.recovery==='PENDING'
+  const detail=pending?'복구 대기':(r.recovery==='SAME_SLOT'?'같은 봉에서 복구':'이후 봉에서 복구')+
+    ' · '+number(r.elapsed_ms/1000,3)+'초 소요<br>'+stamp(r.next_success_utc)+' · '+(r.inserted?'새 봉 저장':'기존 봉 재확인')
+  return '<p class="incident'+(pending?' pending':'')+'"><b>최근 장애 · 연속 '+count(r.failures)+'회 실패</b><br>'+
+    '첫 실패 '+stamp(r.first_failure_utc)+' · '+pollReason(r.first_code)+last+'<br>'+detail+'</p>'
+}
+
+function forecastTiming(view) {
+  const f=view.forecasts
+  if (!f) return ''
+  if (f.status!=='VERIFIED') return '<p>예측 기록 검산 실패 · 소요 시간 미제공</p>'
+  const timing=f.forecast_timing
+  if (!timing) return ''
+  const {latest,tightest}=timing
+  const seconds=us=>us>0 && us<1000?'0.001초 미만':number(us/1e6,3)+'초'
+  const close=row=>row.signal_ms+300000
+  const behind=close(latest)!==view.close_ms
+  return '<div class="forecast-clock"><b>예측 기록 시간 · '+count(timing.samples)+'건</b>'+
+    '<p>마지막 예측 기준 봉 마감 '+time(close(latest))+'<br>기록 시각 '+time(f.latest_record_utc,true,true)+'</p>'+
+    (behind?'<p class="pending">최근 관측 봉의 예측 기록이 없습니다.</p>':'')+
+    '<p>마감 → 수집 '+seconds(latest.close_to_observation_us)+'<br>수집 → 기록 '+seconds(latest.observation_to_issue_us)+
+    '<br>마감 → 기록 '+seconds(latest.elapsed_us)+' · 95백분위 '+seconds(timing.p95_elapsed_us)+'</p>'+
+    '<p>기록 기한까지 최소 여유 '+seconds(tightest.remaining_us)+'<br>'+time(close(tightest))+' 마감 봉 기준</p></div>'
+}
+
+function pollSummary(view) {
+  if (!view?.checked) return '<p>검증된 관측 기록이 없습니다.</p>'
+  const r=view.recovery
+  const runs=r && r.total?'<p>장애 '+count(r.total)+'건 · 같은 봉 복구 '+count(r.same_slot)+'건 · 이후 봉 복구 '+
+    count(r.later_slot)+'건'+(view.incident.recovery==='PENDING'?' · 대기 1건':'')+'</p>':''
+  return '<div class="poll-summary"><b>수집 기록 · '+$('zone').textContent+'</b>'+
+    '<p>마지막 요청 '+time(view.last_poll,true,true)+'<br>요청 '+count(view.attempts)+'회 · 실패 '+count(view.failures)+'회'+
+    (r?' · 기존 봉 재확인 '+count(r.duplicates)+'회':'')+'</p>'+runs+recoveryNote(view)+forecastTiming(view)+'</div>'
+}
+
+function reportPolls(observations) {
+  const rows=Object.entries(observations).map(([venue,v])=>
+    '<article><b>'+venueLabel[venue]+' · '+logStatus[v.status]+'</b>'+
+    (v.checked?'<p>직접 관측 '+count(v.observations)+'개 · 복구 봉 '+count(v.backfilled)+'개<br>연속 관측 · 시세 '+
+      count(v.market_run)+'개 · 뉴스 '+count(v.news_run)+'개</p>':'')+pollSummary(v)+'</article>')
+  return rows.length?'<div id="report-polls"><h3>모의 원장 · 수집 장애와 예측 기록</h3><div>'+rows.join('')+
+    '</div><p>'+pollMethod+'</p></div>':''
+}
+
+const pollMethod='연속 실패는 한 건의 장애로 묶습니다. 기존 봉 재확인은 직접 관측 수를 늘리지 않습니다. 예측 시간은 검산된 기록만 집계하며 기록 기한은 봉 마감 5분 뒤입니다.'
 
 const paperReason={
   CONFIRMED_LONG:'규칙 상승 합의', HOLD:'보유 유지', LONG_ONLY:'하락 의견 · 공매도 미지원',
@@ -1350,6 +1403,8 @@ function paperLedger() {
   $('paper-message').textContent=message
   $('paper-message').classList.toggle('warning',!current || !!warning)
   $('paper-news').innerHTML=view?journalNews(view):''
+  $('paper-polls').hidden=!view?.checked
+  $('paper-poll-detail').innerHTML=view?.checked?pollSummary(view)+'<p>'+pollMethod+'</p>':''
   if (!book) {
     for (const id of ['paper-equity','paper-risk','paper-levels','paper-trades']) $(id).replaceChildren()
     return
@@ -1426,7 +1481,7 @@ function observationHistory() {
       stats([['직접 관측',number(d.observations,0)+'개'],['복구 봉',number(d.backfilled,0)+'개'],
         ['수집 실패',number(d.failures,0)+'회']])+
       recentCloses(d.recent_closes)+coverageRuns(d)+journalNews(d)+
-      recoveryNote(d.incident)+'<small>일지 검산 '+time(d.checked)+' '+$('zone').textContent+'</small></article>'
+      pollSummary(d)+'<small>일지 검산 '+time(d.checked)+' '+$('zone').textContent+'</small></article>'
   }).join('')
 }
 
@@ -1858,6 +1913,7 @@ function showReport() {
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
     crossCheck+'<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
     reportRisk(frozen.observations)+
+    reportPolls(frozen.observations)+
     reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportDelayed(frozen.observations)+

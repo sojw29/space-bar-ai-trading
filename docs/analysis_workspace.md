@@ -355,6 +355,38 @@ the 24-hour completion label until the observer is current again.
 The report JSON includes `recent_closes` and `coverage` per verified
 venue. Interpret these historical fields together with the venue status.
 
+### Interpreting collection failures and forecast timing
+
+Open **수집 장애와 예측 기록** in the selected paper ledger or see the
+venue cards in the frozen report. The same fields appear in the home
+observation log. These figures describe the audited observer, independently
+of chart refreshes, live RSS availability and the separate supervision log.
+
+- A request either saves a new observation, confirms an existing bar
+  (`recovery.duplicates`), or fails. A sequence of failures counts as one
+  incident until the next reconciled success. `recovery.total` includes an
+  unresolved incident. The same-slot and later-slot counts include only
+  resolved incidents, classified by the five-minute UTC slots containing
+  the first failure and next success. The duration runs between those two
+  requests. The failure count and number of backfilled bars can differ.
+- The latest incident pairs its first and last failure times with their
+  respective reasons. A successful retry of an existing bar closes the
+  incident without creating another direct observation or restoring a
+  broken streak. An unverified ledger has no such metrics.
+- With a verified vote journal, `forecasts.forecast_timing` covers all
+  recorded forecasts, including those whose outcomes are still pending.
+  For each signal bar, the two stages run from close to observation and
+  from observation to recording. They include scheduled waits. The total
+  is elapsed time since close, not network latency or inference speed.
+  The recording deadline is exclusive, five minutes after close.
+- The 95th percentile uses nearest rank. The minimum time remaining is
+  measured at the slowest recorded forecast. Missing votes contribute no
+  timing samples. Compare the last recorded signal close with the last
+  direct close and check the separate missing and awaiting record counts.
+  A failed vote check hides timings without removing verified poll data.
+  JSON durations use microseconds for forecast timing and milliseconds
+  for incident recovery. The UI rounds durations to milliseconds.
+
 ### Observer news and the workspace feed
 
 The observation log, selected paper ledger and frozen report show each
