@@ -148,6 +148,8 @@ class DelayedAttribution:
         self.first_reason = None
         self.reviews = []
         self.rejections = self.closed = self.with_gaps = 0
+        self.coverage = {key:{"closed":0, "realized_pnl":0.}
+                         for key in ("direct","other_gap","recovered_fill")}
         self.totals = {k:0. for k in ("signal_move","entry_wait","exit_wait","retry_move",
                                      "fees","spread","slippage","net_pnl")}
 
@@ -216,6 +218,14 @@ class DelayedAttribution:
                   "final_evidence_ms":int(self.receipts[signal][0].timestamp()*1000)}
         self.reviews.append((index,start,detail))
         self.with_gaps += int(gap)
+        # Only successful fill bars determine price provenance. A rejected
+        # attempt may fall in a gap, but its opening price was never booked.
+        if start+2 not in self.receipts or index not in self.receipts:
+            source = "recovered_fill"
+        else:
+            source = "other_gap" if gap else "direct"
+        self.coverage[source]["closed"] += 1
+        self.coverage[source]["realized_pnl"] += parts["net_pnl"]
         for key,value in parts.items():
             self.totals[key] += value
         self.entry = self.first_exit = None
@@ -260,4 +270,9 @@ class DelayedAttribution:
         _reconcile(pending.get("quantity",0.),summary["open_quantity"])
         for key,field in (("fees","fee"),("spread","spread_cost"),("slippage","slippage_cost")):
             _reconcile(self.totals[key]+pending.get(field,0.),costs[key])
-        return {"closed":self.closed,"with_gaps":self.with_gaps,"totals":self.totals,"latest":self.latest}
+        if (sum(group["closed"] for group in self.coverage.values()) != self.closed
+                or self.coverage["direct"]["closed"] != self.closed-self.with_gaps):
+            raise ValueError("DELAYED_COVERAGE_MISMATCH")
+        _reconcile(sum(group["realized_pnl"] for group in self.coverage.values()), summary["realized_pnl"])
+        return {"closed":self.closed, "with_gaps":self.with_gaps, "coverage":self.coverage,
+                "totals":self.totals, "latest":self.latest}

@@ -512,6 +512,44 @@ class DelayedTests(unittest.TestCase):
         rejected[56].update(open=400.,high=400.)
         self.assertIsNone(case(rejected)["closed_attribution"]["latest"])
 
+    def test_receipt_coverage_partitions_full_history_even_after_chart_expiry(self):
+        rows = candles(180)
+        for i in range(54,162,18):
+            rows[i]["volume"] = 2000.
+        # First trade misses the intervening bar. Both fills of the second
+        # trade are reconstructed, so it still contributes only one trade.
+        gaps = (55,74,77)
+        report = compare(*sample(rows,gaps=gaps))
+        self.assertEqual(report["screen"],"BLOCKED")
+        for cost,pair in report["scenarios"].items():
+            for mode in ("rules","reviewed"):
+                run = pair[mode]
+                coverage = run["closed_attribution"]["coverage"]
+                self.assertEqual({k:g["closed"] for k,g in coverage.items()},
+                                 dict(direct=4,other_gap=1,recovered_fill=1))
+                self.assertEqual(run["reconstructed_attempts"],2)
+                self.assertLess(len(pair["closed_reviews"][mode]),6)
+                first = case(rows[:70],mode,cost,gaps=(55,))["settlement"]["realized"]
+                both = case(rows[:88],mode,cost,gaps=gaps)["settlement"]["realized"]
+                self.assertAlmostEqual(coverage["other_gap"]["realized_pnl"],first)
+                self.assertAlmostEqual(coverage["recovered_fill"]["realized_pnl"],both-first)
+                self.assertAlmostEqual(coverage["direct"]["realized_pnl"],run["settlement"]["realized"]-both)
+
+    def test_only_filled_prices_count_as_recovered_fills(self):
+        for gap,key in ((55,"other_gap"),(56,"recovered_fill"),(57,"other_gap"),
+                        (69,"recovered_fill"),(70,"direct")):
+            run = case(candles(71),gaps=(gap,))
+            self.assertEqual(run["closed_attribution"]["coverage"][key]["closed"],1)
+        rows = candles(64)
+        rows[56].update(low=103.,close=103.,volume=0.)
+        run = case(rows,gaps=(58,))
+        self.assertEqual((run["reconstructed_attempts"],run["summary"]["rejections"]),(1,1))
+        self.assertEqual(run["closed_attribution"]["coverage"]["other_gap"]["closed"],1)
+        pending = case(rows[:57])
+        self.assertTrue(pending["summary"]["open_quantity"])
+        self.assertTrue(all(g=={"closed":0,"realized_pnl":0.}
+                            for g in pending["closed_attribution"]["coverage"].values()))
+
     def test_missing_attribution_attempt_invalidates_ledger_comparison(self):
         from agents.paper_room_outcomes import DelayedAttribution
         with patch.object(DelayedAttribution,"attempt"):

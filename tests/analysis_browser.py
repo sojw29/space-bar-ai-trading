@@ -546,6 +546,25 @@ def check_resolved_forecast(page, app, paths):
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
     assert "Bybit" not in page.locator("#report-forward").inner_text()
+    # The regular book has closed. Its delayed counterpart settles two bars later.
+    sources = page.locator("#report-delayed .delay-sources")
+    expect(sources).to_have_count(0)
+    for step in (14,15):
+        observation(database.parent,"okx",step)
+        now = NOW+timedelta(minutes=step*5)
+        record(database,polls,journal,model,clock=lambda:now)
+    app.update("okx")
+    page.locator("#refresh").click()
+    expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
+    expect(sources).to_have_count(0)
+    page.locator("#reissue").click()
+    expect(sources).to_have_count(2)
+    for i,key in enumerate(("base","double_cost")):
+        pair = app.observations["okx"]["delayed"]["scenarios"][key]
+        amount = pair["rules"]["closed_coverage"]["direct"]["realized_pnl"]
+        assert sources.nth(i).locator("td").all_text_contents()==[f"1건 +{amount:.4f}"]+["0건 —"]*5
+    expect(page.locator("#report-delayed .delay-difference").first).to_contain_text(
+        "모델 확인 조건의 청산 기록이 없습니다")
 
 
 def run(*, mobile_webkit=False):
@@ -715,6 +734,8 @@ def run_workspace(observers,mobile_webkit):
             assert "체결 대기" in comparison.locator("article").first.inner_text()
             expect(comparison.locator("caption")).to_have_text("기본 비용 · 청산 손익 분석")
             expect(comparison.locator(".delay-difference")).to_contain_text("실현 손익 차이 0.0000 USDT")
+            expect(comparison.locator(".delay-difference")).to_contain_text("두 조건 모두 청산 기록이 없습니다")
+            expect(comparison.locator(".delay-sources")).to_have_count(0)
             assert "진입 대기" not in comparison.locator("table").inner_text()
             original = page.locator("#paper-equity").inner_text()
             page.locator("#delay-cost button").last.tap()
@@ -1050,6 +1071,8 @@ def run_workspace(observers,mobile_webkit):
             expect(delay_panel.locator("article")).to_have_count(1)
             expect(delay_panel).to_contain_text("OKX · 최근 봉 확인")
             expect(delay_panel).to_contain_text("성과 판단 보류")
+            expect(delay_panel.locator(".delay-difference .delay-flag")).to_have_count(2)
+            expect(delay_panel.locator(".delay-sources")).to_have_count(0)
             assert delay_panel.locator("caption").all_text_contents()==[
                 "기본 비용 · 청산 손익 분석","비용 2배 · 청산 손익 분석"]
             assert "Bybit" not in delay_panel.inner_text()

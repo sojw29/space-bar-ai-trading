@@ -1256,6 +1256,7 @@ const delayNotes=run=>run.failures.map(key=>delayFailures[key]||'추가 확인 �
 const delayScreen=d=>(d.screen==='BLOCKED'?'성과 판단 보류':'추가 검토 필요')+
   ' · 청산 표본 기준은 조건별 '+count(d.minimum_closed_trades)+'건입니다.'
 const delayMethod='판단 봉 마감 5분 뒤의 시가를 가정합니다. 두 조건 모두 진입 전에 예측 기록이 필요합니다. 모델 확인 조건은 상승 합의가 있어야 진입합니다. 기본 원장은 바뀌지 않습니다.'
+const delaySources='진입 판단부터 청산까지 모든 봉을 직접 관측했는지 확인합니다. 체결가 복구는 매수나 청산에 복구한 봉의 시가를 쓴 거래입니다. 중간 공백은 두 체결가는 직접 관측했지만 그 외에 누락된 봉이 있는 거래입니다. 거래당 한 번만 집계합니다.'
 const delayFootnote='금액은 USDT 기준입니다. 판단 종가 차이는 진입 판단부터 첫 청산 판단까지의 종가 변화에 수량을 곱한 값입니다. 대기와 재시도는 그동안의 가격 변화를 반영합니다. 청산한 거래의 수수료·스프레드·슬리피지는 실현 손익에 포함됐습니다. 이 차이만으로 모델의 효과를 판단할 수 없습니다.'
 
 function delayCoverage(d) {
@@ -1276,12 +1277,21 @@ function delayBreakdown(pair,label,report=false) {
   const parts=settled?row('판단 종가 차이',part('signal_move'))+row('진입 대기',part('entry_wait'))+
     row('청산 대기',part('exit_wait'))+row('청산 재시도',part('retry_move'))+
     row('왕복 비용 차감',r=>r.closed?money(-costs(r.closed_parts)):'—'):''
+  const source=(title,key)=>row(title,run=>{
+    const group=run.closed_coverage[key]
+    return '<span>'+count(group.closed)+'건</span> <span>'+(group.closed?money(group.realized_pnl):'—')+'</span>'
+  })
+  const coverage=settled?'<tbody class="delay-sources"><tr><th colspan="3" scope="rowgroup">관측 상태별 청산 건수와 실현 손익 (USDT)</th></tr>'+
+    source('전체 직접 관측','direct')+source('중간 공백','other_gap')+source('체결가 복구','recovered_fill')+'</tbody>':''
   const table='<table><caption>'+label+' · 청산 손익 분석</caption><thead><tr><th scope="col">항목</th>'+
     '<th scope="col">규칙만</th><th scope="col">모델 확인</th></tr></thead><tbody>'+extra+
     row('청산',r=>count(r.closed)+'건')+row('공백 포함',r=>count(r.closed_with_gaps)+'건')+
-    parts+row('실현 손익',r=>money(r.realized),'delay-net')+'</tbody></table>'
+    parts+row('실현 손익',r=>money(r.realized),'delay-net')+'</tbody>'+coverage+'</table>'
+  const empty=!settled?'두 조건 모두 청산 기록이 없습니다.':!reviewed.closed?'모델 확인 조건의 청산 기록이 없습니다.':
+    !rules.closed?'규칙만 적용한 조건의 청산 기록이 없습니다.':''
+  const note=empty?'<p class="delay-flag">'+empty+' 차이를 성과 개선으로 해석할 수 없습니다.</p>':''
   const difference='<div class="delay-difference"><b>모델 확인 − 규칙만</b><br>실현 손익 차이 '+money(pair.realized_increment_usdt)+
-    ' USDT<br>미실현 포함 수익률 차이 '+money(pair.increment_pct_points)+'%p</div>'
+    ' USDT<br>미실현 포함 수익률 차이 '+money(pair.increment_pct_points)+'%p'+note+'</div>'
   const outcome=(title,group)=>title+' '+count(group.closed)+'건'+(group.closed?' ('+money(group.realized_pnl)+')':'')
   const split=rules.closed?'<p>규칙 청산을 진입 당시 모델 판단별로 구분한 결과입니다. '+
     [outcome('상승 합의',outcomes.confirmed),outcome('보류',outcomes.vetoed),outcome('관측 공백',outcomes.gap)].join(' · ')+
@@ -1293,6 +1303,7 @@ function delayBreakdown(pair,label,report=false) {
 
 function reportDelayed(observations) {
   const sections=[]
+  let hasTrades=false
   for (const [venue,view] of Object.entries(observations)) {
     const d=view.delayed
     if (!d) continue
@@ -1301,6 +1312,7 @@ function reportDelayed(observations) {
       sections.push('<article>'+title+'<p>예측 기록 검산 실패 · 비교 수치 미제공</p></article>')
       continue
     }
+    if (Object.values(d.scenarios).some(pair=>pair.rules.closed||pair.reviewed.closed)) hasTrades=true
     sections.push('<article>'+title+'<p class="delay-flag">'+delayScreen(d)+'</p>'+delayCoverage(d)+
       '<div class="delay-tables">'+delayBreakdown(d.scenarios.base,'기본 비용',true)+
       delayBreakdown(d.scenarios.double_cost,'비용 2배',true)+'</div></article>')
@@ -1308,7 +1320,7 @@ function reportDelayed(observations) {
   if (!sections.length) return ''
   // Keep the method and footnote with their adjacent tables when printed.
   sections[0]='<h3>모의 원장 · 지연 체결 비교</h3><p>'+delayMethod+'</p>'+sections[0]
-  sections[sections.length-1]+='<p>'+delayFootnote+'</p>'
+  sections[sections.length-1]+=(hasTrades?'<p>'+delaySources+'</p>':'')+'<p>'+delayFootnote+'</p>'
   return '<div id="report-delayed">'+sections.map(block=>'<div>'+block+'</div>').join('')+'</div>'
 }
 
@@ -1337,7 +1349,8 @@ function delayedResults(d,current) {
   }
   result.innerHTML='<p>'+delayMethod+'</p>'+
     '<div class="delay-grid">'+card('규칙만 적용',pair.rules,false)+card('모델 확인 추가',pair.reviewed,true)+'</div>'+
-    delayBreakdown(pair,delayCost==='base'?'기본 비용':'비용 2배')+delayCoverage(d)+'<p>'+delayFootnote+'</p>'
+    delayBreakdown(pair,delayCost==='base'?'기본 비용':'비용 2배')+delayCoverage(d)+
+    (pair.rules.closed||pair.reviewed.closed?'<p>'+delaySources+'</p>':'')+'<p>'+delayFootnote+'</p>'
 }
 
 function consensusSummary(f,label) {
