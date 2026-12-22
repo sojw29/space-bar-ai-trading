@@ -156,7 +156,7 @@ aside{display:grid;align-content:start;gap:14px}.panel{border:1px solid #314967;
 <div class="metric"><small>RENDER STATUS</small><strong id="perf-state">화면 준비 중</strong></div>
 <div class="metric"><small>DISPLAY FRAME RATE (rough)</small><strong id="perf-fps">—</strong></div>
 <div class="metric"><small>RENDER SCALE</small><strong id="perf-resolution">—</strong></div>
-<p class="notice">화질 설정은 이 브라우저의 3D 렌더링 부하만 바꾸며, 시장 데이터 수집이나 연구 판단에 영향을 주지 않습니다. FPS는 추정 표시값입니다.</p>
+<p class="notice">화질 설정은 이 브라우저의 3D 렌더링 부하만 바꾸며, 시장 데이터 수집이나 연구 판단에 영향을 주지 않습니다. 화면이 바뀔 때만 그리며, FPS는 최근 측정 구간에 그린 초당 프레임 수입니다.</p>
 </section>
 <section class="panel"><h2>카메라 컨트롤</h2>
 <div id="camera-toolbar" role="group" aria-label="3D 카메라">
@@ -256,6 +256,11 @@ const status=document.getElementById("stage-status");
 const buttons=document.getElementById("agent-buttons");
 const keys=new Map(),events=new Map();
 let selected="COMMANDER",hasValid=false,sourceMode="unknown";
+let webglContextLost=false,frame=0;
+// Coalesce camera, material and texture changes within the same browser frame.
+function requestRender(){
+ if(!frame&&!webglContextLost&&!document.hidden)frame=requestAnimationFrame(renderFrame);
+}
 const scene=new THREE.Scene();scene.background=new THREE.Color(0x0c1627);
 scene.fog=new THREE.Fog(0x0c1627,17,45);
 const camera=new THREE.PerspectiveCamera(43,1,.1,100);
@@ -305,6 +310,7 @@ function clearMarketWall(reason){
  context.fillStyle="#e8b2bc";context.font="24px system-ui";
  context.fillText("NO VERIFIED CHART DATA",36,248);
  boardTexture.needsUpdate=true;
+ requestRender();
  const label=document.getElementById("market-board-status");
  label.dataset.status="BLOCKED";label.textContent=String(reason||"확정 캔들 대기");
 }
@@ -340,6 +346,7 @@ function drawMarketWall(board){
  context.fillStyle="#9dbbd5";context.font="17px system-ui";
  context.fillText(new Date(last.timestamp*1000).toISOString().slice(0,16)+" UTC",675,481);
  boardTexture.needsUpdate=true;
+ requestRender();
  const label=document.getElementById("market-board-status");
  label.dataset.status="READY";
  label.textContent=(board.realtime?"공개 스트림":"과거 기록")+" · 확정 봉 "+
@@ -442,6 +449,7 @@ function paintConsensusWall(result){
   g.fillText("RESEARCH ONLY",35,552);g.fillText("NO LIVE ORDERS",35,593);
  }
  consensusTexture.needsUpdate=true;
+ requestRender();
 }
 function resetCommanderConsensus(){
  for(const [id,node] of voteNodes){
@@ -567,6 +575,7 @@ function applyMeetingQuality(verified){
  meetingQualityRings.get("COMMANDER").material.color.setHex(0xdbad68);
  risk.group.userData.qualityVeto=!verified;
  chief.group.userData.qualityDecision="WAIT";
+ requestRender();
 }
 window.addEventListener("spacebar:meeting-quality",event=>{
  applyMeetingQuality(event.detail&&event.detail.verified===true);
@@ -575,6 +584,7 @@ window.addEventListener("spacebar:meeting-quality",event=>{
 applyMeetingQuality(window.spacebarMeetingQualityVerified===true);
 function selectAgent(name){
  if(!keys.has(name))return;
+ requestRender();
  selected=name;
  for(const [id,seat] of keys){
   seat.button.setAttribute("aria-pressed",String(id===name));
@@ -764,10 +774,10 @@ async function verifyFeedStatus(){
  throw Error("Unknown feed mode or state");
 }
 
-let webglContextLost=false;
 let refreshActive=false;
 async function refresh(){
  if(webglContextLost||refreshActive)return;
+ if(document.hidden)return;
  refreshActive=true;
  setOpsField("ops-research","연구 API 확인 중","warn");
  try{
@@ -839,12 +849,14 @@ function updateCamera(){
  camera.position.set(Math.sin(azimuth)*Math.cos(elevation)*distance,
                      Math.sin(elevation)*distance,Math.cos(azimuth)*Math.cos(elevation)*distance);
  camera.lookAt(focus);
+ requestRender();
 }
 updateCamera();
 function resize(){
  const width=Math.max(1,stage.clientWidth),height=Math.max(1,stage.clientHeight);
  renderer.setPixelRatio(activePixelRatio());
  renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();
+ requestRender();
  document.getElementById("perf-resolution").textContent=
   Math.round(width*activePixelRatio())+" × "+Math.round(height*activePixelRatio())+
   " (DPR "+activePixelRatio().toFixed(2)+")";
@@ -858,6 +870,7 @@ document.querySelectorAll("[data-quality]").forEach(button=>{
  });
 });
 window.addEventListener("resize",resize);
+if(window.ResizeObserver)new ResizeObserver(resize).observe(stage);
 resize();
 let downX=0,downY=0,active=false;
 renderer.domElement.addEventListener("pointerdown",e=>{
@@ -895,9 +908,19 @@ renderer.domElement.addEventListener("wheel",e=>{
  updateCamera();
 },{passive:false});
 const reduced=window.matchMedia("(prefers-reduced-motion: reduce)");
-let frame=0;
-let performanceSampleStart=0,performanceFrameCount=0;
+reduced.addEventListener("change",requestRender);
+let performanceSampleStart=0,performanceFrameCount=0,sampleTimer=0;
+function finishSample(){
+ sampleTimer=0;
+ const now=performance.now(),elapsed=now-performanceSampleStart;
+ const fps=Math.round(performanceFrameCount*1000/elapsed);
+ document.getElementById("perf-fps").textContent=fps+" FPS (대략)";
+ performanceSampleStart=now;
+ if(performanceFrameCount)sampleTimer=setTimeout(finishSample,1000);
+ performanceFrameCount=0;
+}
 function resetPerformanceSample(){
+ clearTimeout(sampleTimer);sampleTimer=0;
  performanceSampleStart=0;performanceFrameCount=0;
  document.getElementById("perf-fps").textContent="—";
 }
@@ -928,9 +951,10 @@ renderer.domElement.addEventListener("webglcontextrestored",()=>{
  resetPerformanceSample();
  resize();
  refresh();
- if(!document.hidden)renderFrame();
+ requestRender();
 });
 function renderFrame(){
+ frame=0;
  if(webglContextLost||document.hidden)return;
  // Small static pose difference by observed decision; no fabricated AI work.
  for(const [id,seat] of keys){
@@ -941,17 +965,12 @@ function renderFrame(){
  try{
   renderer.render(scene,camera);
   if(stage.dataset.renderReady!=="true")window.spacebar3DReady();
-  const now=performance.now();
-  if(!performanceSampleStart)performanceSampleStart=now;
-  performanceFrameCount++;
-  const elapsed=now-performanceSampleStart;
-  if(elapsed>=1000){
-   const fps=Math.round(performanceFrameCount*1000/elapsed);
-   document.getElementById("perf-fps").textContent=fps+" FPS (대략)";
-   performanceSampleStart=now;performanceFrameCount=0;
+  if(!sampleTimer){
+   performanceSampleStart=performance.now();
+   sampleTimer=setTimeout(finishSample,1000);
   }
-  setRenderState("렌더링 중 · "+qualityMode);
-  frame=requestAnimationFrame(renderFrame);
+  performanceFrameCount++;
+  setRenderState("변경 시 렌더링 중 · "+qualityMode);
  }catch(error){
   webglContextLost=true;
   reportRendererFailure("WebGL 렌더링 실패");
@@ -963,7 +982,7 @@ document.addEventListener("visibilitychange",()=>{
  else if(!frame&&!webglContextLost){
   resetResearch("화면 복귀 · 신규 데이터 검증 중");
   refresh();
-  renderFrame();
+  requestRender();
  }
 });
 selectAgent("COMMANDER");
@@ -972,7 +991,7 @@ refresh();
 setInterval(refresh,30000);
 setInterval(updateOpsClock,5000);
 updateOpsClock();
-renderFrame();
+requestRender();
 </script>
 <!-- V154: read-only historical audit HUD; does not drive orders or 3D agent decisions. -->
 <section id="v154-audit-hud" aria-label="과거 데이터 검증 상태" style="position:fixed;z-index:10;right:12px;bottom:12px;width:min(340px,calc(100vw - 24px));padding:14px;background:#101d32f5;border:1px solid #507390;border-radius:14px;box-shadow:0 10px 30px #0008;color:#e8f2ff;font:13px system-ui,sans-serif">
