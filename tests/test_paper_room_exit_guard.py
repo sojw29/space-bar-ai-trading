@@ -105,6 +105,30 @@ class ExitGuardTests(TestCase):
         with self.assertRaisesRegex(ValueError,"INVALID_PAPER_EXIT"):
             verify_risk(steps,rows)
 
+    def test_display_levels_follow_bar_open_day_and_preserve_latched_stops(self):
+        midnight = 1_700_006_400_000
+        for low, halted in ((70., False), (10., True)):
+            rows = candles(59)
+            for i,bar in enumerate(rows):
+                bar["timestamp_ms"] = midnight+(i-58)*INTERVAL_MS
+            rows[56].update(low=low,close=low,volume=0.)
+            steps = replay(rows,trace=True)["timeline"]
+            previous = verify_risk(steps[:-1],rows[:-1],with_levels=True)["levels"]
+            self.assertEqual(previous["day_start_ms"],midnight-86400000)
+            self.assertGreater(previous["day_pnl"],0)
+            self.assertTrue(previous["daily_stopped"])
+            self.assertEqual(previous["current_drawdown_pct"],0)
+            self.assertEqual(previous["drawdown_halted"],halted)
+            current = verify_risk(steps,rows,with_levels=True)["levels"]
+            self.assertEqual(current["day_start_ms"],midnight)
+            self.assertEqual(current["day_open"],steps[-2]["equity"])
+            self.assertEqual(current["day_pnl"],steps[-1]["equity"]-steps[-2]["equity"])
+            self.assertAlmostEqual(current["daily_floor"],steps[-2]["equity"]*.98)
+            self.assertAlmostEqual(current["drawdown_floor"],steps[-2]["equity"]*.95)
+            self.assertFalse(current["daily_stopped"])
+            self.assertEqual(current["drawdown_halted"],halted)
+            self.assertIsNone(current["protection"])
+
     def test_daily_guard_resets_but_rejected_exit_survives_midnight(self):
         rows = candles(61)
         midnight = (rows[-1]["timestamp_ms"]//86400000+1)*86400000

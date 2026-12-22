@@ -479,6 +479,29 @@ function ledgerEvents(book) {
   }).join('')+'</ol>'
 }
 
+function riskLevels(book,current) {
+  const l=book.levels
+  if (!l) return '<p>검산된 한도 자료가 없습니다.</p>'
+  const day=new Date(l.day_start_ms).toISOString().slice(0,10)
+  const money=v=>(v>0?'+':'')+number(v,4)
+  const row=(title,stopped,reference,amount,metric,value,floor)=>
+    '<article><div class="row"><b>'+title+'</b><span class="'+(stopped?'warning':'')+'">'+
+      (stopped?'중단 유지':'미작동')+'</span></div>'+
+    stats([[reference,number(amount)],[metric,value],['중단 기준',number(floor)],['기준과 차이',money(book.equity-floor)]])+'</article>'
+  return '<div class="row"><h2>손실 한도 점검</h2><small>'+(current?'최근 마감':'이전 검산 기록')+' · USDT</small></div>'+
+    row('일일 손실 · '+day+' UTC',l.daily_stopped,'시작 자산',l.day_open,'일일 손익',money(l.day_pnl),l.daily_floor)+
+    row('누적 낙폭',l.drawdown_halted,'최고 평가 자산',l.peak,'마감 시 낙폭',number(l.current_drawdown_pct,4)+'%',l.drawdown_floor)+
+    '<p>차이는 평가 자산에서 중단 기준을 뺀 값입니다. 중단 후 자산이 회복돼도 일일 제한은 다음 UTC 날짜의 첫 봉까지, 낙폭 제한은 이 모의 운용이 끝날 때까지 유지됩니다.</p>'
+}
+
+function exitLevels(book) {
+  const p=book.levels?.protection
+  if (!p) return ''
+  return '<div class="exit-levels"><b>보유분 청산 기준</b>'+
+    '<p>손절 종가 '+number(p.stop_close,4)+' · 익절 종가 '+number(p.take_close,4)+' USDT</p>'+
+    '<p>보유 기한 '+time(p.limit_close_ms)+' '+$('zone').textContent+' 마감 · 다음 봉 체결은 보장되지 않습니다.</p></div>'
+}
+
 function paperLedger() {
   const venues=visibleObservations()
   if (!venues[selectedBook]) selectedBook=Object.keys(venues)[0]||'bybit'
@@ -505,7 +528,7 @@ function paperLedger() {
   $('paper-message').textContent=message
   $('paper-message').classList.toggle('warning',!current || !!warning)
   if (!book) {
-    for (const id of ['paper-equity','paper-risk','paper-trades']) $(id).replaceChildren()
+    for (const id of ['paper-equity','paper-risk','paper-levels','paper-trades']) $(id).replaceChildren()
     return
   }
   const {costs,entry,limits}=book
@@ -523,7 +546,8 @@ function paperLedger() {
     stats([['보유 수량 (BTC)',number(book.quantity,6)],['최근 종가',number(book.close)],['진입가',entry?number(entry.price):'—'],
       ['보유 봉 수',(entry?entry.held_bars:0)+' / '+limits.max_holding_bars]])+
     '<p>최대 낙폭 '+number(book.drawdown_pct)+'% · 낙폭 중단 기준 '+pct(limits.drawdown)+' · 일일 손실 한도 '+pct(limits.daily_loss)+' (UTC)</p>'+
-    '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'
+    '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'+exitLevels(book)
+  $('paper-levels').innerHTML=riskLevels(book,current)
   $('paper-trades').innerHTML='<div class="row"><h2>최근 모의 체결 시도</h2><small>전체 매수 '+book.buys+' · 청산 '+book.sells+' · 거절 '+book.rejected+'</small></div>'+
     ledgerEvents(book)+'<p>최근 8건까지 표시합니다. 규칙 판단 후 다음 5분봉 시가로 체결을 가정합니다. 복구된 봉을 사용한 경우 별도로 표시합니다.</p>'+
     '<p>검산한 봉 '+book.checked_bars+'개 · 복구 봉 '+view.backfilled+'개 · 확인 '+time(view.checked)+' '+$('zone').textContent+'</p>'
