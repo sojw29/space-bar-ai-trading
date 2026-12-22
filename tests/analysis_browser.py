@@ -143,8 +143,12 @@ def check_archive_lock(browser, app, mobile):
             page.goto(url)
             profile = page.locator("#profile")
             profile.tap()
+            expect(page.locator("#account-body")).to_contain_text("계정 생성 7일 후")
+            expect(page.locator("#account-body")).to_contain_text("5분마다")
+            assert page.locator("#sandbox").evaluate("d=>d.scrollWidth<=d.clientWidth")
             page.get_by_text("체험 계정 생성",exact=True).tap()
             code = page.locator("#new-code").inner_text()
+            expect(page.locator("#account-body")).to_contain_text("종료 전에 내려받으세요")
             expect(page.locator("#session-limit")).to_contain_text("세션 종료")
             assert page.locator("#sandbox").evaluate("d=>d.scrollWidth<=d.clientWidth")
             with page.expect_response(lambda r:r.url.endswith("/api/sandbox") and
@@ -1279,6 +1283,14 @@ def run_workspace(observers,mobile_webkit):
             expect(save).to_be_enabled()
             expect(summaries).to_have_count(0)
             expect(page.get_by_text("전체 회의록 JSON",exact=True)).to_have_count(0)
+            warnings = []
+            def cancel_delete(dialog):
+                warnings.append(dialog.message)
+                dialog.dismiss()
+            page.once("dialog",cancel_delete)
+            page.get_by_text("계정 삭제",exact=True).click()
+            assert len(warnings)==1 and "모의 결제 내역" in warnings[0] and "기기에 남습니다" in warnings[0]
+            expect(save).to_be_enabled()
             page.once("dialog",lambda dialog:dialog.accept())
             page.get_by_text("계정 삭제",exact=True).click()
             page.locator("#login-code").wait_for()

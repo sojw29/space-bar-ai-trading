@@ -144,7 +144,8 @@ export function attach(current, format, helpers) {
     member=result.signed_in ? result : null
     if (!member) {
       element('h3','체험 계정 만들기')
-      element('p','개인정보 없이 발급한 코드로 로그인합니다. 세션은 최대 8시간 유지되며 새 로그인은 이전 세션을 종료합니다. 계정과 기록은 생성 7일 후 접근이 만료되고 다음 계정 요청에서 삭제됩니다.')
+      element('p','이메일 없이 체험 코드로 로그인합니다. 세션은 최대 8시간 유지되며 새로 로그인하면 이전 세션이 종료됩니다.')
+      element('p','계정 생성 7일 후 접근이 만료됩니다. 서버가 실행 중이면 5분마다, 서버가 다시 시작될 때도 만료된 계정과 회의록, 모의 결제 내역을 삭제합니다.')
       button('체험 계정 생성','create').className='primary'
       element('h3','기존 계정으로 로그인')
       const label=element('label','SPACE BAR 체험 코드')
@@ -166,12 +167,13 @@ export function attach(current, format, helpers) {
     }
     element('h3',member.premium?'프리미엄 체험':'기본 체험')
     element('p','계정 '+member.id+' · 체험 종료 '+stamp(member.expires*1000))
+    element('p','체험 종료 후 계정과 기록은 자동 삭제됩니다. 필요한 회의록은 종료 전에 내려받으세요.')
     element('p','세션 종료 '+stamp(member.session_expires*1000)+' · 다른 화면으로 이동하면 보관함이 닫힙니다.').id='session-limit'
     const actions=element('div','')
     button('로그아웃','logout',actions)
     const remove=button('계정 삭제','delete',actions)
     remove.onclick=()=>{
-      if (confirm('체험 계정과 보관함을 영구 삭제할까요?')) request('delete')
+      if (confirm('체험 계정과 저장한 회의록, 모의 결제 내역을 삭제할까요? 이미 내려받은 파일은 기기에 남습니다.')) request('delete')
     }
     const limit=member.premium?30:5
     const count=member.history.length

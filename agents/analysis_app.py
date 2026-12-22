@@ -1,6 +1,7 @@
 """Private BTC research workspace. Bybit primary, optional read-only OKX comparison."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.cookies import CookieError
@@ -689,7 +690,8 @@ def main():
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
     accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
-    with WorkspaceServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd:
+    with WorkspaceServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd, \
+            (accounts.maintenance() if accounts else nullcontext()):
         httpd.serve_forever()
 
 

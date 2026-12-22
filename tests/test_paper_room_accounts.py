@@ -7,8 +7,9 @@ from pathlib import Path
 import socket
 import sqlite3
 import tempfile
-from threading import Thread
+from threading import Event, Thread, current_thread
 import unittest
+from unittest.mock import Mock, call, patch
 
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL, snapshot, snapshot_id
 from agents.analysis_app import handler, WorkspaceServer
@@ -111,6 +112,122 @@ class AccountTests(unittest.TestCase):
         self.now = end
         with self.assertRaises(PermissionError):
             self.call("check_session",cookie,account=owner["id"])
+
+    def populated(self):
+        profile,cookie = self.call("create")
+        self.call("approve_test",cookie,account=profile["id"],version=0)
+        self.call("save",cookie,account=profile["id"],close_ms=self.stamp)
+        return profile,cookie
+
+    def owners(self):
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(),[])
+            return [sorted(row[0] for row in db.execute(f"SELECT {field} FROM {table}"))
+                    for table,field in (("accounts","id"),("records","owner"),("receipts","owner"))]
+
+    def sweep(self):
+        stop = Mock()
+        stop.wait.side_effect = [False,True]
+        self.store._maintain(stop)
+        self.assertEqual(stop.wait.call_args_list,[call(300),call(300)])
+
+    def test_startup_removes_only_expired_profile_and_both_dependent_tables(self):
+        old,_ = self.populated()
+        self.now = old["expires"]-1
+        # Login does not extend the 7-day deadline.
+        _,late = self.call("login",code=old["code"])
+        current,token = self.populated()
+        kept = self.call("view",token)[0]
+        self.sweep()
+        self.assertEqual(self.owners(),[sorted([old["id"],current["id"]])]*3)
+        self.now += 1
+        self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now)
+        self.assertEqual(self.owners(),[[current["id"]]]*3)
+        self.assertFalse(self.call("view",late)[0]["signed_in"])
+        self.assertEqual(self.call("view",token)[0],dict(kept,session_remaining_ms=SESSION_TTL*1000-1000))
+
+    def test_idle_session_expiry_keeps_trial_data_and_respects_relogin(self):
+        first,token = self.populated()
+        second,_ = self.populated()
+        self.now += SESSION_TTL-1
+        _,fresh = self.call("login",code=second["code"])
+        self.now += 1
+        self.sweep()
+        self.assertEqual(self.owners(),[sorted([first["id"],second["id"]])]*3)
+        with closing(sqlite3.connect(self.store.path)) as db:
+            row = db.execute("SELECT session,expires FROM accounts WHERE id=?",(first["id"],)).fetchone()
+            self.assertEqual(row,(None,0))
+        self.assertFalse(self.call("view",token)[0]["signed_in"])
+        self.assertTrue(self.call("view",fresh)[0]["signed_in"])
+        restored,_ = self.call("login",code=first["code"])
+        self.assertEqual(len(restored["history"]),1)
+        self.assertTrue(restored["premium"])
+        self.now = first["expires"]
+        self.sweep()
+        self.assertEqual(self.owners(),[[],[],[]])
+
+    def test_locked_sweep_retries_without_account_traffic(self):
+        old,_ = self.populated()
+        self.now = old["expires"]
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            def ticks():
+                yield False
+                self.assertEqual(self.owners(),[[old["id"]]]*3)
+                db.rollback()
+                yield False
+                yield True
+            stop = Mock()
+            stop.wait.side_effect = ticks()
+            with self.assertLogs(level="WARNING") as logs:
+                self.store._maintain(stop)
+            self.assertEqual(stop.wait.call_args_list,[call(300),call(60),call(300)])
+            self.assertEqual(len(logs.output),1)
+            self.assertNotIn(old["id"],logs.output[0])
+            self.assertNotIn(str(self.store.path),logs.output[0])
+        self.assertEqual(self.owners(),[[],[],[]])
+
+    def test_maintenance_runs_without_http_requests_and_joins_on_shutdown(self):
+        old,_ = self.populated()
+        self.now = old["expires"]
+        ran = Event()
+        workers = set()
+        def clock():
+            workers.add(current_thread())
+            ran.set()
+            return self.now
+        self.store.clock = clock
+        with patch("agents.analysis_accounts.SWEEP_INTERVAL",.01), self.store.maintenance():
+            self.assertTrue(ran.wait(3))
+        self.assertEqual(len(workers),1)
+        self.assertFalse(workers.pop().is_alive())
+        self.assertEqual(self.owners(),[[],[],[]])
+
+    def test_unavailable_store_is_not_recreated(self):
+        self.store.path.unlink()
+        stop = Mock()
+        stop.wait.side_effect = [False,True]
+        with self.assertLogs(level="WARNING"):
+            self.store._maintain(stop)
+        with self.assertRaises(sqlite3.Error):
+            self.call("view")
+        self.assertFalse(self.store.path.exists())
+
+    def test_mid_delete_error_rolls_back_then_retries_without_partial_history(self):
+        old,_ = self.populated()
+        self.now = old["expires"]
+        with closing(sqlite3.connect(self.store.path)) as db,db:
+            db.execute("""CREATE TRIGGER interrupt AFTER DELETE ON accounts
+                          BEGIN SELECT RAISE(ABORT,'forced failure'); END""")
+        stop = Mock()
+        stop.wait.side_effect = [False,True]
+        with self.assertLogs(level="WARNING"):
+            self.store._maintain(stop)
+        self.assertEqual(self.owners(),[[old["id"]]]*3)
+        with closing(sqlite3.connect(self.store.path)) as db,db:
+            db.execute("DROP TRIGGER interrupt")
+        self.sweep()
+        self.assertEqual(self.owners(),[[],[],[]])
 
     def test_access_deadline_cannot_outlive_the_trial(self):
         owner,cookie = self.call("create")

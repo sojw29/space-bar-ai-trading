@@ -1,15 +1,19 @@
 """Opt-in private preview accounts and simulated plan changes. No payment provider."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.cookies import SimpleCookie
 import json
+import logging
 import re
 from secrets import token_urlsafe
 import sqlite3
+from threading import Event, Thread
 from time import time
 
 SESSION_TTL = 8*3600
 ACCOUNT_TTL = 7*86400
+SWEEP_INTERVAL = 300
+SWEEP_RETRY = 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 ACTIONS = {"create","login","view","check_session","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
 
@@ -61,6 +65,8 @@ class Accounts:
         self.name = "__Host-sb_demo" if self.secure else "sb_local_demo"
         with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript("""
+                PRAGMA foreign_keys=ON;
+                PRAGMA secure_delete=ON;
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS accounts(
                     id TEXT PRIMARY KEY, login TEXT UNIQUE NOT NULL, session TEXT UNIQUE,
@@ -76,7 +82,50 @@ class Accounts:
             # Keep keys separate from immutable documents, including pre-upgrade saves.
             if "record_key" not in {row[1] for row in db.execute("PRAGMA table_info(records)")}:
                 db.execute("ALTER TABLE records ADD COLUMN record_key TEXT")
+            self._expire(db)
             db.execute("UPDATE records SET record_key=lower(hex(randomblob(16))) WHERE record_key IS NULL")
+
+    def _expire(self, db):
+        # Sample after acquiring the writer lock. A refreshed session must
+        # survive cleanup even if the previous token would have expired.
+        now = int(self.clock())
+        db.execute("DELETE FROM accounts WHERE created<=?",(now-ACCOUNT_TTL,))
+        db.execute("UPDATE accounts SET session=NULL,expires=0 WHERE session IS NOT NULL AND expires<=?",(now,))
+        return now
+
+    @contextmanager
+    def _writer(self, timeout=2):
+        # Never recreate a missing store during a sweep or request.
+        uri = self.path.absolute().as_uri()+"?mode=rw"
+        with closing(sqlite3.connect(uri,uri=True,timeout=timeout)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            yield db,self._expire(db)
+
+    def _maintain(self, stop):
+        delay = SWEEP_INTERVAL
+        while not stop.wait(delay):
+            try:
+                # Let a busy foreground request finish. The next pass retries.
+                with self._writer(timeout=0):
+                    pass
+            except sqlite3.Error:
+                logging.warning("Trial cleanup deferred, retrying in %s seconds",SWEEP_RETRY)
+                delay = SWEEP_RETRY
+            else:
+                delay = SWEEP_INTERVAL
+
+    @contextmanager
+    def maintenance(self):
+        stop = Event()
+        worker = Thread(target=self._maintain,args=(stop,),name="trial-cleanup",daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            worker.join()
 
     def cookie(self, token):
         age = SESSION_TTL if token else 0
@@ -118,11 +167,7 @@ class Accounts:
                 raise PermissionError()
             return dict(sandbox=True,charged=False,signed_in=True,
                         **self.session_window(row[1],row[2])),None
-        with closing(sqlite3.connect(self.path,timeout=2)) as db, db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN IMMEDIATE")
-            now = int(self.clock())
-            db.execute("DELETE FROM accounts WHERE created<=?",(now-ACCOUNT_TTL,))
+        with self._writer() as (db,now):
             row = db.execute("SELECT id FROM accounts WHERE session=? AND expires>?",
                              (self.session(cookie),now)).fetchone()
             result = {"sandbox":True, "charged":False, "signed_in":False}
