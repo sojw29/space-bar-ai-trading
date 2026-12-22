@@ -18,7 +18,7 @@ from agents.analysis_market_waits import MarketWaits
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_folds import chronological_screen
 from agents.paper_room_research import evaluate as research
-from agents.analysis_app import _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.analysis_app import vote_diagnostics, _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_news import collect_news
@@ -194,6 +194,49 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.app.latest["model_check"]["status"],"VERIFIED")
         self.assertEqual(len(self.app.training), TRAIN_BARS+3)
 
+    def test_directional_diagnostics_match_each_verified_ballot_and_hide_coefficients(self):
+        self.update(market())
+        view = self.app.latest
+        rows = view["model_check"]["diagnostics"]
+        for vote in view["models"]["votes"]:
+            scores = vote["probabilities"]
+            for side in ("LONG", "SHORT"):
+                row = rows[vote["agent"]][side]
+                rival = max((k for k in scores if k != side), key=scores.get)
+                self.assertEqual(row["rival"], rival)
+                self.assertAlmostEqual(row["probability_shortfall_pp"], max(0,50-100*scores[side]))
+                self.assertAlmostEqual(row["margin_shortfall_pp"], max(0,10-100*(scores[side]-scores[rival])))
+                self.assertEqual(set(row), {"rival", "probability_shortfall_pp", "margin_shortfall_pp",
+                                            "bias_for", "feature", "feature_for"})
+        self.assertEqual(rows["ATLAS"]["LONG"]["feature"], "sma20_vs_sma50")
+        self.assertEqual(rows["ATLAS"]["LONG"]["feature_for"], "SHORT")
+        self.assertEqual(rows["ATLAS"]["LONG"]["bias_for"], "LONG")
+        self.assertEqual(rows["ORBIT"]["LONG"]["feature"], "volume_ratio_minus_one")
+        self.assertEqual(rows["ECHO"]["SHORT"]["feature"], "range_position")
+        self.assertGreater(rows["ORBIT"]["LONG"]["margin_shortfall_pp"], 0)
+        self.assertEqual(rows["ECHO"]["LONG"]["margin_shortfall_pp"], 0)
+
+    def test_no_invented_driver_for_ties_absent_inputs_or_unreconciled_log_ratio(self):
+        self.update(market())
+        view = self.app.latest
+        panel = self.app.advisory.panel
+        stamp = view["bars"][-1]["timestamp_ms"]
+        discussion = view["models"]
+        from dataclasses import replace
+        weights = ((0.,1.,-1.,0.),(0.,0.,0.,0.),(0.,0.,0.,0.))
+        tied = replace(panel, models=(replace(panel.models[0],weights=weights),*panel.models[1:]))
+        first,second,third = discussion["votes"]
+        first.update(features=(1.,1.,0.), probabilities=dict(LONG=1/3,SHORT=1/3,WAIT=1/3))
+        second.update(features=None, probabilities=None)
+        third.update(probabilities=dict(LONG=.2,SHORT=.1,WAIT=.7))
+        rows = vote_diagnostics(tied, stamp, discussion)
+        self.assertEqual(rows["ORBIT"], {})
+        for name in ("ATLAS","ECHO"):
+            for row in rows[name].values():
+                self.assertEqual(set(row), {"rival","probability_shortfall_pp","margin_shortfall_pp"})
+        self.assertEqual(rows["ATLAS"]["LONG"]["rival"], "SHORT")
+        self.assertEqual(rows["ECHO"]["SHORT"]["rival"], "WAIT")
+
     def test_limits_follow_current_fit_and_reject_impossible_confirmation(self):
         from dataclasses import replace
         panel = self.app.advisory.panel
@@ -215,6 +258,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNone(self.app.latest["models"])
         self.assertEqual(self.app.latest["model_check"]["status"],"UNVERIFIED")
         self.assertNotIn("limits",self.app.latest["model_check"])
+        self.assertNotIn("diagnostics",self.app.latest["model_check"])
 
     def test_offline_uses_csv_only_and_verifies_both_costs(self):
         with patch("agents.analysis_app.Thread",side_effect=AssertionError("offline")):

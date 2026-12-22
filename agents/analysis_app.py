@@ -31,6 +31,7 @@ from agents.paper_room_daily import DAY_BARS, DAY_MS
 from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
 from agents.paper_room_rule_evidence import verify_rule_evidence
 from agents.paper_room_workers import isolated
+from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import MAX_AGE, collect_news
@@ -123,6 +124,37 @@ def advance_training(rows, advisory, history):
     return advisory, {r["timestamp_ms"]:r for r in combined}
 
 
+def vote_diagnostics(panel, stamp, discussion):
+    """Explain both directions without issuing a forecast or exposing fitted weights."""
+    result = {vote["agent"]: {} for vote in discussion["votes"]}
+    now = utc_now()
+    for side in ("LONG", "SHORT"):
+        review = explain_proposal(panel, stamp, now, side, discussion)
+        for trader in review["traders"]:
+            contrast = trader["contrast"]
+            if contrast is None:
+                continue
+            row = {key: contrast[key] for key in (
+                "rival", "probability_shortfall_pp", "margin_shortfall_pp")}
+            # Only attribute terms after the fitted log ratio reconciles with
+            # the verified probabilities. A tied maximum has no unique winner.
+            terms = contrast["terms"]
+            if terms:
+                bias = terms["intercept"]
+                if bias:
+                    row["bias_for"] = side if bias > 0 else row["rival"]
+                features = {k: v for k,v in terms.items() if k != "intercept" and v}
+                if features:
+                    peak = max(map(abs, features.values()))
+                    keys = [k for k,v in features.items() if abs(v) == peak]
+                    if len(keys) == 1:
+                        key = keys[0]
+                        row["feature"] = key
+                        row["feature_for"] = side if features[key] > 0 else row["rival"]
+            result[trader["agent"]][side] = row
+    return result
+
+
 def model_review(rows, meeting, advisory, training):
     """Require an earlier fit and a direct match to the live window before inference."""
     cutoff = advisory.tail[-1]["timestamp_ms"]
@@ -143,7 +175,8 @@ def model_review(rows, meeting, advisory, training):
         limits = joint_vote_limits(advisory.panel)
         if discussion["decision"] in limits["excluded_consensus"]:
             raise ValueError("IMPOSSIBLE_MODEL_CONSENSUS")
-        check["limits"] = limits
+        diagnostics = vote_diagnostics(advisory.panel, window[-1]["timestamp_ms"], discussion)
+        check.update(limits=limits, diagnostics=diagnostics)
     except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, RuntimeError, OSError):
         # The verified rule meeting remains usable without a model quorum.
         return None, dict(check, status="UNVERIFIED")

@@ -199,14 +199,46 @@ const modelLabels=['LONG','WAIT','SHORT']
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
 const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
 
+const featureNames={
+  return_5:'5봉 전 대비',close_vs_sma20:'MA 20 대비',sma20_vs_sma50:'MA 50 대비 MA 20',
+  volume_ratio_minus_one:'거래량 배수 − 1',body:'시가 대비',body_times_volume_ratio:'거래량 가중값',
+  range_position:'가격 위치',above_high:'상단 돌파',below_low:'하단 이탈'
+}
 function modelInputs({agent,features:f}) {
   if (!Array.isArray(f) || f.length!==3 || !f.every(Number.isFinite)) return []
   const value=n=>(n>0?'+':'')+(n!==0 && Math.abs(n)<.00005?n.toExponential(2):number(n,4))
   const pct=n=>value(n)+'%'
-  if (agent==='ATLAS') return [['5봉 전 대비',pct(f[0])],['MA 20 대비',pct(f[1])],['MA 50 대비 MA 20',pct(f[2])]]
-  if (agent==='ORBIT') return [['거래량 배수 − 1',value(f[0])],['시가 대비',pct(f[1])],['거래량 가중값',value(f[2])]]
-  if (agent==='ECHO') return [['가격 위치',value(f[0])],['상단 돌파',f[1]?'예':'아니요'],['하단 이탈',f[2]?'예':'아니요']]
+  const names=featureNames
+  if (agent==='ATLAS') return [[names.return_5,pct(f[0])],[names.close_vs_sma20,pct(f[1])],[names.sma20_vs_sma50,pct(f[2])]]
+  if (agent==='ORBIT') return [[names.volume_ratio_minus_one,value(f[0])],[names.body,pct(f[1])],[names.body_times_volume_ratio,value(f[2])]]
+  if (agent==='ECHO') return [[names.range_position,value(f[0])],[names.above_high,f[1]?'예':'아니요'],[names.below_low,f[2]?'예':'아니요']]
   return []
+}
+
+const gap=value=>value>0&&value<.005?'0.01%p 미만':number(value,2)+'%p'
+const diagnosticGuide='방향 확률 50%와 가장 강한 대안 대비 격차 10%p가 기준입니다. 기본값은 학습된 절편이며, 주요 입력은 두 분류의 점수 차이에 가장 크게 기여한 시장 입력입니다. 상한이 기준 이상이어도 투표 가능성이 보장되지는 않습니다.'
+
+function voteDiagnostics(check,vote) {
+  const rows=check?.diagnostics?.[vote.agent]
+  if (check?.status!=='VERIFIED' || !rows || !vote.probabilities) return []
+  const lines=[]
+  for (const side of ['LONG','SHORT']) {
+    const row=rows[side]
+    if (!row) continue
+    const bound=check.limits?.bounds?.[vote.agent]?.[side]
+    const target=decision[side], rival=outcomeLabel[row.rival]
+    const deficits=[]
+    if (row.probability_shortfall_pp>0) deficits.push('확률 '+gap(row.probability_shortfall_pp))
+    if (row.margin_shortfall_pp>0) deficits.push('격차 '+gap(row.margin_shortfall_pp))
+    const title=target+' 표 · '+(deficits.length?deficits.join(' / ')+' 부족':'기준 충족')
+    const factors=['비교 대상 '+rival]
+    if (row.bias_for) factors.push('기본값 → '+outcomeLabel[row.bias_for])
+    if (Object.hasOwn(featureNames,row.feature)) factors.push('주요 입력 '+featureNames[row.feature]+' → '+outcomeLabel[row.feature_for])
+    const blocked=bound && (bound.probability_bp<5000 || bound.lead_bp<1000)
+    const limit=bound?'확률 상한 '+number(bound.probability_bp/100,2)+'% · 격차 상한 '+number(bound.lead_bp/100,2)+'%p':'상한 산출 불가'
+    lines.push({title,factors:factors.join(' · '),limit:limit+(blocked?' · 이 학습 상태에서 '+target+' 표 불가':''),blocked})
+  }
+  return lines
 }
 
 function modelAlignment({meeting,models}) {
@@ -242,6 +274,7 @@ function appendModelRecord(parent,market) {
   }
   add('p',[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · '))
   add('p',modelAlignment(market)).className='model-alignment'
+  let diagnosed=false
   for (const vote of models.votes) {
     const row=add('div','')
     row.className='saved-model'
@@ -251,12 +284,21 @@ function appendModelRecord(parent,market) {
     if (vote.probabilities) add('small',modelLabels.map(side=>
       outcomeLabel[side]+' '+number(vote.probabilities[side]*100,1)+'%').join(' · '),row)
     add('small',peerNote(vote,models.peer_reviews.find(peer=>peer.agent===vote.agent)),row)
+    for (const entry of voteDiagnostics(market.model_check,vote)) {
+      diagnosed=true
+      add('small',[entry.title,entry.factors,entry.limit].join(' · '),row).className='vote-explanation'
+    }
   }
+  if (diagnosed) add('p',diagnosticGuide)
   add('p',modelTarget)
   add('p',inputGuide)
 }
 
-function modelCard(v,peers) {
+function modelCard(v,peers,check) {
+  const rows=voteDiagnostics(check,v)
+  const diagnostics=rows.length?'<details class="vote-diagnostics"><summary>방향별 투표 근거</summary>'+
+    rows.map(row=>'<div class="vote-explanation"><b>'+row.title+'</b><p>'+row.factors+'</p><p'+
+      (row.blocked?' class="vote-blocked"':'')+'>'+row.limit+'</p></div>').join('')+'</details>':''
   const scores=v.probabilities
   const inputs=modelInputs(v)
   const evidence=inputs.length?'<dl class="model-inputs" aria-label="모델 입력값">'+inputs.map(([label,value])=>
@@ -265,7 +307,7 @@ function modelCard(v,peers) {
     '<div><small>'+outcomeLabel[side]+'</small><b>'+number(scores[side]*100,1)+'%</b></div>').join('')+
     '</div><div class="track" aria-hidden="true"><div class="up"></div><div></div><div class="down"></div></div>':''
   return '<article>'+analyst(v)+evidence+distribution+'<p>'+reason[v.reason]+'</p><p>'+peerNote(v,peers)+
-    '</p><small>학습 표본 '+number(v.training_samples,0)+'개</small></article>'
+    '</p>'+diagnostics+'<small>학습 표본 '+number(v.training_samples,0)+'개</small></article>'
 }
 
 function modelReview(market) {
@@ -275,13 +317,13 @@ function modelReview(market) {
   const excluded=excludedDirections(market)
   const warning=excluded?'<div class="fit-warning"><b>현재 모델 · '+excluded+
     '</b><p>해당 방향은 어떤 입력에서도 두 모델이 투표 기준을 함께 충족할 수 없습니다. 재학습 후 달라질 수 있습니다.</p></div>':''
-  const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i])).join('')
+  const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i],check)).join('')
   return '<section id="model-review">'+header+
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 판단합니다. '+modelTarget+'</p>'+
     '<p class="model-alignment">'+modelAlignment(market)+'</p>'+
     warning+'<div class="model-cards">'+cards+'</div>'+
     '<details><summary>모델 입력값 계산 방법</summary><p>'+inputGuide+'</p></details>'+
-    '<p>상승 또는 하락 확률이 가장 높고 50% 이상이며, 두 번째 확률과 10%p 이상 차이가 나야 방향을 제시합니다.</p>'+
+    '<p>'+diagnosticGuide+'</p>'+
     '<p>'+(check.daily?'288봉마다 갱신 · 최근 7일 학습':'고정 학습')+' · 마지막 학습 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+
     '<br>'+(check.daily?'누적 자료':'학습 자료')+'와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
 }
@@ -777,7 +819,6 @@ function proposalReview(f,current) {
     ' · '+reason[chosen.reason]
   const votes=Object.entries(chosen.rules).map(([name,v])=>
     '<span>'+name+' <b class="'+({LONG:'up',SHORT:'down'}[v]||'')+'">'+decision[v]+'</b></span>').join('')
-  const gap=value=>value>0&&value<.005?'0.01%p 미만':number(value,2)+'%p'
   const cards=chosen.traders.map(t=>{
     const c=t.contrast, b=t.bound
     const details=c?stats([[side+' 확률',number(100*c.probability,2)+'%'],
