@@ -17,6 +17,7 @@ from time import monotonic
 from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_evaluation import evaluate
+from agents.analysis_market_waits import MarketWaits
 from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
@@ -30,8 +31,10 @@ from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import MAX_AGE, collect_news
 from agents.paper_room_news_health import NewsHistory, source_states
+from agents.paper_room_observer import check_market_status
 from agents.paper_room_timing import slot_ms
 
+CHART_VENUES = {"market":"bybit", "reference":"okx"}
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
 ASSETS = {
     "/": ("index.html", "text/html"),
@@ -209,10 +212,12 @@ class Research:
         self.next_attempt.update({venue: 0 for venue in self.observers})
         self.pending = set()
         self.failed = set()
+        self.market_waits = MarketWaits()
+        self.initial_audit_until = None
 
     def read_market(self, provider="bybit"):
         before = self.clock()
-        raw = fetch_public("BTCUSDT", provider)
+        raw = check_market_status(fetch_public("BTCUSDT", provider), provider)
         bars = completed_bars("BTCUSDT", lambda _: raw, provider=provider, now=before, strict=True)
         validate_candles(bars, now=before, min_bars=200)
         if bars[-1]["timestamp_ms"] + INTERVAL_MS != slot_ms(before):
@@ -315,13 +320,18 @@ class Research:
             if key in self.observers:
                 view = self.observers[key].read(self.clock)
                 with self.lock:
+                    if self.public and (key=="bybit" or self.compare_okx):
+                        self.market_waits.observed(key, view, monotonic())
                     self.observations[key] = view
                     self.failed.discard(key)
                 return
             if key == "reference" and not self.compare_okx:
                 raise ValueError("REFERENCE_DISABLED")
-            if key in ("market","reference"):
-                result, staged = self.read_market("bybit" if key == "market" else "okx")
+            if key in CHART_VENUES:
+                with self.lock:
+                    if self.market_waits.active(CHART_VENUES[key], monotonic()):
+                        return
+                result, staged = self.read_market(CHART_VENUES[key])
             else:
                 result = self.read_news()
             with self.lock:
@@ -340,6 +350,8 @@ class Research:
             logging.warning("Unavailable %s (%s)", key, type(exc).__name__)
             with self.lock:
                 self.failed.add(key)
+                if key in CHART_VENUES:
+                    self.market_waits.failed(CHART_VENUES[key], exc, self.clock, monotonic())
                 if key in self.observers:
                     self.observations.pop(key, None)
                 if key == "news":
@@ -356,14 +368,24 @@ class Research:
             jobs = [(venue, 30) for venue in self.observers]
             if self.public:
                 jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
+            tick = monotonic()
+            if self.initial_audit_until is None:
+                self.initial_audit_until = tick + 5
             for key, interval in jobs:
                 if key == "market" and active:
                     continue
                 if key == "reference" and (not self.compare_okx or reference_current):
                     continue
-                if key not in self.pending and monotonic() >= self.next_attempt[key]:
+                venue = CHART_VENUES.get(key)
+                if venue and self.market_waits.active(venue, tick):
+                    continue
+                if key not in self.pending and tick >= self.next_attempt[key]:
+                    # On cold start let the first local audit report an existing
+                    # rate limit before scheduling a separate public chart read.
+                    if venue in self.pending and tick < self.initial_audit_until:
+                        continue
                     self.pending.add(key)
-                    self.next_attempt[key] = monotonic() + interval
+                    self.next_attempt[key] = tick + interval
                     Thread(target=self.update, args=(key,), daemon=True).start()
             observations = {}
             for venue in self.observers:
@@ -378,6 +400,7 @@ class Research:
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
+                        market_waits=self.market_waits.report(tick),
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),
                         observations=observations,

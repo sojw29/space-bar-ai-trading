@@ -116,6 +116,11 @@ def _market_response(symbol, provider, fetch):
         data = ohlcv_indicators_v225.fetch_public(symbol,provider) if fetch is None else fetch(symbol)
     except (json.JSONDecodeError,UnicodeDecodeError,RecursionError):
         raise ValueError("MARKET_INVALID_JSON") from None
+    return check_market_status(data, provider)
+
+
+def check_market_status(data, provider):
+    """Share the same strictly typed venue status codes with the chart reader."""
     if not isinstance(data,dict):
         raise ValueError("MARKET_STATUS_INVALID")
     if provider == "bybit":

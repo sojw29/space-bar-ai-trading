@@ -1,5 +1,7 @@
 from copy import copy
 from datetime import timedelta
+from email.utils import format_datetime
+from urllib.error import HTTPError
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -11,6 +13,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from agents.analysis_market_waits import MarketWaits
 from agents.analysis_app import _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
@@ -46,6 +49,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app = copy(self.archive)
         self.app.clock = lambda:self.now
         self.app.failed = set()
+        self.app.market_waits = MarketWaits()
         self.app.pending = set()
         self.app.next_attempt = dict(market=0, news=0, reference=0)
 
@@ -471,6 +475,119 @@ class WorkspaceTests(unittest.TestCase):
             self.app.pending.clear()
             self.app.report()
             self.assertEqual(worker.call_count,2)
+
+    def test_venue_limits_throttle_only_that_chart_and_recover_once(self):
+        self.app.public = self.app.compare_okx = True
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            with self.assertLogs(level="WARNING") as messages:
+                self.update(dict(retCode=10006,retMsg="private"))
+            self.assertNotIn("private",str(messages.output))
+            for _ in range(8):
+                report = self.app.report()
+                self.assertEqual(report["pending"],["news","reference"])
+            self.assertEqual(worker.call_count,2)
+            self.assertEqual(report["market_waits"],{"bybit":dict(
+                reason="MARKET_RATE_LIMITED",source="CHART",remaining_seconds=300)})
+            self.assertNotIn("private",json.dumps(report))
+            tick.return_value = 105
+            with self.assertLogs(level="WARNING"):
+                self.reference(dict(code="50011"))
+            self.now += timedelta(days=1)
+            tick.return_value = 399.99
+            self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],1)
+            with patch("agents.analysis_app.fetch_public") as read:
+                self.app.update("market")
+                self.app.update("reference")
+                read.assert_not_called()
+            self.now = NOW
+            tick.return_value = 400
+            for _ in range(20):
+                self.assertIn("market",self.app.report()["pending"])
+            self.assertEqual(worker.call_count,3)
+            self.update(market())
+            self.assertEqual(self.app.report()["status"],"CURRENT")
+            self.assertEqual(set(self.app.report()["market_waits"]),{"okx"})
+            tick.return_value = 405
+            self.assertIn("reference",self.app.report()["pending"])
+            self.reference(okx(market()["result"]["list"][1:]))
+            self.assertEqual(self.app.report()["comparison"]["status"],"PAIRED")
+            self.assertFalse(self.app.report()["market_waits"])
+            self.assertFalse(self.app.failed)
+
+    def test_retry_after_and_provider_errors_are_bounded_to_their_own_feed(self):
+        for code,header,seconds in (
+            (429,None,300),(429,"0",300),(429,"-7",300),(429,"nonsense",300),
+            (429,"6.7",300),(429," 00600 ",600),(429,"9"*5000,None),
+            (429,format_datetime(NOW+timedelta(seconds=461),usegmt=True),461),
+            (429,format_datetime(NOW-timedelta(seconds=7),usegmt=True),300),
+            (503,"140",140),(503,None,0),(403,"600",0)):
+            waits = MarketWaits()
+            exc = HTTPError("private",code,"private",{"Retry-After":header},None)
+            waits.failed("bybit",exc,lambda:NOW,30)
+            with self.subTest(code=code,seconds=seconds):
+                if seconds==0:
+                    self.assertEqual(waits.report(30),{})
+                else:
+                    self.assertEqual(waits.report(30)["bybit"]["remaining_seconds"],seconds)
+                    if seconds:
+                        self.assertEqual(waits.report(30+seconds),{})
+            self.assertFalse(waits.active("okx",30))
+        for raw in ({"retCode":"10006"},{"retCode":10000},{"retCode":False},
+                    {"retCode":1,"retMsg":"MARKET_RATE_LIMITED"}):
+            with self.assertLogs(level="WARNING"):
+                self.update(raw)
+            self.assertFalse(self.app.report()["market_waits"])
+
+    def test_http_wait_preserves_last_complete_bar_and_blocks_repeated_attempts(self):
+        self.update(market())
+        previous = self.app.latest
+        self.now += timedelta(minutes=5)
+        exc = HTTPError("private",429,"private",{"Retry-After":"750"},None)
+        with patch("agents.analysis_app.fetch_public",side_effect=exc) as fetch, \
+                patch("agents.analysis_app.monotonic",return_value=20) as tick, \
+                self.assertLogs(level="WARNING"):
+            self.app.update("market")
+            tick.return_value = 769
+            self.app.update("market")
+            fetch.assert_called_once()
+            report = self.app.report()
+            self.assertIs(report["market"],previous)
+            self.assertEqual(report["status"],"DELAYED")
+            self.assertEqual(report["market_waits"]["bybit"],dict(
+                reason="HTTP_RATE_LIMITED",source="CHART",remaining_seconds=1))
+
+    def test_first_audit_defers_chart_and_repeated_incident_never_extends_pause(self):
+        self.app.public = self.app.compare_okx = True
+        self.app.observers = {"bybit":Mock()}
+        self.app.observations = {}
+        self.app.next_attempt["bybit"] = 0
+        self.app.observers["bybit"].read.return_value = dict(
+            checked=NOW.isoformat(),last_poll=(NOW-timedelta(seconds=30)).isoformat(),
+            incident=dict(last_code="MARKET_RATE_LIMITED",recovery="PENDING"))
+        with patch("agents.analysis_app.monotonic",return_value=10) as tick, \
+                patch("agents.analysis_app.Thread"):
+            self.assertEqual(self.app.report()["pending"],["bybit","news","reference"])
+            self.app.update("bybit")
+            self.assertEqual(self.app.report()["market_waits"]["bybit"],
+                             dict(source="OBSERVER",reason="MARKET_RATE_LIMITED",remaining_seconds=270))
+            tick.return_value=279
+            self.app.update("bybit")
+            self.assertNotIn("market",self.app.report()["pending"])
+            tick.return_value=280
+            self.assertIn("market",self.app.report()["pending"])
+            self.app.update("bybit")
+            self.assertEqual(self.app.report()["market_waits"],{})
+
+    def test_delayed_local_audit_cannot_stall_public_chart(self):
+        self.app.public = True
+        self.app.observers = {"bybit":Mock()}
+        self.app.next_attempt["bybit"] = 0
+        with patch("agents.analysis_app.monotonic",return_value=10) as tick, \
+                patch("agents.analysis_app.Thread"):
+            self.assertNotIn("market",self.app.report()["pending"])
+            tick.return_value=15
+            self.assertIn("market",self.app.report()["pending"])
 
     def test_optional_renderer_is_local_and_integrity_checked(self):
         with tempfile.TemporaryDirectory() as folder:
