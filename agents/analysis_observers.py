@@ -1,11 +1,20 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
 from datetime import datetime
 
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_timing import slot_ms
+
+
+def _recent_closes(result):
+    """Last two hours of reconciled closes, omitting warm-up and future slots."""
+    history, _, receipts = result["_evidence"]
+    start = max(LOOKBACK - 1, len(history) - 24)
+    return [dict(close_ms=history[i]["timestamp_ms"] + INTERVAL_MS, direct=i in receipts)
+            for i in range(start, len(history))]
 
 
 def _ledger(result):
@@ -84,6 +93,8 @@ class ObservationLog:
                         incident=health["failure_runs"]["latest"],
                         market_run=coverage["market"]["bars"], news_run=coverage["news"]["bars"],
                         required_bars=coverage["required_bars"],
+                        recent_closes=_recent_closes(result),
+                        coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         ledger=_ledger(result), paper_only=True, orders_enabled=False, used_for_decisions=False)
             unchanged()

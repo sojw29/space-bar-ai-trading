@@ -56,6 +56,7 @@ def check_touch_chart(page):
 
 def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
+        observation(Path(folder), "bybit", -2)  # One recovered close before the current slot.
         observers = {v:observation(Path(folder),v) for v in ("bybit","okx")}
         append(observers["bybit"],failure(NOW))
         run_workspace(observers,mobile_webkit)
@@ -113,6 +114,10 @@ def run_workspace(observers,mobile_webkit):
             assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
             assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
             assert "요청 제한" in page.locator("#venue-logs .incident").inner_text()
+            assert page.locator("#venue-logs .recovered").count()==1
+            assert "복구한 봉 마감 · 20:55" in page.locator("#venue-logs").inner_text()
+            assert "시세 0 / 289개" in page.locator("#venue-logs").inner_text()
+            assert "뉴스 1 / 289개" in page.locator("#venue-logs").inner_text()
             page.locator('#observation-panel a[href="#paper"]').tap()
             page.locator("#paper-message.warning").wait_for()
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
@@ -139,9 +144,22 @@ def run_workspace(observers,mobile_webkit):
             assert "200개 마감 시각 일치" in page.locator("#pair-method").inner_text()
             assert "ATLAS" in page.locator("#pair-votes").inner_text()
             assert "ORBIT 기준 1.3배" in page.locator("#pair-volume").inner_text()
+            # Simulate an audited day at the presentation boundary only.
+            with app.lock:
+                previous = app.observations["okx"]
+                market_run = dict(previous["coverage"]["market"], bars=289, elapsed_seconds=86400)
+                app.observations["okx"] = dict(previous, market_day=True, market_run=289,
+                                               coverage=dict(previous["coverage"], market=market_run))
+            page.locator("#refresh").click()
+            page.locator("#venue-logs strong").filter(has_text="24시간 충족").wait_for()
+            assert "24시간 0분 0초" in page.locator("#venue-logs").inner_text()
+            with app.lock:
+                app.observations["okx"] = previous
             page.context.set_offline(True)
             page.locator("#comparison").wait_for(state="hidden")
             assert "최근 봉 확인" not in page.locator("#observation-label").inner_text()
+            assert "24시간 충족" not in page.locator("#venue-logs").inner_text()
+            assert page.locator("#venue-logs").inner_text().count("이전 검산 기록")==2
             assert "bp" not in page.locator("#quality-label").inner_text()
             page.context.set_offline(False)
             page.locator("#comparison").wait_for()
@@ -251,6 +269,8 @@ def run_workspace(observers,mobile_webkit):
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
             assert report["observations"]["bybit"]["status"]=="FAILED"
+            assert [b["direct"] for b in report["observations"]["bybit"]["recent_closes"]]==[True,False,True]
+            assert report["observations"]["okx"]["coverage"]["market"]["bars"]==1
             assert report["observations"]["okx"]["status"]=="CURRENT"
             assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
             assert report["news_health"]["status"]=="OK"

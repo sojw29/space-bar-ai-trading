@@ -394,12 +394,12 @@ function visibleObservations() {
 }
 
 function recoveryNote(incident) {
-  if (!incident) return '<p>기록된 수집 실패가 없습니다.</p>'
+  if (!incident) return '<p>기록된 요청 실패가 없습니다.</p>'
   const code=incident.last_code
   const label=code.endsWith('RATE_LIMITED')?'요청 제한':code.includes('TIMEOUT')?'시간 초과':'수집 오류'
   const detail=incident.recovery==='PENDING'?'복구 대기':
     (incident.recovery==='SAME_SLOT'?'같은 봉에서 복구':'이후 봉에서 복구')+' · '+number(incident.elapsed_ms/1000,1)+'초 소요'
-  return '<p class="incident">'+time(incident.first_failure_utc)+' · '+label+' · '+detail+'</p>'
+  return '<p class="incident">'+time(incident.first_failure_utc)+' · '+label+'<br>'+detail+'</p>'
 }
 
 const paperReason={
@@ -482,6 +482,33 @@ function paperLedger() {
     '<p>검산한 봉 '+book.checked_bars+'개 · 복구 봉 '+view.backfilled+'개 · 확인 '+time(view.checked)+' '+$('zone').textContent+'</p>'
 }
 
+function recentCloses(bars) {
+  const gaps=bars.filter(b=>!b.direct)
+  const cells=bars.map(b=>'<i class="'+(b.direct?'direct':'recovered')+'"></i>').join('')
+  const times=gaps.map(b=>time(b.close_ms,false)).join(' · ')
+  return '<div class="close-history"><div class="row"><b>최근 '+bars.length+'개 봉</b>'+
+    '<small>'+time(bars[0].close_ms,false)+' ~ '+time(bars.at(-1).close_ms,false)+' '+$('zone').textContent+'</small></div>'+
+    '<div class="receipt-strip" aria-hidden="true">'+cells+'</div>'+
+    '<div class="receipt-key"><span>직접 관측 '+(bars.length-gaps.length)+'개</span><span>복구 '+gaps.length+'개</span></div>'+
+    (times?'<p>복구한 봉 마감 · '+times+'</p>':'')+'</div>'
+}
+
+function coverageRuns(d) {
+  const current=d.status==='CURRENT'
+  const reasons={BACKFILL:'복구 후 집계 재시작',MARKET_FAILURE:'시세 수집 실패',NO_USABLE_FEED:'유효 뉴스 없음'}
+  const line=(label,run,met)=>{
+    const seconds=run.elapsed_seconds
+    const duration=Math.floor(seconds/3600)+'시간 '+(Math.floor(seconds/60)%60)+'분 '+(seconds%60)+'초'
+    const stop=run.last_interruption
+    const note=stop?'<small>'+time(stop.poll_utc)+' · '+reasons[stop.reason]+'</small>':''
+    return '<div><div class="row"><b>'+label+' '+count(run.bars)+' / '+count(d.required_bars)+'개</b>'+
+      '<span>'+duration+'</span></div>'+note+
+      (current && met?'<strong>24시간 충족</strong>':'')+'</div>'
+  }
+  return '<div class="coverage"><b>연속 관측 · '+(current?'최근 확인 기준':'이전 검산 기록')+'</b>'+
+    line('시세',d.coverage.market,d.market_day)+line('뉴스',d.coverage.news,d.news_day)+'</div>'
+}
+
 let observationKey
 function observationHistory() {
   const entries=Object.entries(visibleObservations())
@@ -500,11 +527,10 @@ function observationHistory() {
     const heading='<div class="row"><b>'+venueLabel[venue]+'</b><small>'+logStatus[d.status]+'</small></div>'
     if (!d.checked) return '<article>'+heading+'<p>검증된 기록을 기다리고 있습니다.</p></article>'
     const stamp='최근 관측 봉 마감 '+time(d.close_ms)+' '+$('zone').textContent
-    const run=(n,day)=>number(n,0)+'개'+(day?' · 24시간 충족':'')
     return '<article>'+heading+'<p>'+stamp+'</p>'+
       stats([['직접 관측',number(d.observations,0)+'개'],['복구 봉',number(d.backfilled,0)+'개'],
         ['수집 실패',number(d.failures,0)+'회']])+
-      '<p>연속 관측 · 시세 '+run(d.market_run,d.market_day)+' / 뉴스 '+run(d.news_run,d.news_day)+'</p>'+
+      recentCloses(d.recent_closes)+coverageRuns(d)+
       recoveryNote(d.incident)+'<small>일지 검산 '+time(d.checked)+' '+$('zone').textContent+'</small></article>'
   }).join('')
 }

@@ -72,7 +72,55 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual((view["market_run"],view["news_run"],view["required_bars"]),(1,1,289))
         self.assertEqual(view["incident"]["recovery"],"LATER_SLOT")
         self.assertEqual(view["incident"]["elapsed_ms"],300000)
+        self.assertEqual([bar["direct"] for bar in view["recent_closes"]], [True, False, True])
+        for run in view["coverage"].values():
+            self.assertEqual(run["last_interruption"]["reason"], "BACKFILL")
+            self.assertEqual(run["elapsed_seconds"], 0)
         self.assertFalse(view["orders_enabled"] or view["used_for_decisions"] or view["market_day"])
+
+    def test_restart_shows_only_reconciled_closes_and_never_credits_a_silent_gap(self):
+        first = self.read()
+        self.assertEqual(first["recent_closes"], [dict(close_ms=first["close_ms"], direct=True)])
+        observation(self.root, "bybit", 25)
+        observation(self.root, "bybit", 26)
+        self.reader = ObservationLog("bybit", *self.paths)
+        now = NOW + timedelta(minutes=130)
+        view = self.read(now)
+        self.assertEqual(view["backfilled"], 24)
+        self.assertEqual(view["failures"], 0)
+        self.assertIsNone(view["incident"])
+        self.assertEqual([bar["close_ms"] for bar in view["recent_closes"]],
+                         [first["close_ms"] + i*300000 for i in range(3, 27)])
+        self.assertEqual([bar["direct"] for bar in view["recent_closes"]], [False]*22 + [True]*2)
+        for run in view["coverage"].values():
+            self.assertEqual((run["bars"], run["elapsed_seconds"]), (2, 300))
+            self.assertEqual(run["last_interruption"]["reason"], "BACKFILL")
+        stale = observation_status(view, now + timedelta(days=1))
+        self.assertEqual(stale["status"], "DELAYED")
+        self.assertEqual(stale["coverage"], view["coverage"])
+
+    def test_failed_poll_and_retry_cannot_create_new_direct_closes(self):
+        first = self.read()
+        append(self.paths, failure(NOW))
+        failed = self.read()
+        self.assertEqual(failed["coverage"]["market"]["last_interruption"]["reason"], "MARKET_FAILURE")
+        observation(self.root, "bybit")
+        retried = self.read()
+        self.assertEqual(retried["recent_closes"], first["recent_closes"])
+        self.assertEqual(retried["coverage"]["market"]["bars"], 0)
+        self.assertEqual(retried["incident"]["recovery"], "SAME_SLOT")
+
+    def test_news_failure_interrupts_only_news_coverage(self):
+        now = NOW + timedelta(minutes=5)
+        event = observe(self.paths[0], provider="bybit", market_fetch=lambda _:market(1),
+                        clock=lambda:now, news_fetch=lambda _:b"not rss")
+        append(self.paths, event)
+        view = self.read(now)
+        self.assertEqual(view["market_run"], 2)
+        self.assertIsNone(view["coverage"]["market"]["last_interruption"])
+        self.assertEqual(view["news_run"], 0)
+        self.assertEqual(view["coverage"]["news"]["last_interruption"]["reason"], "NO_USABLE_FEED")
+        self.assertFalse(view["news_day"])
 
     def step(self, index, *, drop=None, dry=0, gap=False):
         raw = market(index)

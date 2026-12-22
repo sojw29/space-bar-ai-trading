@@ -104,6 +104,25 @@ as direct observation. These metrics do not certify supervision, an
 investment strategy, or readiness for unattended trading. No paths,
 raw poll messages, raw ledger rows or journal identifiers enter this view.
 
+### Reading the observation log
+
+The strip shows up to 24 closed five-minute bars, oldest first. It ends
+at the last reconciled close even when collection has since failed.
+Solid marks are direct observations. Striped marks are backfilled bars,
+also listed by close time in the selected zone. Warm-up bars and retries
+do not add marks. A silent gap may be filled without a logged failure.
+The totals above the strip cover the entire log.
+
+Each streak shows the bar count and elapsed time at the last audited
+poll. A failed market poll resets both streaks, even if a retry succeeds
+in the same slot. A backfill restarts both at the recovery observation.
+A poll without a usable news source interrupts news coverage alone.
+A degraded feed with at least one usable source can still count. The app
+keeps historical values during a connection loss or delay and suppresses
+the 24-hour completion label until the observer is current again.
+The report JSON includes `recent_closes` and `coverage` per verified
+venue. Interpret these historical fields together with the venue status.
+
 ### Paper balances and execution attempts
 
 Open **모의 운용 → 모의 원장** (`#paper`) to switch between the independent
