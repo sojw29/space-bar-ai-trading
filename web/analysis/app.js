@@ -509,6 +509,42 @@ function exitLevels(book) {
     '<p>보유 기한 '+time(p.limit_close_ms)+' '+$('zone').textContent+' 마감 · 다음 봉 체결은 보장되지 않습니다.</p></div>'
 }
 
+let delayCost='base'
+const delayFailures={LOW_SAMPLE:'청산 표본 부족',NONPOSITIVE_RESULT:'수익 기준 미달',RISK_HALT:'낙폭 중단',
+  OPEN_EXPOSURE:'미청산 보유',REJECTED_FILL:'체결 거절',PENDING_ACTION:'체결 대기',ACTIVE_GUARD:'한도 작동',
+  NO_INCREMENTAL_RETURN:'모델 개선 효과 미확인'}
+
+function delayedResults(d,current) {
+  $('delayed').hidden=!d
+  const result=$('delay-results')
+  const status=$('delay-status')
+  const verified=d?.status==='VERIFIED'
+  $('delay-cost').hidden=!verified
+  if (!verified) {
+    result.replaceChildren()
+    status.textContent=d?'예측 기록을 검산할 수 없어 비교를 보류했습니다.':''
+    return
+  }
+  const pair=d.scenarios[delayCost]
+  status.textContent=(current?'':'이전 검산 기록 · ')+(d.screen==='BLOCKED'?'성과 판단 보류':'추가 검토 필요')+
+    ' · 청산 표본 기준은 조건별 '+d.minimum_closed_trades+'건입니다.'
+  function card(title,run,review) {
+    const notes=run.failures.map(key=>delayFailures[key]||'추가 확인 필요')
+    return '<article><div class="row"><b>'+title+'</b><span>청산 '+run.closed+'건</span></div>'+
+      stats([['실현 손익',number(run.realized,4)],['미실현 손익',number(run.unrealized,4)],
+        ['누적 비용',number(run.costs,4)],['최대 낙폭',number(run.drawdown_pct,4)+'%']])+
+      '<p>진입 후보 '+run.candidates+'건'+(review?' · 모델 보류 '+run.vetoes+'건':'')+
+      ' · 복구 봉 체결 시도 '+run.recovered+'건</p>'+
+      (notes.length?'<small>'+notes.join(' · ')+'</small>':'')+'</article>'
+  }
+  result.innerHTML='<p>두 실험은 판단 봉 마감 5분 뒤의 시가를 가정합니다. 모델 확인 조건에서는 상승 합의를 얻은 진입만 허용합니다. 기본 원장은 바뀌지 않습니다.</p>'+
+    '<div class="delay-grid">'+card('규칙만 적용',pair.rules,false)+card('모델 확인 추가',pair.reviewed,true)+'</div>'+
+    '<p>최초 판단 봉 마감 '+time(d.first_signal_ms+300000)+' · 검산 '+time(d.checked)+' '+$('zone').textContent+
+    ' · '+d.bars+'개 봉 · 예측 '+d.recorded+'건</p>'+
+    '<p>관측 공백 '+d.market_gaps+'개 · 예측 누락 '+d.missing_records+'건 · 검산 당시 기록 대기 '+d.awaiting_record+'건</p>'+
+    '<p>금액 단위는 USDT입니다. 손익에는 수수료, 슬리피지와 스프레드를 반영했습니다. 미실현 손익만으로 모델의 효과를 판단할 수 없습니다.</p>'
+}
+
 function paperLedger() {
   const venues=visibleObservations()
   if (!venues[selectedBook]) selectedBook=Object.keys(venues)[0]||'bybit'
@@ -518,7 +554,7 @@ function paperLedger() {
   $('health').classList.toggle('good',current)
   $('health').textContent=view?logStatus[view.status]:'기록 없음'
   $('stamp').textContent=view?.close_ms?time(view.close_ms)+' '+$('zone').textContent+' 마감':''
-  const key=JSON.stringify([zone,selectedBook,Object.keys(venues),view])
+  const key=JSON.stringify([zone,selectedBook,delayCost,Object.keys(venues),view])
   if (bookKey===key) return
   bookKey=key
   for (const button of $('paper-venue').children) {
@@ -527,6 +563,7 @@ function paperLedger() {
   }
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
+  delayedResults(view?.delayed,current)
   $('paper-name').textContent=view?venueLabel[selectedBook]+' · BTC / USDT':'모의 관측기 미연결'
   const warning=ledgerAlert(book)
   const message=!view?'연결된 모의 원장이 없습니다.':!book?'검증된 원장 자료가 없습니다.':
@@ -784,6 +821,7 @@ function choose(id, callback) {
     callback(b,i)
   })
 }
+choose('delay-cost', (_,i)=>{delayCost=i?'double_cost':'base';paperLedger()})
 choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
 choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})

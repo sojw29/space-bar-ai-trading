@@ -570,6 +570,8 @@ def main():
     for venue in ("bybit", "okx"):
         parser.add_argument(f"--{venue}-observer", nargs=2, type=Path, metavar=("DATABASE","POLL_LOG"),
                             help=f"Read the local {venue} paper ledger and poll log without collecting")
+        parser.add_argument(f"--{venue}-journal", nargs=2, type=Path, metavar=("VOTES","TRAINING_CSV"),
+                            help=f"Verify the local {venue} daily review journal for delayed paper comparisons")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
@@ -583,10 +585,18 @@ def main():
         parser.error("--training-btc requires --public")
     if args.daily_review and not args.training_btc:
         parser.error("--daily-review requires --training-btc")
+    observers = {}
+    for venue in ("bybit","okx"):
+        observer = getattr(args, venue+"_observer")
+        journal = getattr(args, venue+"_journal")
+        if journal and not observer:
+            parser.error(f"--{venue}-journal requires --{venue}-observer")
+        if observer:
+            observers[venue] = observer + (journal or [])
     training = read_history(args.training_btc) if args.training_btc else None
     app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
                    training=training, daily=args.daily_review,
-                   observers={v:p for v,p in (("bybit",args.bybit_observer),("okx",args.okx_observer)) if p},
+                   observers=observers,
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
