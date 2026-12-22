@@ -1064,8 +1064,58 @@ $('review-dip').onclick=()=>{
   $('dip-filter').scrollIntoView({block:'center'})
 }
 $('zone').onclick=()=>{zone=zone?0:9;$('zone').textContent=zone?'KST':'UTC';render()}
-$('install').onclick=()=>$('guide').showModal()
-$('guide').querySelector('button').onclick=()=>$('guide').close()
+function setupInstall() {
+  const mode=matchMedia('(display-mode: standalone)')
+  const button=$('install-app')
+  let offer=null, installed=false, pending=false, message=''
+  function update() {
+    const app=mode.matches || navigator.standalone===true
+    const ready=!app && !installed && navigator.onLine && !pending && !!offer
+    button.hidden=!ready
+    $('install-steps').hidden=app || installed || pending || ready
+    $('install-status').textContent=app?'독립 앱 창에서 사용 중입니다.':
+      installed?'브라우저에서 설치를 확인했습니다. 앱 목록에서 SPACE BAR를 열어 보세요.':
+      !navigator.onLine?'연결이 끊겼습니다. 인터넷에 연결한 뒤 다시 시도하세요.':
+      pending?'브라우저의 설치 창에서 선택해 주세요.':
+      ready?'이 브라우저에서 바로 설치할 수 있습니다.':
+      message || '기기에 맞는 설치 방법을 확인하세요.'
+  }
+  window.addEventListener('beforeinstallprompt',event=>{
+    if (typeof event.prompt!=='function' || mode.matches || navigator.standalone===true) return
+    event.preventDefault()
+    offer=event
+    installed=false
+    message=''
+    update()
+  })
+  window.addEventListener('appinstalled',()=>{
+    installed=true
+    offer=null
+    update()
+  })
+  button.onclick=async ()=>{
+    if (!offer || pending || button.hidden || !navigator.onLine) return
+    const event=offer
+    offer=null
+    pending=true
+    update()
+    try {
+      const choice=await event.prompt() ?? await event.userChoice
+      message=choice?.outcome==='accepted'?'설치를 요청했습니다. 기기의 앱 목록에서 확인하세요.':
+        '설치를 취소했습니다. 브라우저 메뉴에서 다시 시도할 수 있습니다.'
+    } catch {
+      message='설치 창을 열 수 없습니다. 브라우저 메뉴를 확인하세요.'
+    } finally {
+      pending=false
+      update()
+    }
+  }
+  mode.addEventListener('change',update)
+  for (const name of ['online','offline','pageshow']) window.addEventListener(name,update)
+  $('install').onclick=()=>{update();$('guide').showModal()}
+  $('close-guide').onclick=()=>$('guide').close()
+}
+setupInstall()
 $('refresh').onclick=refresh
 // Freeze the report as a single snapshot. Polling must never splice two bars
 // or a refreshed headline collection into a report being read or printed.

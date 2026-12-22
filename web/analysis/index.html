@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <title>SPACE BAR · 트레이딩룸</title>
-<link rel="manifest" href="/app.webmanifest">
+<link rel="manifest" crossorigin="use-credentials" href="/app.webmanifest">
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/app.css">
@@ -20,7 +20,7 @@
     </nav>
     <div class="tools">
       <button id="zone" aria-label="표시 시간대 전환">KST</button>
-      <button id="install" title="앱 설치 안내" aria-label="앱 설치 안내" data-icon="phone"></button>
+      <button id="install" aria-haspopup="dialog" aria-controls="guide" title="앱 설치 안내" aria-label="앱 설치 안내" data-icon="phone"></button>
       <button id="profile" aria-label="내 보관함" title="내 보관함" hidden data-icon="profile"></button>
       <a id="export" href="#report"><i data-icon="news"></i>시장 보고서</a>
     </div>
@@ -224,8 +224,23 @@
   </div>
   <footer><i data-icon="shield"></i>연구·모의 전용<span>실제 주문 차단</span><span>미래 수익을 보장하지 않습니다.</span></footer>
 </main>
-<dialog id="guide"><h2>SPACE BAR 설치</h2><p>데스크톱과 Android에서는 브라우저 메뉴에서 앱 설치를 선택하세요. iPhone에서는 Safari의 공유 메뉴에서 홈 화면에 추가할 수 있습니다.</p>
-<p>비공개 프리뷰에 로그인한 상태에서 사용하세요. 최신 분석을 보려면 인터넷 연결이 필요합니다.</p><button>닫기</button></dialog>
+<dialog id="guide" aria-labelledby="guide-heading">
+  <div class="install-brand"><img src="/icon-192.png" width="44" height="44" alt="">
+    <div><small>SPACE BAR</small><h2 id="guide-heading">트레이딩룸 앱 설치</h2></div>
+  </div>
+  <p id="install-status" role="status"></p>
+  <div id="install-steps">
+    <h3>iPhone · iPad</h3>
+    <p>Safari에서 공유 메뉴를 열고 <b>홈 화면에 추가</b>를 선택하세요. ‘웹 앱으로 열기’가 보이면 켜세요.</p>
+    <h3>Android · PC</h3>
+    <p>Chrome 또는 Edge 메뉴에서 <b>앱 설치</b>나 <b>홈 화면에 추가</b>를 선택하세요. 브라우저에 따라 설치 메뉴가 없을 수 있습니다.</p>
+  </div>
+  <p id="install-privacy">비공개 프리뷰는 인터넷 연결이 필요합니다. 앱을 열면 소유자 로그인을 다시 요청할 수 있습니다. 분석 결과는 오프라인용으로 저장하지 않습니다.</p>
+  <div class="install-actions">
+    <button id="close-guide">닫기</button>
+    <button id="install-app" hidden>앱 설치</button>
+  </div>
+</dialog>
 <dialog id="sandbox" aria-labelledby="account-heading">
 <div class="row"><h2 id="account-heading">내 보관함</h2><button id="close-account">닫기</button></div>
 <p id="account-status" role="status"></p>

@@ -21,6 +21,103 @@ from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure, journal_fixture
 
 
+def check_installation(browser, app, mobile):
+    """A fresh origin enforces a synthetic owner cookie on the manifest."""
+    requests = []
+    state = {"root":"ok"}
+
+    class PrivatePreview(handler(app)):
+        def do_GET(self):
+            if self.path == "/app.webmanifest":
+                authorized = self.headers.get("Cookie") == "owner=fixture"
+                requests.append(authorized)
+                if not authorized:
+                    return self.reply(401)
+            if self.path == "/":
+                if state["root"] == "disconnect":
+                    self.close_connection = True
+                    return
+                if state["root"] == "login":
+                    return self.reply(401,b"login required")
+            super().do_GET()
+
+    with WorkspaceServer(("127.0.0.1",0),PrivatePreview) as server:
+        thread = Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        context = browser.new_context(has_touch=True,is_mobile=mobile,viewport={"width":320,"height":680})
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            context.add_cookies([dict(name="owner",value="fixture",url=url,httpOnly=True)])
+            page = context.new_page()
+            page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror",lambda error:errors.append(str(error)))
+            page.goto(url+"#news")
+            page.locator("#news").wait_for()
+            assert page.evaluate("""() => new Promise(resolve=>{
+                const worker=navigator.serviceWorker
+                if (worker.controller) return resolve(true)
+                worker.addEventListener('controllerchange',()=>resolve(!!worker.controller),{once:true})
+                setTimeout(()=>resolve(false),10000)
+            })""")
+            assert page.locator('link[rel="manifest"]').get_attribute("crossorigin")=="use-credentials"
+            if not mobile:
+                info = context.new_cdp_session(page).send("Page.getAppManifest")
+                assert requests and all(requests) and not info["errors"]
+                manifest = json.loads(info["data"])
+                assert manifest["display"]=="standalone" and manifest["start_url"]=="/"
+            page.locator("#install").tap()
+            guide = page.locator("#guide")
+            assert guide.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            assert "소유자 로그인" in guide.inner_text()
+            button = page.locator("#install-app")
+            status = page.locator("#install-status")
+            # Simulated events test application behavior, never an OS installation.
+            page.evaluate("""() => {
+                window.attempts=0
+                window.offerInstall = outcome => {
+                    const event=new Event('beforeinstallprompt',{cancelable:true})
+                    event.prompt=async ()=>{
+                        attempts++
+                        if (outcome==='error') throw Error()
+                        return {outcome}
+                    }
+                    return !window.dispatchEvent(event)
+                }
+            }""")
+            for i,(outcome,expected) in enumerate([("dismissed","취소"),("error","열 수 없습니다"),
+                                                    ("accepted","요청했습니다")],1):
+                assert page.evaluate("v=>offerInstall(v)",outcome)
+                button.tap()
+                expect(status).to_contain_text(expected)
+                assert button.is_hidden() and page.evaluate("attempts")==i
+            page.evaluate("window.dispatchEvent(new Event('appinstalled'))")
+            expect(status).to_contain_text("설치를 확인")
+            assert page.locator("#install-steps").is_hidden()
+            page.locator("#close-guide").tap()
+            assert guide.is_hidden()
+            # Drop the HTTP connection instead of emulating an OS network switch.
+            state["root"]="disconnect"
+            response = page.reload(wait_until="domcontentloaded")
+            assert response.status==503 and response.from_service_worker
+            assert response.headers["cache-control"]=="no-store"
+            assert "default-src 'none'" in response.headers["content-security-policy"]
+            assert "오프라인" in page.locator("body").inner_text()
+            assert not page.locator("script, #pages, #sandbox").count()
+            assert not page.evaluate("caches.keys()")
+            state["root"]="ok"
+            page.get_by_role("link",name="다시 연결").tap()
+            page.locator("#home").wait_for()
+            state["root"]="login"
+            response = page.reload(wait_until="domcontentloaded")
+            assert response.status==401 and "login required" in page.locator("body").inner_text()
+            assert all(requests) and not errors, errors
+        finally:
+            context.close()
+            server.shutdown()
+            thread.join(3)
+
+
 def check_touch_chart(page):
     page.set_viewport_size({"width":320,"height":740})
     chart = page.locator("#chart")
@@ -537,9 +634,17 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#profile").click()
             create = page.get_by_text("체험 계정 생성",exact=True)
             create.wait_for()
-            page.route("**/api/sandbox",lambda route:route.fulfill(status=408,body=""),times=1)
-            create.click()
-            expect(page.locator("#account-status")).to_contain_text("요청 수신 시간")
+            # A controlled WebKit page can bypass page.route. Fail the real
+            # loopback POST before it reaches the temporary account store.
+            received = []
+            def timeout(request):
+                body = request.rfile.read(int(request.headers["Content-Length"]))
+                received.append((request.path,json.loads(body)))
+                request.reply(408)
+            with patch.object(server.RequestHandlerClass,"do_POST",timeout):
+                create.click()
+                expect(page.locator("#account-status")).to_contain_text("요청 수신 시간")
+            assert received==[("/api/sandbox",{"action":"create"})]
             assert not page.locator("#new-code").count()
             create.click()
             code=page.locator("#new-code").inner_text()
@@ -701,6 +806,7 @@ def run_workspace(observers,mobile_webkit):
             assert 300<saved["market_waits"]["okx"]["remaining_seconds"]<=620
             assert b"private-message" not in raw and b"private-url" not in raw
             assert not errors, errors
+            check_installation(browser,app,mobile_webkit)
             browser.close()
         finally:
             server.shutdown()
