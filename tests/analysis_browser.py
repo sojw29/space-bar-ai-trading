@@ -1,4 +1,5 @@
-"""Optional offline Chromium regression. See docs/analysis_workspace.md."""
+"""Offline Chromium and mobile WebKit regression. See docs/analysis_workspace.md."""
+import argparse
 from datetime import timedelta
 import json
 import os
@@ -7,7 +8,7 @@ import tempfile
 from threading import Thread
 from unittest.mock import patch
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
@@ -19,14 +20,48 @@ from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure
 
 
-def run():
+def check_touch_chart(page):
+    page.set_viewport_size({"width":320,"height":740})
+    chart = page.locator("#chart")
+    card = page.locator("#candle")
+    stamp = page.locator("#candle-time")
+    previous, following = page.locator("#earlier"), page.locator("#later")
+    page.locator('[data-hours="1"]').tap()
+    chart.tap(position={"x":6,"y":80})
+    expect(stamp).to_have_text("2025-01-01 20:00 KST")
+    expect(previous).to_be_disabled()
+    assert "98.80" in card.inner_text()
+    assert page.locator("#tip").is_hidden()
+    assert card.evaluate("el=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().top>=document.querySelector('#chart').getBoundingClientRect().bottom")
+    following.tap()
+    expect(stamp).to_have_text("2025-01-01 20:05 KST")
+    previous.tap()
+    expect(previous).to_be_disabled()
+    chart.tap(position={"x":chart.evaluate("el=>el.clientWidth-69"),"y":80})
+    expect(stamp).to_have_text("2025-01-01 20:55 KST")
+    expect(following).to_be_disabled()
+    assert "2,000.00 BTC" in card.inner_text()
+    page.locator("#dismiss").tap()
+    expect(card).to_be_hidden()
+    chart.tap(position={"x":55,"y":80})
+    expect(card).to_be_visible()
+    page.locator("#price").tap()
+    expect(card).to_be_hidden()
+    chart.tap(position={"x":61,"y":80})
+    expect(card).to_be_visible()
+    page.locator('[data-hours="6"]').tap()
+    expect(card).to_be_hidden()
+    assert page.evaluate("document.body.scrollWidth<=innerWidth")
+
+
+def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
         observers = {v:observation(Path(folder),v) for v in ("bybit","okx")}
         append(observers["bybit"],failure(NOW))
-        run_workspace(observers)
+        run_workspace(observers,mobile_webkit)
 
 
-def run_workspace(observers):
+def run_workspace(observers,mobile_webkit):
     clock = [NOW]
     app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,
                    evaluation=history(TRAIN_BARS+24),observers=observers,clock=lambda:clock[0])
@@ -56,9 +91,14 @@ def run_workspace(observers):
         thread = Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
-            browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
-            page = browser.new_page()
-            page.set_default_timeout(6000)
+            if mobile_webkit:
+                browser = pw.webkit.launch(executable_path=os.environ.get("WEBKIT_PATH"))
+                page = browser.new_page(has_touch=True,is_mobile=True,device_scale_factor=2,
+                                        viewport={"width":390,"height":844})
+            else:
+                browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+                page = browser.new_page(has_touch=True)
+            page.set_default_timeout(12000)
             errors, resources = [], []
             page.on("pageerror",lambda exc:errors.append(str(exc)))
             page.on("request",lambda request:resources.append(request.url))
@@ -66,15 +106,16 @@ def run_workspace(observers):
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
-            page.locator("#observation-log summary").click()
+            check_touch_chart(page)
+            page.locator("#observation-log summary").tap()
             assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
             assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
             assert "요청 제한" in page.locator("#venue-logs .incident").inner_text()
-            page.locator('#observation-panel a[href="#paper"]').click()
+            page.locator('#observation-panel a[href="#paper"]').tap()
             page.locator("#paper-message.warning").wait_for()
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
-            page.locator('#paper-venue button[data-venue="okx"]').click()
+            page.locator('#paper-venue button[data-venue="okx"]').tap()
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
             assert "매수 대기" in page.locator("#paper-risk").inner_text()
@@ -145,7 +186,14 @@ def run_workspace(observers):
                         assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
                         page.locator("#evaluation summary").click()
                         assert page.locator("#evaluation tbody tr").count()==7
-                        assert page.locator("#evaluation .scroll").evaluate("el=>el.scrollWidth<=el.clientWidth")
+                        table = page.locator("#evaluation .scroll")
+                        for font in (["","DejaVu Sans"] if width==851 else [""]):
+                            table.evaluate("(el,font)=>el.style.fontFamily=font",font)
+                            bounds = table.evaluate("el=>[el.scrollWidth,el.clientWidth]")
+                            assert bounds[0]<=bounds[1],(width,font,bounds)
+                            assert table.locator("th,td").evaluate_all(
+                                "cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)"),(width,font)
+                        table.evaluate("el=>el.style.removeProperty('font-family')")
                         assert page.evaluate("document.body.scrollWidth<=innerWidth")
                         page.locator("#evaluation summary").click()
                     if key=="meeting":
@@ -210,7 +258,7 @@ def run_workspace(observers):
             page.get_by_text("수집 지연",exact=True).wait_for()
             page.set_viewport_size({"width":320,"height":720})
             page.locator('nav [href="#home"]').click()
-            page.locator('#observation-panel a[href="#paper"]').click()
+            page.locator('#observation-panel a[href="#paper"]').tap()
             page.locator("#paper-trades li").wait_for()
             assert "매수 · 체결" in page.locator("#paper-trades li").inner_text()
             assert "직접 관측" in page.locator("#paper-trades li").inner_text()
@@ -294,4 +342,6 @@ def run_workspace(observers):
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mobile-webkit", action="store_true", help="emulate a touch phone in WebKit")
+    run(mobile_webkit=parser.parse_args().mobile_webkit)
