@@ -438,11 +438,24 @@ class ObservationLogTests(unittest.TestCase):
             if step==7:
                 scores = reader.read(lambda:now)["forecasts"]
                 self.assertEqual((scores["awaiting_record"],scores["missing"]),(1,0))
+                self.assertEqual(scores["exclusions"]["total"],0)
+                expired = reader.read(lambda:now+timedelta(minutes=5))["forecasts"]
+                self.assertEqual(expired["exclusions"]["early_missing"],1)
+                self.assertEqual(expired["exclusions"]["total"],0)
             if step!=7:
                 record(*self.paths,journal,model,clock=lambda:now)
         view = reader.read(lambda:now)
         scores = view["forecasts"]
         self.assertEqual((scores["gap"],scores["missing"],scores["pending"]),(1,1,1))
+        excluded = scores["exclusions"]
+        self.assertEqual(excluded["reasons"],dict(RECOVERED_SIGNAL=0,UNRECORDED_SIGNAL=1,INTERRUPTED=1))
+        self.assertEqual((excluded["total"],excluded["early_missing"],excluded["recovered_bars"]),(2,0,10))
+        last,first = excluded["recent"]
+        close = int(NOW.timestamp()//300)*300000
+        self.assertEqual(last,dict(close_ms=close+7*300000,reason="UNRECORDED_SIGNAL",recorded_utc=None,
+                                   recovered_closes_ms=[close+i*300000 for i in range(9,14)]))
+        self.assertEqual(first,dict(close_ms=close,reason="INTERRUPTED",recorded_utc=NOW.isoformat(),
+                                    recovered_closes_ms=[close+i*300000 for i in (1,3,4,5,6)]))
         self.assertEqual((scores["matured"],scores["last"]),(0,None))
         self.assertEqual(scores["recorded"],view["delayed"]["recorded"])
         self.assertGreater(view["delayed"]["market_gaps"],scores["gap"])
@@ -458,10 +471,39 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(partial["uncertainty"]["status"],"MISSING_WINDOWS")
         self.assertEqual(partial["uncertainty"]["elapsed_windows"],3)
         self.assertEqual(partial["matured"],1)
+        self.assertEqual(partial["exclusions"],excluded)
         for agent in partial["agents"].values():
             self.assertEqual(agent["scored"],1)
             self.assertIsNone(agent["loss_interval"])
             self.assertAlmostEqual(sum(r["brier"] for r in agent["class_errors"].values()),agent["brier"])
+
+    def test_one_recovered_signal_can_exclude_two_elapsed_windows(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        for step in (*range(1,7),*range(8,16)):
+            observation(self.root,"bybit",step)
+        now = NOW+timedelta(minutes=75)
+        scores = reader.read(lambda:now)["forecasts"]
+        detail = scores["exclusions"]
+        self.assertEqual((detail["total"],detail["recovered_bars"],detail["early_missing"]),(2,1,1))
+        self.assertEqual(detail["reasons"],dict(RECOVERED_SIGNAL=1,UNRECORDED_SIGNAL=0,INTERRUPTED=1))
+        last,previous = detail["recent"]
+        self.assertEqual(last["reason"],"RECOVERED_SIGNAL")
+        self.assertEqual(last["recovered_closes_ms"],[last["close_ms"]])
+        self.assertEqual(previous["recovered_closes_ms"],last["recovered_closes_ms"])
+        self.assertEqual(scores["uncertainty"]["elapsed_windows"],2)
+
+    def test_score_history_is_bounded_without_truncating_the_exclusion_counts(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        observation(self.root,"bybit",71)
+        scores = reader.read(lambda:NOW+timedelta(minutes=355))["forecasts"]
+        detail = scores["exclusions"]
+        self.assertEqual((detail["total"],detail["recovered_bars"]),(10,70))
+        self.assertEqual(detail["reasons"],dict(RECOVERED_SIGNAL=9,UNRECORDED_SIGNAL=0,INTERRUPTED=1))
+        close = int(NOW.timestamp()//300)*300000
+        self.assertEqual([r["close_ms"] for r in detail["recent"]],
+                         [close+i*300000 for i in range(63,7,-7)])
 
     def test_invalid_forward_score_projection_cannot_replace_verified_history(self):
         from agents.analysis_observers import summarize
@@ -474,13 +516,17 @@ class ObservationLogTests(unittest.TestCase):
             record(*self.paths,journal,model,clock=lambda:now)
         valid = reader.read(lambda:now)
         pin = reader.prefix["votes"]
-        for key in ("class_counts","gain_uncertainty"):
+        for key in ("class_counts","gain_uncertainty","gap","missing","pending","awaiting_record","elapsed_windows"):
             def corrupt(*args,**kwargs):
                 result = summarize(*args,**kwargs)
                 if key=="class_counts":
                     result[key]["WAIT"] += 1
-                else:
+                elif key=="gain_uncertainty":
                     result[key]["bounds"]["ORBIT"]["observed"] += .1
+                elif key=="elapsed_windows":
+                    result["gain_uncertainty"][key] += 1
+                else:
+                    result[key] += 1
                 return result
             with patch("agents.analysis_observers.summarize",side_effect=corrupt), self.assertLogs(level="WARNING"):
                 invalid = reader.read(lambda:now)

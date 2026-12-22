@@ -693,6 +693,47 @@ def check_resolved_forecast(page, app, paths):
     expect(page.locator("#report-delayed .delay-difference").first).to_contain_text(
         "모델 확인 조건의 청산 기록이 없습니다")
 
+    # The 14th signal's outcome overlaps the recovered 21st signal.
+    # The 28th signal was observed directly but no prediction was issued.
+    for step in (22,28,37):
+        observation(database.parent,"okx",step)
+    app.update("okx")
+    excluded = app.observations["okx"]["forecasts"]["exclusions"]
+    assert excluded["total"]==3 and excluded["early_missing"]==1
+    page.locator("#refresh").click()
+    expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
+    report = page.locator("#report-forward .report-exclusions")
+    expect(report).to_have_count(0)
+    page.locator("#reissue").click()
+    expect(report).to_contain_text("채점 제외 3구간")
+    expect(report).to_contain_text("최근 제외 판단 봉 마감 2025-01-01 14:20 UTC")
+    with page.expect_download() as download:
+        page.locator("#json").click()
+    doc = json.loads(download.value.path().read_bytes())
+    assert doc["observations"]["okx"]["forecasts"]["exclusions"]==excluded
+    page.locator('nav [href="#home"]').click()
+    page.locator('#observation-panel a[href="#paper"]').click()
+    page.set_viewport_size({"width":320,"height":740})
+    panel = page.locator("#forward-exclusions")
+    expect(panel.locator("summary")).to_contain_text("5구간 중 3구간 제외")
+    panel.locator("summary").tap()
+    expect(panel).to_contain_text("중복을 뺀 19개")
+    expect(page.locator("#forward-body")).to_contain_text("결과 확인 시점 전 예측 미기록 1구간")
+    cards = panel.locator("li")
+    assert cards.locator("b").all_text_contents()==["직접 관측 후 예측 미기록","판단 봉 복구","예측 기록 후 관측 공백"]
+    expect(cards.first).to_contain_text("예측 기록 없음")
+    expect(cards.nth(1)).to_contain_text("복구 봉 마감 13:45")
+    expect(cards.last).to_contain_text("예측 기록 13:10:10")
+    page.locator("#zone").click()
+    expect(cards.first).to_be_visible()
+    expect(cards.first).to_contain_text("비교 시가 23:25 → 23:55")
+    expect(cards.first).to_contain_text("2025-01-02 00:00")
+    assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth")
+    page.locator('#paper-venue button[data-venue="bybit"]').click()
+    expect(panel).to_have_count(0)
+    page.locator('#paper-venue button[data-venue="okx"]').click()
+    expect(cards.first).to_be_visible()
+
 
 def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
