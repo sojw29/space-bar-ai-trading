@@ -559,6 +559,27 @@ closed trades per book and cost setting. Even `REVIEW_REQUIRED` only
 calls for further research. The comparison cannot establish an investable
 edge or enable orders.
 
+The ledger switches between cost settings. The frozen report includes both
+settings per configured venue, preserving each journal's check time and
+performance warnings. An unverified journal contributes no comparison figures.
+
+- In each scenario, subtract the rule-only result from the model-reviewed
+  result. `realized_increment_usdt` compares closed P&L in simulated USDT.
+  `increment_pct_points` compares returns including open positions in
+  percentage points. These comparisons do not isolate the effect of delay
+  against the ordinary ledger. Entry eligibility and subsequent trades can differ.
+- For each closed trade, multiply the change between entry and first exit
+  decision closes by quantity. Add the signed effects of waiting for entry
+  and exit and any move between the first attempted and successful exit
+  opens. Subtract round-trip fees, spread and slippage once. The aggregate
+  `closed_parts` reconcile to realized P&L before display rounding. The
+  separate cumulative cost includes entry costs on any open position.
+- `control_outcomes` partitions settled rule-only trades by entry consensus
+  (confirmed or vetoed). Any missing direct observation from the entry
+  decision through the successful exit places the trade in the gap group
+  instead. These group results are descriptive, not returns achieved by the
+  reviewed book. Missing forecasts excluded before entry are counted separately.
+
 ### Checking forecasts after observations arrive
 
 **AI 예측 사후 검증** and `observations[venue].forecasts` use the same

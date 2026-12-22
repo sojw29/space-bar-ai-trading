@@ -324,7 +324,8 @@ def check_report_layout(page, report):
         assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
                             "#report-journal-news, #report-journal-news .journal-news, "
                             "#report-risk, #report-risk article, #report-venues, "
-                            "#report-venues :is(th,td,.recount)").evaluate_all(
+                            "#report-venues :is(th,td,.recount), #report-delayed, "
+                            "#report-delayed :is(article,th,td,.delay-breakdown)").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
     page.set_viewport_size(size)
 
@@ -632,9 +633,13 @@ def run_workspace(observers,mobile_webkit):
             expect(status).to_contain_text("성과 판단 보류")
             expect(comparison.locator("article")).to_have_count(2)
             assert "체결 대기" in comparison.locator("article").first.inner_text()
+            expect(comparison.locator("caption")).to_have_text("기본 비용 · 청산 손익 분석")
+            expect(comparison.locator(".delay-difference")).to_contain_text("실현 손익 차이 0.0000 USDT")
+            assert "진입 대기" not in comparison.locator("table").inner_text()
             original = page.locator("#paper-equity").inner_text()
             page.locator("#delay-cost button").last.tap()
             expect(page.locator("#delay-cost button").last).to_have_attribute("aria-pressed","true")
+            expect(comparison.locator("caption")).to_have_text("비용 2배 · 청산 손익 분석")
             assert page.locator("#paper-equity").inner_text()==original
             with app.lock:
                 previous = app.observations["okx"]
@@ -950,6 +955,14 @@ def run_workspace(observers,mobile_webkit):
             expect(risk.filter(has_text="OKX")).to_contain_text("일일 손실 · 2025-01-01 UTC")
             assert report["observations"]["okx"]["delayed"]==app.observations["okx"]["delayed"]
             assert "delayed" not in report["observations"]["bybit"]
+            delay_panel=page.locator("#report-delayed")
+            expect(delay_panel.locator("article")).to_have_count(1)
+            expect(delay_panel).to_contain_text("OKX · 최근 봉 확인")
+            expect(delay_panel).to_contain_text("성과 판단 보류")
+            assert delay_panel.locator("caption").all_text_contents()==[
+                "기본 비용 · 청산 손익 분석","비용 2배 · 청산 손익 분석"]
+            assert "Bybit" not in delay_panel.inner_text()
+            assert "체결 대기" in delay_panel.inner_text()
             assert report["observations"]["okx"]["forecasts"]==app.observations["okx"]["forecasts"]
             assert "forecasts" not in report["observations"]["bybit"]
             for venue in ("okx","bybit"):

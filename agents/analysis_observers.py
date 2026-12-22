@@ -151,12 +151,27 @@ def _ledger(result):
 def _delayed_run(run):
     """Only aggregate results, never individual model records or position plans."""
     summary = run["summary"]
+    attribution = run["closed_attribution"]
     return dict(closed=summary["closed_trades"], open=bool(summary["open_quantity"]),
+                closed_with_gaps=attribution["with_gaps"],
+                closed_parts={k:attribution["totals"][k] for k in
+                              ("signal_move","entry_wait","exit_wait","retry_move","fees","spread","slippage")},
                 costs=run["settlement"]["total"], realized=run["settlement"]["realized"],
                 unrealized=run["settlement"]["unrealized"], drawdown_pct=summary["max_drawdown_pct"],
                 candidates=run["candidates"], vetoes=run["model_vetoes"],
+                unrecorded_candidates=run["unrecorded_candidates"],
                 recovered=run["reconstructed_attempts"], pending=bool(run["pending"]),
                 failures=run["failures"])
+
+
+def _delayed_pair(pair):
+    """Keep the original signed comparisons and partition only settled control trades."""
+    return dict(rules=_delayed_run(pair["rules"]), reviewed=_delayed_run(pair["reviewed"]),
+                realized_increment_usdt=pair["realized_increment_usdt"],
+                increment_pct_points=pair["increment_pct_points"],
+                control_outcomes={group:{k:pair["control_outcomes"][group][k]
+                                         for k in ("closed","realized_pnl")}
+                                  for group in ("confirmed","vetoed","gap")})
 
 
 def _matched_samples(evidence, records, review):
@@ -267,8 +282,7 @@ def _journal_view(report, journal, training, now, prior_head):
         "minimum_closed_trades", "screen", "paper_only", "orders_enabled", "used_for_book",
         "validated_edge")}
     view.update(status="VERIFIED", recorded=review["recorded"], checked=now.isoformat(),
-                scenarios={cost:{key:_delayed_run(result["scenarios"][cost][key])
-                                 for key in ("rules","reviewed")}
+                scenarios={cost:_delayed_pair(result["scenarios"][cost])
                            for cost in ("base","double_cost")})
     return view, scores, (review["recorded"], review["head_sha256"])
 
