@@ -338,6 +338,8 @@ def run_workspace(observers,mobile_webkit):
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
             assert report["observations"]["bybit"]["status"]=="FAILED"
+            assert (report["observations"]["bybit"]["ledger"]["recent"]==
+                    app.observations["bybit"]["ledger"]["recent"])
             assert [b["direct"] for b in report["observations"]["bybit"]["recent_closes"]]==[True,False,True]
             assert report["observations"]["okx"]["coverage"]["market"]["bars"]==1
             assert report["observations"]["okx"]["status"]=="CURRENT"
@@ -382,6 +384,8 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#paper-trades li").wait_for()
             assert "매수 · 체결" in page.locator("#paper-trades li").inner_text()
             assert "직접 관측" in page.locator("#paper-trades li").inner_text()
+            assert "시가보다 약 10.000초 늦음" in page.locator("#paper-trades li").inner_text()
+            assert "체결할 수 있었는지는 검증되지 않았습니다" in page.locator(".fill-note").inner_text()
             assert "보유 중" in page.locator("#paper-risk").inner_text()
             book = app.observations["okx"]["ledger"]
             protection = book["levels"]["protection"]

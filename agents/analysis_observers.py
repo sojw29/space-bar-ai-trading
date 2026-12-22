@@ -1,5 +1,5 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import PROVIDERS
@@ -15,6 +15,20 @@ def _recent_closes(result):
     start = max(LOOKBACK - 1, len(history) - 24)
     return [dict(close_ms=history[i]["timestamp_ms"] + INTERVAL_MS, direct=i in receipts)
             for i in range(start, len(history))]
+
+
+def _attempt_timing(receipts, index, open_ms):
+    """Compare receipt of the signal bar with the hypothetical next open."""
+    signal = receipts[index-1][0] if index-1 in receipts else None
+    price = receipts[index][0] if index in receipts else None
+    opening = datetime.fromtimestamp(open_ms // 1000, timezone.utc)
+    lag = (signal - opening) // timedelta(microseconds=1) if signal else None
+    if lag is not None and not 0 <= lag < INTERVAL_MS * 1000:
+        raise ValueError("MISALIGNED_SIGNAL_RECEIPT")
+    return dict(signal_recovered=signal is None, price_recovered=price is None,
+                signal_observed_utc=signal.astimezone(timezone.utc).isoformat() if signal else None,
+                price_observed_utc=price.astimezone(timezone.utc).isoformat() if price else None,
+                signal_lag_us=lag)
 
 
 def _ledger(result):
@@ -37,8 +51,7 @@ def _ledger(result):
         index = i + LOOKBACK - 1
         recent.append(dict(open_ms=event["timestamp_ms"], side=intent["side"],
                            reason=intent["reason"], status=event["status"],
-                           signal_recovered=index-1 not in receipts,
-                           price_recovered=index not in receipts,
+                           **_attempt_timing(receipts, index, event["timestamp_ms"]),
                            price=fill["fill_price"] if fill else None,
                            quantity=fill["quantity"] if fill else None,
                            fee=fill["fee"] if fill else None))

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from agents.analysis_app import Research
-from agents.analysis_observers import ObservationLog, observation_status
+from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -68,6 +68,9 @@ class ObservationLogTests(unittest.TestCase):
         event = view["ledger"]["recent"][0]
         self.assertTrue(event["price_recovered"])
         self.assertFalse(event["signal_recovered"])
+        self.assertIsNone(event["price_observed_utc"])
+        self.assertEqual(event["signal_observed_utc"],NOW.isoformat())
+        self.assertEqual(event["signal_lag_us"],10_000_000)
         self.assertEqual((view["attempts"],view["failures"]),(3,1))
         self.assertEqual((view["market_run"],view["news_run"],view["required_bars"]),(1,1,289))
         self.assertEqual(view["incident"]["recovery"],"LATER_SLOT")
@@ -144,6 +147,9 @@ class ObservationLogTests(unittest.TestCase):
         book = self.step(1)
         fill, = book["recent"]
         self.assertFalse(fill["signal_recovered"] or fill["price_recovered"])
+        self.assertEqual(fill["signal_lag_us"],10_000_000)
+        self.assertEqual(fill["signal_observed_utc"],NOW.isoformat())
+        self.assertEqual(fill["price_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertEqual((book["buys"],book["sells"],fill["status"]),(1,0,"FILLED"))
         self.assertEqual(book["entry"]["price"],fill["price"])
         self.assertGreater(fill["price"],99.99)
@@ -182,6 +188,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(second["levels"]["protection"]["entry_ms"],first["entry"]["open_ms"])
         attempt = second["recent"][0]
         self.assertEqual(attempt["status"],"CAPACITY_REJECTED")
+        self.assertEqual(attempt["signal_lag_us"],10_000_000)
+        self.assertEqual(attempt["signal_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertTrue(all(attempt[k] is None for k in ("price","fee","quantity")))
         self.assertEqual(second["pending"],"SELL")
         last = self.step(3,drop=70.,dry=1)
@@ -202,7 +210,25 @@ class ObservationLogTests(unittest.TestCase):
         self.assertTrue(all(e["status"]=="CAPACITY_REJECTED" for e in book["recent"]))
         self.assertTrue(book["recent"][0]["signal_recovered"])
         self.assertFalse(book["recent"][0]["price_recovered"])
+        self.assertIsNone(book["recent"][0]["signal_observed_utc"])
+        self.assertIsNone(book["recent"][0]["signal_lag_us"])
+        self.assertEqual(book["recent"][0]["price_observed_utc"],(NOW+timedelta(minutes=55)).isoformat())
+        self.assertTrue(all(e["signal_lag_us"] is None and e["price_observed_utc"] is None
+                            for e in book["recent"][1:]))
         self.assertLess(book["entry"]["open_ms"],book["recent"][-1]["open_ms"])
+
+    def test_receipt_lag_preserves_microseconds_and_rejects_wrong_slot(self):
+        start = NOW-timedelta(seconds=10)
+        opening = int(start.timestamp())*1000
+        for lag in (0,1,15_981_014,299_999_999):
+            observed = start + timedelta(microseconds=lag)
+            info = _attempt_timing({54:(observed,"hidden")},55,opening)
+            self.assertEqual(info["signal_lag_us"],lag)
+            self.assertEqual(info["signal_observed_utc"],observed.isoformat())
+            self.assertNotIn("hidden",json.dumps(info))
+        for lag in (-1,300_000_000):
+            with self.assertRaisesRegex(ValueError,"MISALIGNED_SIGNAL_RECEIPT"):
+                _attempt_timing({54:(start+timedelta(microseconds=lag),"")},55,opening)
 
     def test_open_gap_can_reject_an_entry_without_debiting_funds(self):
         book = self.step(1,gap=True)

@@ -468,14 +468,21 @@ function ledgerAlert(book) {
   return reasons.join(' · ')
 }
 
+function signalTiming(event) {
+  const lag=event.signal_lag_us
+  if (lag==null) return event.signal_recovered?'판단 봉 복구 · 직접 관측 시각 없음':'판단 봉 관측 시각 미확인'
+  if (!lag) return '판단 봉 관측 · 시가와 같은 시각'
+  return '판단 봉 관측 · 시가보다 '+(lag<1000?'1밀리초 미만':'약 '+number(lag/1e6,3)+'초')+' 늦음'
+}
+
 function ledgerEvents(book) {
   if (!book.recent.length) return '<p>검산한 구간에 모의 체결 시도가 없습니다.</p>'
-  return '<ol>'+book.recent.map(event=>{
+  return '<p class="fill-note">다음 봉 시가를 가정한 모의 기록입니다. 판단 봉을 확인한 뒤 이 가격에 체결할 수 있었는지는 검증되지 않았습니다.</p><ol>'+book.recent.map(event=>{
     const recovered=[event.signal_recovered?'판단 봉':'',event.price_recovered?'체결 시도 봉':''].filter(Boolean)
     const source=recovered.length?recovered.join('·')+' 복구':'직접 관측'
     const cost=event.fee==null?'체결 없음':number(event.price)+' USDT × '+number(event.quantity,6)+' BTC · 수수료 '+number(event.fee,4)+' USDT'
     return '<li><div><b>'+paperSide[event.side]+' · '+executionStatus[event.status]+'</b><p>'+paperReason[event.reason]+'</p></div>'+
-      '<div><small>'+time(event.open_ms)+' 시가 · '+source+'</small><p>'+cost+'</p></div></li>'
+      '<div><small>'+time(event.open_ms)+' 시가 가정 · '+source+'</small><p>'+cost+'</p><small>'+signalTiming(event)+'</small></div></li>'
   }).join('')+'</ol>'
 }
 
@@ -549,7 +556,7 @@ function paperLedger() {
     '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'+exitLevels(book)
   $('paper-levels').innerHTML=riskLevels(book,current)
   $('paper-trades').innerHTML='<div class="row"><h2>최근 모의 체결 시도</h2><small>전체 매수 '+book.buys+' · 청산 '+book.sells+' · 거절 '+book.rejected+'</small></div>'+
-    ledgerEvents(book)+'<p>최근 8건까지 표시합니다. 규칙 판단 후 다음 5분봉 시가로 체결을 가정합니다. 복구된 봉을 사용한 경우 별도로 표시합니다.</p>'+
+    ledgerEvents(book)+'<p>최근 8건까지 표시합니다. 관측 시각은 시세와 뉴스 수집을 마친 시점입니다. 복구된 봉은 별도로 표시합니다.</p>'+
     '<p>검산한 봉 '+book.checked_bars+'개 · 복구 봉 '+view.backfilled+'개 · 확인 '+time(view.checked)+' '+$('zone').textContent+'</p>'
 }
 
