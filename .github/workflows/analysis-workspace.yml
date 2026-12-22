@@ -21,19 +21,21 @@ jobs:
   workspace:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    # Playwright Python 1.62.0 on Ubuntu Noble. Keep the binding below in sync.
+    container:
+      image: mcr.microsoft.com/playwright/python@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
+      options: --shm-size=1g
     env:
       PYTHONPATH: '.:tests'
       THREE_DIR: web/e2e/node_modules/three
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
+          package-manager-cache: false
       - name: Check the app modules and shared scene
         run: |
           for script in web/analysis/*.js web/office_scene.js; do
@@ -43,11 +45,9 @@ jobs:
         run: |
           python -m unittest test_paper_room_workspace test_paper_room_accounts \
             test_paper_room_evaluation test_paper_room_observation_log
-      - name: Install browser engines and the pinned local scene dependency
+      - name: Install bindings for the bundled browsers and local scene
         run: |
           python -m pip install playwright==1.62.0
-          python -m playwright install --with-deps --only-shell chromium webkit
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           npm install --prefix web/e2e --ignore-scripts --no-audit --no-fund
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py

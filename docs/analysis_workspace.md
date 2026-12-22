@@ -291,7 +291,9 @@ The analysis workspace workflow runs on pull requests touching the
 app, shared scene, listed analysis dependencies or their tests. It
 checks JavaScript syntax, the Python modules above, both 2D browser
 runs and the Chromium WebGL check below. It has read-only repository
-permissions. Installation requires network access. The checks run
+permissions. CI uses the official Playwright Python 1.62.0 Noble image
+pinned by digest. Update that digest and the Python binding together.
+Installation requires network access. The checks run
 against loopback with generated candles, mock news and temporary
 accounts. No market or payment credentials are needed.
 
