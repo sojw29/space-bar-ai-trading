@@ -13,7 +13,7 @@ HTML=(Path(__file__).resolve().parent.parent/"web"/"office_3d.html")
 
 class OfficeV50Tests(unittest.TestCase):
     def setUp(self):
-        self.html=HTML.read_text(encoding="utf-8")
+        self.html=HTML.read_text(encoding="utf-8")+HTML.with_name("office_scene.js").read_text(encoding="utf-8")
 
     def test_camera_presets_are_actual_interactive_controls(self):
         for marker in ('data-view="overview"','data-view="front"',

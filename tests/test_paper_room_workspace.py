@@ -3,11 +3,13 @@ from datetime import timedelta
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import Research, ThreadingHTTPServer, handler, ASSETS
+from agents.analysis_app import Research, ThreadingHTTPServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import TRAIN_BARS
 
 if __package__:
@@ -103,13 +105,33 @@ class WorkspaceTests(unittest.TestCase):
             self.app.report()
             self.assertEqual(worker.call_count,2)
 
+    def test_optional_renderer_is_local_and_integrity_checked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            with self.assertRaises(FileNotFoundError):
+                handler(self.app,three_dir=root)
+            payloads={name:name.encode() for name in THREE_FILES}
+            for path,raw in payloads.items():
+                (root/path).parent.mkdir(exist_ok=True)
+                (root/path).write_bytes(raw)
+            with self.assertRaisesRegex(ValueError,"UNVERIFIED_THREE_ASSET"):
+                handler(self.app,three_dir=root)
+            with patch.dict(THREE_FILES,{k:sha256(v).hexdigest() for k,v in payloads.items()}):
+                files=three_assets(root)
+                self.assertEqual(set(files),{"/three/three.core.min.js","/three/three.module.min.js",
+                                             "/three/LICENSE"})
+                (root/"LICENSE").write_bytes(b"changed")
+                self.assertEqual(files["/three/LICENSE"],(b"LICENSE","text/plain"))
+                with self.assertRaisesRegex(ValueError,"UNVERIFIED_THREE_ASSET"):
+                    three_assets(root)
+
     def test_http_allowlist_and_security_headers(self):
         with ThreadingHTTPServer(("127.0.0.1",0),handler(self.app)) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:
                 for path in [*ASSETS,"/api/analysis",self.app.trial_path,"/.git/config","/../README.md",
-                             "/api/v1/orders","/api/analysis?symbol=ETH","/api/trials/bad"]:
+                             "/three/three.module.min.js","/three/../account.js","/api/v1/orders","/api/analysis?symbol=ETH","/api/trials/bad"]:
                     with self.subTest(path=path):
                         client=HTTPConnection(*server.server_address,timeout=3)
                         client.request("GET",path)

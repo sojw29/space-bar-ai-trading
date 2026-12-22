@@ -207,3 +207,37 @@ dialog::backdrop{background:#16233a69}
   #sheet th,#sheet td{padding:8px;position:static}
   #sheet h3{margin-top:16px;padding-top:13px}
 }
+#office.unavailable{grid-template-columns:1fr}
+.studio{display:flex;flex-direction:column;gap:16px}
+#floor{position:relative;isolation:isolate;overflow:hidden;flex:auto;min-height:clamp(420px,37vw,565px);border-radius:13px;background:#101c32}
+#floor canvas{inset:0;touch-action:pan-y;cursor:pointer}
+#scene-note{position:absolute;inset:0;display:grid;align-content:center;text-align:center;color:#cddcf8;padding:24px;background:#101c32;z-index:2}
+#floor.interrupted :is(canvas,button){display:none}
+.desk-label{min-height:26px;position:absolute;transform:translate(-50%,-100%);background:#0d192ee6;color:#eff5ff;font-size:11px;font-weight:700;letter-spacing:.03em;border-radius:6px;padding:4px 8px;white-space:nowrap;border:1px solid #a2bce862;box-shadow:0 2px 6px #081c383d}
+.desk-label:before{content:"";width:6px;height:6px;background:#efb75c;border-radius:50%}
+.desk-label[data-side=LONG]:before{background:#24cda4}
+.desk-label[data-side=SHORT]:before{background:#f95f7e}
+.desk-label[data-side=OFFLINE]:before{background:#9aa8bc}
+.desk-label:is(:hover,[aria-pressed=true]){border-color:white;background:#2a57d7;color:white}
+.room-info{font-size:13px;color:var(--muted)}
+#desk>p{margin-top:18px}
+#focus-note{background:#eef3ff;padding:16px;margin:19px 0 13px;border-radius:11px;min-height:108px}
+#focus-note strong{font-size:18px;color:#2855d8}
+#focus-note p{margin-top:5px;color:#526487}
+#stations button{width:100%;padding:0 8px;border-radius:8px;min-height:49px}
+#stations button[aria-pressed=true]{background:#f0f4ff;color:#2454da}
+#stations button:last-child{font-weight:700}
+#stations .analyst{width:100%;text-align:left;border:0;padding:8px 0}
+#stations .analyst b{text-align:left}
+@media(max-width:1030px){nav{gap:14px}nav a{font-size:14px}.bar{gap:2%}}
+@media(max-width:850px){
+  nav{gap:0}#floor{min-height:0;aspect-ratio:1.48}#stations{display:grid;grid-template-columns:1fr 1fr}
+  #focus-note{min-height:0}
+}
+@media(max-width:590px){
+  #stations{grid-template-columns:1fr}#floor{aspect-ratio:1.02}
+  .desk-label{font-size:10px;padding:2px 5px;gap:4px;min-height:22px}
+  .studio{gap:11px}#camera{width:100%}#camera button{flex:1}
+  .room-info{font-size:12px}
+}
+@media(max-width:375px){nav a{font-size:12px}.desk-label{font-size:9px;padding:2px 4px;gap:2px}}
