@@ -27,6 +27,7 @@ from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
+from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
 from agents.paper_room_advisors import Advisory, TRAIN_BARS
 from agents.paper_room_daily import DAY_BARS, DAY_MS
 from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
@@ -312,6 +313,13 @@ class Research:
                 raise ValueError("CLOSED_BAR_CHANGED")
         result["checked"] = now.isoformat()
         if key == "market":
+            if result["models"] is not None:
+                # The model label compares opens at i+1 and i+EXIT_OFFSET.
+                # Record the actual publication check, never a later page poll.
+                signal = result["bars"][-1]["timestamp_ms"]
+                result["model_check"]["target"] = dict(
+                    start_ms=signal+INTERVAL_MS, end_ms=signal+EXIT_OFFSET*INTERVAL_MS,
+                    label_band_pct=100*LABEL_BAND, checked_utc=result["checked"])
             self.latest = result
         else:
             self.reference = result

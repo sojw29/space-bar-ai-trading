@@ -475,6 +475,7 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #model-review .analyst small{white-space:nowrap}
 #model-review .analyst .signal{white-space:nowrap;padding:4px 8px}
 #model-review .model-alignment,.saved-meeting .model-alignment,#sheet .model-alignment{background:#eff4ff;color:#294eac;border-radius:9px;padding:10px 12px;margin-top:12px;font-weight:600}
+#ballot-window,#model-review .model-window,#sheet .model-window,#sandbox .model-window{white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;line-height:1.65;font-size:13px;color:#435676;background:#f5f7fb;border-left:3px solid #98afe7;padding:8px 12px;margin:10px 0;break-inside:avoid;break-after:avoid}
 #model-review summary{cursor:pointer;color:#365788;font-weight:600;font-size:13px;padding:9px 0}
 .model-inputs{background:var(--wash);border-radius:9px;margin:14px 0 0;padding:9px 12px;font-size:13px}
 .model-inputs div{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:3px 0}
@@ -657,7 +658,7 @@ dialog::backdrop{background:#16233a69}
   #sheet .consensus{padding:8px;margin:7px 0;font-size:12px}
   #sheet .consensus :is(th,td,p){padding:2px 5px;margin:0;font-size:11px;line-height:1.4}
   #sheet .consensus table{margin:4px 0}
-  #report-forward h3,#report-models .model-alignment{break-after:avoid}
+  #report-forward h3,#report-models .model-alignment,#report-models>p:first-child{break-after:avoid}
   #sheet .report-chart{margin:10px 0}
   #sheet .report-chart .sparkline{height:90px;margin:8px 0 4px}
   .trend-range{margin-top:6px;padding:6px 8px}

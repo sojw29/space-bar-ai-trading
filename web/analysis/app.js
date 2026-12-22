@@ -261,6 +261,17 @@ function modelSummary(market) {
 // Use the verified features from this ballot, never the latest chart or rounded metrics.
 const modelLabels=['LONG','WAIT','SHORT']
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
+function modelWindow(market) {
+  const target=market.model_check?.target
+  if (!target) return '이전 회의록에는 분류 구간과 서버 검산 시각이 저장되지 않았습니다.'
+  const start=time(target.start_ms), end=time(target.end_ms)
+  const until=start.slice(0,10)===end.slice(0,10)?end.slice(11):end
+  const checked=Date.parse(target.checked_utc)
+  const seconds=Math.floor((checked-target.start_ms)/1000)
+  const lag=seconds?'시작 '+seconds+'초 후':'시작과 같은 초'
+  return '분류 기준 시가 · '+start+' → '+until+' '+$('zone').textContent+
+    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag
+}
 const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
 
 const featureNames={
@@ -341,6 +352,7 @@ function appendModelRecord(parent,market) {
     return
   }
   add('p',modelSummary(market))
+  add('p',modelWindow(market)).className='model-window'
   add('p',modelAlignment(market)).className='model-alignment'
   let diagnosed=false
   for (const vote of models.votes) {
@@ -388,6 +400,8 @@ function modelReview(market) {
   const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i],check)).join('')
   return '<section id="model-review">'+header+
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 판단합니다. '+modelTarget+'</p>'+
+    '<p class="model-window">'+modelWindow(market)+'</p>'+
+    '<small>검산 시각은 서버가 결과를 확인한 때입니다. 시작 시가에 체결할 수 있었다는 뜻은 아닙니다.</small>'+
     '<p class="model-alignment">'+modelAlignment(market)+'</p>'+
     warning+'<div class="model-cards">'+cards+'</div>'+
     '<details><summary>모델 입력값 계산 방법</summary><p>'+inputGuide+'</p></details>'+
@@ -453,6 +467,9 @@ function ballotRow(rule,note,models) {
 
 let homeSnapshot
 function homeBallots() {
+  const windowLabel=$('ballot-window')
+  windowLabel.hidden=!data.market.models
+  windowLabel.textContent=data.market.models?modelWindow(data.market):''
   if (homeSnapshot===data.snapshot_id) return
   const {meeting,models}=data.market
   const {agents,commander} = meeting.analysis

@@ -981,6 +981,35 @@ Class probabilities refer to the move between the next open and the
 open six bars later, with ±0.19% inclusive classified as neutral.
 They do not measure the likelihood of a profitable trade.
 
+### Reading the model's time window
+
+**분류 기준 시가** gives the opening times of the two candles used to
+define the return class. For a signal candle opening at 11:55 UTC and
+closing at 12:00, these are 12:00 and 12:30 UTC. They are fixed timestamps,
+not a countdown from when a viewer opened the page. The interface shows
+both dates when the interval crosses midnight in the selected time zone.
+
+**서버 검산** shows when the workspace server checked the completed
+analysis for publication. The elapsed seconds since the first open are
+rounded down. The first price can already be in the past. This check does
+not document an advance forecast or an available fill. The supervised
+paper journal keeps its own independent issuance and receipt times.
+
+- A published review carries `market.model_check.target` with `start_ms`,
+  `end_ms`, `label_band_pct` and `checked_utc`. There are no future prices
+  in this object. It is absent when there is no verified panel.
+- The browser compares the rule candle and metrics, the label interval,
+  the publication window and the model training cutoffs with the chart.
+  Because two bars can share a fit, it also reconstructs the three input
+  vectors from the candles and checks each value within 1e-8, including
+  whether a missing feature requires abstention. Matching inputs cannot
+  distinguish different bars with identical features. A mismatch keeps the last accepted
+  analysis and disables new saves and report reissue until recovery.
+- Polling changes `asof` independently. The frozen report and personal
+  archive keep the target with the original review. An older saved
+  meeting without the target explicitly lacks this timing evidence.
+  A later view cannot supply the missing publication timestamp.
+
 Open **방향별 투표 근거** on a model card to see the two directional
 tests, even when the rules abstain. Each direction is compared with
 the highest-probability alternative, which can be neutral. A vote
