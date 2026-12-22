@@ -158,7 +158,8 @@ function modelReview(market) {
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 분류한 뒤 서로의 방향 표를 검토합니다. 표시된 확률은 거래 승률이 아닙니다.</p>'+
     '<div class="model-cards">'+cards+'</div>'+
     '<p>상승 또는 하락 확률이 가장 높고 50% 이상이며, 두 번째 확률과 10%p 이상 차이가 나야 방향을 제시합니다.</p>'+
-    '<p>학습 마지막 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+' · 학습 자료와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
+    '<p>'+(check.daily?'288봉마다 갱신 · 최근 7일 학습':'고정 학습')+' · 마지막 학습 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+
+    '<br>'+(check.daily?'누적 자료':'학습 자료')+'와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
 }
 
 function reviewSteps(market) {

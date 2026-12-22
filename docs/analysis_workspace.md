@@ -84,6 +84,22 @@ separate. To replace a fixed fit, restart with a new verified CSV.
 An overlap with conflicting backtest data still blocks the primary
 market view, independently of the training file.
 
+Add `--daily-review` to `--public --training-btc ...` to retain a
+rolling window in memory. This is optional and never writes to the
+seed, journal or backtest. Only checked, overlapping Bybit windows
+can extend it. The count displayed is the number of candles shared
+with the previous accumulated window, including observations after
+the last fit. A disjoint or revised window cannot extend the series.
+The app fetches no additional history. A restart discards the series,
+and a long absence can require restarting with a fresh verified seed.
+
+As in the supervised journal, signals 1 through 288 use the initial
+fit. Beginning at signal 289, train on the prior 2,016 closed bars
+ending at signal 288. Repeat every 288 bars. Keep at most 2,304 bars.
+Only install a staged fit and history if the corresponding view is
+still current at publication. An unavailable refit blocks model advice
+and leaves the last accepted training history intact for the next slot.
+
 For each new eligible Bybit view, one local subprocess per trader
 receives only its coefficients and the latest 55 candles. The parent
 reconstructs each model input and distribution and checks the tally,

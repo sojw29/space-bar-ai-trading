@@ -54,6 +54,84 @@ class WorkspaceTests(unittest.TestCase):
             self.app.update("market")
             read.assert_called_once_with("BTCUSDT","bybit")
 
+    def daily_slot(self, i):
+        self.now = NOW + timedelta(minutes=i*5)
+        self.update(market(i))
+
+    def test_daily_uses_only_completed_prior_days_and_matches_journal_fits(self):
+        from agents.paper_room_daily import DAY_BARS, DailyModels
+        self.app.daily = True
+        original = self.app.advisory
+        seed = workspace_seed()
+        observations = seed[-54:]
+        previous = self.app.trial_path
+        for i in (0,140,DAY_BARS-1,DAY_BARS,420,2*DAY_BARS-1,2*DAY_BARS):
+            self.daily_slot(i)
+            rows = completed_bars("BTCUSDT",lambda _:market(i),now=self.now,strict=True)
+            last = observations[-1]["timestamp_ms"]
+            observations.extend(r for r in rows if r["timestamp_ms"] > last)
+            check = self.app.latest["model_check"]
+            self.assertEqual(check["status"], "VERIFIED")
+            self.assertTrue(check["daily"])
+            self.assertFalse(check["used_for_book"])
+            self.assertGreater(check["overlap"],0)
+            self.assertEqual(len(self.app.training),TRAIN_BARS+1+i%DAY_BARS)
+            self.assertLess(check["trained_through_ms"],rows[-1]["timestamp_ms"])
+            if i < DAY_BARS:
+                self.assertIs(self.app.advisory,original)
+            self.assertEqual(self.app.trial_path,previous)
+        journal = DailyModels.from_history(seed).bind(observations)
+        self.assertEqual(self.app.advisory.panel,journal.active)
+        self.assertEqual(self.app.latest["models"]["training_sha256"],journal.active.training_sha256)
+        self.assertEqual(list(self.app.training.values()),(seed+observations[54:])[-TRAIN_BARS-1:])
+        self.assertNotIn('"weights"',json.dumps(self.app.report()))
+
+    def test_daily_rejects_disconnected_or_changed_history_before_training(self):
+        self.app.daily = True
+        initial = self.app.training
+        changed = market()
+        changed["result"]["list"][-1][5] += 1
+        with patch("agents.analysis_app.isolated") as run, patch(
+                "agents.analysis_app.Advisory.from_history") as fit:
+            self.update(changed)
+            self.assertEqual(self.app.latest["model_check"]["status"],"UNMATCHED_HISTORY")
+            self.daily_slot(218)
+            self.assertEqual(self.app.latest["model_check"]["status"],"UNMATCHED_HISTORY")
+            self.daily_slot(300)
+            self.assertEqual(self.app.latest["model_check"]["status"],"EXPIRED")
+            self.assertIsNone(self.app.latest["models"])
+            self.assertEqual(self.app.report()["status"],"CURRENT")
+            self.assertIs(self.app.training,initial)
+            run.assert_not_called()
+            fit.assert_not_called()
+
+    def test_daily_does_not_advance_on_expired_view_or_failed_fit(self):
+        self.app.daily = True
+        self.daily_slot(125)
+        self.daily_slot(287)
+        prior, history = self.app.advisory, self.app.training
+        with patch("agents.analysis_app.Advisory.from_history",side_effect=ValueError("refit")):
+            with self.assertLogs(level="WARNING"):
+                self.daily_slot(288)
+        self.assertEqual(self.app.latest["model_check"]["status"],"UNVERIFIED")
+        self.assertIsNone(self.app.latest["models"])
+        self.assertIs(self.app.training,history)
+        self.assertIs(self.app.advisory,prior)
+        view = self.app.latest
+        def expire(*args):
+            self.now += timedelta(minutes=5)
+            return None, {"status":"UNVERIFIED"}
+        with patch("agents.analysis_app.model_review",side_effect=expire):
+            with self.assertLogs(level="WARNING"):
+                self.daily_slot(289)
+        self.assertIs(self.app.training,history)
+        self.assertIs(self.app.advisory,prior)
+        self.assertIs(self.app.latest,view)
+        self.daily_slot(290)
+        self.assertIsNot(self.app.advisory,prior)
+        self.assertEqual(self.app.latest["model_check"]["status"],"VERIFIED")
+        self.assertEqual(len(self.app.training), TRAIN_BARS+3)
+
     def test_offline_uses_csv_only_and_verifies_both_costs(self):
         with patch("agents.analysis_app.Thread",side_effect=AssertionError("offline")):
             report = self.app.report()
