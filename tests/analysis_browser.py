@@ -13,13 +13,15 @@ from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_observers import ObservationLog
+from agents.paper_room_observer import observe
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_forward_votes import record
 from agents.historical_ohlcv_quality_v244 import read_history
 from test_paper_room_workspace import workspace_seed
 from test_paper_room_advisors import history
-from test_paper_room_observer import NOW, market
+from test_paper_room_observer import NOW, market, rss
 from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure, journal_fixture
 
@@ -320,9 +322,56 @@ def check_report_layout(page, report):
     for width in (320,390,540,541,1024):
         page.set_viewport_size({"width":width,"height":820})
         assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
-                            "#report-journal-news, #report-journal-news .journal-news").evaluate_all(
+                            "#report-journal-news, #report-journal-news .journal-news, "
+                            "#report-risk, #report-risk article").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
     page.set_viewport_size(size)
+
+
+def check_rejected_exit(page, app):
+    """Equity recovered but the daily stop and rejected sale are still active."""
+    with tempfile.TemporaryDirectory() as folder:
+        paths = observation(Path(folder),"bybit")
+        raw = market(2)
+        raw["result"]["list"][2][3:6] = [70.,70.,0.]
+        append(paths,observe(paths[0],provider="bybit",market_fetch=lambda _:raw,
+                             clock=app.clock,news_fetch=rss))
+        view = ObservationLog("bybit",*paths).read(app.clock)
+    book = view["ledger"]
+    assert book["levels"]["daily_stopped"] and book["equity"]>book["levels"]["daily_floor"]
+    assert book["pending"]=="SELL" and book["entry"]["rejected_exits"]==1
+    with app.lock:
+        previous = app.observations["bybit"]
+        app.observations["bybit"] = view
+    try:
+        page.locator('nav [href="#home"]').click()
+        page.locator("#refresh").click()
+        expect(page.locator("#paper-alert")).to_contain_text("일일 손실 한도 도달 · 청산 대기 · 청산 거절 1회")
+        page.locator("#export").click()
+        card = page.locator("#report-risk article").filter(has_text="Bybit")
+        expect(card).to_contain_text("청산 대기 · 일일 손실 한도 도달")
+        expect(card).to_contain_text("복구 봉 1개 · 청산 거절 1회")
+        expect(card).to_contain_text(f'보유 {book["quantity"]:.6f} BTC')
+        expect(card).to_contain_text(f'미실현 손익 {book["costs"]["unrealized"]:+,.4f}')
+        expect(card.locator(".risk-limit").first).to_contain_text("중단 유지")
+        expect(card.locator(".risk-limit").last).to_contain_text("미작동")
+        expect(page.locator("#sheet")).to_contain_text("변동성 한도 이내")
+        with page.expect_download() as download:
+            page.locator("#json").click()
+        assert json.loads(download.value.path().read_bytes())["observations"]["bybit"]["ledger"]==book
+        with app.lock:
+            app.failed.add("bybit")
+        page.locator("#refresh").click()
+        expect(page.locator("#report-state-title")).to_contain_text("Bybit 모의 원장")
+        expect(card).to_contain_text("청산 거절 1회")
+        page.locator("#reissue").click()
+        expect(card).to_contain_text("검증된 한도 자료가 없습니다")
+        assert "BTC" not in card.inner_text() and not card.locator(".risk-limit").count()
+    finally:
+        with app.lock:
+            app.failed.discard("bybit")
+            app.observations["bybit"] = previous
+    page.locator('nav [href="#meeting"]').click()
 
 
 def check_news_report(page):
@@ -540,7 +589,7 @@ def run_workspace(observers,mobile_webkit):
             assert levels.locator(".stats b").all_text_contents()==[
                 "10,000.00","0.0000","9,800.00","+200.0000",
                 "10,000.00","0.0000%","9,500.00","+500.0000"]
-            assert not page.locator(".exit-levels").count()
+            assert not page.locator("#paper-risk .exit-levels").count()
             expect(forward).to_contain_text("예측 기록 1회 · 채점 완료 0구간 · 결과 대기 1구간")
             expect(forward).to_contain_text("2025-01-01 21:40 KST")
             expect(page.locator("#forward-interval")).to_contain_text("첫 결과 대기")
@@ -881,6 +930,10 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["okx"]["coverage"]["market"]["bars"]==1
             assert report["observations"]["okx"]["status"]=="CURRENT"
             assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
+            risk = page.locator("#report-risk article")
+            expect(risk.filter(has_text="Bybit")).to_contain_text("이전 검산 기록")
+            expect(risk.filter(has_text="OKX")).to_contain_text("매수 대기")
+            expect(risk.filter(has_text="OKX")).to_contain_text("일일 손실 · 2025-01-01 UTC")
             assert report["observations"]["okx"]["delayed"]==app.observations["okx"]["delayed"]
             assert "delayed" not in report["observations"]["bybit"]
             assert report["observations"]["okx"]["forecasts"]==app.observations["okx"]["forecasts"]
@@ -920,6 +973,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#close-account").click()
             page.locator("#reissue").click()
             assert "수집 지연" in page.locator("#sheet").inner_text()
+            expect(risk.filter(has_text="OKX")).to_contain_text("보유분 청산 기준")
             assert "OKX 종가" not in page.locator("#sheet").inner_text()
             page.context.set_offline(True)
             page.locator("#health").filter(has_text="연결 끊김").wait_for()
@@ -940,7 +994,7 @@ def run_workspace(observers,mobile_webkit):
             expect(comparison).to_contain_text("검산 당시 기록 대기 1건")
             book = app.observations["okx"]["ledger"]
             protection = book["levels"]["protection"]
-            exits = page.locator(".exit-levels")
+            exits = page.locator("#paper-risk .exit-levels")
             assert f'{protection["stop_close"]:.4f}' in exits.inner_text()
             assert f'{protection["take_close"]:.4f}' in exits.inner_text()
             assert "2025-01-01 13:00 UTC" in exits.inner_text()
@@ -1087,6 +1141,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#health.good").is_visible()
             assert "보류" in page.locator("#rounds").inner_text()
             assert page.locator("#meeting .model-alignment,#meeting .model-inputs,#meeting .vote-diagnostics").count()==0
+            check_rejected_exit(page,app)
             # A later verified window permits recovery and a strictly prior daily refit.
             for i in (155,288):
                 clock[0] = NOW + timedelta(minutes=5*i)

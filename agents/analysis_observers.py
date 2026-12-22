@@ -53,6 +53,17 @@ def _attempt_timing(receipts, index, open_ms):
                 signal_lag_us=lag)
 
 
+def _position_counts(steps, receipts, first, last):
+    """Use bar indices from the entry signal through the last audited bar or sale."""
+    gaps = sum(i not in receipts for i in range(first-1, last+1))
+    rejected = 0
+    for i in range(first+1, last+1):
+        event = steps[i-LOOKBACK+1]["execution"]
+        if event and event["intent"]["side"] == "SELL" and event["status"] != "FILLED":
+            rejected += 1
+    return dict(rejected_exits=rejected, recovered_bars=gaps)
+
+
 def _closed_trades(result):
     """Bound the displayed history, never the reconciliation or the paired entry lookup."""
     history, steps, receipts = result["_evidence"]
@@ -64,15 +75,13 @@ def _closed_trades(result):
         nonlocal recovered
         first = (entry["timestamp_ms"] - start) // INTERVAL_MS
         last = (sale["timestamp_ms"] - start) // INTERVAL_MS
-        # Include the entry signal and every bar through the filled sale.
-        gaps = sum(i not in receipts for i in range(first-1, last+1))
-        recovered += int(gaps > 0)
-        rejects = sum(1 for i in range(first+1, last) if steps[i-LOOKBACK+1]["execution"])
+        counts = _position_counts(steps, receipts, first, last)
+        recovered += int(counts["recovered_bars"] > 0)
         recent.appendleft(dict(entry_ms=entry["timestamp_ms"], exit_ms=sale["timestamp_ms"],
                                entry_price=entry["fill"]["fill_price"], exit_price=sale["fill"]["fill_price"],
                                entry_open=entry["fill"]["reference_price"], exit_open=sale["fill"]["reference_price"],
                                quantity=sale["fill"]["quantity"], reason=sale["intent"]["reason"],
-                               held_bars=last-first, rejected_exits=rejects, recovered_bars=gaps, **parts))
+                               held_bars=last-first, **counts, **parts))
 
     events = (step["execution"] for step in steps if step["execution"])
     total, pending = closed_totals(events, result["summary"], visit)
@@ -94,8 +103,14 @@ def _ledger(result):
     recent = []
     levels = risk["levels"]
     protection = levels["protection"]
-    entry = (dict(open_ms=protection["entry_ms"], price=protection["entry_price"],
-                  held_bars=protection["held_bars"]) if protection else None)
+    entry = None
+    if protection:
+        # The entry bar counts as held. The recent attempts below may have
+        # already dropped the entry and earlier rejected exits.
+        first = len(history) - protection["held_bars"]
+        entry = dict(open_ms=protection["entry_ms"], price=protection["entry_price"],
+                     held_bars=protection["held_bars"],
+                     **_position_counts(steps, receipts, first, len(history)-1))
     for i in range(len(steps)-1, -1, -1):
         event = steps[i]["execution"]
         if event is None:

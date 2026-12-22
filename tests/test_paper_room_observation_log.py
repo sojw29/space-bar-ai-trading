@@ -473,6 +473,7 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(fill["price_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertEqual((book["buys"],book["sells"],fill["status"]),(1,0,"FILLED"))
         self.assertEqual(book["entry"]["price"],fill["price"])
+        self.assertEqual((book["entry"]["rejected_exits"],book["entry"]["recovered_bars"]),(0,0))
         self.assertGreater(fill["price"],99.99)
         self.assertEqual(book["quantity"],fill["quantity"])
         costs = book["costs"]
@@ -544,6 +545,15 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(extended["risk_checks"].pop("levels"),levels)
         self.assertEqual(extended,standard)
 
+    def test_open_position_counts_start_at_entry_signal_and_end_on_current_close(self):
+        # Only bars 0 and 3 were directly observed. The buy was at bar 1.
+        position = self.step(3)["entry"]
+        self.assertEqual((position["held_bars"],position["recovered_bars"]),(3,2))
+        self.assertEqual(position["rejected_exits"],0)
+        book = self.step(13)
+        self.assertIsNone(book["entry"])
+        self.assertEqual(book["closed"]["recent"][0]["recovered_bars"],11)
+
     def test_daily_stop_and_rejected_exit_do_not_flatten_until_filled(self):
         first = self.step(1,drop=70.,dry=1)
         self.assertEqual((first["guard"],first["pending"]),("DAILY_STOP","SELL"))
@@ -558,6 +568,9 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(attempt["signal_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertTrue(all(attempt[k] is None for k in ("price","fee","quantity")))
         self.assertEqual(second["pending"],"SELL")
+        self.assertEqual(first["entry"]["rejected_exits"],0)
+        self.assertEqual(second["entry"]["rejected_exits"],1)
+        self.assertEqual(second["entry"]["recovered_bars"],0)
         self.assertEqual(second["closed"]["totals"]["closed_trades"],0)
         last = self.step(3,drop=70.,dry=1)
         self.assertEqual((last["sells"],last["rejected"],last["guard"]),(1,1,"DAILY_STOP"))
@@ -588,6 +601,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertGreater(book["equity"],book["levels"]["drawdown_floor"])
         self.assertLess(book["levels"]["current_drawdown_pct"],book["drawdown_pct"])
         self.assertEqual(book["entry"]["held_bars"],11)
+        self.assertEqual(book["entry"]["rejected_exits"],10)
+        self.assertEqual(book["entry"]["recovered_bars"],10)
         self.assertEqual((len(book["recent"]),book["rejected"]),(8,10))
         self.assertTrue(all(e["status"]=="CAPACITY_REJECTED" for e in book["recent"]))
         self.assertTrue(book["recent"][0]["signal_recovered"])

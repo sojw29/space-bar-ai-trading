@@ -400,6 +400,30 @@ follow UTC even if display times use KST. Model votes and news never
 enter the simulation. No real funds, exchange account or orders are
 involved.
 
+### Reading risk in the frozen report
+
+The market summary describes the rule panel's volatility test. **모의 원장 ·
+보유 및 손실 한도** separately reports each venue's simulated position,
+pending decision, unrealized P&L, UTC day P&L and current drawdown at its
+own audited close. A failed or delayed feed retains the last verified
+amounts with a historical label. An unverified ledger shows no amounts.
+New observations only change the sheet and PDF after reissuing the report.
+
+The difference beside each stop is marked equity minus that stop's
+equity threshold in USDT. A positive difference after a recovery can
+coexist with an active stop. The daily stop resets on the first bar
+opening on the next UTC date. A drawdown halt lasts for the session.
+Changing display time zones leaves the UTC accounting day unchanged.
+
+An open position retains its stop and take-profit closing prices and
+holding deadline until a simulated exit fills. The paper ledger and
+report JSON include `entry.rejected_exits` and `entry.recovered_bars`.
+The first counts rejected sales after entry, including a rejection
+on the latest bar. The second counts reconstructed bars from the entry
+signal through the latest close. Both span the whole position, even if
+the entry is older than the eight most recent attempts. On sale the
+closed trade includes the exit bar and the open entry disappears.
+
 ### Reconciling closed paper trades
 
 Open **모의 청산 손익** to review completed long trades in the selected
