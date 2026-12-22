@@ -33,6 +33,7 @@ MAX_RECORDS = MAX_AGE_MS // INTERVAL_MS
 VERSION = "PAPER_FORWARD_VOTES_1"
 RECORD_OFFSET = 60
 POLL_WAIT = timedelta(seconds=10)
+LOCK_TIMEOUT = 3
 
 
 class _AwaitingPoll(ValueError):
@@ -139,40 +140,62 @@ def _record(database,poll_log,journal,advisory,clock,prefix,ensure_current,isola
         raise ValueError("INVALID_JOURNAL_PATH")
     # A missing pinned journal must never be replaced with a fresh empty file.
     target = Path(journal).resolve().as_uri()+"?mode=rw" if prior else journal
-    with closing(sqlite3.connect(target,timeout=3,uri=bool(prior))) as db, db:
+    with closing(sqlite3.connect(target,timeout=LOCK_TIMEOUT,uri=bool(prior))) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
             db.execute("CREATE TABLE votes (stamp INTEGER PRIMARY KEY, recorded TEXT NOT NULL, payload TEXT NOT NULL)")
             db.execute("CREATE TABLE vote_head (id INTEGER PRIMARY KEY, n INTEGER NOT NULL, digest TEXT NOT NULL)")
             db.execute("INSERT INTO vote_head VALUES (1,0,'')")
         capacity = MAX_BARS - LOOKBACK + 1 if daily else MAX_RECORDS
-        votes, previous = _verify(db,report,advisory,clock(),prior,capacity=capacity)
+        verified = clock()
+        votes, previous = _verify(db,report,advisory,verified,prior,capacity=capacity)
         issued = clock()
-        if issued.tzinfo is None or issued < datetime.fromisoformat(health["last_poll_utc"]):
+        if issued.tzinfo is None or issued < verified:
             raise ValueError("FORECAST_CLOCK_ROLLBACK")
         payload = _payload(evidence,i,report["source"],issued,discussion,previous)
-        if i in votes:
-            ensure_current()
-            if prefix is not None:
-                prefix.vote_head = len(votes),previous
-            return False
-        if len(votes) >= capacity:
-            raise ValueError("VOTE_JOURNAL_FULL")
-        db.execute("INSERT INTO votes VALUES (?,?,?)", (stamp,issued.isoformat(),payload))
-        head = len(votes)+1,sha256(payload.encode()).hexdigest()
-        db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",head)
-        # Abort if acquiring the lock, inference or writing crossed the entry open.
-        finished = clock()
-        if finished < issued or finished.timestamp()*1000 >= stamp+2*INTERVAL_MS:
-            raise ValueError("LATE_FORECAST_WRITE")
-        ensure_current()
-        # File checks can themselves span a boundary, even with zero busy timeout.
-        checked = clock()
-        if checked < finished or checked.timestamp()*1000 >= stamp+2*INTERVAL_MS:
-            raise ValueError("LATE_FORECAST_WRITE")
+        inserted = i not in votes
+        deadline = stamp + 2*INTERVAL_MS
+        if inserted:
+            if len(votes) >= capacity:
+                raise ValueError("VOTE_JOURNAL_FULL")
+            db.execute("INSERT INTO votes VALUES (?,?,?)", (stamp,issued.isoformat(),payload))
+            head = len(votes)+1,sha256(payload.encode()).hexdigest()
+            db.execute("UPDATE vote_head SET n=?, digest=? WHERE id=1",head)
+            finished = _write_time(clock,issued,deadline)
+        else:
+            head = len(votes),previous
+            finished = issued
+        _commit_vote(db,ensure_current,clock,finished,deadline)
     if prefix is not None:
         prefix.vote_head = head
-    return True
+    return inserted
+
+
+def _write_time(clock, previous, deadline):
+    checked = clock()
+    if checked.tzinfo is None or checked < previous or checked.timestamp()*1000 >= deadline:
+        raise ValueError("LATE_FORECAST_WRITE")
+    return checked
+
+
+def _commit_vote(db, ensure_current, clock, previous, deadline):
+    # BEGIN IMMEDIATE allows readers. Never let SQLite wait for them after
+    # our last check without revalidating the same transaction and issue time.
+    db.execute("PRAGMA busy_timeout=0")
+    limit = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        ensure_current()
+        previous = _write_time(clock,previous,deadline)
+        try:
+            db.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            if getattr(exc,"sqlite_errorcode",None) != sqlite3.SQLITE_BUSY or not db.in_transaction:
+                raise
+            remaining = limit - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(0.025,remaining))
 
 
 def _window(history, i, record):

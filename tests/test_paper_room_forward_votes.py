@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
@@ -841,6 +841,92 @@ class ForwardVotesTests(unittest.TestCase):
             record(*self.args,clock=lambda:next(times))
         self.assertEqual(self.journal.read_bytes(),raw)
         self.assertTrue(self.save())
+
+    def test_issue_cannot_predate_verification_even_after_last_poll(self):
+        self.save()
+        self.poll(1)
+        ticks = iter([self.now+timedelta(microseconds=1),self.now])
+        with self.assertRaisesRegex(ValueError,"FORECAST_CLOCK_ROLLBACK"):
+            record(*self.args,clock=ticks.__next__)
+        self.assertEqual(self.read()["recorded"],1)
+
+    def test_duplicate_must_finish_before_entry_to_publish_checkpoint(self):
+        self.save()
+        prefix = _SessionPrefix({})
+        times = iter([self.now,self.now,self.now+timedelta(seconds=290)])
+        with self.assertRaisesRegex(ValueError,"LATE_FORECAST_WRITE"):
+            record(*self.args,clock=times.__next__,prefix=prefix)
+        self.assertIsNone(prefix.vote_head)
+        self.assertEqual(self.read()["recorded"],1)
+
+    @contextmanager
+    def held_reader(self,mode="DELETE"):
+        self.save()
+        self.poll(1)
+        with closing(sqlite3.connect(self.journal)) as reader:
+            self.assertEqual(reader.execute(f"PRAGMA journal_mode={mode}").fetchone()[0],mode.lower())
+            reader.execute("BEGIN")
+            self.assertEqual(reader.execute("SELECT n FROM vote_head").fetchone(),(1,))
+            yield reader
+
+    def test_commit_wait_rechecks_inputs_and_time_before_retry(self):
+        with self.held_reader() as reader:
+            before = self.journal.read_bytes()
+            for reason in ("expired","rollback","poll"):
+                with self.subTest(reason=reason):
+                    prefix = _SessionPrefix({})
+                    self.now = NOW + timedelta(minutes=5)
+                    def while_busy(delay):
+                        if reason == "poll":
+                            self.failure(self.now)
+                        elif reason == "expired":
+                            self.now += timedelta(seconds=290)
+                        else:
+                            self.now -= timedelta(microseconds=1)
+                    message = "FORECAST_INPUT_CHANGED" if reason=="poll" else "LATE_FORECAST_WRITE"
+                    with patch("agents.paper_room_forward_votes.time.sleep",side_effect=while_busy) as wait:
+                        with self.assertRaisesRegex(ValueError,message):
+                            record(*self.args,clock=lambda:self.now,prefix=prefix)
+                    wait.assert_called_once()
+                    self.assertIsNone(prefix.vote_head)
+                    self.assertEqual(self.journal.read_bytes(),before)
+        self.assertEqual(self.read()["recorded"],1)
+
+    def test_commit_resumes_same_issue_after_reader_releases(self):
+        prefix = _SessionPrefix({})
+        with self.held_reader() as reader:
+            issued = self.now
+            def release(delay):
+                self.now += timedelta(seconds=1)
+                reader.rollback()
+            with patch("agents.paper_room_forward_votes.time.sleep",side_effect=release) as wait:
+                self.assertTrue(record(*self.args,clock=lambda:self.now,prefix=prefix))
+            wait.assert_called_once()
+            recorded = reader.execute("SELECT recorded FROM votes ORDER BY stamp DESC LIMIT 1").fetchone()
+            self.assertEqual(recorded,(issued.isoformat(),))
+        self.assertFalse(self.save())
+        self.assertEqual(prefix.vote_head,(2,self.read()["head_sha256"]))
+
+    def test_busy_commit_has_bounded_wait_and_rolls_back(self):
+        with self.held_reader():
+            before = self.journal.read_bytes()
+            with patch("agents.paper_room_forward_votes.time") as timer:
+                timer.monotonic.side_effect = [100,101,103]
+                with self.assertRaises(sqlite3.OperationalError) as busy:
+                    self.save()
+                self.assertEqual(busy.exception.sqlite_errorcode,sqlite3.SQLITE_BUSY)
+                timer.sleep.assert_called_once()
+            self.assertEqual(self.journal.read_bytes(),before)
+        self.assertTrue(self.save())
+        self.assertEqual(self.read()["recorded"],2)
+
+    def test_wal_reader_keeps_its_snapshot_without_blocking_new_vote(self):
+        with self.held_reader("WAL") as reader:
+            with patch("agents.paper_room_forward_votes.time.sleep") as wait:
+                self.assertTrue(self.save())
+            wait.assert_not_called()
+            self.assertEqual(reader.execute("SELECT n FROM vote_head").fetchone(),(1,))
+        self.assertEqual(self.read()["recorded"],2)
 
     def test_inspection_aborts_if_poll_fails_after_audit(self):
         self.save()
