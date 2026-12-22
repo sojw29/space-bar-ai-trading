@@ -63,8 +63,10 @@ def run(*, mobile_webkit=False):
 
 def run_workspace(observers,mobile_webkit):
     clock = [NOW]
+    evaluation = history(TRAIN_BARS+288+24)
+    evaluation[TRAIN_BARS+290]["volume"] = 0.
     app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,
-                   evaluation=history(TRAIN_BARS+24),observers=observers,clock=lambda:clock[0])
+                   evaluation=evaluation,observers=observers,clock=lambda:clock[0])
     for key in observers:
         app.update(key)
         app.next_attempt[key]=float("inf")
@@ -183,7 +185,21 @@ def run_workspace(observers,mobile_webkit):
                             [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
                     if key=="test":
                         assert page.locator("#evaluation article").count()==3
-                        assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
+                        assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
+                        select = page.locator("#fit-select")
+                        assert select.locator("option").count()==3
+                        select.select_option(index=2)
+                        orbit = page.locator("#fit-cards article").nth(1)
+                        assert "입력 부족 1개" in orbit.inner_text() and "채점 15개" in orbit.inner_text()
+                        assert "표본 부족" in orbit.inner_text()
+                        assert page.locator("#fit-cards article").evaluate_all(
+                            "cards=>cards.every(n=>n.scrollWidth<=n.clientWidth)")
+                        select.select_option(index=1)
+                        assert "채점 288개" in orbit.inner_text()
+                        assert "입력 부족" not in orbit.inner_text()
+                        assert "중립 우세" in orbit.inner_text() and "확신 부족" in orbit.inner_text()
+                        select.select_option(index=0)
+                        assert "채점 303개" in orbit.inner_text()
                         page.locator("#evaluation summary").click()
                         assert page.locator("#evaluation tbody tr").count()==7
                         table = page.locator("#evaluation .scroll")
@@ -215,10 +231,13 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#zone").click()
             assert "UTC" in page.locator("#stamp").inner_text()
             page.locator('nav [href="#test"]').click()
+            page.locator("#fit-select").select_option(index=2)
             page.locator("#costs button").last.click()
+            assert page.locator("#fit-select").evaluate("el=>el.selectedIndex")==2
+            assert "채점 15개" in page.locator("#fit-cards").inner_text()
             assert "11bp" in page.locator("#trial").inner_text()
             assert "UTC" in page.locator("#evaluation-period").inner_text()
-            assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
+            assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
             page.locator("#export").click()
             page.locator("#sheet h2").wait_for()
             with page.expect_download() as download:

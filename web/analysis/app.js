@@ -221,43 +221,68 @@ function curve(values) {
   const color = values.at(-1)>=values[0]?'#00a388':'#e34e68'
   return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이" preserveAspectRatio="none"><polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
 }
+const count=n=>number(n,0)
+const loss=v=>v==null?'—':number(v,5)
+function forecastCards(study) {
+  const selected=study.periods[$('fit-select').selectedIndex-1]
+  const fits=selected?[selected]:study.periods
+  const {windows,outcomes,agents,first_close_ms,last_close_ms}=selected||study
+  $('evaluation-period').textContent=time(first_close_ms)+' ~ '+time(last_close_ms)+' '+$('zone').textContent+' 마감'
+  $('fit-outcomes').textContent='실제 가격 변화 · 상승 '+count(outcomes.LONG)+'개 · 중립 '+count(outcomes.WAIT)+'개 · 하락 '+count(outcomes.SHORT)+'개'
+  const blocked=fits.filter(fit=>fit.excluded_consensus.length===2).length
+  const excluded=selected?.excluded_consensus.map(side=>decision[side]).join('·')
+  const warning=selected?(excluded?excluded+' 합의 불가':''):
+    blocked?'상승·하락 모두 합의 불가 · 평가 구간 '+blocked+' / '+fits.length+'개':''
+  $('fit-warning').hidden=!warning
+  $('fit-warning').textContent=warning?warning+' · 해당 방향의 투표 기준을 충족할 수 있는 모델이 2개 미만입니다.':''
+  $('fit-cards').innerHTML=Object.entries(agents).map(([name,a])=>{
+    const complete=a.scored===windows
+    const delta=complete?a.brier-a.frequency_brier:null
+    const label=!complete?'표본 부족':Math.abs(delta)<.000005?'기준과 유사':delta>0?'기준보다 오차 큼':'기준보다 오차 작음'
+    const mark=complete && delta>=.000005?'warning':''
+    const tally=reason=>count(fits.reduce((n,f)=>n+(f.agents[name].reasons[reason]||0),0))
+    const missing=complete?'':'<p class="missing-score">채점 제외 · 입력 부족 '+tally('MISSING_FEATURE')+'개 · 학습 부족 '+tally('INSUFFICIENT_TRAINING')+'개</p>'
+    const detail=selected?'':'<p>기준보다 오차가 작은 시작점 '+(a.positive_grids===null?'비교 불가':a.positive_grids+' / '+study.offsets.length+'개')+'</p>'
+    return '<article><div class="row"><b>'+name+'</b><small class="'+mark+'">'+label+'</small></div>'+
+      '<div class="loss-pair"><div><small>모델 오차</small><strong>'+loss(a.brier)+'</strong></div>'+
+      '<div><small>기준 오차</small><strong>'+loss(a.frequency_brier)+'</strong></div></div>'+
+      '<p>채점 '+count(a.scored)+'개 · 방향 판단 '+count(a.directional)+'개</p>'+
+      '<div class="abstentions"><b>관망 '+count(a.scored-a.directional)+'개</b>'+
+      '<p>중립 우세 '+tally('NEUTRAL_CLASS')+'개 · 확신 부족 '+tally('WEAK_MARGIN')+'개</p></div>'+
+      missing+detail+'</article>'
+  }).join('')
+}
 function forecastEvaluation(study) {
   const box=$('evaluation')
   box.hidden=!study
   if (!study) return
-  $('evaluation-period').textContent=time(study.first_close_ms)+' ~ '+time(study.last_close_ms)+' '+$('zone').textContent+' 마감'
-  if (box.dataset.input===study.input_sha256) return
-  const {windows,pending,daily_fits,outcomes,agents,offsets}=study
-  const count=n=>number(n,0)
-  const loss=v=>v==null?'—':number(v,5)
+  if (box.dataset.input===study.input_sha256) {
+    forecastCards(study)
+    return
+  }
+  const {windows,pending,daily_fits,agents,offsets,periods}=study
   const names=Object.keys(agents)
-  const cards=names.map(name=>{
-    const a=agents[name], complete=a.scored===windows
-    const delta=complete?a.brier-a.frequency_brier:null
-    const label=!complete?'표본 부족':Math.abs(delta)<.000005?'기준과 유사':delta>0?'기준보다 오차 큼':'기준보다 오차 작음'
-    const mark=complete && delta>=.000005?'warning':''
-    const detail=a.positive_grids===null?'전체 비교 불가':a.positive_grids+' / '+offsets.length+'개'
-    return '<article><div class="row"><b>'+name+'</b><small class="'+mark+'">'+label+'</small></div>'+
-      '<div class="loss-pair"><div><small>모델 오차</small><strong>'+loss(a.brier)+'</strong></div>'+
-      '<div><small>기준 오차</small><strong>'+loss(a.frequency_brier)+'</strong></div></div>'+
-      '<p>채점 '+count(a.scored)+'개 · 관망 '+count(a.scored-a.directional)+'개</p>'+
-      '<p>기준보다 오차가 작은 시작점 '+detail+'</p></article>'
-  }).join('')
+  const options=periods.map((p,i)=>'<option>구간 '+(i+1)+' · '+count(p.windows)+'개</option>').join('')
   const pairs=offsets.map(g=>'<tr><td>+'+g.offset+'봉<span class="mobile-count">'+count(g.windows)+'개</span></td><td>'+count(g.windows)+'</td>'+
     names.map(name=>{
       const a=g.agents[name]
       return '<td>'+loss(a.brier)+'<span class="loss-divider"> / </span><span class="baseline">'+loss(a.frequency_brier)+'</span>'+(a.scored===g.windows?'':' <small>'+count(a.scored)+'개 채점</small>')+'</td>'
     }).join('')+'</tr>').join('')
-  $('evaluation-body').innerHTML='<p>별도 과거 CSV · 일일 학습 '+daily_fits+'회 · 결과 확인 '+count(windows)+'개 · 마지막 '+pending+'개 제외</p>'+
-    '<p>실제 가격 변화 분류 · 상승 '+count(outcomes.LONG)+'개 · 중립 '+count(outcomes.WAIT)+'개 · 하락 '+count(outcomes.SHORT)+'개</p>'+
-    '<div class="score-cards">'+cards+'</div>'+
+  $('evaluation-body').innerHTML='<p>CSV 전체 · 일일 학습 '+daily_fits+'회 · 결과 확인 '+count(windows)+'개 · 마지막 '+pending+'개 제외</p>'+
+    '<div class="row fit-filter"><label for="fit-select">학습 구간별 평가</label>'+
+    '<select id="fit-select"><option>전체 · '+count(windows)+'개</option>'+options+'</select></div>'+
+    '<div aria-live="polite"><p id="fit-outcomes"></p><p id="fit-warning" hidden></p>'+
+    '<div id="fit-cards" class="score-cards"></div></div>'+
+    '<p>중립 확률이 가장 높으면 관망합니다. 상승 또는 하락이 우세해도 확률이 50% 미만이거나 2위와의 차이가 10%p 미만이면 확신 부족으로 관망합니다.</p>'+
     '<p>브라이어 점수는 상승·하락·중립의 예측 확률과 실제 결과의 차이를 제곱해 더한 뒤 평균한 값입니다. 낮을수록 오차가 작습니다. 각 모델의 학습 기간에 관측한 세 범주의 빈도를 비교 기준으로 사용합니다.</p>'+
-    '<details><summary>7개 시작점의 오차와 평가 방법</summary>'+
-    '<p>모델 오차 다음에 기준 오차를 표시합니다. 첫 판단 시점을 0~6봉씩 옮겨 7봉 간격으로 비교합니다. 위의 전체 점수는 채점한 개수에 따라 가중 평균했습니다.</p>'+
+    '<details><summary>전체 기간 · 7개 시작점의 오차와 평가 방법</summary>'+
+    '<p>모델 오차 다음에 기준 오차를 표시합니다. 첫 판단 시점을 0~6봉씩 옮겨 7봉 간격으로 비교합니다. 전체 기간 점수는 채점한 개수에 따라 가중 평균했습니다.</p>'+
     '<div class="scroll" tabindex="0" aria-label="시작점별 브라이어 점수"><table><thead><tr><th>시작점</th><th>대상</th>'+
     names.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+pairs+'</tbody></table></div>'+
     '<p>첫 2,016개 봉으로 학습한 뒤 288봉마다 직전 7일 자료로 갱신합니다. 판단 봉 이후 두 번째 봉과 여덟 번째 봉의 시가를 비교해 ±0.19% 이내를 중립으로 분류합니다. 채점하지 못한 예측은 평균과 관망 수에서 제외합니다.</p></details>'+
     '<p>인접한 평가 시점의 가격 구간은 겹칩니다. 과거 자료를 재생한 결과이며 실시간 예측 실적이나 수익성을 보장하지 않습니다.</p>'
+  $('fit-select').onchange=()=>forecastCards(study)
+  forecastCards(study)
   box.dataset.input=study.input_sha256
 }
 

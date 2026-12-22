@@ -1,4 +1,5 @@
 """Check the workspace's historical metrics independently of its pooled score."""
+from collections import Counter
 import json
 import unittest
 from unittest.mock import patch
@@ -7,6 +8,8 @@ from agents.analysis_accounts import snapshot, snapshot_id
 from agents.analysis_app import Research
 from agents.analysis_evaluation import evaluate
 from agents.paper_room_advisors import CLASSES, TRAIN_BARS, label, train
+from agents.paper_room_delayed import historical
+from agents.paper_room_vote_bounds import joint_vote_limits
 
 if __package__:
     from .test_paper_room_advisors import history
@@ -56,6 +59,77 @@ class ForecastEvaluationTests(unittest.TestCase):
                          brier=None,frequency_brier=None,positive_grids=None))
         self.assertEqual(result["agents"]["ATLAS"]["scored"],7)
         self.assertEqual(result["windows"],7)
+        score = result["periods"][0]["agents"]["ORBIT"]
+        self.assertEqual(score["reasons"],{"MISSING_FEATURE":7})
+        self.assertIsNone(score["brier"])
+        self.assertIsNone(score["frequency_brier"])
+
+    def test_scores_and_reasons_use_issuance_fit_and_mature_outcomes(self):
+        rows = history(TRAIN_BARS+288+13)
+        rows[TRAIN_BARS+290]["volume"] = 0.
+        result = evaluate(rows,now=NOW)
+        first, second = result["periods"]
+        self.assertEqual([first["windows"],second["windows"]],[288,5])
+        self.assertEqual(first["last_close_ms"],rows[TRAIN_BARS+288]["timestamp_ms"])
+        self.assertEqual(second["last_close_ms"],result["last_close_ms"])
+        self.assertEqual(second["agents"]["ORBIT"]["scored"],4)
+        for j, period in enumerate(result["periods"]):
+            start = TRAIN_BARS+288*j
+            seed = rows[start-TRAIN_BARS:start]
+            model_set = train(seed)
+            self.assertEqual(period["trained_through_ms"],seed[-1]["timestamp_ms"])
+            self.assertEqual(period["first_close_ms"],rows[start+1]["timestamp_ms"])
+            self.assertEqual(period["excluded_consensus"],joint_vote_limits(model_set)["excluded_consensus"])
+            labels = Counter(label(seed,k+1) for k in range(54,len(seed)-8))
+            ref = {k:labels[k]/sum(labels.values()) for k in CLASSES}
+            indices = range(start,start+period["windows"])
+            outcomes = Counter(label(rows,i+1) for i in indices)
+            self.assertEqual(period["outcomes"],{k:outcomes[k] for k in CLASSES})
+            for model in model_set.models:
+                votes = [model.predict(rows[i-54:i+1]) for i in indices]
+                agent = period["agents"][model.name]
+                self.assertEqual(agent["reasons"],Counter(v["reason"] for v in votes))
+                scores = [(v["probabilities"],label(rows,i+1)) for i,v in zip(indices,votes)
+                          if v["probabilities"] is not None]
+                self.assertEqual(agent["scored"],len(scores))
+                self.assertEqual(agent["directional"],sum(v["decision"]!="WAIT" for v in votes))
+                self.assertAlmostEqual(agent["brier"],sum((p[k]-int(k==t))**2
+                                       for p,t in scores for k in CLASSES)/len(scores))
+                self.assertAlmostEqual(agent["frequency_brier"],sum((ref[k]-int(k==t))**2
+                                       for _,t in scores for k in CLASSES)/len(scores))
+
+    def test_pending_only_fit_has_no_score_and_cannot_shift_the_cutoff(self):
+        rows = history(TRAIN_BARS+288+7)
+        result = evaluate(rows,now=NOW)
+        self.assertEqual(result["daily_fits"],2)
+        only, = result["periods"]
+        self.assertEqual(only["windows"],287)
+        self.assertEqual(only["last_close_ms"],rows[-8]["timestamp_ms"])
+
+    def test_one_class_fit_is_not_a_neutral_prediction(self):
+        rows = history(TRAIN_BARS+15)
+        for bar in rows:
+            bar.update(open=100.,low=99.,high=101.,close=100.)
+        agents = evaluate(rows,now=NOW)["periods"][0]["agents"]
+        for agent in agents.values():
+            self.assertEqual(agent["reasons"],{"INSUFFICIENT_TRAINING":7})
+            self.assertEqual(agent["scored"],0)
+
+    def test_conflicting_original_replay_cannot_be_displayed(self):
+        rows = history(TRAIN_BARS+15)
+        report = historical(rows)
+        with patch("agents.analysis_evaluation.historical",return_value=report):
+            grid = report["timing_sensitivity"]["grids"][0]
+            grid["class_counts"]["WAIT"] += 1
+            with self.assertRaisesRegex(ValueError,"FORECAST_OUTCOME_MISMATCH"):
+                evaluate(rows,now=NOW)
+            grid["class_counts"]["WAIT"] -= 1
+            grid["agents"]["ECHO"]["brier"] += .01
+            with self.assertRaisesRegex(ValueError,"FORECAST_SCORE_MISMATCH"):
+                evaluate(rows,now=NOW)
+            report["fit_limits"][0]["trained_through_ms"] += 300000
+            with self.assertRaisesRegex(ValueError,"INVALID_FIT_WINDOW"):
+                evaluate(rows,now=NOW)
 
     def test_input_checks_and_snapshot_binding(self):
         with self.assertRaisesRegex(ValueError,"INVALID_HISTORY_LENGTH"):
