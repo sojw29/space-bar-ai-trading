@@ -20,7 +20,7 @@ from test_paper_room_seed import okx
 
 def run():
     clock = [NOW]
-    app = Research(history(TRAIN_BARS),training=workspace_seed(),clock=lambda:clock[0])
+    app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,clock=lambda:clock[0])
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         app.update("market")
     app.compare_okx=True
@@ -198,6 +198,16 @@ def run():
             assert page.locator("#meeting .analyst").count()==6
             assert page.locator("#health.good").is_visible()
             assert "보류" in page.locator("#rounds").inner_text()
+            # A later verified window permits recovery and a strictly prior daily refit.
+            for i in (155,288):
+                clock[0] = NOW + timedelta(minutes=5*i)
+                with patch("agents.analysis_app.fetch_public",return_value=market(i)):
+                    app.update("market")
+            page.locator("#refresh").click()
+            page.locator("#model-review").wait_for()
+            assert "288봉마다 갱신" in page.locator("#model-review").inner_text()
+            assert "86개 대조" in page.locator("#model-review").inner_text()
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
             assert not errors, errors
             browser.close()
         finally:

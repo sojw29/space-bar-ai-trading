@@ -18,7 +18,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, vali
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
 from agents.paper_room_advisors import Advisory, TRAIN_BARS
-from agents.paper_room_daily import DAY_MS
+from agents.paper_room_daily import DAY_BARS, DAY_MS
 from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
 from agents.paper_room_rule_evidence import verify_rule_evidence
 from agents.paper_room_workers import isolated
@@ -70,17 +70,40 @@ def market_view(rows):
                 close_ms=rows[-1]["timestamp_ms"] + INTERVAL_MS)
 
 
+def overlap_with(rows, history):
+    common = [row for row in rows if row["timestamp_ms"] in history]
+    return len(common), bool(common) and all(history[row["timestamp_ms"]] == row for row in common)
+
+
+def advance_training(rows, advisory, history):
+    """Stage a bounded, contiguous history. Publish only with the verified Bybit slot."""
+    cutoff = advisory.tail[-1]["timestamp_ms"]
+    if rows[-1]["timestamp_ms"] <= cutoff or not overlap_with(rows, history)[1]:
+        return advisory, history
+    # Both inputs are validated, ordered five-minute series. A shared, unchanged
+    # interval anchors the suffix even after the original seed leaves the feed.
+    through = next(reversed(history))
+    combined = list(history.values()) + [dict(r) for r in rows if r["timestamp_ms"] > through]
+    # The 288th post-fit signal still belongs to the old fit. The next
+    # signal is the first one eligible to use the new seven-day window.
+    days = (len(combined) - TRAIN_BARS - 1) // DAY_BARS
+    if days > 0:
+        combined = combined[days * DAY_BARS:]
+        advisory = Advisory.from_history(combined[:TRAIN_BARS])
+    return advisory, {r["timestamp_ms"]:r for r in combined}
+
+
 def model_review(rows, meeting, advisory, training):
     """Require an earlier fit and a direct match to the live window before inference."""
     cutoff = advisory.tail[-1]["timestamp_ms"]
     age = rows[-1]["timestamp_ms"] - cutoff
-    common = [row for row in rows if row["timestamp_ms"] in training]
-    check = dict(trained_through_ms=cutoff, overlap=len(common), used_for_book=False)
+    overlap, matched = overlap_with(rows, training)
+    check = dict(trained_through_ms=cutoff, overlap=overlap, used_for_book=False)
     if age <= 0:
         return None, dict(check, status="AWAITING_BAR")
     if age > DAY_MS:
         return None, dict(check, status="EXPIRED")
-    if not common or any(training[row["timestamp_ms"]] != row for row in common):
+    if not matched:
         return None, dict(check, status="UNMATCHED_HISTORY")
     # Only the last signal is requested. Workers do not get the whole CSV.
     window = rows[-LOOKBACK:]
@@ -119,7 +142,11 @@ def compare_venues(primary, reference):
 class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
-    def __init__(self, history, *, public=False, compare_okx=False, training=None, clock=utc_now):
+    def __init__(self, history, *, public=False, compare_okx=False, training=None,
+                 daily=False, clock=utc_now):
+        if daily and training is None:
+            raise ValueError("TRAINING_SEED_REQUIRED")
+        self.daily = daily
         if compare_okx and not public:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
@@ -155,18 +182,31 @@ class Research:
             raise ValueError("STALE_MARKET")
         if provider == "okx":
             # Never evaluate the Bybit training panel on the reference feed.
-            return market_view(bars)
+            return market_view(bars), None
         if raw["time"] > self.clock().timestamp()*1000 + 60000:
             raise ValueError("MARKET_CLOCK_AHEAD")
         for row in bars:
             if self.history.get(row["timestamp_ms"], row) != row:
                 raise ValueError("HISTORY_CONFLICT")
         view = market_view(bars)
-        view["models"], view["model_check"] = model_review(
-            bars, view["meeting"], self.advisory, self.training)
+        fit, history = self.advisory, self.training
+        staged = None
+        if self.daily:
+            try:
+                staged = advance_training(bars, fit, history)
+            except (ValueError, ArithmeticError, RuntimeError):
+                # Do not publish partial training state or use an expired fit.
+                logging.warning("Daily review refit unavailable")
+        if self.daily and staged is None:
+            view["model_check"] = dict(status="UNVERIFIED", used_for_book=False)
+        else:
+            view["models"], view["model_check"] = model_review(
+                bars, view["meeting"], staged[0] if staged else fit, history)
+        if self.daily:
+            view["model_check"]["daily"] = True
         view["quality"] = len(bars)
         view["technical"] = indicators("BTCUSDT", lambda _: raw, now=before)
-        return view
+        return view, staged
 
     def publish_market(self, key, result):
         now = self.clock()
@@ -235,15 +275,17 @@ class Research:
 
     def update(self, key):
         try:
-            if key == "reference":
-                if not self.compare_okx:
-                    raise ValueError("REFERENCE_DISABLED")
-                result = self.read_market("okx")
+            if key == "reference" and not self.compare_okx:
+                raise ValueError("REFERENCE_DISABLED")
+            if key in ("market","reference"):
+                result, staged = self.read_market("bybit" if key == "market" else "okx")
             else:
-                result = self.read_market() if key == "market" else self.read_news()
+                result = self.read_news()
             with self.lock:
                 if key in ("market","reference"):
                     self.publish_market(key, result)
+                    if key == "market" and staged is not None:
+                        self.advisory, self.training = staged
                 else:
                     self.news_check, feed = result
                     if feed is None:
@@ -411,6 +453,8 @@ def main():
                         help="Compare public BTC-USDT-SWAP closes without using them for decisions")
     parser.add_argument("--training-btc", type=Path,
                         help="Separate recent Bybit BTCUSDT five-minute CSV for local model review")
+    parser.add_argument("--daily-review", action="store_true",
+                        help="Refit from overlapping Bybit windows in memory every 288 closed bars")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
@@ -422,9 +466,11 @@ def main():
         parser.error("--compare-okx requires --public")
     if args.training_btc and not args.public:
         parser.error("--training-btc requires --public")
+    if args.daily_review and not args.training_btc:
+        parser.error("--daily-review requires --training-btc")
     training = read_history(args.training_btc) if args.training_btc else None
     app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
-                   training=training)
+                   training=training, daily=args.daily_review)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
