@@ -54,7 +54,12 @@ def check_installation(browser, app, mobile):
             page.on("pageerror",lambda error:errors.append(str(error)))
             page.goto(url+"#news")
             page.locator("#news").wait_for()
-            page.wait_for_function("!!navigator.serviceWorker.controller")
+            assert page.evaluate("""() => new Promise(resolve=>{
+                const worker=navigator.serviceWorker
+                if (worker.controller) return resolve(true)
+                worker.addEventListener('controllerchange',()=>resolve(!!worker.controller),{once:true})
+                setTimeout(()=>resolve(false),10000)
+            })""")
             assert page.locator('link[rel="manifest"]').get_attribute("crossorigin")=="use-credentials"
             if not mobile:
                 info = context.new_cdp_session(page).send("Page.getAppManifest")
@@ -629,9 +634,17 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#profile").click()
             create = page.get_by_text("체험 계정 생성",exact=True)
             create.wait_for()
-            page.route("**/api/sandbox",lambda route:route.fulfill(status=408,body=""),times=1)
-            create.click()
-            expect(page.locator("#account-status")).to_contain_text("요청 수신 시간")
+            # A controlled WebKit page can bypass page.route. Fail the real
+            # loopback POST before it reaches the temporary account store.
+            received = []
+            def timeout(request):
+                body = request.rfile.read(int(request.headers["Content-Length"]))
+                received.append((request.path,json.loads(body)))
+                request.reply(408)
+            with patch.object(server.RequestHandlerClass,"do_POST",timeout):
+                create.click()
+                expect(page.locator("#account-status")).to_contain_text("요청 수신 시간")
+            assert received==[("/api/sandbox",{"action":"create"})]
             assert not page.locator("#new-code").count()
             create.click()
             code=page.locator("#new-code").inner_text()
