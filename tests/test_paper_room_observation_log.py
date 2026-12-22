@@ -590,6 +590,7 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(fill["signal_observed_utc"],NOW.isoformat())
         self.assertEqual(fill["price_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertEqual((book["buys"],book["sells"],fill["status"]),(1,0,"FILLED"))
+        self.assertNotIn("exit_review",book["entry"])
         self.assertEqual(book["entry"]["price"],fill["price"])
         self.assertEqual(book["entry"]["reference_price"],99.99)
         self.assertEqual(book["entry"]["timing"],{k:fill[k] for k in book["entry"]["timing"]})
@@ -629,6 +630,10 @@ class ObservationLogTests(unittest.TestCase):
                      if e["status"]=="FILLED" and e["fill"]["side"]=="SELL"]
             self.assertEqual([r["exit_ms"] for r in result["recent"]],exits[::-1][:8])
             for trade in result["recent"]:
+                review = trade["exit_review"]
+                self.assertFalse(review["recovered"])
+                self.assertAlmostEqual(review["unrealized"]+review["price_move"]-review["exit_cost"],
+                                       trade["net_pnl"])
                 for leg in ("entry","exit"):
                     index = (trade[leg+"_ms"]-bars[0]["timestamp_ms"])//300000
                     timing = trade[leg+"_timing"]
@@ -651,6 +656,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(trade["entry_ms"],first["entry"]["open_ms"])
         self.assertEqual(trade["exit_ms"],book["recent"][0]["open_ms"])
         self.assertEqual(trade["entry_timing"],first["entry"]["timing"])
+        self.assertEqual(trade["exit_review"]["close_ms"],trade["exit_ms"])
+        self.assertTrue(trade["exit_review"]["recovered"])
         self.assertIsNone(trade["exit_timing"]["signal_lag_us"])
         self.assertTrue(trade["exit_timing"]["signal_recovered"])
         self.assertFalse(trade["exit_timing"]["price_recovered"])
@@ -705,6 +712,16 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(first["entry"]["rejected_exits"],0)
         self.assertEqual(second["entry"]["rejected_exits"],1)
         self.assertEqual(second["entry"]["recovered_bars"],0)
+        initial = first["entry"]["exit_review"]
+        self.assertFalse(initial["recovered"])
+        self.assertEqual(initial["close"],70.)
+        self.assertEqual(initial["close_ms"],first["entry"]["open_ms"]+300000)
+        self.assertIsNone(initial["exit_cost"])
+        self.assertEqual(initial["price_move"],0.)
+        self.assertAlmostEqual(initial["unrealized"],first["costs"]["unrealized"])
+        retry = second["entry"]["exit_review"]
+        self.assertEqual(retry,dict(initial,price_move=(second["close"]-70.)*first["quantity"]))
+        self.assertAlmostEqual(retry["unrealized"]+retry["price_move"],second["costs"]["unrealized"])
         self.assertEqual(second["closed"]["totals"]["closed_trades"],0)
         last = self.step(3,drop=70.,dry=1)
         self.assertEqual((last["sells"],last["rejected"],last["guard"]),(1,1,"DAILY_STOP"))
@@ -714,11 +731,35 @@ class ObservationLogTests(unittest.TestCase):
         self.assertIsNone(last["levels"]["protection"])
         trade, = last["closed"]["recent"]
         self.assertEqual((trade["rejected_exits"],trade["held_bars"],trade["recovered_bars"]),(1,2,0))
+        review = trade["exit_review"]
+        self.assertEqual(review["close_ms"],trade["exit_ms"]-300000)
+        self.assertEqual(review["unrealized"],initial["unrealized"])
+        self.assertAlmostEqual(review["price_move"],(trade["exit_open"]-70.)*first["quantity"])
+        self.assertAlmostEqual(review["exit_cost"],last["costs"]["total"]-first["costs"]["total"])
+        self.assertAlmostEqual(review["unrealized"]+review["price_move"]-review["exit_cost"],
+                               trade["net_pnl"])
         self.assertAlmostEqual(trade["fees"],last["costs"]["fees"])
         self.assertAlmostEqual(trade["net_pnl"],last["costs"]["realized"])
         self.assertGreater(trade["gross_pnl"],0)
         self.assertGreater(trade["net_pnl"],0)
         self.assertEqual(last["closed"]["totals"]["wins_erased_by_costs"],0)
+
+    def test_pending_exit_requires_matching_mark_and_original_intent(self):
+        from agents.analysis_observers import _exit_review
+        from agents.paper_room_audit import audit
+        self.step(2,drop=70.,dry=1)
+        report = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True,with_levels=True)
+        history,steps,_ = report["_evidence"]
+        first = len(history)-2
+        self.assertEqual(_exit_review(report,first,first+1,1)["close"],70.)
+        with self.assertRaisesRegex(ValueError,"MISALIGNED_EXIT_SIGNAL"):
+            _exit_review(report,first,first+1,2)
+        report["risk_checks"]["settlement"]["unrealized"] += .01
+        with self.assertRaisesRegex(ValueError,"EXIT_RECONCILIATION_MISMATCH"):
+            _exit_review(report,first,first+1,1)
+        steps[-2]["next_intent"] = None
+        with self.assertRaisesRegex(ValueError,"MISALIGNED_EXIT_SIGNAL"):
+            _exit_review(report,first,first+1,1)
 
     def test_fees_and_impact_can_erase_a_positive_reference_move(self):
         self.step(1,drop=70.)
@@ -736,6 +777,11 @@ class ObservationLogTests(unittest.TestCase):
         self.assertLess(book["levels"]["current_drawdown_pct"],book["drawdown_pct"])
         self.assertEqual(book["entry"]["held_bars"],11)
         self.assertEqual(book["entry"]["rejected_exits"],10)
+        review = book["entry"]["exit_review"]
+        self.assertTrue(review["recovered"])
+        self.assertIsNone(review["exit_cost"])
+        self.assertEqual(review["close_ms"],book["entry"]["open_ms"]+300000)
+        self.assertEqual(review["close"],10.)
         self.assertEqual(book["entry"]["recovered_bars"],10)
         self.assertEqual(book["entry"]["timing"]["signal_lag_us"],10_000_000)
         self.assertTrue(book["entry"]["timing"]["price_recovered"])

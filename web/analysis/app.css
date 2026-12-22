@@ -207,6 +207,15 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .trade-legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:14px 0}
 .fill-leg{background:#f5f8ff;border-radius:9px;padding:12px;font-size:13px;overflow-wrap:anywhere}
 .fill-leg p{text-wrap:balance}
+.exit-review{margin-top:10px;border-radius:9px;background:#eef4ff;padding:12px 14px;font-size:13px;line-height:1.55;overflow-wrap:anywhere;break-inside:avoid}
+.exit-review.awaiting{background:#fff7e5}
+.exit-review.awaiting>b{color:#794b00}
+.exit-review dl{margin:7px 0;font-variant-numeric:tabular-nums}
+.exit-review dl div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px}
+.exit-review dd{margin:0 0 0 auto}
+.exit-review dl div:last-child{font-weight:700;padding-top:5px;margin-top:5px;border-top:1px solid #c8d1e2}
+.exit-review small{font-size:12px;color:#465670}
+#sheet .exit-review p,.exit-review p{font-size:inherit;margin:5px 0;color:#465670}
 #closed-detail .fill-leg{background:white}
 :is(#paper-risk,#report-risk) .fill-leg{margin-top:10px}
 .receipt-times{display:block;font-size:12px;line-height:1.65;color:#485d79;overflow-wrap:anywhere}
@@ -611,6 +620,9 @@ dialog::backdrop{background:#16233a69}
   #report-closed article,#report-closed article>b,#sheet .fill-leg{font-size:12px}
   #sheet .fill-leg{padding:6px;margin-top:4px}
   #sheet .fill-leg p,#sheet .receipt-times{font-size:11px;line-height:1.45;margin:2px 0}
+  #sheet .exit-review{padding:5px 8px;margin-top:4px}
+  #sheet .exit-review :is(p,dl){margin:2px 0}
+  #sheet .exit-review,#sheet .exit-review :is(p,small){font-size:11px;line-height:1.35}
   #report-closed article:last-of-type{break-after:avoid}
   #report-risk :is(.risk-limit,.exit-levels){padding-top:4px;margin-top:4px}
   #sheet #report-risk article p{margin:4px 0}

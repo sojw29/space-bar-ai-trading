@@ -68,6 +68,39 @@ def _position_counts(steps, receipts, first, last):
     return dict(rejected_exits=rejected, recovered_bars=gaps)
 
 
+def _exit_review(result, first, last, rejected, sale=None):
+    """Reconcile the first exit signal's mark to the latest mark or actual paper sale."""
+    history, steps, receipts = result["_evidence"]
+    # A rejected sale retries on every following bar without replacing the
+    # initial reason. A filled sale uses the open after its final signal.
+    trigger = last - rejected - int(sale is not None)
+    if trigger < first:
+        raise ValueError("MISALIGNED_EXIT_SIGNAL")
+    intent = steps[trigger-LOOKBACK+1]["next_intent"]
+    final = sale["intent"] if sale else steps[-1]["next_intent"]
+    if not intent or intent["side"] != "SELL" or intent["reason"] != final["reason"]:
+        raise ValueError("MISALIGNED_EXIT_SIGNAL")
+    buy = steps[first-LOOKBACK+1]["execution"]["fill"]
+    quantity = buy["quantity"]
+    close = history[trigger]["close"]
+    initial = (close - buy["fill_price"]) * quantity - buy["fee"]
+    if sale:
+        fill = sale["fill"]
+        end_price = fill["reference_price"]
+        cost = fill["fee"] + fill["spread_cost"] + fill["slippage_cost"]
+        expected = sale["realized_pnl"]
+    else:
+        end_price = history[last]["close"]
+        cost = None
+        expected = result["risk_checks"]["settlement"]["unrealized"]
+    move = (end_price - close) * quantity
+    if not isclose(initial + move - (cost or 0.), expected, rel_tol=1e-12, abs_tol=1e-8):
+        raise ValueError("EXIT_RECONCILIATION_MISMATCH")
+    return dict(close_ms=history[trigger]["timestamp_ms"]+INTERVAL_MS,
+                recovered=trigger not in receipts, close=close, unrealized=initial,
+                price_move=move, exit_cost=cost)
+
+
 def _closed_trades(result):
     """Bound the displayed history, never the reconciliation or the paired entry lookup."""
     history, steps, receipts = result["_evidence"]
@@ -85,6 +118,7 @@ def _closed_trades(result):
                                entry_price=entry["fill"]["fill_price"], exit_price=sale["fill"]["fill_price"],
                                entry_open=entry["fill"]["reference_price"], exit_open=sale["fill"]["reference_price"],
                                quantity=sale["fill"]["quantity"], reason=sale["intent"]["reason"],
+                               exit_review=_exit_review(result, first, last, counts["rejected_exits"], sale),
                                held_bars=last-first, **counts, **parts))
 
     events = (step["execution"] for step in steps if step["execution"])
@@ -123,6 +157,8 @@ def _ledger(result):
                      reference_price=bar["open"], timing=_attempt_timing(receipts, first, bar["timestamp_ms"]),
                      held_bars=protection["held_bars"],
                      **_position_counts(steps, receipts, first, len(history)-1))
+        if latest["next_intent"] and latest["next_intent"]["side"] == "SELL":
+            entry["exit_review"] = _exit_review(result, first, len(history)-1, entry["rejected_exits"])
     for i in range(len(steps)-1, -1, -1):
         event = steps[i]["execution"]
         if event is None:

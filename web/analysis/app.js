@@ -1071,9 +1071,28 @@ function fillLeg(title,ms,open,price,timing) {
     '<p>시가 '+number(open,4)+' · 모의 체결가 '+number(price,4)+' USDT</p>'+receiptTimes(timing)+'</div>'
 }
 
+function exitReview(position,reason,result) {
+  const r=position?.exit_review
+  if (!r) return ''
+  const pending=r.exit_cost==null
+  const row=(label,value)=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>'
+  const source=r.recovered?'복구 봉':'직접 관측'
+  const retry=position.rejected_exits?' · 거절 '+count(position.rejected_exits)+'회':''
+  return '<div class="exit-review'+(pending?' awaiting':'')+'">'+
+    '<b>'+(pending?'모의 청산 대기':'모의 청산 완료')+' · '+paperReason[reason]+retry+'</b>'+
+    '<p>최초 판단 '+time(r.close_ms)+' '+$('zone').textContent+' 마감 · '+source+'<br>'+
+    '판단 종가 '+number(r.close,4)+' USDT</p><dl>'+
+    row('판단 시 미실현 손익',money(r.unrealized))+
+    row(pending?'최근 종가까지 변동':'체결 봉 시가까지 변동',money(r.price_move))+
+    row('청산 비용',pending?'미확정':'−'+number(r.exit_cost,4))+
+    row(pending?'검산 시 미실현 손익':'실현 손익',money(result))+'</dl>'+
+    '<small>USDT · 진입 비용 반영. '+(pending?'체결 전으로 실현 손익에서 제외합니다.':
+      '청산 비용은 수수료, 스프레드, 슬리피지를 포함합니다.')+'</small></div>'
+}
+
 function tradeLegs(t) {
   return '<div class="trade-legs">'+fillLeg('진입',t.entry_ms,t.entry_open,t.entry_price,t.entry_timing)+
-    fillLeg('청산',t.exit_ms,t.exit_open,t.exit_price,t.exit_timing)+'</div>'
+    fillLeg('청산',t.exit_ms,t.exit_open,t.exit_price,t.exit_timing)+'</div>'+exitReview(t,t.reason,t.net_pnl)
 }
 
 function ledgerEvents(book) {
@@ -1197,7 +1216,7 @@ function exitLevels(book) {
   const evidence=entry?.rejected_exits==null?'':'<p>진입 판단부터 복구 봉 '+count(entry.recovered_bars)+
     '개 · 청산 거절 '+count(entry.rejected_exits)+'회</p>'
   const leg=entry?.timing?fillLeg('진입',entry.open_ms,entry.reference_price,entry.price,entry.timing):''
-  return leg+'<div class="exit-levels"><b>보유분 청산 기준</b>'+
+  return leg+exitReview(entry,book.reason,book.costs.unrealized)+'<div class="exit-levels"><b>보유분 청산 기준</b>'+
     evidence+
     '<p>손절 종가 '+number(p.stop_close,4)+' · 익절 종가 '+number(p.take_close,4)+' USDT</p>'+
     '<p>보유 기한 '+time(p.limit_close_ms)+' '+$('zone').textContent+' 마감 · 다음 봉 체결은 보장되지 않습니다.</p></div>'

@@ -501,6 +501,32 @@ exit times, gross and net amounts, costs, holding bars, exit reason,
 rejections and recovery count. A failed audit clears this view. Stale
 data is labeled with its prior status.
 
+### From the first exit decision to settlement
+
+The ledger and frozen report retain the **first** close that called for
+a sale, even if repeated capacity rejections push it outside the last
+eight attempts. The exit reason remains the original one. The per-leg
+receipt times describe the final attempt, which can follow a later
+signal bar. The first decision has its own close time and recovery flag.
+
+Read `entry.exit_review` only while a sale is pending. A completed
+round trip carries the same fields under `closed.recent[].exit_review`.
+
+- `close_ms`, `close` and `recovered` describe the first exit signal.
+  A recovered signal has no direct receipt for that bar.
+- `unrealized` uses the original signal close minus the buy fill price,
+  times quantity, less the entry fee. This already includes entry impact.
+- `price_move` measures the change in USDT from that close to the latest
+  mark while pending, or to the sale bar's reference open once filled.
+- Pending `exit_cost` is null. The sum of the first mark and price move
+  must match current unrealized P&L. Once filled, subtract the sale fee,
+  spread and slippage once to reconcile to realized P&L. The accounting
+  check uses unrounded amounts for every trade, including older trades
+  omitted from the display. A mismatch fails the ledger review.
+
+The assumed next open can precede receipt of the signal. The change in
+mark is a paper accounting measure and cannot establish executable prices.
+
 ### When a paper attempt was observed
 
 The open time in each attempt is the **assumed** next-bar open. The
