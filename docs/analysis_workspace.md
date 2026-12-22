@@ -31,7 +31,8 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   dismisses it. The clock switches between KST and UTC.
 * While a page is open the server coalesces market requests and skips
   repeated collection within a verified five-minute slot. It bounds
-  retries to one per 30 seconds. RSS refreshes at most once per five
+  retries to one per 30 seconds, with longer waits for rate limits.
+  RSS refreshes at most once per five
   minutes. Closing the app does not start a continuous recording session.
   The history label stays visible until a valid response arrives.
   A delayed feed retains its last complete view. Backgrounding the
@@ -68,6 +69,40 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   The browser verifies the trial resource digest and reuses it in memory.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
+
+### Public chart request limits
+
+The preview tracks separate in-memory wait deadlines for Bybit and OKX.
+A Bybit integer `retCode` of `10006`, an OKX string `code` of `50011`
+or an HTTP 429 pauses new chart requests to that venue for at least five
+minutes after the response. A longer HTTP `Retry-After` wins. For HTTP
+503 a valid `Retry-After` also applies alongside the ordinary throttle.
+Both delta seconds and HTTP dates are supported. An excessively large
+numeric delay beyond twelve significant digits suspends automatic
+requests to that chart for the lifetime of this process.
+
+An enabled local observer can also report a rate limit. After verifying
+its journal of poll attempts, the preview respects the remaining part of
+the same five-minute wait from the last failed poll. Re-reading the
+incident does not restart the timer. On the first workspace request, a
+chart with a matching observer can defer its first public read until the
+local check finishes, for up to five seconds. A response already in flight
+can still arrive. The independent observer runs on its original schedule.
+The web app cannot change that schedule or create missing receipts.
+
+These deadlines use elapsed time and are shared across clients of the
+same running server. They do not persist across server restarts or
+coordinate multiple processes. The other chart, local paper views and RSS
+keep their own refresh schedules. The last verified bar keeps its original
+timestamp. A wait expiring allows the next scheduled read and does not
+establish that a venue has recovered.
+
+The page notice and frozen report identify the venue, reason and approximate
+remaining wait. `market_waits` in the API and JSON export is keyed by
+venue and contains only active waits at the server's `asof` time.
+Each entry includes `source` (chart or audited observer), a fixed reason
+code and `remaining_seconds` rounded up, or null for a suspended request.
+Raw response messages, headers and URLs are excluded.
 
 ### Technical indicators
 

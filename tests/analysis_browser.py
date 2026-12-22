@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -566,6 +567,32 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#export").click()
             page.locator("#sheet").filter(has_text="상승·하락 합의 불가").wait_for()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            # Keep the prior verified chart and publish only safe waiting metadata.
+            page.locator('nav [href="#home"]').click()
+            clock[0] += timedelta(minutes=5)
+            with patch("agents.analysis_app.fetch_public",return_value={"retCode":10006,"retMsg":"private-message"}):
+                app.update("market")
+            blocked = HTTPError("private-url",503,"private-message",{"Retry-After":"620"},None)
+            with patch("agents.analysis_app.fetch_public",side_effect=blocked):
+                app.update("reference")
+            page.locator("#refresh").click()
+            notice=page.locator("#notice")
+            expect(notice).to_contain_text("Bybit 차트 · 요청 제한")
+            expect(notice).to_contain_text("OKX 차트 · 거래소 일시 중단")
+            assert "초 후 요청 가능" in notice.inner_text()
+            assert "시세 검증 실패" not in notice.inner_text()
+            assert "수집 지연" in page.locator("#health").inner_text()
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            page.locator("#export").click()
+            expect(page.locator("#report-waits")).to_contain_text("조회 당시 Bybit 차트")
+            with page.expect_download() as out:
+                page.locator("#json").click()
+            raw=out.value.path().read_bytes()
+            saved=json.loads(raw)
+            assert saved["status"]=="DELAYED" and saved["orders_enabled"] is False
+            assert saved["market_waits"]["bybit"]["reason"]=="MARKET_RATE_LIMITED"
+            assert 300<saved["market_waits"]["okx"]["remaining_seconds"]<=620
+            assert b"private-message" not in raw and b"private-url" not in raw
             assert not errors, errors
             browser.close()
         finally:

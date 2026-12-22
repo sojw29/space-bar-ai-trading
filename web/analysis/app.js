@@ -746,6 +746,22 @@ function currentBar(now=viewTime()) {
   return data.status==='CURRENT' && age>=0 && age<300000
 }
 
+function marketWaitMessages(waits,elapsed=0) {
+  const messages=[]
+  for (const [venue,label] of Object.entries(venueLabel)) {
+    const wait=waits?.[venue]
+    if (!wait) continue
+    const source=wait.source==='OBSERVER'?'관측기 요청 제한':
+      wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':'요청 제한'
+    const remaining=wait.remaining_seconds
+    const seconds=remaining-Math.floor(elapsed/1000)
+    const duration=remaining===null?'자동 요청 중지':seconds>0?
+      '약 '+count(seconds)+'초 후 요청 가능':'대기 종료 여부 확인 중'
+    messages.push(label+' 차트 · '+source+' · '+duration)
+  }
+  return messages
+}
+
 function health() {
   if (data && page==='paper') {
     $('notice').hidden=true
@@ -760,7 +776,8 @@ function health() {
   if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
-  if (data?.failed.includes('market')) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
+  if (data && !lost && !checking) alerts.push(...marketWaitMessages(data.market_waits,performance.now()-received))
+  if (data?.failed.includes('market') && !data.market_waits?.bybit) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
   if (data && page==='home') {
     quality()
@@ -942,7 +959,7 @@ function showReport() {
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),
       display_asof:new Date(now).toISOString(),...visibleNews(now),
-      observations:visibleObservations(now),comparison:visibleComparison(now),
+      observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
@@ -973,7 +990,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
-    '<p id="report-news"></p>'+
+    '<p id="report-waits" hidden></p><p id="report-news"></p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
@@ -981,6 +998,9 @@ function showReport() {
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+  const waits=marketWaitMessages(frozen.market_waits)
+  $('report-waits').hidden=!waits.length
+  $('report-waits').textContent=waits.length?'조회 당시 '+waits.join(' / '):''
   const feed=frozen.news
   const newsStatus=frozen.news_health.status
   $('report-news').textContent='뉴스 · '+newsLabels[newsStatus]+
