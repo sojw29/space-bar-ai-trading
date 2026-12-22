@@ -1,4 +1,4 @@
-import {plot, number} from './chart.js'
+import {plot, number, chartIssue} from './chart.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -36,6 +36,8 @@ const signed = v => (v>0?'+':'')+number(v)+'%'
 const tone = v => v>0?'up':v<0?'down':''
 const stats = pairs => '<div class="stats">'+pairs.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')+'</div>'
 let accountModule, received=0, data, hours=6, zone=9, page='home', stress=0, timer, request, lost=false, checking=false, wallStart=0
+let chartFault=''
+const faultTitle='차트 검증 실패'
 function time(value, full=true, seconds=false) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
   return full ? iso.slice(0,seconds?19:16).replace('T',' ') : iso.slice(11,16)
@@ -410,7 +412,7 @@ function reviewSteps(market) {
 
 function ballotClock(current) {
   const {market}=data
-  const status=checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉':data.status==='HISTORY'?'과거 CSV':'갱신 지연'
+  const status=chartFault?faultTitle:checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉':data.status==='HISTORY'?'과거 CSV':'갱신 지연'
   const clock=$('ballot-clock')
   const label=status+' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
   if (clock.textContent!==label) clock.textContent=label
@@ -953,7 +955,7 @@ function visibleObservations(now=viewTime()) {
   for (const [key,entry] of Object.entries(data.observations||{})) {
     if (!(key in venueLabel)) continue
     let status=entry.status
-    if (lost || checking) status=lost?'OFFLINE':'PENDING'
+    if (lost || checking) status=chartFault?'UNVERIFIED':lost?'OFFLINE':'PENDING'
     else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+300000)) status='DELAYED'
     result[key]={...entry,status}
   }
@@ -1688,16 +1690,18 @@ function marketWaitMessages(waits,elapsed=0) {
 
 function health() {
   if (data && page==='paper') {
-    $('notice').hidden=true
+    $('notice').hidden=!chartFault
+    if (chartFault) $('notice').textContent=faultTitle+' · '+chartFault+' 이전 검산 기록을 표시합니다.'
     paperLedger()
     return
   }
   const current=!checking && !lost && data && currentBar()
   $('health').classList.toggle('good',!!current)
-  $('health').textContent=checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
+  $('health').textContent=chartFault?faultTitle:checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
   $('stamp').textContent=data? time(data.market.close_ms)+' '+$('zone').textContent+' 마감':''
   const alerts=[]
-  if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
+  if (chartFault) alerts.push(chartFault+' 새 응답을 반영하지 않았습니다.')
+  else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data && !lost && !checking) {
@@ -1787,6 +1791,7 @@ function interrupt(offline) {
   clearTimeout(timer)
   request?.abort()
   request=null
+  chartFault=''
   checking=!offline
   lost=offline
   $('refresh').disabled=false
@@ -1802,13 +1807,16 @@ async function refresh() {
   const wall=Date.now()
   const deadline=setTimeout(()=>controller.abort(),10000)
   const started=performance.now()
+  let issue=''
   try {
     const response=await fetch('/api/analysis',{cache:'no-store',signal:controller.signal})
     if (!response.ok) throw Error()
     const next=await response.json()
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
     if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
-        next.validated_edge!==false || next.symbol!=='BTCUSDT' || next.market.bars.length!==200) throw Error()
+        next.validated_edge!==false || next.symbol!=='BTCUSDT') throw Error()
+    issue=chartIssue(next,data)
+    if (issue) throw Error()
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
     if (data?.trials_path===next.trials_path) next.trials=data.trials
     else {
@@ -1826,6 +1834,7 @@ async function refresh() {
     if (document.hidden || Date.now()-wall>=10000 || performance.now()-started>=10000) throw Error()
     wallStart=wall
     received=started
+    chartFault=''
     checking=false
     lost=false
     const changed=next.snapshot_id!==data?.snapshot_id || next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
@@ -1841,6 +1850,7 @@ async function refresh() {
     else health()
   } catch {
     if (request!==controller) return
+    chartFault=issue
     checking=false
     lost=true
     health()
@@ -1981,9 +1991,9 @@ function reportState() {
   const paused=lost || checking
   const changes=paused?[]:reportChanges(viewTime())
   const state=paused?'unavailable':changes.length?'changed':'fixed'
-  const title=paused?(lost?'연결 끊김 · 변경 확인 불가':'재연결 확인 중'):changes.length?
+  const title=chartFault?faultTitle+' · 변경 확인 불가':paused?(lost?'연결 끊김 · 변경 확인 불가':'재연결 확인 중'):changes.length?
     '작성 후 변경된 항목 · '+changes.join(' / '):'작성 시점 고정'
-  const detail=paused?'연결을 확인할 때까지 다시 작성할 수 없습니다.':
+  const detail=chartFault?'검증된 차트를 받을 때까지 다시 작성할 수 없습니다.':paused?'연결을 확인할 때까지 다시 작성할 수 없습니다.':
     changes.length?'현재 불러온 자료를 반영하려면 ‘다시 작성’을 누르세요.':'새 자료를 불러와도 보고서는 자동으로 바뀌지 않습니다.'
   const message='본문과 내보내기는 '+time(frozen.display_asof,true,true)+' '+$('zone').textContent+' 기준입니다. '+detail
   if (box.dataset.state!==state) box.dataset.state=state
@@ -2031,7 +2041,7 @@ function showReport() {
     const {history,market,source,status,asof,trials}=data
     const now=viewTime()
     frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
-      status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
+      status:chartFault?'UNVERIFIED':lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
       market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},trials:trials.map(t=>({...t,equity:undefined})),
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
@@ -2048,7 +2058,7 @@ function showReport() {
     ' (비교용)</p><p>'+pairVolume(comparison,market)+'</p>'+pairEvidence(comparison)+'</div>' : ''
   const {meeting,models,metrics:m}=market
   const {commander,agents}=meeting.analysis
-  const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김'}
+  const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김',UNVERIFIED:'차트 검증 실패 · 이전 자료'}
   const base=trials[0]
   const prices=frozen.closes_6h
   const chart=reportTrend(prices,market.close_ms)
