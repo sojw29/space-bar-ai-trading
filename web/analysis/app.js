@@ -34,7 +34,7 @@ const reason = {
 const signed = v => (v>0?'+':'')+number(v)+'%'
 const tone = v => v>0?'up':v<0?'down':''
 const stats = pairs => '<div class="stats">'+pairs.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')+'</div>'
-let accountModule, received=0, data, hours=6, zone=9, page='home', stress=0, timer, fetching=false, lost=false
+let accountModule, received=0, data, hours=6, zone=9, page='home', stress=0, timer, request, lost=false, checking=false, wallStart=0
 function time(value, full=true) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
   return full ? iso.slice(0,16).replace('T',' ') : iso.slice(11,16)
@@ -164,23 +164,27 @@ function news() {
 }
 
 function currentBar() {
-  const age = Date.parse(data.asof) + performance.now() - received - data.market.close_ms
+  // Some mobile browsers suspend the monotonic clock during sleep.
+  const elapsed=Math.max(performance.now()-received,Date.now()-wallStart)
+  const age=Date.parse(data.asof)+elapsed-data.market.close_ms
   return data.status==='CURRENT' && age>=0 && age<300000
 }
 
 function health() {
-  const current=!lost && data && currentBar()
+  const current=!checking && !lost && data && currentBar()
   $('health').classList.toggle('good',!!current)
-  $('health').textContent=lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
+  $('health').textContent=checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
   $('stamp').textContent=data? time(data.market.close_ms)+' '+$('zone').textContent+' 마감':''
   const alerts=[]
-  if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
+  if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
+  else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
+  if (data?.failed.includes('market')) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
   if (data?.failed.includes('news')) alerts.push('뉴스 갱신 실패')
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
-  $('reissue').disabled=!data || lost
-  if (page==='office' && office) office.availability(!lost && (current || data?.status==='HISTORY'))
+  $('reissue').disabled=!data || lost || checking
+  if (page==='office' && office) office.availability(!checking && !lost && (current || data?.status==='HISTORY'))
 }
 
 let office, officeLoading
@@ -212,7 +216,7 @@ function showOffice() {
   }
   if (office) {
     office.show(data,analysisNotes(data.market),time)
-    office.availability(!lost && (currentBar() || data.status==='HISTORY'))
+    office.availability(!checking && !lost && (currentBar() || data.status==='HISTORY'))
   }
 }
 
@@ -244,18 +248,30 @@ function navigate() {
   render()
   window.scrollTo(0,0)
 }
-async function refresh() {
-  if (fetching || document.hidden) return
+function interrupt(offline) {
   clearTimeout(timer)
-  fetching=true
+  request?.abort()
+  request=null
+  checking=!offline
+  lost=offline
+  $('refresh').disabled=false
+  health()
+}
+
+async function refresh() {
+  if (request || document.hidden) return
+  clearTimeout(timer)
   $('refresh').disabled=true
   const controller=new AbortController()
+  request=controller
+  const wall=Date.now()
   const deadline=setTimeout(()=>controller.abort(),10000)
   const started=performance.now()
   try {
     const response=await fetch('/api/analysis',{cache:'no-store',signal:controller.signal})
     if (!response.ok) throw Error()
     const next=await response.json()
+    if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
     if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
         next.validated_edge!==false || next.symbol!=='BTCUSDT' || next.market.bars.length!==200) throw Error()
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
@@ -269,24 +285,33 @@ async function refresh() {
       if (!next.trials_path.endsWith(hex)) throw Error()
       next.trials=JSON.parse(new TextDecoder().decode(bytes))
     }
+    // A restore may start a new fetch before the previous body or hash resolves.
+    if (request!==controller) return
+    controller.signal.throwIfAborted()
+    if (document.hidden || Date.now()-wall>=10000 || performance.now()-started>=10000) throw Error()
+    wallStart=wall
     received=started
+    checking=false
     lost=false
-    const changed=next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
+    const changed=next.snapshot_id!==data?.snapshot_id || next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
       next.pending.join()!==data?.pending.join() || next.status!==data?.status
     data=next
     if (data.sandbox && !accountModule) {
-      accountModule=import('./account.js').then(({attach})=>attach(()=>lost?null:data.market,time))
+      accountModule=import('./account.js').then(({attach})=>attach(()=>lost || checking ? null : data,time))
         .catch(()=>{accountModule=null})
     }
     if (changed) render()
     else health()
   } catch {
+    if (request!==controller) return
+    checking=false
     lost=true
     health()
     $('loading').textContent='데이터 확인 실패 · 새로고침으로 다시 시도하세요.'
   } finally {
     clearTimeout(deadline)
-    fetching=false
+    if (request!==controller) return
+    request=null
     $('refresh').disabled=false
     const remaining = data && currentBar() ? data.market.close_ms+300000-Date.parse(data.asof) : 0
     timer=setTimeout(refresh, lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000)
@@ -312,7 +337,7 @@ function showReport() {
   if (!frozen) {
     const {history,market,source,status,asof,trials,news}=data
     frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
-      status:lost?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
+      status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
       close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       trial_digest:data.trials_path.split('/').at(-1),
@@ -358,9 +383,17 @@ $('json').onclick=()=>{
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
 window.onhashchange=navigate
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){health();refresh()}})
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) interrupt(false)
+  else refresh()
+})
+window.addEventListener('pagehide',()=>interrupt(false))
+window.addEventListener('pageshow',event=>{if (event.persisted) refresh()})
 window.addEventListener('online',refresh)
-window.addEventListener('offline',()=>{lost=true;health()})
+window.addEventListener('offline',()=>{
+  interrupt(true)
+  timer=setTimeout(refresh,30000)
+})
 setInterval(()=>{if(data&&!document.hidden) health()},1000)
 navigate()
 refresh()

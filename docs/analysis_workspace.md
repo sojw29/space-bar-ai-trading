@@ -31,7 +31,13 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   retries to one per 30 seconds. RSS refreshes at most once per five
   minutes. Closing the app does not start a continuous recording session.
   The history label stays visible until a valid response arrives.
-  A delayed feed retains its last complete view. Reload the page after
+  A delayed feed retains its last complete view. Backgrounding the
+  app or leaving the page cancels the current read and suspends the
+  3D directions. On return a fresh analysis request must finish before
+  the workspace can mark the bar current. Elapsed wall time also counts
+  toward the five-minute expiry and ten-second client deadline on devices
+  where the browser clock pauses during sleep. These browser checks cannot
+  establish the accuracy of the server or device clock. Reload the page after
   reconnecting if the local service restarted with different history.
 * A symbol mismatch, missing metadata, invalid prices, gaps, stale closes,
   overlapping revisions or a response crossing the slot boundary cannot
@@ -137,8 +143,12 @@ The HTTP loopback test cookie lacks the Secure flag.
   successful account request. Deletion removes the account, saved analysis
   and test receipts in one transaction. This does not securely erase
   storage media or remove prior downloads or environment backups.
-- A save references only the server's current bar close. On a changed
-  close, reopen the dialog and review the new analysis. At most one
+- A save requires the close and `snapshot_id` shown by the current app.
+  The ID covers the stored market and model evidence, status, source and
+  trial digest, excluding the changing query time. The account dialog
+  pins this ID at render time. The server independently recomputes it
+  before insertion. On a changed analysis, reopen the dialog to review
+  the new one. Reload older clients after updating the server. At most one
   immutable record is stored for each close per account. A delayed record
   retains its source and status.
 - The three plan controls exercise success, decline and cancellation with

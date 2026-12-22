@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
@@ -66,7 +66,7 @@ def run():
                 before=page.evaluate("draws")
                 page.locator("#camera button").nth(index).click()
                 page.wait_for_function("n=>draws>n",arg=before)
-                assert page.locator(".desk-label:visible").count()==(1 if index==2 else 7)
+                expect(page.locator(".desk-label:visible")).to_have_count(1 if index==2 else 7)
             page.locator("#floor canvas").evaluate("""el=>{
               window.testLoss=el.getContext('webgl2').getExtension('WEBGL_lose_context')
               testLoss.loseContext()
@@ -77,6 +77,47 @@ def run():
             page.evaluate("testLoss.restoreContext()")
             page.wait_for_function("n=>draws>n",arg=before)
             page.locator("#scene-note").wait_for(state="hidden")
+            # A fetch begun before pagehide may finish after pageshow. Hold
+            # both bodies independently, even if AbortController fires.
+            page.evaluate("""()=>{
+              const original=window.fetch
+              window.held=[]
+              window.fetch=async (...args)=>{
+                const res=await original(...args)
+                if(args[0]!='/api/analysis') return res
+                const payload=await res.json()
+                return new Promise(resolve=>held.push(()=>resolve({ok:true,json:async()=>payload})))
+              }
+              window.resumeFetch=()=>window.fetch=original
+            }""")
+            page.locator("#refresh").click()
+            page.wait_for_function("()=>held.length===1")
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
+            assert page.locator('.desk-label[data-side="OFFLINE"]').count()==7
+            assert page.locator("#reissue").is_disabled()
+            page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+            page.wait_for_function("()=>held.length===2")
+            page.evaluate("held[0]()")
+            assert page.locator("#refresh").is_disabled()
+            assert not page.locator("#health.good").count()
+            assert page.locator('.desk-label[data-side="OFFLINE"]').count()==7
+            page.evaluate("held[1]()")
+            page.locator("#health.good").wait_for()
+            assert not page.locator('.desk-label[data-side="OFFLINE"]').count()
+            # Simulate an OS sleep that moves wall time but not performance.now.
+            page.locator("#refresh").click()
+            page.wait_for_function("()=>held.length===3")
+            page.evaluate("""()=>{
+              window.originalNow=Date.now
+              Date.now=()=>originalNow()+301000
+              held[2]()
+              resumeFetch()
+            }""")
+            page.get_by_text("연결 끊김",exact=True).wait_for()
+            assert page.locator('.desk-label[data-side="OFFLINE"]').count()==7
+            page.evaluate("()=>{Date.now=originalNow}")
+            page.locator("#refresh").click()
+            page.locator("#health.good").wait_for()
             clock[0]+=timedelta(minutes=5)
             page.locator("#refresh").click()
             page.get_by_text("수집 지연",exact=True).wait_for()
