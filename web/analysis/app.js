@@ -375,11 +375,11 @@ function meeting() {
   }
 }
 
-function curve(values,trial) {
+function curve(values,trial,label='모의 자산 추이') {
   const min=Math.min(...values), range=Math.max(...values)-min
-  const pts=values.map((v,i)=>numberPoint(i*800/(values.length-1))+','+numberPoint(97-(v-min)/(range||1)*94)).join(' ')
+  const pts=values.map((v,i)=>numberPoint(i*800/(values.length-1))+','+numberPoint(range?97-(v-min)/range*94:50)).join(' ')
   function numberPoint(n){return n.toFixed(1)}
-  const color = values.at(-1)>=values[0]?'#00a388':'#e34e68'
+  const color = values.at(-1)===values[0]?'#59708b':values.at(-1)>values[0]?'#00a388':'#e34e68'
   const dip=trial?.drawdown
   let band=''
   if (dip) {
@@ -388,7 +388,7 @@ function curve(values,trial) {
     band='<rect class="dip-band" x="'+start+'" width="'+(end-start)+'" height="100" fill="#fff1db"/>'+
       '<path d="M'+start+' 0v100M'+end+' 0v100" stroke="#ba7116" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>'
   }
-  return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이'+(dip?' · 최대 낙폭 구간 강조':'')+'" preserveAspectRatio="none">'+band+
+  return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="'+label+(dip?' · 최대 낙폭 구간 강조':'')+'" preserveAspectRatio="none">'+band+
     '<polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
 }
 const count=n=>number(n,0)
@@ -1576,6 +1576,40 @@ function reportState() {
   box.hidden=false
 }
 
+function reportTrend(prices,closeMs) {
+  const zoneLabel=$('zone').textContent
+  const stamp=i=>time(closeMs-(prices.length-1-i)*300000).slice(5)
+  const first=prices[0], last=prices.at(-1), delta=signed((last/first-1)*100)
+  const low=Math.min(...prices), high=Math.max(...prices)
+  const label='BTC / USDT · 6시간 종가 추이 · '+number(first)+' → '+number(last)+' USDT · '+delta
+  const extreme=(name,value)=>'<span>'+name+' <b>'+number(value)+'</b> · '+stamp(prices.indexOf(value))+'</span>'
+  return '<figure class="report-chart"><figcaption class="row"><b>6시간 종가 추이 · '+zoneLabel+'</b>'+
+    '<span>'+number(first)+' → '+number(last)+' USDT · <b>'+delta+'</b></span></figcaption>'+
+    curve(prices,null,label)+
+    '<div class="row trend-times"><span>'+stamp(0)+'</span><span>'+stamp(prices.length-1)+'</span></div>'+
+    '<div class="row trend-range">'+(low===high?'모든 종가 동일 · '+number(low)+' USDT':
+      extreme('최저 종가',low)+extreme('최고 종가',high))+'</div></figure>'
+}
+
+function reportTrials(trials) {
+  const base=trials[0]
+  const row=(label,format)=>'<tr><th scope="row">'+label+'</th>'+
+    trials.map(t=>'<td>'+format(t)+'</td>').join('')+'</tr>'
+  return '<div id="report-trials"><h3>과거 전략 검증 · CSV</h3>'+
+    '<p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+
+    ' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
+    '<table aria-label="과거 전략 비용 비교"><thead><tr><th scope="col">지표</th>'+
+    '<th scope="col">기본 비용</th><th scope="col">비용 2배</th></tr></thead><tbody>'+
+    row('순수익률',t=>signed(t.summary.return_pct))+
+    row('최대 낙폭',t=>number(t.summary.max_drawdown_pct)+'%')+
+    row('실현 손익',t=>money(t.checks.settlement.realized))+
+    row('미실현 손익',t=>money(t.checks.settlement.unrealized))+
+    row('총비용',t=>number(t.checks.settlement.total,4))+
+    row('청산',t=>count(t.summary.closed_trades)+'건')+
+    row('체결 거절',t=>count(t.summary.rejections)+'건')+
+    '</tbody></table><p>손익과 비용은 USDT 기준입니다. 비용은 손익에 반영했습니다.</p></div>'
+}
+
 function showReport() {
   if (!frozen) {
     const {history,market,source,status,asof,trials}=data
@@ -1601,12 +1635,7 @@ function showReport() {
   const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김'}
   const base=trials[0]
   const prices=frozen.closes_6h
-  const chart='<div class="report-chart">'+curve(prices)+'</div><div class="row"><small>6시간 종가 추이 · '+
-    time(market.close_ms-21600000,false)+' ~ '+time(market.close_ms,false)+'</small><small>'+
-    signed((close/prices[0]-1)*100)+' · '+number(Math.min(...prices))+' ~ '+number(Math.max(...prices))+' USDT</small></div>'
-  const summary=trials.map((t,i)=>'<tr><td>'+(i?'비용 2배':'기본 비용')+'</td><td>'+signed(t.summary.return_pct)+
-    '</td><td>'+number(t.summary.max_drawdown_pct)+'%</td><td>'+number(t.checks.settlement.total)+
-    '</td><td>'+t.summary.closed_trades+'건</td></tr>').join('')
+  const chart=reportTrend(prices,market.close_ms)
   const windows=trials.map(({drawdown:d},i)=>'<p>'+(i?'비용 2배':'기본 비용')+' · '+
     (d?'고점 '+time(d.peak_close_ms)+' → 저점 '+time(d.trough_close_ms)+' · '+number(d.change,4)+' USDT · ':'')+
     drawdownPeriod(d)+'</p>').join('')
@@ -1619,14 +1648,13 @@ function showReport() {
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
     '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
-    '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
+    '<div id="report-rules"><h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
-    '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p>'+
+    '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
     '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
     reportClosedTrades(frozen.observations)+
     reportForwardErrors(frozen.observations)+
-    '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
-    '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
+    reportTrials(trials)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     (frozen.evaluation?'<p id="report-evaluation">AI 예측 검증 · 별도 CSV 전체 · 결과 확인 '+count(frozen.evaluation.windows)+'개<br>'+

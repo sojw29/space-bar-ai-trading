@@ -70,6 +70,21 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+### Reading the six-hour chart and cost comparison
+
+The report plots 73 BTC/USDT closes at five-minute intervals. The first
+and last timestamps include the month and day in the selected time zone
+so a midnight crossing is visible. The minimum and maximum refer to
+closing prices. A repeated extreme shows its first occurrence. A flat
+series has one value and a centered line.
+
+On phones and in print, the historical comparison places the base and
+doubled cost assumptions side by side. Realized and unrealized P&L
+already account for trading costs. All three amounts are in USDT.
+The last two rows count closed trades and rejected fills separately.
+Print styles keep the comparison and its heading together when they fit
+on a page.
+
 ### Checking for changes while reading a report
 
 The report distinguishes the market close, server query time (`asof`)

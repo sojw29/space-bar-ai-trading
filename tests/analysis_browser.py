@@ -1,6 +1,6 @@
 """Offline Chromium and mobile WebKit regression. See docs/analysis_workspace.md."""
 import argparse
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -286,6 +286,42 @@ def check_touch_chart(page):
     page.locator('[data-hours="6"]').tap()
     expect(card).to_be_hidden()
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
+
+
+def check_report_layout(page, report):
+    prices = report["closes_6h"]
+    zone = page.locator("#zone").inner_text()
+    tz = timezone(timedelta(hours=9 if zone=="KST" else 0))
+
+    def stamp(index):
+        close = report["market"]["close_ms"]-(72-index)*300000
+        return datetime.fromtimestamp(close/1000,tz).strftime("%m-%d %H:%M")
+
+    chart = page.locator("#sheet .report-chart")
+    label = chart.get_by_role("img").get_attribute("aria-label")
+    assert "BTC / USDT · 6시간 종가 추이" in label and "모의 자산" not in label
+    assert f'{prices[0]:,.2f} → {prices[-1]:,.2f} USDT' in label
+    assert chart.locator(".trend-times span").all_text_contents()==[stamp(0),stamp(72)]
+    for key,value in [("최저 종가",min(prices)),("최고 종가",max(prices))]:
+        expect(chart.locator(".trend-range")).to_contain_text(
+            f'{key} {value:,.2f} · {stamp(prices.index(value))}')
+    table = page.get_by_role("table",name="과거 전략 비용 비교")
+    assert table.get_by_role("columnheader").all_text_contents()==["지표","기본 비용","비용 2배"]
+    assert table.get_by_role("rowheader").all_text_contents()==[
+        "순수익률","최대 낙폭","실현 손익","미실현 손익","총비용","청산","체결 거절"]
+    for i,trial in enumerate(report["trials"]):
+        s,amounts = trial["summary"],trial["checks"]["settlement"]
+        cells = table.locator(f"tbody td:nth-child({i+2})").all_text_contents()
+        assert cells[:2]==[("+" if s["return_pct"]>0 else "")+f'{s["return_pct"]:,.2f}%',
+                           f'{s["max_drawdown_pct"]:,.2f}%']
+        assert cells[2:4]==[("+" if amounts[k]>0 else "")+f'{amounts[k]:,.4f}' for k in ("realized","unrealized")]
+        assert cells[4:]==[f'{amounts["total"]:,.4f}',f'{s["closed_trades"]:,}건',f'{s["rejections"]:,}건']
+    size = page.viewport_size
+    for width in (320,390,540,541,1024):
+        page.set_viewport_size({"width":width,"height":820})
+        assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range").evaluate_all(
+            "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
+    page.set_viewport_size(size)
 
 
 def check_news_report(page):
@@ -837,6 +873,7 @@ def run_workspace(observers,mobile_webkit):
             assert not report["comparison"]["used_for_decisions"]
             assert "OKX 종가 100.00" in page.locator("#sheet").inner_text()
             assert len(report["closes_6h"])==73
+            check_report_layout(page,report)
             assert report["closes_6h"][-1]==report["close"]
             before=page.locator("#sheet").inner_text()
             clock[0]+=timedelta(minutes=5)
