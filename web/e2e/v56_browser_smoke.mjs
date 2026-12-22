@@ -87,6 +87,7 @@ async function smoke(){
  const bundledThree=bundling.outputFiles[0].text;
  browser=await chromium.launch({
   headless:true,
+  executablePath:process.env.CHROMIUM_PATH||undefined,
   args:["--enable-webgl","--use-gl=angle","--use-angle=swiftshader",
         "--disable-gpu-sandbox","--no-sandbox"]
  });
@@ -102,6 +103,15 @@ async function smoke(){
  }
  const page=await context.newPage();
  page.on("pageerror",e=>errors.push(String(e)));
+ // Count actual WebGL clears independently of the office performance display.
+ await page.addInitScript(()=>{
+  const gl=WebGL2RenderingContext.prototype,clear=gl.clear;
+  window.stageClears=0;
+  gl.clear=function(...args){
+   if(this.canvas.closest?.("#stage"))window.stageClears++;
+   return clear.apply(this,args);
+  };
+ });
  await serveThree(page);
  await page.goto(base+"/office3d",{waitUntil:"domcontentloaded"});
  await page.locator('#stage[data-render-ready="true"]').waitFor({timeout:35000});
@@ -168,7 +178,17 @@ async function smoke(){
  await page.locator('#ops-research[data-level="ok"]').waitFor();
  await page.locator('#commander-votes .vote-card').first().waitFor();
  assert.equal(await page.locator("#commander-votes .vote-card").count(),6);
+ // Allow incidental data refreshes but require a run of idle browser frames.
+ await page.waitForFunction(()=>{
+  if(window.lastClears!==window.stageClears){
+   window.lastClears=window.stageClears;
+   window.quietFrames=0;
+  }
+  return window.stageClears>0&&++window.quietFrames>=8;
+ },null,{timeout:12000,polling:"raf"});
+ const resting=await page.evaluate(()=>window.stageClears);
  await page.locator('button[data-view="commander"]').click();
+ await page.waitForFunction(n=>window.stageClears>n,resting,{timeout:6000});
  assert.equal(await page.locator('button[data-view="commander"]').getAttribute("aria-pressed"),"true");
  await page.getByRole("button",{name:"ATLAS",exact:true}).click();
  assert.equal(await page.locator("#selected-name").textContent(),"ATLAS");
