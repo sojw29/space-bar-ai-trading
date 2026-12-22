@@ -17,7 +17,11 @@ from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
-from agents.paper_room_advisors import TRAIN_BARS, train
+from agents.paper_room_advisors import Advisory, TRAIN_BARS
+from agents.paper_room_daily import DAY_MS
+from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
+from agents.paper_room_rule_evidence import verify_rule_evidence
+from agents.paper_room_workers import isolated
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import MAX_AGE, collect_news
 from agents.paper_room_news_health import NewsHistory, source_states
@@ -54,16 +58,39 @@ def simulation(rows, stress=False):
                 equity=[s["marked_equity"] for s in result["summaries"]])
 
 
-def market_view(rows, panel=None):
-    last = replay(rows[-LOOKBACK:])["latest"]["meeting"]
+def market_view(rows):
+    window = rows[-LOOKBACK:]
+    last = replay(window)["latest"]["meeting"]
+    verify_rule_evidence(last["analysis"], window)
+    verify_rule_meeting(last)
     metrics = last["analysis"]["metrics"]
-    discussion = None
-    if panel and rows[-1]["timestamp_ms"] > panel.models[0].trained_through_ms:
-        discussion = panel.discuss(rows[-LOOKBACK:], last["verdict"],
-                                   last["analysis"]["commander"]["risk_veto"])
-    return dict(bars=rows[-200:], meeting=last, models=discussion,
+    return dict(bars=rows[-200:], meeting=last, models=None,
+                model_check={"status":"NOT_REQUESTED", "used_for_book":False},
                 metrics={**metrics, "sma200": sum(r["close"] for r in rows[-200:])/200},
                 close_ms=rows[-1]["timestamp_ms"] + INTERVAL_MS)
+
+
+def model_review(rows, meeting, advisory, training):
+    """Require an earlier fit and a direct match to the live window before inference."""
+    cutoff = advisory.tail[-1]["timestamp_ms"]
+    age = rows[-1]["timestamp_ms"] - cutoff
+    common = [row for row in rows if row["timestamp_ms"] in training]
+    check = dict(trained_through_ms=cutoff, overlap=len(common), used_for_book=False)
+    if age <= 0:
+        return None, dict(check, status="AWAITING_BAR")
+    if age > DAY_MS:
+        return None, dict(check, status="EXPIRED")
+    if not common or any(training[row["timestamp_ms"]] != row for row in common):
+        return None, dict(check, status="UNMATCHED_HISTORY")
+    # Only the last signal is requested. Workers do not get the whole CSV.
+    window = rows[-LOOKBACK:]
+    try:
+        panel = isolated(advisory, window).panel
+        discussion = checked_discussion(panel, window, meeting)
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, RuntimeError, OSError):
+        # The verified rule meeting remains usable without a model quorum.
+        return None, dict(check, status="UNVERIFIED")
+    return discussion, dict(check, status="VERIFIED")
 
 
 def compare_venues(primary, reference):
@@ -92,7 +119,7 @@ def compare_venues(primary, reference):
 class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
-    def __init__(self, history, *, public=False, compare_okx=False, clock=utc_now):
+    def __init__(self, history, *, public=False, compare_okx=False, training=None, clock=utc_now):
         if compare_okx and not public:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
@@ -101,7 +128,12 @@ class Research:
         self.public = public
         self.quality = validate_candles(history, now=clock(), min_bars=TRAIN_BARS)
         self.history = {r["timestamp_ms"]: r for r in history}
-        self.panel = train(history)
+        if training is None:
+            training = history
+        else:
+            validate_candles(training, now=clock(), min_bars=TRAIN_BARS)
+        self.training = {r["timestamp_ms"]: dict(r) for r in training[-TRAIN_BARS:]}
+        self.advisory = Advisory.from_history(training)
         self.archive = market_view(history)
         self.trials = [simulation(history, stress) for stress in (False, True)]
         self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
@@ -129,7 +161,9 @@ class Research:
         for row in bars:
             if self.history.get(row["timestamp_ms"], row) != row:
                 raise ValueError("HISTORY_CONFLICT")
-        view = market_view(bars, self.panel)
+        view = market_view(bars)
+        view["models"], view["model_check"] = model_review(
+            bars, view["meeting"], self.advisory, self.training)
         view["quality"] = len(bars)
         view["technical"] = indicators("BTCUSDT", lambda _: raw, now=before)
         return view
@@ -375,6 +409,8 @@ def main():
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--compare-okx", action="store_true",
                         help="Compare public BTC-USDT-SWAP closes without using them for decisions")
+    parser.add_argument("--training-btc", type=Path,
+                        help="Separate recent Bybit BTCUSDT five-minute CSV for local model review")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
@@ -384,7 +420,11 @@ def main():
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
     if args.compare_okx and not args.public:
         parser.error("--compare-okx requires --public")
-    app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx)
+    if args.training_btc and not args.public:
+        parser.error("--training-btc requires --public")
+    training = read_history(args.training_btc) if args.training_btc else None
+    app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
+                   training=training)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")

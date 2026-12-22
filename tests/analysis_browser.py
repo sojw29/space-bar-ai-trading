@@ -12,6 +12,7 @@ from playwright.sync_api import sync_playwright
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room_workspace import workspace_seed
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
 from test_paper_room_seed import okx
@@ -19,7 +20,7 @@ from test_paper_room_seed import okx
 
 def run():
     clock = [NOW]
-    app = Research(history(TRAIN_BARS),clock=lambda:clock[0])
+    app = Research(history(TRAIN_BARS),training=workspace_seed(),clock=lambda:clock[0])
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         app.update("market")
     app.compare_okx=True
@@ -101,6 +102,11 @@ def run():
                             [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
                     if key=="meeting":
                         assert page.locator("#meeting .analyst").count()==9
+                        assert page.locator("#rounds li").count()==3
+                        assert page.locator(".model-cards .probability b").count()==9
+                        assert "218개 대조" in page.locator("#model-review").inner_text()
+                        assert page.locator(".model-cards article").evaluate_all(
+                            "cards=>cards.every(el=>el.scrollWidth===el.clientWidth)")
             page.locator('[data-hours="1"]').click()
             assert "1시간" in page.locator("#period").inner_text()
             page.locator("#chart").press("ArrowLeft")
@@ -122,6 +128,8 @@ def run():
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
+            assert report["market"]["model_check"]["status"]=="VERIFIED"
+            assert report["market"]["model_check"]["used_for_book"] is False
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]
@@ -179,6 +187,17 @@ def run():
             page.get_by_text("계정 삭제",exact=True).click()
             page.locator("#login-code").wait_for()
             assert not page.evaluate("document.cookie")
+            page.locator("#close-account").click()
+            # A failed worker suppresses all panel claims without losing the rules.
+            with patch("agents.analysis_app.isolated",side_effect=ValueError("test")), \
+                    patch("agents.analysis_app.fetch_public",return_value=market(1)):
+                app.update("market")
+            page.locator('nav [href="#meeting"]').click()
+            page.locator("#refresh").click()
+            page.get_by_text("모델 교차 검토 · 미제공",exact=True).wait_for()
+            assert page.locator("#meeting .analyst").count()==6
+            assert page.locator("#health.good").is_visible()
+            assert "보류" in page.locator("#rounds").inner_text()
             assert not errors, errors
             browser.close()
         finally:

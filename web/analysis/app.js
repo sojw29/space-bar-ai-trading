@@ -126,6 +126,55 @@ function analysisNotes({bars, metrics:m, meeting}) {
   }
 }
 
+const unavailableModel={
+  NOT_REQUESTED:'과거 CSV 구간에는 별도의 모델 검토가 없습니다.',
+  AWAITING_BAR:'학습 구간 이후의 확정봉을 기다리고 있습니다.',
+  EXPIRED:'학습 기준 시각에서 24시간을 넘겼습니다. 최근 학습 자료가 필요합니다.',
+  UNMATCHED_HISTORY:'학습 자료와 최근 Bybit 확정봉의 공통 구간을 검증할 수 없습니다.',
+  UNVERIFIED:'모델 3개의 응답을 모두 검증하지 못해 이번 검토를 보류했습니다.'
+}
+function reviewMessage(market) {
+  return unavailableModel[market.model_check?.status] || unavailableModel.UNVERIFIED
+}
+
+function modelCard(v,peers) {
+  const scores=v.probabilities
+  const labels=['LONG','WAIT','SHORT']
+  const distribution=scores?'<div class="probability">'+labels.map(side=>
+    '<div><small>'+decision[side]+'</small><b>'+number(scores[side]*100,1)+'%</b></div>').join('')+
+    '</div><div class="track" aria-hidden="true"><div class="up"></div><div></div><div class="down"></div></div>':''
+  const peerNote=v.decision==='WAIT'?'관망 표는 지지·반대로 집계하지 않습니다.':
+    '지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음')
+  return '<article>'+analyst(v)+distribution+'<p>'+reason[v.reason]+'</p><p>'+peerNote+
+    '</p><small>학습 표본 '+number(v.training_samples,0)+'개</small></article>'
+}
+
+function modelReview(market) {
+  const {models,model_check:check}=market
+  if (!models) return '<section><h2>모델 교차 검토 · 미제공</h2><p>'+reviewMessage(market)+'</p></section>'
+  const header='<div class="row"><h2>모델 교차 검토 · '+decision[models.decision]+'</h2><small>입력·확률·표결 검산 완료</small></div>'
+  const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i])).join('')
+  return '<section id="model-review">'+header+
+    '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 분류한 뒤 서로의 방향 표를 검토합니다. 표시된 확률은 거래 승률이 아닙니다.</p>'+
+    '<div class="model-cards">'+cards+'</div>'+
+    '<p>상승 또는 하락 확률이 가장 높고 50% 이상이며, 두 번째 확률과 10%p 이상 차이가 나야 방향을 제시합니다.</p>'+
+    '<p>학습 마지막 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+' · 학습 자료와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
+}
+
+function reviewSteps(market) {
+  const {meeting,models}=market
+  const {agents,commander}=meeting.analysis
+  const tally='상승 '+commander.long_votes+' · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+' · 하락 '+commander.short_votes
+  const change=commander.decision!==meeting.verdict
+  const label=models?decision[models.decision]:'미제공'
+  const summary=models?reason[models.reason]:reviewMessage(market)
+  return '<section id="rounds"><div class="row"><h2>판단 과정</h2><small>'+time(market.close_ms)+' '+$('zone').textContent+' 마감</small></div>'+
+    '<ol><li><small>01 · 규칙 표결</small><strong>'+tally+'</strong><p>한 방향으로 3표 이상이고 반대 표가 없어야 합니다.</p></li>'+
+    '<li><small>02 · 규칙 최종 판단</small><strong>'+(change?decision[commander.decision]+' → ':'')+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p></li>'+
+    '<li><small>03 · 모델 참고 의견</small><strong>'+label+'</strong><p>'+summary+'</p></li></ol>'+
+    '<p>모의매매는 규칙 판단과 별도 위험 한도를 따릅니다. 모델 의견은 매매에 반영하지 않습니다.</p></section>'
+}
+
 function meeting() {
   const {meeting,models} = data.market
   const {agents,commander} = meeting.analysis
@@ -141,21 +190,18 @@ function meeting() {
     $('votes').lastChild.append(part)
   }
   $('agents').innerHTML=agents.map(v=>analyst(v)).join('')
+  if (page!=='meeting') return
   const notes=analysisNotes(data.market)
-  const rule = '<section><h2>규칙 기반 분석 · '+decision[meeting.verdict]+'</h2><p>'+reason[meeting.review]+
-    ' 방향 표결 후 상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
+  const rule = '<section><h2>규칙별 근거</h2><p>상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
-  let advice = '<p>학습 기간 이후의 확정봉이 필요합니다.</p>'
+  $('meeting').innerHTML=reviewSteps(data.market)+rule+modelReview(data.market)
   if (models) {
-    advice = '<p>3개 로컬 분류 모델의 교차 검토 · '+reason[models.reason]+
-      ' · 모의 장부에는 반영하지 않습니다. 모델 확률은 승률이 아닙니다.</p>'+
-      models.votes.map((v,i)=>{
-        const peers = models.peer_reviews[i]
-        const probabilities = v.probabilities ? Object.entries(v.probabilities).map(([k,p])=>decision[k]+' '+number(100*p,1)+'%').join(' · ') : ''
-        return analyst(v,reason[v.reason]+' '+probabilities+'<br>지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음'))
-      }).join('')+'<p>학습 마지막 봉 시작 시각 '+time(models.votes[0].trained_through_ms)+' · CSV 기반 다항 로지스틱 회귀</p>'
+    const tracks=$('model-review').querySelectorAll('article')
+    models.votes.forEach((vote,index)=>{
+      const parts=tracks[index].querySelectorAll('.track div')
+      parts.forEach((part,i)=>part.style.flexGrow=vote.probabilities[['LONG','WAIT','SHORT'][i]])
+    })
   }
-  $('meeting').innerHTML=rule+'<section><h2>AI 검토 의견'+(models?' · '+decision[models.decision]:'')+'</h2>'+advice+'</section>'
 }
 
 function curve(values) {
@@ -456,7 +502,7 @@ function showReport() {
   const feedback=models ? models.votes.map((v,i)=>{
     const peers=models.peer_reviews[i]
     return v.agent+' '+decision[v.decision]+(peers.opposition.length?' (반대 '+peers.opposition.join(', ')+')':'')
-  }).join(' · ')+' — '+reason[models.reason] : '학습 기간 이후의 관측값이 필요합니다.'
+  }).join(' · ')+' — '+reason[models.reason] : reviewMessage(market)
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
