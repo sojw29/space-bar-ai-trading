@@ -261,7 +261,23 @@ function modelSummary(market) {
 // Use the verified features from this ballot, never the latest chart or rounded metrics.
 const modelLabels=['LONG','WAIT','SHORT']
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
-function modelWindow(market) {
+function journalLine(market,view) {
+  if (!view?.forecasts) return ''
+  const f=view.forecasts, close=market.close_ms
+  const unavailable='\nBybit 예측 원장 · 대조 불가'
+  if (view.status!=='CURRENT' || view.close_ms!==close || f.status!=='VERIFIED') return unavailable
+  const signal=f.forecast_timing?.latest?.signal_ms
+  if (Number.isSafeInteger(signal) && signal+300000<close) return '\nBybit 예측 원장 · 이 봉의 기록 대기 중'
+  const issued=Date.parse(f.latest_record_utc)
+  if (signal!==close-300000 || !(issued>=close && issued<close+300000 && issued<=Date.parse(f.checked)))
+    return unavailable
+  const stamp='\nBybit 예측 기록 '+time(issued,true,true).slice(11)+' · '
+  if (view.chart_review==='MATCHED') return stamp+'55봉·AI 회의 일치'
+  if (view.chart_review==='DIFFERENT') return stamp+'55봉 또는 AI 회의 불일치'
+  return unavailable
+}
+
+function modelWindow(market,view) {
   const target=market.model_check?.target
   if (!target) return '이전 회의록에는 분류 구간과 서버 검산 시각이 저장되지 않았습니다.'
   const start=time(target.start_ms), end=time(target.end_ms)
@@ -270,7 +286,7 @@ function modelWindow(market) {
   const seconds=Math.floor((checked-target.start_ms)/1000)
   const lag=seconds?'시작 '+seconds+'초 후':'시작과 같은 초'
   return '분류 기준 시가 · '+start+' → '+until+' '+$('zone').textContent+
-    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag
+    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag+journalLine(market,view)
 }
 const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
 
@@ -339,7 +355,7 @@ function peerNote(v,peers) {
 }
 
 // Reports and archived meetings share a compact text-only view of their own snapshot.
-function appendModelRecord(parent,market) {
+function appendModelRecord(parent,market,view) {
   const {models}=market
   function add(tag,text,container=parent) {
     const node=document.createElement(tag)
@@ -352,7 +368,7 @@ function appendModelRecord(parent,market) {
     return
   }
   add('p',modelSummary(market))
-  add('p',modelWindow(market)).className='model-window'
+  add('p',modelWindow(market,view)).className='model-window'
   add('p',modelAlignment(market)).className='model-alignment'
   let diagnosed=false
   for (const vote of models.votes) {
@@ -400,7 +416,7 @@ function modelReview(market) {
   const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i],check)).join('')
   return '<section id="model-review">'+header+
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 판단합니다. '+modelTarget+'</p>'+
-    '<p class="model-window">'+modelWindow(market)+'</p>'+
+    '<p class="model-window"></p>'+
     '<small>검산 시각은 서버가 결과를 확인한 때입니다. 시작 시가에 체결할 수 있었다는 뜻은 아닙니다.</small>'+
     '<p class="model-alignment">'+modelAlignment(market)+'</p>'+
     warning+'<div class="model-cards">'+cards+'</div>'+
@@ -469,7 +485,7 @@ let homeSnapshot
 function homeBallots() {
   const windowLabel=$('ballot-window')
   windowLabel.hidden=!data.market.models
-  windowLabel.textContent=data.market.models?modelWindow(data.market):''
+  updateModelWindow(windowLabel)
   if (homeSnapshot===data.snapshot_id) return
   const {meeting,models}=data.market
   const {agents,commander} = meeting.analysis
@@ -498,6 +514,13 @@ function homeBallots() {
   homeSnapshot=data.snapshot_id
 }
 
+// Journal audits can complete between two identical market snapshots.
+function updateModelWindow(node) {
+  if (!node) return
+  const label=data.market.models?modelWindow(data.market,visibleObservations().bybit):''
+  if (node.textContent!==label) node.textContent=label
+}
+
 function meeting() {
   if (page==='home') return homeBallots()
   const {meeting,models}=data.market
@@ -507,6 +530,7 @@ function meeting() {
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
   $('meeting').innerHTML=reviewSteps(data.market)+rule+modelReview(data.market)
   if (models) {
+    updateModelWindow(document.querySelector('#model-review .model-window'))
     const tracks=$('model-review').querySelectorAll('article')
     models.votes.forEach((vote,index)=>{
       const parts=tracks[index].querySelectorAll('.track div')
@@ -975,6 +999,7 @@ function visibleObservations(now=viewTime()) {
     if (lost || checking) status=chartFault?'UNVERIFIED':lost?'OFFLINE':'PENDING'
     else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+300000)) status='DELAYED'
     result[key]={...entry,status}
+    if (status!=='CURRENT') delete result[key].chart_review
   }
   return result
 }
@@ -1024,7 +1049,7 @@ function pollSummary(view) {
   if (!view?.checked) return '<p>검증된 관측 기록이 없습니다.</p>'
   const r=view.recovery
   const runs=r && r.total?'<p>장애 '+count(r.total)+'건 · 같은 봉 복구 '+count(r.same_slot)+'건 · 이후 봉 복구 '+
-    count(r.later_slot)+'건'+(view.incident.recovery==='PENDING'?' · 대기 1건':'')+'</p>':''
+    count(r.later_slot)+'건'+(view.incident?.recovery==='PENDING'?' · 대기 1건':'')+'</p>':''
   return '<div class="poll-summary"><b>수집 기록 · '+$('zone').textContent+'</b>'+
     '<p>마지막 요청 '+time(view.last_poll,true,true)+'<br>요청 '+count(view.attempts)+'회 · 실패 '+count(view.failures)+'회'+
     (r?' · 기존 봉 재확인 '+count(r.duplicates)+'회':'')+'</p>'+runs+recoveryNote(view)+forecastTiming(view)+'</div>'
@@ -1731,10 +1756,12 @@ function health() {
   }
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
   if (data && page==='home') {
+    updateModelWindow($('ballot-window'))
     ballotClock(current)
     quality()
     observationHistory()
   }
+  if (data && page==='meeting') updateModelWindow(document.querySelector('#model-review .model-window'))
   if (data && (page==='home' || page==='news')) news()
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
@@ -1975,7 +2002,7 @@ function ledgerKey(view) {
   if (!view) return null
   if (!ledgerKeys.has(view)) {
     // The top-level status ages independently. Retain nested verification states.
-    const {status,...evidence}=view
+    const {status,chart_review,...evidence}=view
     ledgerKeys.set(view,JSON.stringify(evidence,(key,value)=>key==='checked'?undefined:value))
   }
   return ledgerKeys.get(view)
@@ -1997,7 +2024,8 @@ function reportChanges(now) {
   const observed=visibleObservations(now)
   for (const [venue,label] of Object.entries(venueLabel)) {
     const issued=frozen.observations[venue]
-    if (observed[venue]?.status!==issued?.status || ledgerKey(data.observations?.[venue])!==ledgerKey(issued))
+    if (observed[venue]?.status!==issued?.status || observed[venue]?.chart_review!==issued?.chart_review ||
+        ledgerKey(data.observations?.[venue])!==ledgerKey(issued))
       changed.push(label+' 모의 원장')
   }
   return changed
@@ -2110,7 +2138,7 @@ function showReport() {
       fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>'+reportClassErrors(frozen.evaluation):'')+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p></div>'
-  appendModelRecord($('report-models'),market)
+  appendModelRecord($('report-models'),market,frozen.observations.bybit)
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')
