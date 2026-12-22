@@ -13,7 +13,7 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_forward_votes import inspect, record
-from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _delayed_pair, _recent_proposals
+from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _delayed_pair, _recent_proposals, _consensus_audit
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -179,6 +179,10 @@ class ObservationLogTests(unittest.TestCase):
         model = DailyModels.from_history(read_history(seed))
         reader = ObservationLog("bybit",*self.paths,journal,seed)
         f = reader.read(lambda:NOW)["forecasts"]
+        self.assertEqual(f["consensus"]["LONG"], dict(proposed=1, excluded=0, CONFIRMED=0,
+            DISAGREEMENT=1, NO_CONFIRMATION=0, INCOMPLETE_EVIDENCE=0))
+        self.assertFalse(any(f["consensus"]["SHORT"].values()))
+        self.assertFalse(any(f["consensus"]["WAIT"].values()))
         proposal, = f["proposals"]
         reference = inspect(*self.paths,journal,model,clock=lambda:NOW)
         last = reference["last_proposal"]
@@ -199,6 +203,35 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(reader.read(lambda:NOW+timedelta(minutes=5))["forecasts"]["proposals"],[proposal])
         for token in ("terms","training_sha256","features","weights","log_ratio"):
             self.assertNotIn(token,json.dumps(proposal))
+
+    def test_consensus_audit_separates_rule_holds_and_overlapping_fit_limits(self):
+        fits = [dict(training_sha256=name, joint_vote_limits=dict(excluded_consensus=excluded))
+                for name,excluded in (("first",["LONG"]),("next",["SHORT"]))]
+        steps,records = [],{}
+        evidence = [],steps,{}
+        def add(fit,side,reason,review="CONSENSUS"):
+            records[len(steps)+54] = NOW,dict(training_sha256=fit,reason=reason)
+            steps.append(dict(meeting=dict(verdict=side,review=review)))
+        add("first","WAIT","RISK_VETO","VOLATILITY_VETO")
+        add("first","WAIT","DISAGREEMENT","NO_CONSENSUS")
+        add("first","WAIT","NO_CONFIRMATION","VOLUME_UNCONFIRMED")
+        missing = _consensus_audit(evidence,records,fits)
+        self.assertFalse(any(missing["LONG"].values()))
+        self.assertEqual(missing["WAIT"],dict(VOLATILITY_VETO=1,NO_CONSENSUS=1,VOLUME_UNCONFIRMED=1))
+        for _ in range(9):
+            add("first","LONG","NO_CONFIRMATION")
+        add("first","SHORT","CONFIRMED")
+        add("next","SHORT","INCOMPLETE_EVIDENCE")
+        add("next","LONG","DISAGREEMENT")
+        add("next","LONG","CONFIRMED")
+        result = _consensus_audit(evidence,records,fits)
+        self.assertEqual(result["LONG"],dict(proposed=11,excluded=9,CONFIRMED=1,
+                         DISAGREEMENT=1,NO_CONFIRMATION=9,INCOMPLETE_EVIDENCE=0))
+        self.assertEqual(result["SHORT"],dict(proposed=2,excluded=1,CONFIRMED=1,
+                         DISAGREEMENT=0,NO_CONFIRMATION=0,INCOMPLETE_EVIDENCE=1))
+        add("next","SHORT","CONFIRMED")
+        with self.assertRaisesRegex(ValueError,"EXCLUDED_CONSENSUS_CONFIRMED"):
+            _consensus_audit(evidence,records,fits)
 
     def test_proposal_selection_uses_its_own_fit_and_only_recorded_directions(self):
         rows = history(2016+293)

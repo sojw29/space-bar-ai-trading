@@ -1295,12 +1295,42 @@ function delayedResults(d,current) {
     delayBreakdown(pair,delayCost==='base'?'기본 비용':'비용 2배')+delayCoverage(d)+'<p>'+delayFootnote+'</p>'
 }
 
+function consensusSummary(f,label) {
+  if (f?.status!=='VERIFIED'||!f.consensus) return ''
+  const {LONG,SHORT,WAIT}=f.consensus
+  const held=WAIT.NO_CONSENSUS+WAIT.VOLUME_UNCONFIRMED+WAIT.VOLATILITY_VETO
+  const total=LONG.proposed+SHORT.proposed
+  const header='<b>'+label+' <span>· 전체 기록 '+count(f.recorded)+'건</span></b>'+
+    '<p>규칙 관망 '+count(held)+'건 · 방향 제안 '+count(total)+'건</p>'
+  const detail=held?'<p>관망 사유 <span>· 합의 부족 '+count(WAIT.NO_CONSENSUS)+'</span> <span>· 거래량 미확인 '+
+    count(WAIT.VOLUME_UNCONFIRMED)+'</span> <span>· 변동성 차단 '+count(WAIT.VOLATILITY_VETO)+'</span></p>':''
+  const row=(name,key)=>'<tr><th scope="row">'+name+'</th><td>'+count(LONG[key])+'</td><td>'+count(SHORT[key])+'</td></tr>'
+  const table='<table aria-label="방향별 AI 검토 결과"><thead><tr><th scope="col">AI 검토 결과</th>'+
+    '<th scope="col">상승</th><th scope="col">하락</th></tr></thead><tbody>'+
+    row('규칙 제안','proposed')+row('AI 동의','CONFIRMED')+row('찬성 2표 미만','NO_CONFIRMATION')+
+    row('모델 간 방향 충돌','DISAGREEMENT')+row('입력 부족','INCOMPLETE_EVIDENCE')+
+    '</tbody><tfoot>'+row('보류 중 합의 불가','excluded')+'</tfoot></table>'+
+    '<p>보류 사유는 입력 부족, 방향 충돌, 찬성 부족 순으로 한 가지만 셉니다.</p>'+
+    '<p>합의 불가는 당시 모델로 찬성 2표를 얻을 수 없었던 건으로, 위 보류 건에 포함됩니다. 그 외 제안도 합의가 가능하다고 단정할 수 없습니다.</p>'
+  return '<div class="consensus">'+header+detail+(total?table:'')+'</div>'
+}
+
+function reportConsensus(observations) {
+  const summaries=Object.entries(observations).map(([venue,view])=>{
+    const f=view.forecasts
+    if (f?.status!=='VERIFIED') return ''
+    return consensusSummary(f,venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+' 검산')
+  }).join('')
+  return summaries?'<div id="report-consensus"><h3>모의 원장 · 규칙 제안과 AI 검토</h3>'+summaries+'</div>':''
+}
+
 const proposalChoices=new Map()
 function proposalReview(f,current) {
   const section=$('proposal-review'), select=$('proposal-select')
   const state=$('proposal-state'), body=$('proposal-body')
   const verified=f?.status==='VERIFIED'
   section.hidden=!verified
+  $('proposal-summary').innerHTML=consensusSummary(f,(current?'':'이전 검산 기록 · ')+venueLabel[selectedBook])
   const proposals=verified?f.proposals||[]:[]
   const tz=$('zone').textContent
   const prior=proposalChoices.get(selectedBook)
@@ -1985,6 +2015,7 @@ function showReport() {
     reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportDelayed(frozen.observations)+
+    reportConsensus(frozen.observations)+
     reportForwardErrors(frozen.observations)+
     reportTrials(trials)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+

@@ -654,6 +654,11 @@ def run_workspace(observers,mobile_webkit):
             assert not forward.locator(".class-result").count()
             page.locator('#forward-agent button[value="ORBIT"]').tap()
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
+            summary = proposal.locator("#proposal-summary")
+            expect(summary).to_contain_text("OKX · 전체 기록 1건")
+            expect(summary).to_contain_text("규칙 관망 0건 · 방향 제안 1건")
+            assert summary.locator("tbody td").all_text_contents()==["1","0","0","0","0","0","1","0","0","0"]
+            assert summary.locator("tfoot td").all_text_contents()==["0","0"]
             assert proposal.locator(".proposal-votes span").count()==6
             assert proposal.locator("article strong").all_text_contents()==["하락","관망","상승"]
             assert proposal.locator(".stats b").all_text_contents()==[
@@ -697,6 +702,7 @@ def run_workspace(observers,mobile_webkit):
             expect(forward).to_be_hidden()
             assert not page.locator("#forward-body").inner_html()
             expect(proposal).to_be_hidden()
+            assert not summary.inner_html()
             assert not page.locator("#proposal-body").inner_html() and not selector.inner_html()
             assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
             assert page.locator("#paper-equity").inner_text()==original
@@ -1020,6 +1026,11 @@ def run_workspace(observers,mobile_webkit):
             assert "체결 대기" in delay_panel.inner_text()
             assert report["observations"]["okx"]["forecasts"]==app.observations["okx"]["forecasts"]
             assert "forecasts" not in report["observations"]["bybit"]
+            summary = page.locator("#report-consensus .consensus")
+            expect(summary).to_have_count(1)
+            expect(summary).to_contain_text("OKX · 최근 봉 확인")
+            expect(summary).to_contain_text("방향 제안 1건")
+            assert summary.locator("tbody td").all_text_contents()==["1","0","0","0","0","0","1","0","0","0"]
             for venue in ("okx","bybit"):
                 assert (report["observations"][venue]["ledger"]["levels"]==
                         app.observations[venue]["ledger"]["levels"])

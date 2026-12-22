@@ -231,6 +231,32 @@ def _forward_scores(review, now, evidence, records, references):
     return scores
 
 
+def _consensus_audit(evidence, records, fits):
+    """Count verified meetings once, independently of the recent list and exit grid."""
+    steps = evidence[1]
+    limits = {fit["training_sha256"]:fit["joint_vote_limits"]["excluded_consensus"] for fit in fits}
+    waits = dict(NO_CONSENSUS=0, VOLUME_UNCONFIRMED=0, VOLATILITY_VETO=0)
+    sides = {side:dict(proposed=0, excluded=0, CONFIRMED=0, INCOMPLETE_EVIDENCE=0,
+                       DISAGREEMENT=0, NO_CONFIRMATION=0) for side in ("LONG","SHORT")}
+    for i, (_, discussion) in records.items():
+        meeting = steps[i-LOOKBACK+1]["meeting"]
+        side = meeting["verdict"]
+        if side == "WAIT":
+            waits[meeting["review"]] += 1
+            continue
+        # The bound can overlap any observed hold reason. Only a confirmation
+        # would contradict a proven exclusion under the original fit.
+        excluded = side in limits[discussion["training_sha256"]]
+        reason = discussion["reason"]
+        if excluded and reason == "CONFIRMED":
+            raise ValueError("EXCLUDED_CONSENSUS_CONFIRMED")
+        row = sides[side]
+        row["proposed"] += 1
+        row["excluded"] += int(excluded)
+        row[reason] += 1
+    return dict(WAIT=waits, **sides)
+
+
 def _recent_proposals(evidence, records, models, fits):
     """Match only direct, verified directional meetings to their original daily fits."""
     history, steps, receipts = evidence
@@ -274,6 +300,7 @@ def _journal_view(report, journal, training, now, prior_head):
         records = {}
         review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
         scores = _forward_scores(review, now, evidence, records, model.references)
+        scores["consensus"] = _consensus_audit(evidence, records, review["fit_scores"])
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
         result = review["delayed"]
         unchanged()
