@@ -8,8 +8,8 @@ from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_daily import DailyModels
-from agents.paper_room_delayed import compare
-from agents.paper_room_forward_votes import verified_records
+from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
+from agents.paper_room_forward_votes import summarize
 from agents.paper_room_timing import slot_ms
 
 
@@ -83,22 +83,42 @@ def _delayed_run(run):
                 failures=run["failures"])
 
 
-def _delayed_view(report, journal, training, now, prior_head):
+def _forward_scores(review, now):
+    """Keep the precommitted scoring grid separate from every-bar paper decisions."""
+    scores = {key:review[key] for key in (
+        "recorded", "matured", "pending", "gap", "missing", "awaiting_record",
+        "daily_fits", "class_counts", "reference", "latest_record_utc", "orders_enabled",
+        "used_for_book", "validated_edge")}
+    scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
+                  label_band_pct=100*LABEL_BAND, agents={})
+    for name, agent in review["agents"].items():
+        scores["agents"][name] = dict(
+            scored=agent["scored"], brier=agent["brier"], frequency_brier=agent["frequency_brier"],
+            ballots=review["contributions"]["ballots"][name])
+    last, upcoming = review["last_outcome"], review["next_outcome"]
+    scores["last"] = {k:last[k] for k in (
+        "signal_ms", "recorded_utc", "start_ms", "end_ms", "observed_utc",
+        "move_pct", "target", "decisions")} if last else None
+    scores["next_available_ms"] = upcoming["available_after_ms"] if upcoming else None
+    return scores
+
+
+def _journal_view(report, journal, training, now, prior_head):
     # Reuse the audited bars, receipt times and poll history in this read.
     with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
         model = DailyModels.from_history(read_history(training))
-        _, votes, head = verified_records(report, journal, model, now, prior_head)
-        result = compare(report["_evidence"], votes, now)
+        review = summarize(report, journal, model, now, prior_head=prior_head)
+        result = review["delayed"]
         unchanged()
     view = {key:result[key] for key in (
         "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
         "minimum_closed_trades", "screen", "paper_only", "orders_enabled", "used_for_book",
         "validated_edge")}
-    view.update(status="VERIFIED", recorded=len(votes), checked=now.isoformat(),
+    view.update(status="VERIFIED", recorded=review["recorded"], checked=now.isoformat(),
                 scenarios={cost:{key:_delayed_run(result["scenarios"][cost][key])
                                  for key in ("rules","reviewed")}
                            for cost in ("base","double_cost")})
-    return view, (len(votes), head)
+    return view, _forward_scores(review, now), (review["recorded"], review["head_sha256"])
 
 
 class ObservationLog:
@@ -132,12 +152,13 @@ class ObservationLog:
             delayed = None
             if self.journal is not None:
                 try:
-                    delayed, prefix.vote_head = _delayed_view(
+                    delayed, forecasts, prefix.vote_head = _journal_view(
                         result, self.journal, self.training, checked, prefix.vote_head)
                 except Exception as exc:
                     # A missing or invalid journal cannot replace the pinned head.
-                    logging.warning("Delayed paper comparison unavailable (%s)", type(exc).__name__)
+                    logging.warning("Paper forecast review unavailable (%s)", type(exc).__name__)
                     delayed = {"status":"UNVERIFIED"}
+                    forecasts = {"status":"UNVERIFIED"}
                 finished = clock()
                 if finished < checked:
                     raise ValueError("OBSERVER_CLOCK_ROLLBACK")
@@ -157,7 +178,7 @@ class ObservationLog:
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         ledger=_ledger(result), paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
-                view["delayed"] = delayed
+                view.update(delayed=delayed, forecasts=forecasts)
             unchanged()
         self.prefix, self.checked = state, checked
         return view

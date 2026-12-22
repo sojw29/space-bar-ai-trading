@@ -76,6 +76,7 @@ class ObservationLogTests(unittest.TestCase):
     def test_delayed_projection_reuses_receipts_and_keeps_the_book_separate(self):
         before = self.read()
         self.assertNotIn("delayed",before)
+        self.assertNotIn("forecasts",before)
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
         model = DailyModels.from_history(read_history(seed))
@@ -115,6 +116,61 @@ class ObservationLogTests(unittest.TestCase):
         for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights"):
             self.assertNotIn(token,json.dumps(delayed))
 
+    def test_forward_scores_wait_for_exit_and_reconcile_each_forecast(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        model = DailyModels.from_history(read_history(seed))
+        first = reader.read(lambda:NOW)["forecasts"]
+        stamp = int(NOW.timestamp()//300)*300000
+        self.assertEqual(first["next_available_ms"],stamp+8*300000)
+        for step in range(1,9):
+            observation(self.root,"bybit",step)
+            now = NOW+timedelta(minutes=step*5)
+            record(*self.paths,journal,model,clock=lambda:now)
+            if step==7:
+                early = reader.read(lambda:now)["forecasts"]
+                self.assertEqual((early["pending"],early["matured"],early["last"]),(2,0,None))
+                self.assertTrue(all(a["brier"] is None for a in early["agents"].values()))
+        result = reader.read(lambda:now)["forecasts"]
+        ref = inspect(*self.paths,journal,model,clock=lambda:now)
+        self.assertEqual((result["recorded"],result["matured"],result["pending"]),(9,1,1))
+        self.assertEqual(result["next_available_ms"],stamp+15*300000)
+        self.assertEqual(result["last"]["start_ms"],stamp+300000)
+        self.assertEqual(result["last"]["end_ms"],stamp+7*300000)
+        self.assertEqual(result["last"]["observed_utc"],now.isoformat())
+        self.assertEqual(result["class_counts"][result["last"]["target"]],1)
+        self.assertEqual(result["last"]["decisions"],ref["last_outcome"]["decisions"])
+        self.assertEqual(set(result["agents"]),{"ATLAS","ORBIT","ECHO"})
+        for name,a in result["agents"].items():
+            self.assertEqual(sum(a["ballots"].values()),9)
+            self.assertEqual(a["scored"],1)
+            for key in ("brier","frequency_brier"):
+                self.assertIsNotNone(a[key])
+                self.assertEqual(a[key],ref["agents"][name][key])
+        self.assertFalse(result["validated_edge"] or result["orders_enabled"] or result["used_for_book"])
+        for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights","features"):
+            self.assertNotIn(token,json.dumps(result))
+
+    def test_forward_grid_keeps_gaps_and_missing_records_out_of_scores(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        model = DailyModels.from_history(read_history(seed))
+        for step in (2,7,8,14,15):
+            observation(self.root,"bybit",step)
+            now = NOW+timedelta(minutes=step*5)
+            if step==7:
+                scores = reader.read(lambda:now)["forecasts"]
+                self.assertEqual((scores["awaiting_record"],scores["missing"]),(1,0))
+            if step!=7:
+                record(*self.paths,journal,model,clock=lambda:now)
+        view = reader.read(lambda:now)
+        scores = view["forecasts"]
+        self.assertEqual((scores["gap"],scores["missing"],scores["pending"]),(1,1,1))
+        self.assertEqual((scores["matured"],scores["last"]),(0,None))
+        self.assertEqual(scores["recorded"],view["delayed"]["recorded"])
+        self.assertGreater(view["delayed"]["market_gaps"],scores["gap"])
+        self.assertTrue(all(a["frequency_brier"] is None for a in scores["agents"].values()))
+
     def test_vote_rollback_and_missing_training_hide_only_the_comparison(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
@@ -130,12 +186,13 @@ class ObservationLogTests(unittest.TestCase):
             with self.assertLogs(level="WARNING"):
                 view = reader.read(lambda:now)
             self.assertEqual(view["delayed"],{"status":"UNVERIFIED"})
+            self.assertEqual(view["forecasts"],{"status":"UNVERIFIED"})
             self.assertEqual(view["ledger"],expected["ledger"])
             self.assertEqual(reader.prefix["votes"],pin)
         journal.write_bytes(previous)
         rejected()
         journal.write_bytes(latest)
-        with patch("agents.analysis_observers.compare",side_effect=ValueError("invalid")):
+        with patch("agents.paper_room_forward_votes.compare",side_effect=ValueError("invalid")):
             rejected()
         self.assertEqual(reader.read(lambda:now),expected)
         seed.unlink()

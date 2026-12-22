@@ -181,6 +181,8 @@ def run_workspace(observers,mobile_webkit):
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
             expect(page.locator("#delayed")).to_be_hidden()
+            forward = page.locator("#forward")
+            expect(forward).to_be_hidden()
             page.locator('#paper-venue button[data-venue="okx"]').tap()
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
@@ -193,6 +195,13 @@ def run_workspace(observers,mobile_webkit):
                 "10,000.00","0.0000","9,800.00","+200.0000",
                 "10,000.00","0.0000%","9,500.00","+500.0000"]
             assert not page.locator(".exit-levels").count()
+            expect(forward).to_contain_text("예측 기록 1회 · 채점 완료 0구간 · 결과 대기 1구간")
+            expect(forward).to_contain_text("2025-01-01 21:40 KST")
+            assert forward.locator(".stats b").all_text_contents()==["—"]*6
+            assert forward.locator("article .row b").all_text_contents()==["ATLAS","ORBIT","ECHO"]
+            page.locator("#zone").click()
+            expect(forward).to_contain_text("2025-01-01 12:40 UTC")
+            page.locator("#zone").click()
             comparison = page.locator("#delay-results")
             status = page.locator("#delay-status")
             expect(status).to_contain_text("성과 판단 보류")
@@ -204,9 +213,12 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#paper-equity").inner_text()==original
             with app.lock:
                 previous = app.observations["okx"]
-                app.observations["okx"] = dict(previous,delayed={"status":"UNVERIFIED"})
+                app.observations["okx"] = dict(previous,delayed={"status":"UNVERIFIED"},
+                                               forecasts={"status":"UNVERIFIED"})
             page.locator("#refresh").click()
             expect(status).to_contain_text("예측 기록을 검산할 수 없어")
+            expect(forward).to_be_hidden()
+            assert not page.locator("#forward-body").inner_html()
             assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
             assert page.locator("#paper-equity").inner_text()==original
             with app.lock:
@@ -223,6 +235,7 @@ def run_workspace(observers,mobile_webkit):
             assert "연결 끊김" in page.locator("#health").inner_text()
             assert "이전 검산 기록" in levels.inner_text()
             assert "이전 검산 기록" in status.inner_text()
+            assert "이전 검산 기록" in forward.inner_text()
             page.context.set_offline(False)
             page.locator("#health.good").wait_for()
             page.locator('nav [href="#home"]').click()
@@ -369,6 +382,8 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
             assert report["observations"]["okx"]["delayed"]==app.observations["okx"]["delayed"]
             assert "delayed" not in report["observations"]["bybit"]
+            assert report["observations"]["okx"]["forecasts"]==app.observations["okx"]["forecasts"]
+            assert "forecasts" not in report["observations"]["bybit"]
             for venue in ("okx","bybit"):
                 assert (report["observations"][venue]["ledger"]["levels"]==
                         app.observations[venue]["ledger"]["levels"])

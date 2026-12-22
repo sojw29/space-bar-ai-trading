@@ -253,6 +253,37 @@ closed trades per book and cost setting. Even `REVIEW_REQUIRED` only
 calls for further research. The comparison cannot establish an investable
 edge or enable orders.
 
+### Checking forecasts after observations arrive
+
+**AI 예측 사후 검증** and `observations[venue].forecasts` use the same
+verified journal read as the delayed comparison. The selected venue's
+recorded predictions are evaluated on the existing forward schedule.
+No missing prediction is regenerated. Changing the cost selector only
+changes the paper comparison. A failed journal check clears both panels'
+figures. An older verified snapshot carries its audit timestamp.
+
+- Ballot counts cover **all recorded forecasts**. A model can abstain
+  while still supplying a probability distribution. A missing distribution
+  is excluded from that model's loss and matched baseline.
+- The **scoring grid** starts with the first prediction and advances seven
+  five-minute bars at a time across gaps and daily refits. Each outcome
+  compares opens 5 and 35 minutes after the signal close. Movement within
+  ±0.19% is neutral. The final open is checked after its bar closes, at
+  least 40 minutes after the signal close. The earliest pending time is
+  conditional on future direct observations.
+- The grid distinguishes an absent forecast, a still-open recording window,
+  an outcome awaiting its final bar, and a completed interval excluded for
+  missing direct receipts. A single gap can affect multiple grid slots.
+  These counts differ from the per-bar coverage on the delayed comparison.
+- Each model's multiclass Brier score and its training-frequency baseline
+  use identical scored windows and the fit available when the vote was
+  issued. Lower means less probability error. The latest resolved outcome
+  shows its recorded votes and underlying price move before transaction
+  costs. A score difference alone cannot establish profitability.
+
+The export omits raw journal payloads, file locations and model parameters.
+Historical CSV evaluation remains separate from forward observations.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**
