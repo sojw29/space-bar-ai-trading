@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agents.analysis_market_waits import MarketWaits
+from agents.analysis_drawdown import drawdown_window
 from agents.analysis_app import _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
@@ -38,6 +39,58 @@ def workspace_seed():
     rows = seed_data()
     rows[-218:] = completed_bars("BTCUSDT",lambda _:market(),now=NOW,strict=True)[:-1]
     return rows
+
+
+class DrawdownTests(unittest.TestCase):
+    def trial(self, values, pct):
+        return dict(summary=dict(max_drawdown_pct=pct),
+                    summaries=[dict(marked_equity=v,realized_pnl=0) for v in values],
+                    timeline=[dict(bar_open_ms=i*300000,execution=None) for i in range(len(values))])
+
+    def test_flat_and_increasing_series_have_no_decline(self):
+        for values in ([10000], [10000,10000], [10000,10100,10200]):
+            self.assertIsNone(drawdown_window(self.trial(values,0)))
+
+    def test_equal_highs_repeated_bottom_exact_recovery_and_later_tie(self):
+        trial = self.trial([10000,10000,9800,9800,9999,10000,9800],2)
+        window = drawdown_window(trial)
+        self.assertEqual(window["peak_close_ms"],600000)
+        self.assertEqual(window["trough_close_ms"],900000)
+        self.assertEqual(window["recovery_close_ms"],1800000)
+        self.assertEqual(window["observed_bars"],4)
+        self.assertEqual(window["decline_bars"],1)
+
+    def test_relative_drop_and_unrecovered_tail_include_only_intervening_fills(self):
+        trial = self.trial([10000,9800,12000,11780,13000,12900,12675,12995],2.5)
+        steps = trial["timeline"]
+        steps[4]["execution"] = dict(status="EXPOSURE_REJECTED")
+        steps[5]["execution"] = dict(status="CAPACITY_REJECTED")
+        steps[6]["execution"] = dict(status="FILLED",realized_pnl=-300,
+                                      fill=dict(fee=1,spread_cost=.2,slippage_cost=.6))
+        trial["summaries"][6]["realized_pnl"] = -300
+        steps[7]["execution"] = dict(status="FILLED",realized_pnl=0,
+                                      fill=dict(fee=9,spread_cost=2,slippage_cost=6))
+        window = drawdown_window(trial)
+        self.assertIsNone(window["recovery_close_ms"])
+        self.assertEqual((window["decline_bars"],window["observed_bars"]),(2,3))
+        self.assertEqual((window["peak_equity"],window["trough_equity"]),(13000,12675))
+        self.assertEqual((window["change"],window["realized_change"],window["unrealized_change"]),
+                         (-325,-300,-25))
+        self.assertEqual((window["fills"],window["rejections"]),(1,1))
+        self.assertAlmostEqual(window["costs"]["total"],1.8)
+
+    def test_prefer_larger_percentage_to_larger_absolute_loss(self):
+        trial = self.trial([10000,9700,12000,11650],3)
+        window = drawdown_window(trial)
+        self.assertEqual(window["trough_equity"],9700)
+        self.assertEqual(window["recovery_close_ms"],900000)
+        trial["summary"]["max_drawdown_pct"] = 2.9
+        with self.assertRaisesRegex(ValueError,"DRAWDOWN_MISMATCH"):
+            drawdown_window(trial)
+        trial["summary"]["max_drawdown_pct"] = 3
+        trial["summaries"][1]["realized_pnl"] = -300
+        with self.assertRaisesRegex(ValueError,"DRAWDOWN_SETTLEMENT_MISMATCH"):
+            drawdown_window(trial)
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -172,6 +225,15 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(trial["checks"]["checked_bars"],TRAIN_BARS-54)
             self.assertEqual(len(trial["equity"]),TRAIN_BARS-54)
             self.assertEqual(trial["equity"][-1],trial["summary"]["marked_equity"])
+            window = trial["drawdown"]
+            self.assertAlmostEqual(-100*window["change"]/window["peak_equity"],
+                                   trial["summary"]["max_drawdown_pct"])
+            start,end = window["peak_close_ms"],window["trough_close_ms"]
+            attempts = [e for e in trial["executions"] if start <= e["timestamp_ms"] < end]
+            self.assertEqual(len(attempts),window["fills"]+window["rejections"])
+            self.assertAlmostEqual(window["realized_change"],sum(e.get("realized_pnl",0) for e in attempts))
+            self.assertAlmostEqual(window["costs"]["total"],sum(e["fill"][k] for e in attempts if "fill" in e
+                                                                  for k in ("fee","spread_cost","slippage_cost")))
         self.assertEqual({k:v*2 for k,v in base["costs"].items()},stress["costs"])
 
     def test_chart_indicators_have_a_fixed_causal_seed_and_match_the_csv(self):

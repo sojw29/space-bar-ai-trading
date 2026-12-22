@@ -127,6 +127,38 @@ The last point starts five minutes before `market.close_ms`. No
 additional requests are made. Neither indicator enters the rules,
 model features, account archive or backtest.
 
+## Inspecting the worst historical drawdown
+
+On **백테스트**, switch the cost setting to review each CSV simulation
+independently. The amber band covers the peak-to-trough decline on the
+equity graph. The highest percentage loss from a previous high determines
+the interval. It can occur at a different time from the largest absolute
+loss. This is an explanation of the existing result, not a new strategy
+input. The open positions are marked at each five-minute close. Intrabar
+extremes are outside this measure.
+
+- A tie uses the first trough at the maximum depth and the last equal
+  high before that trough. Recovery is the first subsequent close at or
+  above that high. If no such close exists, elapsed time ends at the
+  last CSV close with **종료까지 미회복**. A flat or rising series has
+  no decline interval. The display follows the KST/UTC toggle.
+- **하락 구간 거래 보기** filters attempts by assumed opening timestamp,
+  including the peak close and excluding the trough close. These are the
+  opens affecting the marks after the peak through the trough. The filter
+  follows cost changes. Uncheck **최대 낙폭 구간만 보기** to restore all
+  attempts. Rejections carry no fill, fee or realized P&L.
+- The signed change in marked equity equals the changes in realized and
+  unrealized P&L combined. An entry before the peak can contribute to
+  both. The separate fee, spread and slippage totals cover only fills
+  in the selected decline and are already included. They do not describe
+  the result of simulating a different fee schedule.
+- The report includes both time windows. In JSON, each entry in
+  `trials` includes `drawdown`, null for no decline. Window timestamps
+  ending in `_close_ms` use UTC milliseconds. A null `recovery_close_ms`
+  records an unrecovered window. `decline_bars` counts intervals from
+  peak to trough and `observed_bars` from peak to recovery or sample end.
+  The screen filter never removes attempts from the export.
+
 ## Optional read-only observation logs
 
 Pass either or both options to display **모의 관측 일지** on the home page.
