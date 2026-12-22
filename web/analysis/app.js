@@ -352,6 +352,55 @@ function news(force=false) {
   }
 }
 
+const logStatus={CURRENT:'최근 봉 확인',FAILED:'수집 실패',DELAYED:'갱신 지연',UNVERIFIED:'검증 실패',PENDING:'검증 중',OFFLINE:'연결 끊김'}
+const venueLabel={bybit:'Bybit',okx:'OKX'}
+
+function visibleObservations() {
+  const now=Date.parse(data.asof)+elapsedMs()
+  const result={}
+  for (const [key,entry] of Object.entries(data.observations||{})) {
+    if (!(key in venueLabel)) continue
+    let status=entry.status
+    if (lost || checking) status=lost?'OFFLINE':'PENDING'
+    else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+300000)) status='DELAYED'
+    result[key]={...entry,status}
+  }
+  return result
+}
+
+function recoveryNote(incident) {
+  if (!incident) return '<p>기록된 수집 실패가 없습니다.</p>'
+  const code=incident.last_code
+  const label=code.endsWith('RATE_LIMITED')?'요청 제한':code.includes('TIMEOUT')?'시간 초과':'수집 오류'
+  const detail=incident.recovery==='PENDING'?'복구 대기':
+    (incident.recovery==='SAME_SLOT'?'같은 봉에서 복구':'이후 봉에서 복구')+' · '+number(incident.elapsed_ms/1000,1)+'초 소요'
+  return '<p class="incident">'+time(incident.first_failure_utc)+' · '+label+' · '+detail+'</p>'
+}
+
+let observationKey
+function observationHistory() {
+  const entries=Object.entries(visibleObservations())
+  $('observation-log').hidden=!entries.length
+  if (!entries.length) return
+  const key=JSON.stringify([zone,entries])
+  if (observationKey===key) return
+  observationKey=key
+  const label=([venue,d])=>venueLabel[venue]+' · '+logStatus[d.status]
+  $('observation-label').textContent=entries.map(label).join('　')
+  $('observation-label').classList.toggle('warning',entries.some(([,d])=>d.status!=='CURRENT'))
+  $('venue-logs').innerHTML=entries.map(([venue,d])=>{
+    const heading='<div class="row"><b>'+venueLabel[venue]+'</b><small>'+logStatus[d.status]+'</small></div>'
+    if (!d.checked) return '<article>'+heading+'<p>검증된 기록을 기다리고 있습니다.</p></article>'
+    const stamp='최근 관측 봉 마감 '+time(d.close_ms)+' '+$('zone').textContent
+    const run=(n,day)=>number(n,0)+'개'+(day?' · 24시간 충족':'')
+    return '<article>'+heading+'<p>'+stamp+'</p>'+
+      stats([['직접 관측',number(d.observations,0)+'개'],['복구 봉',number(d.backfilled,0)+'개'],
+        ['수집 실패',number(d.failures,0)+'회']])+
+      '<p>연속 관측 · 시세 '+run(d.market_run,d.market_day)+' / 뉴스 '+run(d.news_run,d.news_day)+'</p>'+
+      recoveryNote(d.incident)+'<small>일지 검산 '+time(d.checked)+' '+$('zone').textContent+'</small></article>'
+  }).join('')
+}
+
 function currentBar() {
   const age=Date.parse(data.asof)+elapsedMs()-data.market.close_ms
   return data.status==='CURRENT' && age>=0 && age<300000
@@ -368,7 +417,10 @@ function health() {
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data?.failed.includes('market')) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
-  if (data && page==='home') quality()
+  if (data && page==='home') {
+    quality()
+    observationHistory()
+  }
   if (data && (page==='home' || page==='news')) news()
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
@@ -529,7 +581,7 @@ function showReport() {
     frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
-      comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
+      observations:visibleObservations(),comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
