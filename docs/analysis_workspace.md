@@ -302,8 +302,21 @@ The workspace reuses the paper observer's source, timestamp, category
 and evidence checks before selecting up to 12 articles. The home card
 shows the collection time of the displayed list. The news page also
 shows the latest checked source states and a separate check time if an
-outage left an older list on screen. The report JSON records both
-`news` and `news_health` as of its snapshot.
+outage left an older list on screen. The report freezes news, venue observations,
+market freshness and cross-venue comparisons at one display time. In the
+JSON export, `asof` is the server time. The browser estimates
+`display_asof` by adding the greater of wall-clock and monotonic elapsed
+time since the request started, so a device sleeping through a refresh
+can still age out data. This estimate includes request latency.
+
+The printed summary and JSON count all eligible headlines before topic
+filters. `news_health.server_status` retains the last server result.
+`news_health.status` describes availability at report creation. A lost
+connection or pending resume check marks enabled news `OFFLINE`. The
+page flags previous source checks while disconnected or delayed. The
+browser removes expired stories even during an outage. Refreshing data
+does not rewrite an open report. Use **다시 작성** after reconnection
+to capture a new snapshot.
 
 - A failed read from every source or an invalid batch leaves the last
   verified collection in memory with an unavailable warning. A valid

@@ -90,10 +90,10 @@ const comparisonStatus={
 const volumeRatio=n=>n===null?'산출 불가':number(n,4)+'배'
 const bp=n=>(n>0?'+':'')+number(n)+' bp'
 
-function visibleComparison() {
+function visibleComparison(now) {
   const pair=data.comparison
   if (pair.status!=='PAIRED') return pair
-  if (checking || lost || !currentBar() || pair.close_ms!==data.market.close_ms) return {status:'EXPIRED'}
+  if (checking || lost || !currentBar(now) || pair.close_ms!==data.market.close_ms) return {status:'EXPIRED'}
   return pair
 }
 
@@ -345,45 +345,62 @@ const topics=[()=>true, item=>item.assets.includes('BTC'),
 let topic=0
 const feedLabels={OK:'정상',PARTIAL:'일부 수집',STALE:'기간 초과',EMPTY:'기사 없음',INVALID:'검증 실패',UNAVAILABLE:'응답 없음'}
 const newsLabels={OK:'수집 완료',PARTIAL:'일부 출처만 확인',DELAYED:'갱신 지연',EMPTY:'최근 기사 없음',
-  UNAVAILABLE:'수집 실패',PENDING:'수집 중',DISABLED:'수집 꺼짐'}
+  UNAVAILABLE:'수집 실패',PENDING:'수집 중',DISABLED:'수집 꺼짐',OFFLINE:'연결 확인 대기'}
 
 function elapsedMs() {
   // Some mobile browsers suspend the monotonic clock during sleep.
   return Math.max(performance.now()-received,Date.now()-wallStart)
 }
 
-let shownNews
-function news(force=false) {
+function viewTime() {
+  return Date.parse(data.asof)+Math.floor(elapsedMs())
+}
+
+function visibleNews(now=viewTime()) {
   const feed=data.news, check=data.news_health
-  const now=Date.parse(data.asof)+elapsedMs()
   const items=(feed?.articles||[]).filter(a=>{
     const age=now-Date.parse(a.published_claim_utc)
     return age>=0 && age<=86400000
   })
-  const status=lost || checking ? 'OFFLINE' :
-    feed && check.status!=='UNAVAILABLE' && now-Date.parse(feed.observed)>=300000 ? 'DELAYED' : check.status
-  const key=[status,items.length,feed?.observed,check.checked,data.pending.includes('news')].join('/')
+  let status=check.status
+  if (status!=='DISABLED' && (lost || checking)) status='OFFLINE'
+  else if (feed && status!=='UNAVAILABLE') {
+    if (now-Date.parse(feed.observed)>=300000) status='DELAYED'
+    else if (!items.length) status='EMPTY'
+  }
+  return {news:feed?{...feed,articles:items}:null,
+    news_health:{...check,server_status:check.status,status}}
+}
+
+let shownNews
+function news(force=false) {
+  const {news:feed,news_health:check}=visibleNews()
+  const items=feed?.articles||[]
+  const {status}=check
+  const key=JSON.stringify([status,items,feed?.observed,check.checked,check.sources,data.pending.includes('news'),zone,topic])
   if (!force && shownNews===key) return
   shownNews=key
-  const state=status==='OFFLINE'?'연결 확인 대기':newsLabels[status]
+  const state=newsLabels[status]
   const label=$('news-status')
   label.textContent=state+(feed?' · '+time(feed.observed,false):'')
   label.classList.toggle('warning',['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
   $('sources').replaceChildren()
   for (const [key,value] of Object.entries(check.sources||{})) {
     const source=document.createElement('small')
-    source.textContent=publishers[key]+' '+feedLabels[value]
-    source.classList.toggle('warning',value!=='OK')
+    const stale=status==='OFFLINE' || status==='DELAYED'
+    source.textContent=publishers[key]+' '+(stale?'이전 확인 · ':'')+feedLabels[value]
+    source.classList.toggle('warning',stale || value!=='OK')
     $('sources').append(source)
   }
-  $('news-detail').textContent=[state,feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
+  $('news-detail').textContent=[state,feed?'전체 '+items.length+'건':'',feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
     check.checked && check.checked!==feed?.observed?'수집 시도 '+time(check.checked):''].filter(Boolean).join(' · ')
   const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
     DELAYED:'뉴스 갱신이 지연되고 있습니다.'}
   for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
     el.replaceChildren()
-    if (!items.length) el.textContent=data.pending.includes('news')?'뉴스를 수집하고 있습니다.':emptyMessage[status]||'최근 24시간 내 확인된 헤드라인이 없습니다.'
+    if (!items.length) el.textContent=emptyMessage[status]||
+      (data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.')
     const matches=el.id==='articles'?items.filter(topics[topic]):items
     if (items.length && !matches.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
     for (const item of matches.slice(0,count)) {
@@ -411,8 +428,7 @@ function news(force=false) {
 const logStatus={CURRENT:'최근 봉 확인',FAILED:'수집 실패',DELAYED:'갱신 지연',UNVERIFIED:'검증 실패',PENDING:'검증 중',OFFLINE:'연결 끊김'}
 const venueLabel={bybit:'Bybit',okx:'OKX'}
 
-function visibleObservations() {
-  const now=Date.parse(data.asof)+elapsedMs()
+function visibleObservations(now=viewTime()) {
   const result={}
   for (const [key,entry] of Object.entries(data.observations||{})) {
     if (!(key in venueLabel)) continue
@@ -566,8 +582,8 @@ function observationHistory() {
   }).join('')
 }
 
-function currentBar() {
-  const age=Date.parse(data.asof)+elapsedMs()-data.market.close_ms
+function currentBar(now=viewTime()) {
+  const age=now-data.market.close_ms
   return data.status==='CURRENT' && age>=0 && age<300000
 }
 
@@ -755,11 +771,14 @@ function savableAnalysis() {
 }
 function showReport() {
   if (!frozen) {
-    const {history,market,source,status,asof,trials,news}=data
+    const {history,market,source,status,asof,trials}=data
+    const now=viewTime()
     frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
-      status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
-      market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
-      observations:visibleObservations(),comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
+      status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
+      market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),
+      display_asof:new Date(now).toISOString(),...visibleNews(now),
+      observations:visibleObservations(now),comparison:visibleComparison(now),
+      close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
@@ -789,6 +808,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
+    '<p id="report-news"></p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
@@ -796,6 +816,11 @@ function showReport() {
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+  const feed=frozen.news
+  const newsStatus=frozen.news_health.status
+  $('report-news').textContent='뉴스 · '+newsLabels[newsStatus]+
+    (feed?' · '+feed.articles.length+'건 · 수집 '+time(feed.observed)+' '+$('zone').textContent:'')+
+    ' · 매매 판단에 미사용'
 }
 $('reissue').onclick=()=>{frozen=null;showReport()}
 $('print').onclick=()=>window.print()
