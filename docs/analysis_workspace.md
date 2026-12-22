@@ -679,6 +679,32 @@ performance warnings. An unverified journal contributes no comparison figures.
   instead. These group results are descriptive, not returns achieved by the
   reviewed book. Missing forecasts excluded before entry are counted separately.
 
+### Price provenance in the delayed comparison
+
+The table partitions each book's **closed** trades by observation history.
+The same partition appears in the report JSON under
+`delayed.scenarios[scenario][book].closed_coverage`. Each row gives
+`closed` and `realized_pnl` in USDT after both legs' costs. The rows
+sum to the existing realized result and are not additional adjustments.
+
+- `direct` requires direct receipts for every bar from the entry decision
+  through the successful exit, including the waiting periods.
+- `recovered_fill` means at least one successful fill used the opening
+  price of a reconstructed bar. Two recovered fills still count as one
+  trade. A rejected attempt never supplies a fill price.
+- `other_gap` means both fill bars were directly observed but some other
+  bar in that interval was reconstructed. A gap can affect the timing
+  of a protective exit even if both prices came from direct reads.
+
+The last two groups sum to the count of closed trades with gaps. For
+the rule-only book they also reconcile to the independent gap outcome
+group. The calculation covers the full journal even when older trade
+details have fallen outside the chart. A dash means no closed trades
+in the group. A numerical difference against a book without any closed
+trades is not evidence of better performance. Removing a group does not
+simulate a new trading strategy. These diagnostics leave the underlying
+book, delay schedule, model review and release checks unchanged.
+
 ### Checking forecasts after observations arrive
 
 **AI 예측 사후 검증** and `observations[venue].forecasts` use the same

@@ -166,6 +166,11 @@ class ObservationLogTests(unittest.TestCase):
                 self.assertAlmostEqual(sum(parts[k] for k in ("signal_move","entry_wait","exit_wait","retry_move"))
                                        - parts["fees"]-parts["spread"]-parts["slippage"],control["realized"])
                 self.assertEqual(control["closed_with_gaps"],int(bool(gaps)))
+                for run in (control,pair["reviewed"]):
+                    groups = run["closed_coverage"]
+                    self.assertEqual(set(groups),{"direct","other_gap","recovered_fill"})
+                    self.assertEqual(sum(g["closed"] for g in groups.values()),run["closed"])
+                    self.assertAlmostEqual(sum(g["realized_pnl"] for g in groups.values()),run["realized"])
                 outcomes = pair["control_outcomes"]
                 self.assertEqual(sum(g["closed"] for g in outcomes.values()),control["closed"])
                 self.assertEqual(outcomes[group]["closed"],1)
@@ -174,6 +179,9 @@ class ObservationLogTests(unittest.TestCase):
                                        pair["reviewed"]["realized"]-control["realized"],delta=1e-8)
                 self.assertNotIn("latest",json.dumps(pair))
                 self.assertNotIn("veto_votes",json.dumps(pair))
+                raw["control_outcomes"]["gap"]["realized_pnl"] += .01
+                with self.assertRaisesRegex(ValueError,"DELAYED_CONTROL_GAP_MISMATCH"):
+                    _delayed_pair(raw)
 
     def test_recorded_proposal_keeps_rule_ballots_and_only_public_contrasts(self):
         journal,seed = journal_fixture(self.root,self.paths)

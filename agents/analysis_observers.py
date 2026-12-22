@@ -190,6 +190,8 @@ def _delayed_run(run):
     attribution = run["closed_attribution"]
     return dict(closed=summary["closed_trades"], open=bool(summary["open_quantity"]),
                 closed_with_gaps=attribution["with_gaps"],
+                closed_coverage={key:{k:attribution["coverage"][key][k] for k in ("closed","realized_pnl")}
+                                 for key in ("direct","other_gap","recovered_fill")},
                 closed_parts={k:attribution["totals"][k] for k in
                               ("signal_move","entry_wait","exit_wait","retry_move","fees","spread","slippage")},
                 costs=run["settlement"]["total"], realized=run["settlement"]["realized"],
@@ -202,7 +204,15 @@ def _delayed_run(run):
 
 def _delayed_pair(pair):
     """Keep the original signed comparisons and partition only settled control trades."""
-    return dict(rules=_delayed_run(pair["rules"]), reviewed=_delayed_run(pair["reviewed"]),
+    rules = _delayed_run(pair["rules"])
+    # ControlOutcomes independently follows the receipt span for each round trip.
+    coverage = rules["closed_coverage"]
+    gap = pair["control_outcomes"]["gap"]
+    if (gap["closed"] != rules["closed_with_gaps"]
+            or not isclose(gap["realized_pnl"], coverage["other_gap"]["realized_pnl"]
+                           + coverage["recovered_fill"]["realized_pnl"], rel_tol=1e-12, abs_tol=1e-8)):
+        raise ValueError("DELAYED_CONTROL_GAP_MISMATCH")
+    return dict(rules=rules, reviewed=_delayed_run(pair["reviewed"]),
                 realized_increment_usdt=pair["realized_increment_usdt"],
                 increment_pct_points=pair["increment_pct_points"],
                 control_outcomes={group:{k:pair["control_outcomes"][group][k]
