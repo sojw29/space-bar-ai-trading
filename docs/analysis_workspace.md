@@ -464,10 +464,26 @@ not establish that execution at that price was possible. A direct
 observation means there is a receipt for the bar. It does not establish
 an order submission, arrival time at an exchange or a trade.
 
-Each of the last eight attempts in `ledger.recent`, including rejected
-attempts, has the following fields in the report JSON.
+The open position in **모의 원장 · 보유 및 손실 한도** and the latest
+completed trade in **모의 원장 · 청산 손익** show the assumed open,
+simulated price, signal delay and observation times. The latest trade's
+net result is already included in the cumulative result. Use the paper
+ledger selector to review both legs of each of the last eight exits.
+The two clocks can have different evidence. For example, if polling
+fails after a buy signal, the next open can be reconstructed later
+even when the signal itself has a known observation time.
 
-- `open_ms` is the UTC start of the attempted fill bar.
+Each of the last eight attempts in `ledger.recent`, including rejected
+attempts, has the following fields in the report JSON. The same timing
+fields are also available in `entry.timing` for an open position and
+in `entry_timing` and `exit_timing` on each `closed.recent` row. These
+come from the original audited bar indices and survive the eviction of
+an attempt from the recent list.
+
+- `open_ms` is the UTC start of the attempted fill bar. For the open
+  position, `entry.open_ms` and `entry.reference_price` identify the
+  candle and its original open before spread and slippage. On a closed
+  trade the corresponding times are `entry_ms` and `exit_ms`.
 - `signal_observed_utc` is the preceding signal bar's own observation
   timestamp. `signal_lag_us` measures its difference from `open_ms` in
   whole microseconds. Zero denotes the same recorded instant. A null
@@ -475,6 +491,9 @@ attempts, has the following fields in the report JSON.
 - `price_observed_utc` is the receipt for the attempted fill bar, recorded
   after that bar closes. It is null for a recovered price bar, independently
   of the signal bar. Later receipts never stand in for missing timestamps.
+  A direct price receipt must fall in the five-minute slot beginning
+  at that bar's close. The screen displays timestamps to the second
+  and the JSON preserves microseconds.
 
 This display preserves the original replay schedule. The separate delayed
 execution evaluation continues to apply its own timing and gap checks.

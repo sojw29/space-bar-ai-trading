@@ -879,8 +879,27 @@ function paperDecision(book) {
 function signalTiming(event) {
   const lag=event.signal_lag_us
   if (lag==null) return event.signal_recovered?'판단 봉 복구 · 직접 관측 시각 없음':'판단 봉 관측 시각 미확인'
-  if (!lag) return '판단 봉 관측 · 시가와 같은 시각'
-  return '판단 봉 관측 · 시가보다 '+(lag<1000?'1밀리초 미만':'약 '+number(lag/1e6,3)+'초')+' 늦음'
+  if (!lag) return '시가와 같은 시각'
+  return '시가보다 '+(lag<1000?'1밀리초 미만':'약 '+number(lag/1e6,3)+'초')+' 늦음'
+}
+
+function receiptTimes(timing) {
+  if (!timing) return ''
+  const stamp=value=>time(value,true,true)+' '+$('zone').textContent
+  const signal=timing.signal_observed_utc?'판단 봉 수집 '+stamp(timing.signal_observed_utc)+'<br>':''
+  const price=timing.price_observed_utc?'가격 봉 수집 '+stamp(timing.price_observed_utc):
+    timing.price_recovered?'가격 봉 복구 · 직접 관측 시각 없음':'가격 봉 관측 시각 미확인'
+  return '<span class="receipt-times">'+signal+signalTiming(timing)+'<br>'+price+'</span>'
+}
+
+function fillLeg(title,ms,open,price,timing) {
+  return '<div class="fill-leg"><b>'+title+' · '+time(ms)+' '+$('zone').textContent+'</b>'+
+    '<p>시가 '+number(open,4)+' · 모의 체결가 '+number(price,4)+' USDT</p>'+receiptTimes(timing)+'</div>'
+}
+
+function tradeLegs(t) {
+  return '<div class="trade-legs">'+fillLeg('진입',t.entry_ms,t.entry_open,t.entry_price,t.entry_timing)+
+    fillLeg('청산',t.exit_ms,t.exit_open,t.exit_price,t.exit_timing)+'</div>'
 }
 
 function ledgerEvents(book) {
@@ -890,7 +909,7 @@ function ledgerEvents(book) {
     const source=recovered.length?recovered.join('·')+' 복구':'직접 관측'
     const cost=event.fee==null?'체결 없음':number(event.price)+' USDT × '+number(event.quantity,6)+' BTC · 수수료 '+number(event.fee,4)+' USDT'
     return '<li><div><b>'+paperSide[event.side]+' · '+executionStatus[event.status]+'</b><p>'+paperReason[event.reason]+'</p></div>'+
-      '<div><small>'+time(event.open_ms)+' 시가 가정 · '+source+'</small><p>'+cost+'</p><small>'+signalTiming(event)+'</small></div></li>'
+      '<div><small>'+time(event.open_ms)+' 시가 가정 · '+source+'</small><p>'+cost+'</p>'+receiptTimes(event)+'</div></li>'
   }).join('')+'</ol>'
 }
 
@@ -926,11 +945,10 @@ function closedTrades(closed,current) {
       detail.innerHTML='<p>선택한 거래가 최근 8건에서 벗어났습니다. 다른 청산을 선택하세요.</p>'
       return
     }
-    const leg=(title,ms,open,price)=>'<div><b>'+title+' · '+time(ms)+' '+tz+'</b><p>시가 '+number(open,4)+'<br>모의 체결가 '+number(price,4)+'</p></div>'
     const source=t.recovered_bars?'진입 판단부터 청산까지 복구 봉 '+count(t.recovered_bars)+'개 포함':'진입 판단부터 청산까지 직접 관측'
     detail.innerHTML='<article><div class="row"><b>'+paperReason[t.reason]+' · '+count(t.held_bars*5)+'분 보유</b>'+
       '<strong class="'+tone(t.net_pnl)+'">'+money(t.net_pnl)+' USDT</strong></div>'+
-      '<div class="trade-legs">'+leg('진입',t.entry_ms,t.entry_open,t.entry_price)+leg('청산',t.exit_ms,t.exit_open,t.exit_price)+'</div>'+
+      tradeLegs(t)+
       '<p>'+number(t.quantity,6)+' BTC · 청산 거절 '+count(t.rejected_exits)+'회 · '+source+'</p>'+
       '<p>비용 전 손익 '+money(t.gross_pnl)+' − 왕복 비용 '+number(tradeCosts(t),4)+' = 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
       '<p>수수료 '+number(t.fees,4)+' · 스프레드 '+number(t.spread_cost,4)+' · 슬리피지 '+number(t.slippage_cost,4)+' USDT</p></article>'+
@@ -949,12 +967,14 @@ function reportClosedTrades(observations) {
     const trades=view.ledger?.closed
     if (!trades?.totals.closed_trades) continue
     const t=trades.totals
-    lines.push('<p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(view.close_ms)+' '+$('zone').textContent+' 마감</b><br>'+
+    const latest=trades.recent[0]
+    lines.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(view.close_ms)+' '+$('zone').textContent+' 마감</b><br>'+
       '청산 '+count(t.closed_trades)+'건 · 복구 봉 포함 '+count(trades.with_recovery)+'건 · 비용 전 손익 '+money(t.gross_pnl)+
-      ' · 왕복 비용 '+number(tradeCosts(t),4)+' · 실현 손익 '+money(t.net_pnl)+' USDT</p>')
+      ' · 왕복 비용 '+number(tradeCosts(t),4)+' · 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
+      '<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest)+'</article>')
   }
   return lines.length?'<div id="report-closed"><h3>모의 원장 · 청산 손익</h3>'+lines.join('')+
-    '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다.</p></div>':''
+    '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다. 수집 시각은 해당 봉의 마감 후이며 실제 체결 가능성을 입증하지 않습니다.</p></div>':''
 }
 
 const stopLabel=stopped=>stopped?'중단 유지':'미작동'
@@ -980,7 +1000,7 @@ function reportRisk(observations) {
   })
   if (!rows.length) return ''
   return '<div id="report-risk"><h3>모의 원장 · 보유 및 손실 한도</h3><div>'+rows.join('')+'</div>'+
-    '<p>금액은 USDT 기준입니다. 차이는 평가 자산에서 중단 기준을 뺀 값입니다. 자산이 회복돼도 일일 중단은 다음 UTC 날짜의 첫 봉까지, 낙폭 중단은 운용 종료까지 유지됩니다. 대기 중인 거래는 체결 전입니다.</p></div>'
+    '<p>금액은 USDT 기준입니다. 차이는 평가 자산에서 중단 기준을 뺀 값입니다. 자산이 회복돼도 일일 중단은 다음 UTC 날짜의 첫 봉까지, 낙폭 중단은 운용 종료까지 유지됩니다. 대기 중인 거래는 체결 전입니다. 진입은 다음 봉 시가를 가정하며 실제 체결 가능성은 검증되지 않았습니다.</p></div>'
 }
 
 function riskLevels(book,current) {
@@ -1002,7 +1022,8 @@ function exitLevels(book) {
   const entry=book.entry
   const evidence=entry?.rejected_exits==null?'':'<p>진입 판단부터 복구 봉 '+count(entry.recovered_bars)+
     '개 · 청산 거절 '+count(entry.rejected_exits)+'회</p>'
-  return '<div class="exit-levels"><b>보유분 청산 기준</b>'+
+  const leg=entry?.timing?fillLeg('진입',entry.open_ms,entry.reference_price,entry.price,entry.timing):''
+  return leg+'<div class="exit-levels"><b>보유분 청산 기준</b>'+
     evidence+
     '<p>손절 종가 '+number(p.stop_close,4)+' · 익절 종가 '+number(p.take_close,4)+' USDT</p>'+
     '<p>보유 기한 '+time(p.limit_close_ms)+' '+$('zone').textContent+' 마감 · 다음 봉 체결은 보장되지 않습니다.</p></div>'
@@ -1733,10 +1754,11 @@ function showReport() {
     reportTrials(trials)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
+    '<div id="report-assumptions">'+
     (frozen.evaluation?'<p id="report-evaluation">AI 예측 검증 · 별도 CSV 전체 · 결과 확인 '+count(frozen.evaluation.windows)+'개<br>'+
       fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>'+reportClassErrors(frozen.evaluation):'')+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
-    '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+    '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p></div>'
   appendModelRecord($('report-models'),market)
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
