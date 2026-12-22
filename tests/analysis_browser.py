@@ -10,7 +10,7 @@ from unittest.mock import patch
 from playwright.sync_api import sync_playwright
 
 from agents.analysis_accounts import Accounts
-from agents.analysis_app import Research, ThreadingHTTPServer, handler
+from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
@@ -24,7 +24,7 @@ def run():
     app.news = dict(observed=NOW.isoformat(),sources={},degraded=False,articles=[
         dict(source="coindesk",title="<img src=x onerror=alert(1)>",published_claim_utc=NOW.isoformat(),
              categories=["ETF"],assets=["BTC"])])
-    with tempfile.TemporaryDirectory() as private, ThreadingHTTPServer(
+    with tempfile.TemporaryDirectory() as private, WorkspaceServer(
             ("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
         accounts = Accounts(Path(private),f"http://127.0.0.1:{server.server_port}")
         server.RequestHandlerClass = handler(app,accounts)
