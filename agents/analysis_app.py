@@ -2,14 +2,17 @@
 import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
+from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic
 
+from agents.analysis_accounts import Accounts
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
@@ -23,6 +26,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/account.js": ("account.js", "text/javascript"),
     "/chart.js": ("chart.js", "text/javascript"),
     "/worker.js": ("worker.js", "text/javascript"),
     "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
@@ -141,10 +145,12 @@ class Research:
                         history=self.quality, trials_path=self.trial_path)
 
 
-def handler(research):
+def handler(research, accounts=None):
     class Workspace(BaseHTTPRequestHandler):
-        def reply(self, code, content=b"", mime="text/plain"):
+        def reply(self, code, content=b"", mime="text/plain", cookie=None):
             self.send_response(code)
+            if cookie:
+                self.send_header("Set-Cookie",cookie)
             self.send_header("Content-Type", mime if mime.startswith("image/") else mime+"; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(content)))
@@ -164,14 +170,39 @@ def handler(research):
             if self.path == research.trial_path:
                 return self.reply(200, research.trial_bytes, "application/json")
             if self.path == "/api/analysis":
-                data = json.dumps(research.report(), allow_nan=False, separators=(",", ":"))
+                report = research.report()
+                report["sandbox"] = accounts is not None
+                data = json.dumps(report, allow_nan=False, separators=(",", ":"))
                 return self.reply(200, data.encode(), "application/json")
             self.reply(404)
 
         do_HEAD = do_GET
 
         def do_POST(self):
-            self.reply(405)
+            if not accounts or self.path != "/api/sandbox":
+                return self.reply(405)
+            if (self.headers.get_all("Origin") != [accounts.origin]
+                    or self.headers.get("Sec-Fetch-Site","same-origin") != "same-origin"
+                    or self.headers.get_all("Content-Type") != ["application/json"]
+                    or self.headers.get("Transfer-Encoding") is not None):
+                return self.reply(403)
+            try:
+                lengths = self.headers.get_all("Content-Length",[])
+                if len(lengths)!=1 or not lengths[0].isdigit() or not 1 <= int(lengths[0]) <= 512:
+                    return self.reply(413)
+                self.connection.settimeout(5)
+                body = self.rfile.read(int(lengths[0]))
+                request = json.loads(body.decode("utf-8"))
+                result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
+                self.reply(200,json.dumps(result,allow_nan=False).encode(),"application/json",cookie)
+            except (PermissionError,CookieError):
+                self.reply(403)
+            except (ValueError,RecursionError):
+                self.reply(400)
+            except OverflowError:
+                self.reply(409)
+            except (TimeoutError,sqlite3.Error):
+                self.reply(503)
 
     return Workspace
 
@@ -182,12 +213,16 @@ def main():
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
+    parser.add_argument("--sandbox-dir",type=Path,help="Opt in to private test profiles and simulated plans")
     args = parser.parse_args()
     if args.cloud_preview and not os.environ.get("CODEX_PREVIEW_HOST"):
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
     app = Research(read_history(args.history), public=args.public)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
-    with ThreadingHTTPServer(address, handler(app)) as httpd:
+    origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
+              else f"http://127.0.0.1:{args.port}")
+    accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
+    with ThreadingHTTPServer(address, handler(app,accounts)) as httpd:
         httpd.serve_forever()
 
 

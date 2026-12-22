@@ -91,3 +91,46 @@ and the security owner for each intended jurisdiction, including Korea.
 - Validate sandbox subscription changes without billing instruments.
   Document renewal, cancellation, refund and consumer protection obligations.
   No real payment or exchange credentials belong in this preview.
+
+## Optional trial profiles
+
+Enable the sandbox only on a private origin. Pass
+`--sandbox-dir /path/outside/the/repository` to the analysis app. Use
+a new directory or an existing owner-only directory (mode 0700). Omit
+the option to disable the sandbox. The original desktop APIs keep their
+read-only contract. Only the new app's exact `POST /api/sandbox` route
+can write preview data. In loopback mode use the exact
+`http://127.0.0.1:PORT` origin. In Cloud the expected origin is the
+configured HTTPS portal. Use a separate test identity for each trial.
+
+Open the profile icon and select **체험 계정 생성**. Privately retain
+the one-time display of the generated login code. Anyone holding that
+code can access that trial profile. Never enter a production password,
+payment details or an exchange key. The login code and session token each
+use 32 random bytes. The local SQLite store retains only their hashes.
+A new login invalidates the previous session. Sessions expire after eight
+hours. HTTPS sessions use a Secure, HttpOnly, SameSite=Strict host cookie.
+The HTTP loopback test cookie lacks the Secure flag.
+
+- The service issues at most 32 concurrent trial profiles. Trial access
+  expires after seven days. Expired rows are removed on a subsequent
+  successful account request. Deletion removes the account, saved analysis
+  and test receipts in one transaction. This does not securely erase
+  storage media or remove prior downloads or environment backups.
+- A save references only the server's current bar close. On a changed
+  close, reopen the dialog and review the new analysis. At most one
+  immutable record is stored for each close per account. A delayed record
+  retains its source and status.
+- The three plan controls exercise success, decline and cancellation with
+  zero charge and no provider. A version check rejects concurrent replays.
+  The service retains the last 20 test receipts. Approval increases the
+  storage limit from 5 to 30. Cancellation preserves existing records and
+  blocks new saves while over the basic limit. The plan has no renewal.
+- These are temporary preview parameters. Production identity recovery,
+  abuse prevention, audit retention, processor integration and a security
+  review of the hosted authentication boundary remain open.
+
+Run `python -m unittest discover -s tests -p 'test_paper_room_accounts.py'`
+for isolation, credential rotation, expiry, concurrent test approvals,
+deletion and origin checks. The Chromium test above creates and deletes
+an account in a temporary directory and never contacts a payment service.
