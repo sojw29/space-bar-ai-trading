@@ -1,6 +1,6 @@
 """Private web observer views use real locally generated books, never exchange accounts."""
 import csv
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -473,6 +473,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(fill["price_observed_utc"],(NOW+timedelta(minutes=5)).isoformat())
         self.assertEqual((book["buys"],book["sells"],fill["status"]),(1,0,"FILLED"))
         self.assertEqual(book["entry"]["price"],fill["price"])
+        self.assertEqual(book["entry"]["reference_price"],99.99)
+        self.assertEqual(book["entry"]["timing"],{k:fill[k] for k in book["entry"]["timing"]})
         self.assertEqual((book["entry"]["rejected_exits"],book["entry"]["recovered_bars"]),(0,0))
         self.assertGreater(fill["price"],99.99)
         self.assertEqual(book["quantity"],fill["quantity"])
@@ -497,8 +499,10 @@ class ObservationLogTests(unittest.TestCase):
             run = replay(bars,trace=True,stress=stress)
             steps = run["timeline"]
             checks = verify_risk(steps,bars,stress=stress)
+            receipts = {i:(datetime.fromtimestamp(bar["timestamp_ms"]//1000+300,timezone.utc)
+                           + timedelta(microseconds=i),"hidden") for i,bar in enumerate(bars)}
             report = dict(summary=run["summary"], risk_checks=checks,
-                          _evidence=(bars,steps,set(range(len(bars)))))
+                          _evidence=(bars,steps,receipts))
             result = _closed_trades(report)
             self.assertGreater(result["totals"]["closed_trades"],8)
             self.assertEqual(result["totals"],attribute(run,signal_regimes(bars))["closed"])
@@ -506,6 +510,13 @@ class ObservationLogTests(unittest.TestCase):
             exits = [e["timestamp_ms"] for e in run["executions"]
                      if e["status"]=="FILLED" and e["fill"]["side"]=="SELL"]
             self.assertEqual([r["exit_ms"] for r in result["recent"]],exits[::-1][:8])
+            for trade in result["recent"]:
+                for leg in ("entry","exit"):
+                    index = (trade[leg+"_ms"]-bars[0]["timestamp_ms"])//300000
+                    timing = trade[leg+"_timing"]
+                    self.assertEqual(timing["signal_lag_us"],index-1)
+                    self.assertEqual(timing["price_observed_utc"],receipts[index][0].isoformat())
+            self.assertNotIn("hidden",json.dumps(result))
             checks["settlement"]["spread"] += .01
             with self.assertRaisesRegex(ValueError,"CLOSED_TRADE_COST_MISMATCH"):
                 _closed_trades(report)
@@ -521,6 +532,11 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual((trade["recovered_bars"],trade["held_bars"],trade["rejected_exits"]),(11,12,0))
         self.assertEqual(trade["entry_ms"],first["entry"]["open_ms"])
         self.assertEqual(trade["exit_ms"],book["recent"][0]["open_ms"])
+        self.assertEqual(trade["entry_timing"],first["entry"]["timing"])
+        self.assertIsNone(trade["exit_timing"]["signal_lag_us"])
+        self.assertTrue(trade["exit_timing"]["signal_recovered"])
+        self.assertFalse(trade["exit_timing"]["price_recovered"])
+        self.assertEqual(trade["exit_timing"]["price_observed_utc"],(NOW+timedelta(minutes=65)).isoformat())
         self.assertAlmostEqual(trade["gross_pnl"],trade["quantity"]*(trade["exit_open"]-trade["entry_open"]))
         self.assertAlmostEqual(trade["net_pnl"],trade["gross_pnl"]-book["costs"]["total"])
         self.assertAlmostEqual(trade["net_pnl"],book["costs"]["realized"])
@@ -603,6 +619,9 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(book["entry"]["held_bars"],11)
         self.assertEqual(book["entry"]["rejected_exits"],10)
         self.assertEqual(book["entry"]["recovered_bars"],10)
+        self.assertEqual(book["entry"]["timing"]["signal_lag_us"],10_000_000)
+        self.assertTrue(book["entry"]["timing"]["price_recovered"])
+        self.assertIsNone(book["entry"]["timing"]["price_observed_utc"])
         self.assertEqual((len(book["recent"]),book["rejected"]),(8,10))
         self.assertTrue(all(e["status"]=="CAPACITY_REJECTED" for e in book["recent"]))
         self.assertTrue(book["recent"][0]["signal_recovered"])
@@ -626,6 +645,19 @@ class ObservationLogTests(unittest.TestCase):
         for lag in (-1,300_000_000):
             with self.assertRaisesRegex(ValueError,"MISALIGNED_SIGNAL_RECEIPT"):
                 _attempt_timing({54:(start+timedelta(microseconds=lag),"")},55,opening)
+
+    def test_price_receipt_requires_its_own_closed_bar_and_never_replaces_signal(self):
+        start = NOW-timedelta(seconds=10)
+        opening = int(start.timestamp())*1000
+        for us in (300_000_000,599_999_999):
+            observed = start+timedelta(microseconds=us)
+            timing = _attempt_timing({55:(observed,"hidden")},55,opening)
+            self.assertEqual(timing["price_observed_utc"],observed.isoformat())
+            self.assertIsNone(timing["signal_observed_utc"])
+            self.assertIsNone(timing["signal_lag_us"])
+        for us in (299_999_999,600_000_000):
+            with self.assertRaisesRegex(ValueError,"MISALIGNED_PRICE_RECEIPT"):
+                _attempt_timing({55:(start+timedelta(microseconds=us),"")},55,opening)
 
     def test_open_gap_can_reject_an_entry_without_debiting_funds(self):
         book = self.step(1,gap=True)

@@ -47,6 +47,10 @@ def _attempt_timing(receipts, index, open_ms):
     lag = (signal - opening) // timedelta(microseconds=1) if signal else None
     if lag is not None and not 0 <= lag < INTERVAL_MS * 1000:
         raise ValueError("MISALIGNED_SIGNAL_RECEIPT")
+    # Price evidence is collected after the attempted fill bar closes.
+    interval = timedelta(milliseconds=INTERVAL_MS)
+    if price and not interval <= price - opening < 2 * interval:
+        raise ValueError("MISALIGNED_PRICE_RECEIPT")
     return dict(signal_recovered=signal is None, price_recovered=price is None,
                 signal_observed_utc=signal.astimezone(timezone.utc).isoformat() if signal else None,
                 price_observed_utc=price.astimezone(timezone.utc).isoformat() if price else None,
@@ -85,6 +89,10 @@ def _closed_trades(result):
 
     events = (step["execution"] for step in steps if step["execution"])
     total, pending = closed_totals(events, result["summary"], visit)
+    for trade in recent:
+        for leg in ("entry", "exit"):
+            stamp = trade[leg+"_ms"]
+            trade[leg+"_timing"] = _attempt_timing(receipts, (stamp-start)//INTERVAL_MS, stamp)
     costs = result["risk_checks"]["settlement"]
     for key, field, source in (("fees","fee","fees"), ("spread_cost","spread_cost","spread"),
                                ("slippage_cost","slippage_cost","slippage")):
@@ -108,7 +116,11 @@ def _ledger(result):
         # The entry bar counts as held. The recent attempts below may have
         # already dropped the entry and earlier rejected exits.
         first = len(history) - protection["held_bars"]
+        bar = history[first]
+        if bar["timestamp_ms"] != protection["entry_ms"]:
+            raise ValueError("MISALIGNED_ENTRY_BAR")
         entry = dict(open_ms=protection["entry_ms"], price=protection["entry_price"],
+                     reference_price=bar["open"], timing=_attempt_timing(receipts, first, bar["timestamp_ms"]),
                      held_bars=protection["held_bars"],
                      **_position_counts(steps, receipts, first, len(history)-1))
     for i in range(len(steps)-1, -1, -1):
