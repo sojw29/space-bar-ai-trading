@@ -12,12 +12,15 @@ from unittest.mock import patch
 
 from agents.analysis_app import Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import TRAIN_BARS
+from agents.paper_room_news import collect_news
 
 if __package__:
-    from .test_paper_room_observer import NOW, market
+    from .test_paper_room_observer import NOW, market, rss
+    from .test_paper_room_news_health import partial as partial_feed
     from .test_paper_room_advisors import history
 else:
-    from test_paper_room_observer import NOW, market
+    from test_paper_room_observer import NOW, market, rss
+    from test_paper_room_news_health import partial as partial_feed
     from test_paper_room_advisors import history
 
 
@@ -95,6 +98,58 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(cause=cause),self.assertLogs(level="WARNING"):
                 self.update(raw)
                 self.assertIsNone(self.app.latest)
+
+    def news_update(self, fetch):
+        with patch("agents.analysis_app.collect_news", side_effect=lambda **kw: collect_news(fetch=fetch,**kw)):
+            self.app.update("news")
+        return self.app.report()
+
+    def test_news_outage_preserves_last_verified_headlines_until_expiry(self):
+        self.assertEqual(self.app.report()["news_health"]["status"],"DISABLED")
+        first = self.news_update(lambda source:rss(source,published=NOW-timedelta(hours=23)))
+        self.assertEqual(first["news_health"]["status"],"OK")
+        self.now += timedelta(minutes=5)
+        self.assertEqual(self.app.report()["news_health"]["status"],"DELAYED")
+        def unavailable(source):
+            raise TimeoutError()
+        failed = self.news_update(unavailable)
+        self.assertEqual(failed["failed"],["news"])
+        self.assertEqual(failed["news_health"]["status"],"UNAVAILABLE")
+        self.assertEqual(list(failed["news_health"]["sources"].values()),["UNAVAILABLE"]*3)
+        self.assertEqual(failed["news"],first["news"])
+        self.now += timedelta(hours=1)
+        self.assertEqual(self.app.report()["news"]["articles"],[])
+        self.assertEqual(len(first["news"]["articles"]),2)
+        resumed = self.news_update(rss)
+        self.assertFalse(resumed["failed"])
+        self.assertEqual(resumed["news_health"]["status"],"OK")
+        self.assertEqual(len(resumed["news"]["articles"]),2)
+
+    def test_empty_partial_and_invalid_feeds_are_distinct(self):
+        bad = self.news_update(lambda source:b"broken")
+        self.assertEqual(bad["news_health"]["status"],"UNAVAILABLE")
+        self.assertIsNone(bad["news"])
+        partial = self.news_update(partial_feed)
+        self.assertEqual(partial["news_health"]["status"],"PARTIAL")
+        self.assertEqual(partial["news_health"]["sources"]["theblock"],"OK")
+        self.assertEqual(len(partial["news"]["articles"]),2)
+        empty = self.news_update(lambda source:rss(source,count=0))
+        self.assertEqual(empty["news_health"]["status"],"EMPTY")
+        self.assertFalse(empty["failed"])
+        self.assertFalse(empty["news"]["articles"])
+
+    def test_clock_reversal_and_invalid_news_evidence_are_not_published(self):
+        self.news_update(rss)
+        self.now -= timedelta(seconds=1)
+        self.assertIsNone(self.app.report()["news"])
+        self.assertEqual(self.app.report()["news_health"]["status"],"UNAVAILABLE")
+        self.now = NOW
+        changed = collect_news(fetch=rss,clock=lambda:NOW)
+        changed["articles"][0]["assets"] = ["ETH"]
+        with patch("agents.analysis_app.collect_news",return_value=changed), self.assertLogs(level="WARNING"):
+            self.app.update("news")
+        self.assertEqual(self.app.report()["news"]["articles"][0]["assets"],["BTC"])
+        self.assertIn("news",self.app.failed)
 
     def test_requests_coalesce_and_throttle_upstream_failures(self):
         self.app.public = True

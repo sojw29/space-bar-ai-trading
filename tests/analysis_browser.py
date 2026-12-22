@@ -43,6 +43,20 @@ def run():
             assert page.locator("#agents .analyst").count()==6
             assert not page.locator("#brief img").count()
             assert "onerror" in page.locator("#brief").inner_text()
+            # An outage must not re-date earlier headlines or masquerade as an empty feed.
+            with app.lock:
+                app.failed.add("news")
+                app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"UNAVAILABLE"})
+            page.locator("#refresh").click()
+            page.get_by_text("수집 실패",exact=False).first.wait_for()
+            assert "onerror" in page.locator("#brief").inner_text()
+            page.locator('nav [href="#news"]').click()
+            assert "coindesk 응답 없음" in page.locator("#news-detail").inner_text()
+            with app.lock:
+                app.failed.clear()
+                app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"OK"})
+            page.locator("#refresh").click()
+            page.get_by_text("coindesk 정상",exact=False).wait_for()
             for width in (320,390,768,851,1024,1440):
                 page.set_viewport_size({"width":width,"height":850})
                 for key in ("meeting","news","test","home"):
@@ -72,6 +86,7 @@ def run():
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
+            assert report["news_health"]["status"]=="OK"
             assert len(report["closes_6h"])==73
             assert report["closes_6h"][-1]==report["close"]
             before=page.locator("#sheet").inner_text()
