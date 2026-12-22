@@ -13,7 +13,8 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_forward_votes import inspect, record
-from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing, _delayed_pair, _recent_proposals, _consensus_audit
+from agents.analysis_observers import (ObservationLog, observation_status, _attempt_timing,
+                                       _delayed_pair, _recent_proposals, _consensus_audit, _entry_reviews)
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -203,6 +204,56 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(reader.read(lambda:NOW+timedelta(minutes=5))["forecasts"]["proposals"],[proposal])
         for token in ("terms","training_sha256","features","weights","log_ratio"):
             self.assertNotIn(token,json.dumps(proposal))
+
+    def test_entry_keeps_the_signal_vote_from_pending_to_closed_without_newer_votes(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        pending = reader.read(lambda:NOW)
+        review, = pending["forecasts"]["entry_reviews"]
+        signal, = pending["forecasts"]["proposals"]
+        self.assertEqual(review,dict(close_ms=pending["close_ms"], status="VERIFIED",
+            decision="WAIT", reason="DISAGREEMENT", excluded=False, lag_us=10_000_000,
+            recorded_utc=NOW.isoformat(), votes={v["agent"]:v["decision"] for v in signal["traders"]}))
+        for step in (1,13):
+            observation(self.root,"bybit",step)
+            view = reader.read(lambda:NOW+timedelta(minutes=5*step))
+            self.assertEqual(view["forecasts"]["entry_reviews"],[review])
+            book = view["ledger"]
+            stamp = book["entry"]["open_ms"] if step==1 else book["closed"]["recent"][0]["entry_ms"]
+            self.assertEqual(stamp,review["close_ms"])
+        self.assertNotIn("training_sha256",json.dumps(review))
+
+    def test_entry_reviews_skip_neighbors_and_distinguish_recovery_delay_and_missing(self):
+        start = int(NOW.timestamp()*1000)-10_000
+        history = [dict(timestamp_ms=start+(i-55)*300000) for i in range(69)]
+        steps = [dict(next_intent=dict(side="BUY")) for _ in range(15)]
+        receipts = {i:() for i in range(54,69) if i!=55}
+        stamps = [start+i*300000 for i in range(15)]
+        ledger = dict(pending="BUY",entry=None,
+                      recent=[dict(open_ms=stamps[i],side="BUY") for i in (0,1,2,3)]+
+                             [dict(open_ms=stamps[4],side="SELL")],
+                      closed=dict(recent=[dict(entry_ms=stamps[0])]))
+        fits = [dict(training_sha256=k,joint_vote_limits=dict(excluded_consensus=excluded))
+                for k,excluded in (("old",["LONG"]),("new",[]))]
+        records = {i:(NOW+timedelta(minutes=(i-54)*5),
+                      dict(training_sha256="new",decision="LONG",reason="CONFIRMED",votes=[]))
+                   for i in range(57,68)}
+        records[54] = NOW,dict(training_sha256="old",decision="WAIT",reason="NO_CONFIRMATION",votes=[])
+        def reviews(now):
+            return _entry_reviews((history,steps,receipts),ledger,records,fits,now)
+        rows = reviews(NOW+timedelta(minutes=70))
+        self.assertEqual([row["close_ms"] for row in rows],[stamps[i] for i in (14,3,2,1,0)])
+        self.assertEqual([row["status"] for row in rows],
+                         ["AWAITING_RECORD","VERIFIED","MISSING","RECOVERED","VERIFIED"])
+        for i in (0,2,3):
+            self.assertEqual(set(rows[i]),{"close_ms","status"})
+        self.assertTrue(rows[-1]["excluded"])
+        self.assertFalse(rows[1]["excluded"])
+        self.assertEqual(rows[1]["decision"],"LONG")
+        self.assertEqual(reviews(NOW+timedelta(minutes=75))[0]["status"],"MISSING")
+        steps[0]["next_intent"] = None
+        with self.assertRaisesRegex(ValueError,"MISALIGNED_ENTRY_SIGNAL"):
+            reviews(NOW+timedelta(minutes=75))
 
     def test_consensus_audit_separates_rule_holds_and_overlapping_fit_limits(self):
         fits = [dict(training_sha256=name, joint_vote_limits=dict(excluded_consensus=excluded))
@@ -824,8 +875,15 @@ class ObservationLogTests(unittest.TestCase):
                 _attempt_timing({55:(start+timedelta(microseconds=us),"")},55,opening)
 
     def test_open_gap_can_reject_an_entry_without_debiting_funds(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        initial = reader.read(lambda:NOW)["forecasts"]["entry_reviews"][0]
         book = self.step(1,gap=True)
         self.assertEqual(book["recent"][0]["status"],"EXPOSURE_REJECTED")
+        view = reader.read(lambda:NOW+timedelta(minutes=5))
+        self.assertEqual(view["ledger"],book)
+        self.assertEqual(book["recent"][0]["open_ms"],initial["close_ms"])
+        self.assertIn(initial,view["forecasts"]["entry_reviews"])
         self.assertEqual(book["costs"]["total"],0)
         self.assertEqual((book["entry"],book["equity"]),(None,book["initial"]))
 
