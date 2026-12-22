@@ -186,7 +186,14 @@ def run_workspace(observers,mobile_webkit):
                         assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
                         page.locator("#evaluation summary").click()
                         assert page.locator("#evaluation tbody tr").count()==7
-                        assert page.locator("#evaluation .scroll").evaluate("el=>el.scrollWidth<=el.clientWidth")
+                        table = page.locator("#evaluation .scroll")
+                        for font in (["","DejaVu Sans"] if width==851 else [""]):
+                            table.evaluate("(el,font)=>el.style.fontFamily=font",font)
+                            bounds = table.evaluate("el=>[el.scrollWidth,el.clientWidth]")
+                            assert bounds[0]<=bounds[1],(width,font,bounds)
+                            assert table.locator("th,td").evaluate_all(
+                                "cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)"),(width,font)
+                        table.evaluate("el=>el.style.removeProperty('font-family')")
                         assert page.evaluate("document.body.scrollWidth<=innerWidth")
                         page.locator("#evaluation summary").click()
                     if key=="meeting":
