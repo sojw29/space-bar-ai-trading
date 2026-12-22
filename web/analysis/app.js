@@ -436,7 +436,52 @@ function directionHistory(fits,name,selected) {
   }).join('')
 }
 
+function classDifference(row) {
+  const delta=row.brier-row.frequency_brier
+  if (delta===0) return loss(0)
+  if (Math.abs(delta)<.000005) return delta>0?'0 초과 0.00001 미만':'−0.00001 초과 0 미만'
+  return (delta>0?'+':'')+loss(delta)
+}
+
+function classComparison(study) {
+  const selected=$('fit-select').selectedIndex
+  const scope=study.periods[selected-1]||study
+  const name=$('class-agent').querySelector('[aria-pressed=true]').value
+  const {scored,class_errors:errors}=scope.agents[name]
+  const title=(selected?'구간 '+selected:'전체')+' · '+name+' · '+count(scope.windows)+'개 중 '+count(scored)+'개 채점'
+  $('class-coverage').textContent=title+(scored===scope.windows?'':' · 예측이 없는 시점은 비교에서 제외')
+  const body=$('class-comparison')
+  if (!errors) {
+    body.innerHTML='<p>채점할 예측이 없어 분류별 비교를 표시할 수 없습니다.</p>'
+    return
+  }
+  const bar=(label,value,kind)=>'<div class="class-bar '+kind+'"><span>'+label+'</span>'+
+    '<svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">'+
+    '<rect width="100" height="6" fill="#edf1f7"/><rect width="'+(value*100)+'" height="6" fill="currentColor"/></svg>'+
+    '<b>'+number(value*100,2)+'%</b></div>'
+  body.innerHTML=modelLabels.map(side=>{
+    const row=errors[side]
+    return '<div class="class-result"><b>'+outcomeLabel[side]+'</b>'+
+      bar('평균 예측',row.mean_probability,'forecast')+bar('실제 비중',row.observed_frequency,'observed')+
+      bar('학습 기준',row.mean_reference,'reference')+
+      '<dl><div><dt>모델 오차</dt><dd>'+loss(row.brier)+'</dd></div>'+
+      '<div><dt>기준 오차</dt><dd>'+loss(row.frequency_brier)+'</dd></div>'+
+      '<div><dt>차이</dt><dd>'+classDifference(row)+'</dd></div></dl></div>'
+  }).join('')
+}
+
+function reportClassErrors(study) {
+  const rows=Object.entries(study.agents).map(([name,agent])=>{
+    const errors=agent.class_errors
+    const summary=errors?modelLabels.map(side=>outcomeLabel[side]+' '+classDifference(errors[side])).join(' · '):'채점 자료 없음'
+    return '<p>'+name+' · '+count(agent.scored)+'개 채점 · '+summary+'</p>'
+  })
+  return '<div id="report-class-errors"><b>전체 기간 분류별 오차 차이 · 모델 − 학습 기준</b>'+
+    rows.join('')+'<p>양수는 모델 오차가 더 큽니다. 각 모델이 예측한 시점만 집계했습니다.</p></div>'
+}
+
 function forecastCards(study) {
+  classComparison(study)
   const selected=study.periods[$('fit-select').selectedIndex-1]
   const fits=selected?[selected]:study.periods
   const {windows,outcomes,agents,first_close_ms,last_close_ms}=selected||study
@@ -496,12 +541,24 @@ function forecastEvaluation(study) {
     '<p>학습 상한이 확률 50% 또는 격차 10%p 기준 중 하나라도 밑돌면 해당 방향으로 투표할 수 없습니다. 상한이 기준 이상이어도 투표 가능성이 보장되지는 않습니다.</p>'+
     '<p>중립 확률이 가장 높으면 관망합니다. 상승 또는 하락이 우세해도 확률이 50% 미만이거나 2위와의 차이가 10%p 미만이면 확신 부족으로 관망합니다.</p>'+
     '<p>브라이어 점수는 상승·하락·중립의 예측 확률과 실제 결과의 차이를 제곱해 더한 뒤 평균한 값입니다. 낮을수록 오차가 작습니다. 각 모델의 학습 기간에 관측한 세 범주의 빈도를 비교 기준으로 사용합니다.</p>'+
+    '<div id="class-review"><div class="row"><h3>분류별 예측 오차</h3>'+
+    '<div class="switch" id="class-agent" role="group" aria-label="분류별 비교 모델">'+
+    names.map((name,i)=>'<button type="button" value="'+name+'" aria-pressed="'+(i===0)+'">'+name+'</button>').join('')+
+    '</div></div><div aria-live="polite"><p id="class-coverage"></p><div id="class-comparison"></div></div>'+
+    '<p>막대는 같은 시점의 평균 예측 확률, 실제 발생 비중, 학습 당시 기준 빈도입니다. 오차는 각 시점에서 계산한 뒤 평균합니다. 차이는 모델 오차에서 기준 오차를 뺀 값이며, 양수일수록 기준보다 오차가 큽니다.</p></div>'+
     '<details><summary>전체 기간 · 7개 시작점의 오차와 평가 방법</summary>'+
     '<p>모델 오차 다음에 기준 오차를 표시합니다. 첫 판단 시점을 0~6봉씩 옮겨 7봉 간격으로 비교합니다. 전체 기간 점수는 채점한 개수에 따라 가중 평균했습니다.</p>'+
     '<div class="scroll" tabindex="0" aria-label="시작점별 브라이어 점수"><table><thead><tr><th>시작점</th><th>대상</th>'+
     names.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+pairs+'</tbody></table></div>'+
     '<p>첫 2,016개 봉으로 학습한 뒤 288봉마다 직전 7일 자료로 갱신합니다. 판단 봉 이후 두 번째 봉과 여덟 번째 봉의 시가를 비교해 ±0.19% 이내를 중립으로 분류합니다. 채점하지 못한 예측은 평균과 관망 수에서 제외합니다.</p></details>'+
     '<p>인접한 평가 시점의 가격 구간은 겹칩니다. 과거 자료를 재생한 결과이며 실시간 예측 실적이나 수익성을 보장하지 않습니다.</p>'
+  const buttons=$('class-agent').querySelectorAll('button')
+  buttons.forEach(button=>{
+    button.onclick=()=>{
+      buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)))
+      classComparison(study)
+    }
+  })
   $('fit-select').onchange=()=>forecastCards(study)
   $('fit-map').querySelectorAll('button').forEach((button,i)=>{
     button.onclick=()=>{
@@ -1393,7 +1450,7 @@ function showReport() {
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     (frozen.evaluation?'<p id="report-evaluation">AI 예측 검증 · 별도 CSV 전체 · 결과 확인 '+count(frozen.evaluation.windows)+'개<br>'+
-      fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>':'')+
+      fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>'+reportClassErrors(frozen.evaluation):'')+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
   appendModelRecord($('report-models'),market)

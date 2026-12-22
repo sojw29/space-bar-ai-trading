@@ -56,11 +56,12 @@ class ForecastEvaluationTests(unittest.TestCase):
             r["volume"] = 0.
         result = evaluate(rows,now=NOW)
         self.assertEqual(result["agents"]["ORBIT"],dict(scored=0,directional=0,
-                         brier=None,frequency_brier=None,positive_grids=None))
+                         brier=None,frequency_brier=None,positive_grids=None,class_errors=None))
         self.assertEqual(result["agents"]["ATLAS"]["scored"],7)
         self.assertEqual(result["windows"],7)
         score = result["periods"][0]["agents"]["ORBIT"]
         self.assertEqual(score["reasons"],{"MISSING_FEATURE":7})
+        self.assertIsNone(score["class_errors"])
         for direction in score["directions"].values():
             self.assertIsNone(direction["peak_probability"])
             self.assertIsNone(direction["peak_lead"])
@@ -98,6 +99,13 @@ class ForecastEvaluationTests(unittest.TestCase):
                 scores = [(v["probabilities"],label(rows,i+1)) for i,v in zip(indices,votes)
                           if v["probabilities"] is not None]
                 self.assertEqual(agent["scored"],len(scores))
+                for k in CLASSES:
+                    detail = agent["class_errors"][k]
+                    self.assertAlmostEqual(detail["mean_reference"],ref[k])
+                    self.assertAlmostEqual(detail["mean_probability"],sum(p[k] for p,_ in scores)/len(scores))
+                    self.assertAlmostEqual(detail["observed_frequency"],sum(t==k for _,t in scores)/len(scores))
+                    self.assertAlmostEqual(detail["brier"],sum((p[k]-(t==k))**2 for p,t in scores)/len(scores))
+                    self.assertAlmostEqual(detail["frequency_brier"],sum((ref[k]-(t==k))**2 for _,t in scores)/len(scores))
                 for side in ("LONG","SHORT"):
                     direction = agent["directions"][side]
                     self.assertEqual(direction["bound"],limits["bounds"][model.name][side])
@@ -110,6 +118,25 @@ class ForecastEvaluationTests(unittest.TestCase):
                                        for p,t in scores for k in CLASSES)/len(scores))
                 self.assertAlmostEqual(agent["frequency_brier"],sum((ref[k]-int(k==t))**2
                                        for _,t in scores for k in CLASSES)/len(scores))
+
+        for name, agent in result["agents"].items():
+            for side, detail in agent["class_errors"].items():
+                for field, value in detail.items():
+                    expected = sum(p["agents"][name]["class_errors"][side][field] *
+                                   p["agents"][name]["scored"] for p in (first,second))/agent["scored"]
+                    self.assertAlmostEqual(value, expected)
+            for field in ("brier","frequency_brier"):
+                self.assertAlmostEqual(sum(row[field] for row in agent["class_errors"].values()),agent[field])
+
+    def test_score_equivalence_alone_cannot_hide_conflicting_class_means(self):
+        rows = history(TRAIN_BARS+15)
+        run = historical(rows)
+        profile = run["timing_sensitivity"]["grids"][3]["agents"]["ORBIT"]["forecast_profile"]
+        for field in ("mean_reference","mean_probabilities","observed_frequencies"):
+            with self.subTest(field=field), patch("agents.analysis_evaluation.historical",return_value=run), \
+                    patch.dict(profile[field], LONG=.125, SHORT=.875, WAIT=0.):
+                with self.assertRaisesRegex(ValueError,"FORECAST_CLASS_MEAN_MISMATCH"):
+                    evaluate(rows,now=NOW)
 
     def test_pending_only_fit_has_no_score_and_cannot_shift_the_cutoff(self):
         rows = history(TRAIN_BARS+288+7)
@@ -126,6 +153,7 @@ class ForecastEvaluationTests(unittest.TestCase):
         agents = evaluate(rows,now=NOW)["periods"][0]["agents"]
         for agent in agents.values():
             self.assertEqual(agent["reasons"],{"INSUFFICIENT_TRAINING":7})
+            self.assertIsNone(agent["class_errors"])
             self.assertEqual(agent["scored"],0)
             for d in agent["directions"].values():
                 self.assertEqual(d,dict(bound=None,peak_probability=None,peak_lead=None,votes=0))
