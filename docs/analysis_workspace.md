@@ -168,6 +168,34 @@ follow UTC even if display times use KST. Model votes and news never
 enter the simulation. No real funds, exchange account or orders are
 involved.
 
+### Reading paper loss limits
+
+**손실 한도 점검** and `observations[venue].ledger.levels` in the JSON
+report use the settlement checker from the same read-only audit as the
+position and fill list. This opt-in projection leaves the default audit
+and replay outputs unchanged. A failed audit clears the levels. Delayed
+and disconnected views identify the last verified values.
+
+- The date is the UTC **opening date** of the latest five-minute bar,
+  even when the close falls at midnight or display times use KST.
+  Starting equity is the preceding close's mark, or the initial balance
+  for a new simulation. Daily P&L includes the change in open positions.
+- The daily floor uses that starting equity. The drawdown floor uses
+  the highest marked equity reached since the simulation began, including
+  the initial balance. The displayed drawdown is measured at the latest
+  audited close. Maximum drawdown remains a separate historical figure.
+- Each signed difference is marked equity less the respective floor in
+  simulated USDT. A positive difference can coexist with **중단 유지**.
+  The daily stop persists for the rest of the UTC bar day. A drawdown
+  halt persists through subsequent days. The flags come from the
+  unrounded checker state, including when both limits have triggered.
+- An open position shows stop and take-profit close thresholds based
+  on its simulated entry fill, plus the holding limit close time.
+  A pending entry has no thresholds. A rejected exit retains the
+  original position and thresholds until a successful exit. These are
+  simulation conditions only. They do not specify an executable price
+  or guarantee that a simulated fill will occur.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**

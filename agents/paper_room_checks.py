@@ -168,6 +168,16 @@ class Settlement:
                 "held_bars":self.held, "limit_bars":POLICY["max_holding_bars"],
                 "limit_close_ms":self.entry_ms + POLICY["max_holding_bars"] * INTERVAL_MS}
 
+    def levels(self):
+        """Read the same close, UTC opening day and latched stops used in close()."""
+        return dict(day_start_ms=self.day * 86_400_000, day_open=self.day_open,
+                    day_pnl=self.mark - self.day_open, daily_stopped=self.stopped,
+                    daily_floor=self.day_open * (1 - POLICY["daily_loss"]),
+                    peak=self.peak, current_drawdown_pct=100 * (1 - self.mark / self.peak),
+                    drawdown_floor=self.peak * (1 - POLICY["drawdown"]),
+                    drawdown_halted=self.drawdown >= POLICY["drawdown"],
+                    protection=self.protection())
+
     def reconcile(self, summary):
         amounts = {"realized_pnl":self.flat_cash-INITIAL_EQUITY, "total_fees":self.fees,
                    "marked_equity":self.mark, "return_pct":100*(self.mark/INITIAL_EQUITY-1),
@@ -186,7 +196,7 @@ class Settlement:
                 "unrealized":self.mark-self.flat_cash if self.quantity else 0.}
 
 
-def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False):
+def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False, with_levels=False):
     """Check the reconstructed trace against policy independently of decision labels."""
     pending = None
     ledger = Settlement(stress)
@@ -218,10 +228,13 @@ def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False)
         if guard:
             guarded += 1
         pending = step["next_intent"]
-    return {"checked_bars":len(steps), "buys":buys,"sells":ledger.closed,"rejected":ledger.rejections,
+    result = {"checked_bars":len(steps), "buys":buys,"sells":ledger.closed,"rejected":ledger.rejections,
             "settlement":ledger.costs(),
             "guarded_bars":guarded,"active_guard":guard,"exits_pending":bool(
                 pending and pending["side"]=="SELL")}
+    if with_levels:
+        result["levels"] = ledger.levels()
+    return result
 
 
 def assess(report, trial=None):

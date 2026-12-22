@@ -185,6 +185,12 @@ def run_workspace(observers,mobile_webkit):
             assert "매수 대기" in page.locator("#paper-risk").inner_text()
             assert "10,000" in page.locator("#paper-equity").inner_text()
             assert "체결 시도가 없습니다" in page.locator("#paper-trades").inner_text()
+            levels = page.locator("#paper-levels")
+            assert "2025-01-01 UTC" in levels.inner_text()
+            assert levels.locator(".stats b").all_text_contents()==[
+                "10,000.00","0.0000","9,800.00","+200.0000",
+                "10,000.00","0.0000%","9,500.00","+500.0000"]
+            assert not page.locator(".exit-levels").count()
             for width in (320,390,768,851,1024,1440):
                 page.set_viewport_size({"width":width,"height":850})
                 assert page.evaluate("document.body.scrollWidth<=innerWidth")
@@ -193,6 +199,7 @@ def run_workspace(observers,mobile_webkit):
             page.context.set_offline(True)
             page.locator("#paper-message.warning").wait_for()
             assert "연결 끊김" in page.locator("#health").inner_text()
+            assert "이전 검산 기록" in levels.inner_text()
             page.context.set_offline(False)
             page.locator("#health.good").wait_for()
             page.locator('nav [href="#home"]').click()
@@ -335,6 +342,9 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["okx"]["coverage"]["market"]["bars"]==1
             assert report["observations"]["okx"]["status"]=="CURRENT"
             assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
+            for venue in ("okx","bybit"):
+                assert (report["observations"][venue]["ledger"]["levels"]==
+                        app.observations[venue]["ledger"]["levels"])
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]
@@ -373,6 +383,18 @@ def run_workspace(observers,mobile_webkit):
             assert "매수 · 체결" in page.locator("#paper-trades li").inner_text()
             assert "직접 관측" in page.locator("#paper-trades li").inner_text()
             assert "보유 중" in page.locator("#paper-risk").inner_text()
+            book = app.observations["okx"]["ledger"]
+            protection = book["levels"]["protection"]
+            exits = page.locator(".exit-levels")
+            assert f'{protection["stop_close"]:.4f}' in exits.inner_text()
+            assert f'{protection["take_close"]:.4f}' in exits.inner_text()
+            assert "2025-01-01 13:00 UTC" in exits.inner_text()
+            assert f'{book["equity"]-book["initial"]:.4f}' in levels.inner_text()
+            day = levels.inner_text()
+            page.locator("#zone").click()
+            assert "2025-01-01 22:00 KST" in exits.inner_text()
+            assert levels.inner_text()==day
+            page.locator("#zone").click()
             assert page.locator("#health.good").is_visible()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             page.locator('nav [href="#home"]').click()

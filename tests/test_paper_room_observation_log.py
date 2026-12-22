@@ -153,11 +153,33 @@ class ObservationLogTests(unittest.TestCase):
         self.assertAlmostEqual(costs["unrealized"],(book["close"]-99.99)*book["quantity"]-costs["total"])
         self.assertAlmostEqual(book["equity"],book["initial"]+costs["unrealized"])
 
+    def test_optional_levels_preserve_the_default_audit_and_follow_actual_fills(self):
+        before = self.read()["ledger"]["levels"]
+        self.assertIsNone(before["protection"])
+        self.assertEqual((before["day_open"],before["peak"],before["day_pnl"]),(10000,10000,0))
+        self.assertEqual((before["daily_floor"],before["drawdown_floor"]),(9800,9500))
+        book = self.step(1)
+        entry = book["entry"]
+        levels = book["levels"]
+        self.assertEqual(levels["day_pnl"],book["equity"]-book["initial"])
+        self.assertAlmostEqual(levels["current_drawdown_pct"],book["drawdown_pct"])
+        protection = levels["protection"]
+        self.assertAlmostEqual(protection["stop_close"],entry["price"]*.994)
+        self.assertAlmostEqual(protection["take_close"],entry["price"]*1.018)
+        self.assertEqual(protection["limit_close_ms"],entry["open_ms"]+3600000)
+        standard = audit(self.paths[0],poll_log=self.paths[1])
+        extended = audit(self.paths[0],poll_log=self.paths[1],with_levels=True)
+        self.assertEqual(extended["risk_checks"].pop("levels"),levels)
+        self.assertEqual(extended,standard)
+
     def test_daily_stop_and_rejected_exit_do_not_flatten_until_filled(self):
         first = self.step(1,drop=70.,dry=1)
         self.assertEqual((first["guard"],first["pending"]),("DAILY_STOP","SELL"))
         second = self.step(2,drop=70.,dry=1)
         self.assertEqual(second["quantity"],first["quantity"])
+        self.assertTrue(second["levels"]["daily_stopped"])
+        self.assertGreater(second["equity"],second["levels"]["daily_floor"])
+        self.assertEqual(second["levels"]["protection"]["entry_ms"],first["entry"]["open_ms"])
         attempt = second["recent"][0]
         self.assertEqual(attempt["status"],"CAPACITY_REJECTED")
         self.assertTrue(all(attempt[k] is None for k in ("price","fee","quantity")))
@@ -167,10 +189,14 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual((last["entry"],last["pending"],last["quantity"]),(None,None,0))
         self.assertAlmostEqual(last["costs"]["realized"],last["equity"]-last["initial"])
         self.assertEqual(last["costs"]["unrealized"],0)
+        self.assertIsNone(last["levels"]["protection"])
 
     def test_entry_survives_recent_attempt_limit_and_drawdown_halt(self):
         book = self.step(11,drop=10.,dry=11)
         self.assertEqual(book["guard"],"DRAWDOWN_HALT")
+        self.assertTrue(book["levels"]["drawdown_halted"])
+        self.assertGreater(book["equity"],book["levels"]["drawdown_floor"])
+        self.assertLess(book["levels"]["current_drawdown_pct"],book["drawdown_pct"])
         self.assertEqual(book["entry"]["held_bars"],11)
         self.assertEqual((len(book["recent"]),book["rejected"]),(8,10))
         self.assertTrue(all(e["status"]=="CAPACITY_REJECTED" for e in book["recent"]))

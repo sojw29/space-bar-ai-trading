@@ -43,7 +43,7 @@ def watch_inputs(database, poll_log=None, *, changed="SESSION_INPUT_CHANGED"):
 
 
 def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None,
-          news_window=None):
+          news_window=None, with_levels=False):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -129,7 +129,8 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
     result = {"source":source,"bars":len(stored),"observations":count,"backfilled":backfilled,
             "observation_span_seconds":elapsed,"degraded_news_observations":degraded,
             "news_health": headlines.report(),
-            "risk_checks": verify_risk(rebuilt["timeline"],history,summaries=rebuilt["summaries"]),
+            "risk_checks": verify_risk(rebuilt["timeline"],history,summaries=rebuilt["summaries"],
+                                       with_levels=with_levels),
             "continuous_market_day":elapsed >= 86400 and backfilled == 0,
             "reconciled":True,"summary":rebuilt["summary"],"latest_utc":previous_time.isoformat(),
             "paper_only":True,"orders_enabled":False,"strategy_approved":False}
