@@ -134,13 +134,42 @@ function backtest() {
     (!trial.executions.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
 }
 
-function news() {
-  const feed=data.news
-  $('feeds').textContent='제목 기반 분류 · 매매 판단에서 제외합니다. '+(feed?'수집 '+time(feed.observed)+' · '+Object.entries(feed.sources).map(([k,v])=>k+' '+v.status).join(' / '):'')
-  const items=(feed?.articles||[]).filter(a=>Date.parse(data.asof)-Date.parse(a.published_claim_utc)<=86400000)
+const feedLabels={OK:'정상',PARTIAL:'일부 수집',STALE:'기간 초과',EMPTY:'기사 없음',INVALID:'검증 실패',UNAVAILABLE:'응답 없음'}
+const newsLabels={OK:'수집 완료',PARTIAL:'일부 출처만 확인',DELAYED:'갱신 지연',EMPTY:'최근 기사 없음',
+  UNAVAILABLE:'수집 실패',PENDING:'수집 중',DISABLED:'수집 꺼짐'}
+
+function elapsedMs() {
+  // Some mobile browsers suspend the monotonic clock during sleep.
+  return Math.max(performance.now()-received,Date.now()-wallStart)
+}
+
+let shownNews
+function news(force=false) {
+  const feed=data.news, check=data.news_health
+  const now=Date.parse(data.asof)+elapsedMs()
+  const items=(feed?.articles||[]).filter(a=>{
+    const age=now-Date.parse(a.published_claim_utc)
+    return age>=0 && age<=86400000
+  })
+  const status=lost || checking ? 'OFFLINE' :
+    feed && check.status!=='UNAVAILABLE' && now-Date.parse(feed.observed)>=300000 ? 'DELAYED' : check.status
+  const key=[status,items.length,feed?.observed,check.checked,data.pending.includes('news')].join('/')
+  if (!force && shownNews===key) return
+  shownNews=key
+  const state=status==='OFFLINE'?'연결 확인 대기':newsLabels[status]
+  const label=$('news-status')
+  label.textContent=state+(feed?' · '+time(feed.observed,false):'')
+  label.classList.toggle('warning',['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
+  const sources=Object.entries(check.sources||{}).map(([k,v])=>k+' '+feedLabels[v]).join(' / ')
+  $('feeds').textContent='제목 기반 분류 · 매매 판단에서 제외합니다.'
+  $('news-detail').textContent=[state,feed?'표시 자료 '+time(feed.observed):'',
+    check.checked && check.checked!==feed?.observed?'수집 시도 '+time(check.checked):'',sources].filter(Boolean).join(' · ')
+  const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
+    DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
+    DELAYED:'뉴스 갱신이 지연되고 있습니다.'}
   for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
     el.replaceChildren()
-    if (!items.length) el.textContent=data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.'
+    if (!items.length) el.textContent=data.pending.includes('news')?'뉴스를 수집하고 있습니다.':emptyMessage[status]||'최근 24시간 내 확인된 헤드라인이 없습니다.'
     for (const item of items.slice(0,count)) {
       const node=document.createElement('div')
       node.className='story'
@@ -164,9 +193,7 @@ function news() {
 }
 
 function currentBar() {
-  // Some mobile browsers suspend the monotonic clock during sleep.
-  const elapsed=Math.max(performance.now()-received,Date.now()-wallStart)
-  const age=Date.parse(data.asof)+elapsed-data.market.close_ms
+  const age=Date.parse(data.asof)+elapsedMs()-data.market.close_ms
   return data.status==='CURRENT' && age>=0 && age<300000
 }
 
@@ -180,7 +207,8 @@ function health() {
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data?.failed.includes('market')) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
-  if (data?.failed.includes('news')) alerts.push('뉴스 갱신 실패')
+  if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
+  if (data && (page==='home' || page==='news')) news()
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
   $('reissue').disabled=!data || lost || checking
@@ -231,7 +259,7 @@ function render() {
   if (page==='home') priceChart()
   if (page==='meeting' || page==='home') meeting()
   if (page==='test' || page==='home') backtest()
-  if (page==='news' || page==='home') news()
+  if (page==='news' || page==='home') news(true)
 }
 
 function navigate() {
@@ -339,7 +367,7 @@ function showReport() {
     frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
-      close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
+      news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }

@@ -67,6 +67,24 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+## Headline availability
+
+The workspace reuses the paper observer's source, timestamp, category
+and evidence checks before selecting up to 12 articles. The home card
+shows the collection time of the displayed list. The news page also
+shows the latest checked source states and a separate check time if an
+outage left an older list on screen. The report JSON records both
+`news` and `news_health` as of its snapshot.
+
+- A failed read from every source or an invalid batch leaves the last
+  verified collection in memory with an unavailable warning. A valid
+  empty collection can clear it. Partial coverage and an overdue refresh
+  (five minutes) have separate labels.
+- The API and the active page exclude headlines outside the 24 hours
+  before their respective observation and display times. Headlines remain
+  contextual only. These checks do not verify the truth of a story, its
+  market impact or rights to redistribute it.
+
 ## Preview server capacity
 
 The private app requests a 32-connection listen backlog and accepts at

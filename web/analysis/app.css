@@ -96,6 +96,9 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .analyst small{font-size:12px}
 .analyst b{min-width:55px}
 .analyst .signal{margin-left:auto;font-size:12px;padding:4px 11px}
+#news-status{display:block;margin-top:12px}
+#news-status.warning{color:#8c5400}
+#news-detail{margin-top:6px;line-height:1.65;overflow-wrap:anywhere}
 .story{display:flex;align-items:baseline;gap:16px;line-height:1.6;border-bottom:1px solid var(--border);padding:16px 0}
 .story:last-child{border:0;padding-bottom:0}
 .story strong{font-size:12px;color:var(--blue);text-transform:capitalize;min-width:88px}

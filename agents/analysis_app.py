@@ -1,6 +1,6 @@
 """Private BTC research workspace. Public reads are opt-in and fixed to Bybit."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +18,8 @@ from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicator
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
 from agents.paper_room_advisors import TRAIN_BARS, train
 from agents.paper_room_checks import verify_risk
-from agents.paper_room_news import collect_news
+from agents.paper_room_news import MAX_AGE, collect_news
+from agents.paper_room_news_health import NewsHistory, source_states
 from agents.paper_room_timing import slot_ms
 
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
@@ -79,6 +80,7 @@ class Research:
         self.trial_path = "/api/trials/" + sha256(self.trial_bytes).hexdigest()
         self.latest = None
         self.news = None
+        self.news_check = None
         self.lock = Lock()
         self.next_attempt = {"market": 0, "news": 0}
         self.pending = set()
@@ -101,9 +103,45 @@ class Research:
         view["technical"] = indicators("BTCUSDT", lambda _: raw, now=before)
         return view
 
+    def read_news(self):
+        started = self.clock()
+        result = collect_news(clock=self.clock)
+        checked = self.clock()
+        if not 0 <= (checked-started).total_seconds() < 300:
+            raise ValueError("INVALID_NEWS_WINDOW")
+        # Validate the complete collection before taking the display slice.
+        NewsHistory().append(result, started, checked)
+        states = source_states(result["sources"])
+        check = dict(checked=checked.isoformat(), sources=states)
+        if all(status in ("INVALID", "UNAVAILABLE") for status in states.values()):
+            return check, None
+        feed = dict(sources=result["sources"], articles=result["articles"][:12],
+                    observed=check["checked"], degraded=result["degraded"])
+        return check, feed
+
+    def news_view(self, now):
+        feed = self.news
+        check = self.news_check or {}
+        if feed:
+            age = now-datetime.fromisoformat(feed["observed"])
+            items = [a for a in feed["articles"] if
+                     now-MAX_AGE <= datetime.fromisoformat(a["published_claim_utc"]) <= now]
+            feed = dict(feed, articles=items) if age >= timedelta(0) else None
+        if "news" in self.failed or (self.news and not feed):
+            status = "UNAVAILABLE"
+        elif not feed:
+            status = "PENDING" if self.public else "DISABLED"
+        elif age >= timedelta(minutes=5):
+            status = "DELAYED"
+        elif not items:
+            status = "EMPTY"
+        else:
+            status = "PARTIAL" if feed["degraded"] else "OK"
+        return feed, dict(check, status=status)
+
     def update(self, key):
         try:
-            result = self.read_market() if key == "market" else collect_news(clock=self.clock)
+            result = self.read_market() if key == "market" else self.read_news()
             with self.lock:
                 if key == "market":
                     if result["close_ms"] != slot_ms(self.clock()):
@@ -116,13 +154,18 @@ class Research:
                             raise ValueError("CLOSED_BAR_CHANGED")
                     self.latest = result
                 else:
-                    self.news = dict(sources=result["sources"], articles=result["articles"][:12],
-                                     observed=self.clock().isoformat(), degraded=result["degraded"])
+                    self.news_check, feed = result
+                    if feed is None:
+                        self.failed.add(key)
+                        return
+                    self.news = feed
                 self.failed.discard(key)
         except Exception as exc:
             logging.warning("Unavailable %s (%s)", key, type(exc).__name__)
             with self.lock:
                 self.failed.add(key)
+                if key == "news":
+                    self.news_check = None
         finally:
             with self.lock:
                 self.pending.discard(key)
@@ -139,11 +182,12 @@ class Research:
                         self.pending.add(key)
                         self.next_attempt[key] = monotonic() + interval
                         Thread(target=self.update, args=(key,), daemon=True).start()
+            news, news_health = self.news_view(now)
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
-                        market=self.latest or self.archive, news=self.news,
+                        market=self.latest or self.archive, news=news, news_health=news_health,
                         history=self.quality, trials_path=self.trial_path)
 
 
