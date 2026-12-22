@@ -1184,8 +1184,8 @@ Enable the sandbox only on a private origin. Pass
 `--sandbox-dir /path/outside/the/repository` to the analysis app. Use
 a new directory or an existing owner-only directory (mode 0700). Omit
 the option to disable the sandbox. The original desktop APIs keep their
-read-only contract. Only the new app's exact `POST /api/sandbox` route
-can write preview data. In loopback mode use the exact
+read-only contract. The new app's exact `POST /api/sandbox` route is the
+only HTTP write path for trial profiles. In loopback mode use the exact
 `http://127.0.0.1:PORT` origin. In Cloud the expected origin is the
 configured HTTPS portal. Use a separate test identity for each trial.
 
@@ -1229,11 +1229,27 @@ profile to ask the server for current state.
 
 ### Trial records and retention
 
-- The service issues at most 32 concurrent trial profiles. Trial access
-  expires after seven days. Expired rows are removed on a subsequent
-  successful account request. Deletion removes the account, saved analysis
-  and test receipts in one transaction. This does not securely erase
-  storage media or remove prior downloads or environment backups.
+- The service issues at most 32 concurrent trial profiles. Access ends
+  seven days after creation even if the user just signed in or upgraded
+  a test plan. Export needed records before that deadline. Manual account
+  deletion and trial expiry both remove the profile, its saved analysis
+  and test receipts together in a single SQLite transaction.
+- Opening the sandbox sweeps expired trials before serving traffic.
+  While the analysis server runs, one maintenance thread checks every
+  five minutes even without HTTP requests. It also clears expired session
+  hashes without deleting the trial or its records. Successful account
+  write transactions apply the same cleanup. The read-only session
+  check never performs maintenance. No sandbox means no worker.
+- A locked or unavailable store defers the background pass. The worker
+  logs a warning without account details and retries after one minute.
+  A failed transaction rolls back. No new account file is created by the
+  worker. Check storage availability and permissions on recurring warnings.
+  Server suspension or storage errors may delay deletion. Access checks
+  still enforce expiry independently of the worker.
+- SQLite secure deletion is enabled for these transactions. This is
+  logical deletion from the active store. It cannot guarantee erasure
+  of storage media, journals, environment backups or downloaded files.
+  Backup retention and user privacy review remain release requirements.
 - A save requires the close and `snapshot_id` shown by the current app.
   The ID covers the stored market and model evidence, status, source and
   trial digest, excluding the changing query time. The account dialog
