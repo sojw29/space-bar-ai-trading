@@ -155,12 +155,16 @@ function analyst(vote, detail='') {
     (detail?'<div>'+detail+'</div>':'')+'<span class="signal '+d+'">'+decision[d]+'</span></div>'
 }
 
+function ruleInputs(bars) {
+  const prior=bars.slice(-21,-1)
+  return {low_20:Math.min(...prior.map(r=>r.low)),high_20:Math.max(...prior.map(r=>r.high)),close_5_ago:bars.at(-6).close}
+}
+
 function analysisNotes({bars, meeting, close, rule_inputs:inputs}) {
   const {commander,metrics:m}=meeting.analysis
   if (bars) {
     close=bars.at(-1).close
-    const prior=bars.slice(-21,-1)
-    inputs={low_20:Math.min(...prior.map(r=>r.low)),high_20:Math.max(...prior.map(r=>r.high)),close_5_ago:bars.at(-6).close}
+    inputs=ruleInputs(bars)
   }
   const absent='이전 기록에 가격 근거가 저장되지 않았습니다.'
   return {
@@ -190,15 +194,77 @@ function excludedDirections(market) {
   return excluded.map(side=>decision[side]).join('·')+' 합의 불가'
 }
 
+// Use the verified features from this ballot, never the latest chart or rounded metrics.
+const modelLabels=['LONG','WAIT','SHORT']
+const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
+const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
+
+function modelInputs({agent,features:f}) {
+  if (!Array.isArray(f) || f.length!==3 || !f.every(Number.isFinite)) return []
+  const value=n=>(n>0?'+':'')+(n!==0 && Math.abs(n)<.00005?n.toExponential(2):number(n,4))
+  const pct=n=>value(n)+'%'
+  if (agent==='ATLAS') return [['5봉 전 대비',pct(f[0])],['MA 20 대비',pct(f[1])],['MA 50 대비 MA 20',pct(f[2])]]
+  if (agent==='ORBIT') return [['거래량 배수 − 1',value(f[0])],['시가 대비',pct(f[1])],['거래량 가중값',value(f[2])]]
+  if (agent==='ECHO') return [['가격 위치',value(f[0])],['상단 돌파',f[1]?'예':'아니요'],['하단 이탈',f[2]?'예':'아니요']]
+  return []
+}
+
+function modelAlignment({meeting,models}) {
+  const side=meeting.verdict
+  const group=(label,direction)=>{
+    const names=models.votes.filter(v=>v.decision===direction).map(v=>v.agent)
+    return label+' '+(names.join(', ')||'없음')
+  }
+  const directional=side==='WAIT'
+    ? ['규칙 방향 제안 없음',group('상승','LONG'),group('하락','SHORT')]
+    : ['규칙 '+decision[side]+' 제안',group('지지',side),group('반대',side==='LONG'?'SHORT':'LONG')]
+  return [...directional,group('관망','WAIT')].join(' · ')
+}
+
+function peerNote(v,peers) {
+  if (v.decision==='WAIT') return '관망 표는 지지·반대로 집계하지 않습니다.'
+  if (!peers) return '동료 검토 기록 없음'
+  return '동료 지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음')
+}
+
+// Reports and archived meetings share a compact text-only view of their own snapshot.
+function appendModelRecord(parent,market) {
+  const {models}=market
+  function add(tag,text,container=parent) {
+    const node=document.createElement(tag)
+    node.textContent=text
+    container.append(node)
+    return node
+  }
+  if (!models) {
+    add('p',reviewMessage(market))
+    return
+  }
+  add('p',[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · '))
+  add('p',modelAlignment(market)).className='model-alignment'
+  for (const vote of models.votes) {
+    const row=add('div','')
+    row.className='saved-model'
+    add('b',vote.agent+' · '+decision[vote.decision]+' · '+reason[vote.reason],row)
+    const inputs=modelInputs(vote)
+    add('small',inputs.map(pair=>pair.join(' ')).join(' · ')||'입력값 없음',row).className='model-values'
+    if (vote.probabilities) add('small',modelLabels.map(side=>
+      outcomeLabel[side]+' '+number(vote.probabilities[side]*100,1)+'%').join(' · '),row)
+    add('small',peerNote(vote,models.peer_reviews.find(peer=>peer.agent===vote.agent)),row)
+  }
+  add('p',modelTarget)
+  add('p',inputGuide)
+}
+
 function modelCard(v,peers) {
   const scores=v.probabilities
-  const labels=['LONG','WAIT','SHORT']
-  const distribution=scores?'<div class="probability">'+labels.map(side=>
+  const inputs=modelInputs(v)
+  const evidence=inputs.length?'<dl class="model-inputs" aria-label="모델 입력값">'+inputs.map(([label,value])=>
+    '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>').join('')+'</dl>':'<p>입력값 없음</p>'
+  const distribution=scores?'<div class="probability">'+modelLabels.map(side=>
     '<div><small>'+outcomeLabel[side]+'</small><b>'+number(scores[side]*100,1)+'%</b></div>').join('')+
     '</div><div class="track" aria-hidden="true"><div class="up"></div><div></div><div class="down"></div></div>':''
-  const peerNote=v.decision==='WAIT'?'관망 표는 지지·반대로 집계하지 않습니다.':
-    '지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음')
-  return '<article>'+analyst(v)+distribution+'<p>'+reason[v.reason]+'</p><p>'+peerNote+
+  return '<article>'+analyst(v)+evidence+distribution+'<p>'+reason[v.reason]+'</p><p>'+peerNote(v,peers)+
     '</p><small>학습 표본 '+number(v.training_samples,0)+'개</small></article>'
 }
 
@@ -211,8 +277,10 @@ function modelReview(market) {
     '</b><p>해당 방향은 어떤 입력에서도 두 모델이 투표 기준을 함께 충족할 수 없습니다. 재학습 후 달라질 수 있습니다.</p></div>':''
   const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i])).join('')
   return '<section id="model-review">'+header+
-    '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 분류한 뒤 서로의 방향 표를 검토합니다. 표시된 확률은 거래 승률이 아닙니다.</p>'+
+    '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 판단합니다. '+modelTarget+'</p>'+
+    '<p class="model-alignment">'+modelAlignment(market)+'</p>'+
     warning+'<div class="model-cards">'+cards+'</div>'+
+    '<details><summary>모델 입력값 계산 방법</summary><p>'+inputGuide+'</p></details>'+
     '<p>상승 또는 하락 확률이 가장 높고 50% 이상이며, 두 번째 확률과 10%p 이상 차이가 나야 방향을 제시합니다.</p>'+
     '<p>'+(check.daily?'288봉마다 갱신 · 최근 7일 학습':'고정 학습')+' · 마지막 학습 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+
     '<br>'+(check.daily?'누적 자료':'학습 자료')+'와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
@@ -256,7 +324,7 @@ function meeting() {
     const tracks=$('model-review').querySelectorAll('article')
     models.votes.forEach((vote,index)=>{
       const parts=tracks[index].querySelectorAll('.track div')
-      parts.forEach((part,i)=>part.style.flexGrow=vote.probabilities[['LONG','WAIT','SHORT'][i]])
+      parts.forEach((part,i)=>part.style.flexGrow=vote.probabilities[modelLabels[i]])
     })
   }
 }
@@ -1065,7 +1133,7 @@ async function refresh() {
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
-        analysisNotes,decision,outcomeLabel,reason,number,excludedDirections,reviewMessage,downloadJSON
+        analysisNotes,decision,reason,number,appendModelRecord,downloadJSON
       }))
         .catch(()=>{accountModule=null})
     }
@@ -1178,7 +1246,7 @@ function showReport() {
     const now=viewTime()
     frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
-      market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),
+      market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},trials:trials.map(t=>({...t,equity:undefined})),
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       chart_incidents:data.chart_incidents||{},
@@ -1206,10 +1274,7 @@ function showReport() {
     (d?'고점 '+time(d.peak_close_ms)+' → 저점 '+time(d.trough_close_ms)+' · '+number(d.change,4)+' USDT · ':'')+
     drawdownPeriod(d)+'</p>').join('')
   const votes=agents.map(v=>'<div><b>'+v.agent+'</b><small>'+role[v.agent]+' · '+decision[v.decision]+'</small></div>').join('')
-  const feedback=models ? models.votes.map((v,i)=>{
-    const peers=models.peer_reviews[i]
-    return v.agent+' '+decision[v.decision]+(peers.opposition.length?' (반대 '+peers.opposition.join(', ')+')':'')
-  }).join(' · ')+' — '+[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · ') : reviewMessage(market)
+  const notes=analysisNotes({...market,close})
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
@@ -1218,13 +1283,15 @@ function showReport() {
     '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
-    '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p>'+
+    '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
     '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+  appendModelRecord($('report-models'),market)
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')

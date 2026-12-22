@@ -6,7 +6,7 @@ const message = {approve_test:'승인 처리했습니다.',decline_test:'거절 
   save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'체험 계정과 저장 자료를 삭제했습니다.'}
 
 export function attach(current, format, helpers) {
-  const {analysisNotes,decision:verdict,outcomeLabel,reason,number,excludedDirections,reviewMessage,downloadJSON}=helpers
+  const {analysisNotes,decision:verdict,reason,number,appendModelRecord,downloadJSON}=helpers
   const stamp=ms=>format(ms)+' '+$('zone').textContent
   const dialog = $('sandbox')
   const open = $('profile')
@@ -58,21 +58,7 @@ export function attach(current, format, helpers) {
         element('small',notes[vote.agent],row)
       }
       element('h4','모델 교차 검토 · '+(models?verdict[models.decision]:'미제공'),sheet)
-      if (models) {
-        element('p',[reason[models.reason],excludedDirections(doc)].filter(Boolean).join(' · '),sheet)
-        for (const vote of models.votes) {
-          const row=element('div','',sheet)
-          row.className='saved-model'
-          element('b',vote.agent+' · '+verdict[vote.decision],row)
-          element('small',reason[vote.reason],row)
-          if (vote.probabilities) element('small',['LONG','WAIT','SHORT'].map(side=>
-            outcomeLabel[side]+' '+number(vote.probabilities[side]*100,1)+'%').join(' · '),row)
-          const peer=models.peer_reviews.find(p=>p.agent===vote.agent)
-          if (peer?.opposition.length) element('small','반대 · '+peer.opposition.join(', '),row)
-          if (peer?.support.length) element('small','지지 · '+peer.support.join(', '),row)
-        }
-        element('p','확률은 가격 방향에 대한 모델 추정치입니다. 거래 승률을 나타내지 않습니다.',sheet)
-      } else element('p',reviewMessage(doc),sheet)
+      appendModelRecord(sheet,doc)
       const download=element('button','저장한 회의록 JSON',sheet)
       download.onclick=()=>downloadJSON(doc,'SPACE-BAR-MEETING-'+doc.close_ms+'.json')
       if (key) {

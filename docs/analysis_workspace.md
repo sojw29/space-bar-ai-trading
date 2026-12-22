@@ -577,6 +577,25 @@ suppresses the three-model review for that bar. There is no partial
 quorum. Missing model evidence can lead to a verified abstention.
 A verified calculation does not establish predictive accuracy.
 
+The meeting, frozen report and saved records display the features from
+each verified ballot. ATLAS compares the close with five bars ago and
+with SMA20, then compares SMA20 with SMA50. ORBIT uses the volume
+multiple over the preceding 20 bars (capped at four) minus one, the
+open-to-close percent change, and that change times the capped multiple.
+The price changes are clipped to ±3% before weighting. ECHO maps the
+prior 20-bar low and high to −1 and +1, clips the position to ±2, and
+records strict breaks above and below that range. Missing inputs stay
+unavailable, including when viewing an older record. The report keeps
+the three rule reference prices in `market.rule_inputs` without the bars.
+
+The group summary compares model votes with the final rule verdict
+after risk and volume checks. A WAIT verdict has no direction to
+support or oppose. Model abstentions never count toward agreement.
+The peer lines compare each directional vote to its fellow models.
+Class probabilities refer to the move between the next open and the
+open six bars later, with ±0.19% inclusive classified as neutral.
+They do not measure the likelihood of a profitable trade.
+
 The account snapshot and report JSON include the model check status.
 The in-memory view is evaluated on demand. It never creates or extends
 a forecast journal, and the separate supervised observation is unchanged.

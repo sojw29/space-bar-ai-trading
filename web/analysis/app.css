@@ -312,6 +312,12 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #model-review .analyst i{width:30px;height:30px}
 #model-review .analyst small{white-space:nowrap}
 #model-review .analyst .signal{white-space:nowrap;padding:4px 8px}
+#model-review .model-alignment,.saved-meeting .model-alignment,#sheet .model-alignment{background:#eff4ff;color:#294eac;border-radius:9px;padding:10px 12px;margin-top:12px;font-weight:600}
+#model-review summary{cursor:pointer;color:#365788;font-weight:600;font-size:13px;padding:9px 0}
+.model-inputs{background:var(--wash);border-radius:9px;margin:14px 0 0;padding:9px 12px;font-size:13px}
+.model-inputs div{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:3px 0}
+.model-inputs dt{color:#53637b;word-break:keep-all}
+.model-inputs dd{margin:0;font-weight:600;white-space:nowrap}
 .probability{display:flex;justify-content:space-between;gap:6px;margin-top:18px}
 .probability b{display:block;margin-top:4px;font-size:16px}
 .model-cards .track{margin:10px 0 14px}
@@ -411,6 +417,8 @@ dialog::backdrop{background:#16233a69}
 #sheet h2{font-size:26px;margin:16px 0 5px}
 #sheet h3{border-top:1px solid var(--border);padding-top:20px;margin:20px 0 7px}
 #sheet p{margin:8px 0;color:#50617a}
+#report-models .saved-model{break-inside:avoid}
+#report-models small{display:block;margin-top:3px;line-height:1.55;color:#53637b}
 #sheet .stats{border:0;padding-top:5px}
 .vote-list{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0}
 .vote-list small{display:block;margin-top:5px}
@@ -430,7 +438,9 @@ dialog::backdrop{background:#16233a69}
   #sheet .caution{margin-top:12px;padding:10px;break-inside:avoid}
   #sheet .scroll{overflow:visible;max-height:none}
   #sheet th,#sheet td{padding:8px;position:static}
-  #sheet h3{margin-top:10px;padding-top:10px}
+  #sheet h3{margin-top:10px;padding-top:10px;break-after:avoid}
+  #report-models .saved-model{padding:6px 0;font-size:12px}
+  #report-models small{font-size:11px}
 }
 #office.unavailable{grid-template-columns:1fr}
 .studio{display:flex;flex-direction:column;gap:16px}
