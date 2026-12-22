@@ -687,6 +687,21 @@ model record. Explicit selections stay at the selected close per venue
 while the app is open. A missing selection leaves the detail area empty.
 Use the selector to return to the latest meeting.
 
+The summary above the selected meeting and the frozen report use
+`observations[venue].forecasts.consensus`. The three rule `WAIT` reasons
+plus the two directional `proposed` counts sum to `recorded`. Each includes
+only verified votes, including those still waiting for an outcome. Gaps
+and unrecorded meetings never count as abstentions.
+
+For each direction the recorded panel reason assigns one bucket per
+proposal. Missing evidence takes precedence over disagreement, which
+takes precedence over insufficient support. The remainder are confirmed.
+The separate `excluded` count overlaps holds. It counts proposals for
+which the original daily fit's joint vote bounds ruled out two supporting
+votes. An inconclusive bound gives no assurance that consensus is possible.
+A confirmation contradicting a proven exclusion invalidates the journal
+view. These counts do not change votes, entries, scores or release criteria.
+
 The report includes up to eight such meetings, newest first, in
 `observations[venue].forecasts.proposals`. A rule vote and a model vote
 with the same name belong to different stages of the review. A direction
