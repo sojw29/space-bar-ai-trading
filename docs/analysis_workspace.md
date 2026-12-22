@@ -66,6 +66,41 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+## Optional read-only observation logs
+
+Pass either or both options to display **모의 관측 일지** on the home page.
+
+```sh
+--bybit-observer /private/bybit/room.sqlite /private/bybit/polls.jsonl
+--okx-observer /private/okx/room.sqlite /private/okx/polls.jsonl
+```
+
+Supply local, trusted observer files from the same venue. These options
+do not start an observer or enable public requests. The workspace
+replays the recorded book and reconciles the complete poll log using
+the existing paper audit, separately per venue. The first successful
+read establishes the baseline for the process. Later reads check both
+prefixes. A restart forgets that baseline. Use the full paper monitor
+with separately retained checkpoints for durable evidence, including
+the vote and supervision journals.
+
+Page requests trigger at most one audit per venue per 30 seconds.
+The web server does not wait for those audits. A concurrent file change,
+a failed audit or a future timestamp suppresses that venue's metrics
+until a successful retry. A failed market request recorded in a valid
+log is distinct from an unverified log. The last failure and the next
+success are reported independently of the live chart. With a cached
+view the check time remains visible. A close that has left the current
+five-minute slot is marked delayed. An offline browser cannot attest
+to the latest slot. The JSON export freezes the visible status.
+
+Direct observations, backfilled bars and failed attempts have separate
+counts. The market and news streaks require at least 289 consecutive
+bars and 86,400 elapsed seconds for a full day. A backfill is not credited
+as direct observation. These metrics do not certify supervision, an
+investment strategy, or readiness for unattended trading. No paths,
+raw poll messages, ledger rows or journal identifiers enter this view.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**

@@ -15,6 +15,7 @@ from time import monotonic
 
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_evaluation import evaluate
+from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
@@ -149,7 +150,7 @@ class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
     def __init__(self, history, *, public=False, compare_okx=False, training=None,
-                 daily=False, evaluation=None, clock=utc_now):
+                 daily=False, evaluation=None, observers=None, clock=utc_now):
         if daily and training is None:
             raise ValueError("TRAINING_SEED_REQUIRED")
         self.daily = daily
@@ -183,6 +184,10 @@ class Research:
         self.news_check = None
         self.lock = Lock()
         self.next_attempt = {"market": 0, "reference": 0, "news": 0}
+        self.observers = {venue: ObservationLog(venue, *paths)
+                          for venue, paths in (observers or {}).items()}
+        self.observations = {}
+        self.next_attempt.update({venue: 0 for venue in self.observers})
         self.pending = set()
         self.failed = set()
 
@@ -288,6 +293,12 @@ class Research:
 
     def update(self, key):
         try:
+            if key in self.observers:
+                view = self.observers[key].read(self.clock)
+                with self.lock:
+                    self.observations[key] = view
+                    self.failed.discard(key)
+                return
             if key == "reference" and not self.compare_okx:
                 raise ValueError("REFERENCE_DISABLED")
             if key in ("market","reference"):
@@ -310,6 +321,8 @@ class Research:
             logging.warning("Unavailable %s (%s)", key, type(exc).__name__)
             with self.lock:
                 self.failed.add(key)
+                if key in self.observers:
+                    self.observations.pop(key, None)
                 if key == "news":
                     self.news_check = None
         finally:
@@ -321,16 +334,26 @@ class Research:
             now = self.clock()
             active = self.latest is not None and self.latest["close_ms"] == slot_ms(now)
             reference_current = self.reference is not None and self.reference["close_ms"] == slot_ms(now)
+            jobs = [(venue, 30) for venue in self.observers]
             if self.public:
-                for key, interval in (("market", 30), ("reference", 30), ("news", 300)):
-                    if key == "market" and active:
-                        continue
-                    if key == "reference" and (not self.compare_okx or reference_current):
-                        continue
-                    if key not in self.pending and monotonic() >= self.next_attempt[key]:
-                        self.pending.add(key)
-                        self.next_attempt[key] = monotonic() + interval
-                        Thread(target=self.update, args=(key,), daemon=True).start()
+                jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
+            for key, interval in jobs:
+                if key == "market" and active:
+                    continue
+                if key == "reference" and (not self.compare_okx or reference_current):
+                    continue
+                if key not in self.pending and monotonic() >= self.next_attempt[key]:
+                    self.pending.add(key)
+                    self.next_attempt[key] = monotonic() + interval
+                    Thread(target=self.update, args=(key,), daemon=True).start()
+            observations = {}
+            for venue in self.observers:
+                if venue in self.failed:
+                    observations[venue] = {"status":"UNVERIFIED"}
+                elif venue not in self.observations:
+                    observations[venue] = {"status":"PENDING"}
+                else:
+                    observations[venue] = observation_status(self.observations[venue], now)
             news, news_health = self.news_view(now)
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else
@@ -338,6 +361,7 @@ class Research:
                         pending=sorted(self.pending), failed=sorted(self.failed),
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),
+                        observations=observations,
                         history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
 
 
@@ -470,6 +494,9 @@ def main():
                         help="Offline historical evaluation on a separate BTCUSDT 5m CSV (2031+ bars)")
     parser.add_argument("--daily-review", action="store_true",
                         help="Refit from overlapping Bybit windows in memory every 288 closed bars")
+    for venue in ("bybit", "okx"):
+        parser.add_argument(f"--{venue}-observer", nargs=2, type=Path, metavar=("DATABASE","POLL_LOG"),
+                            help=f"Read the local {venue} paper ledger and poll log without collecting")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
@@ -486,6 +513,7 @@ def main():
     training = read_history(args.training_btc) if args.training_btc else None
     app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
                    training=training, daily=args.daily_review,
+                   observers={v:p for v,p in (("bybit",args.bybit_observer),("okx",args.okx_observer)) if p},
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview

@@ -16,12 +16,23 @@ from test_paper_room_workspace import workspace_seed
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
 from test_paper_room_seed import okx
+from test_paper_room_observation_log import observation, append, failure
 
 
 def run():
+    with tempfile.TemporaryDirectory() as folder:
+        observers = {v:observation(Path(folder),v) for v in ("bybit","okx")}
+        append(observers["bybit"],failure(NOW))
+        run_workspace(observers)
+
+
+def run_workspace(observers):
     clock = [NOW]
     app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,
-                   evaluation=history(TRAIN_BARS+24),clock=lambda:clock[0])
+                   evaluation=history(TRAIN_BARS+24),observers=observers,clock=lambda:clock[0])
+    for key in observers:
+        app.update(key)
+        app.next_attempt[key]=float("inf")
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         app.update("market")
     app.compare_okx=True
@@ -55,6 +66,10 @@ def run():
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            page.locator("#observation-log summary").click()
+            assert "Bybit · 수집 실패" in page.locator("#observation-label").inner_text()
+            assert "OKX · 최근 봉 확인" in page.locator("#observation-label").inner_text()
+            assert "요청 제한" in page.locator("#venue-logs .incident").inner_text()
             page.locator("#quality summary").click()
             assert "OKX 대비 -10.00 bp" in page.locator("#quality-label").inner_text()
             assert "200개 마감 시각 일치" in page.locator("#pair-method").inner_text()
@@ -62,6 +77,7 @@ def run():
             assert "ORBIT 기준 1.3배" in page.locator("#pair-volume").inner_text()
             page.context.set_offline(True)
             page.locator("#comparison").wait_for(state="hidden")
+            assert "최근 봉 확인" not in page.locator("#observation-label").inner_text()
             assert "bp" not in page.locator("#quality-label").inner_text()
             page.context.set_offline(False)
             page.locator("#comparison").wait_for()
@@ -98,6 +114,8 @@ def run():
                     page.locator("#"+key).wait_for()
                     assert page.evaluate("document.body.scrollWidth<=innerWidth"),(key,width)
                     if key=="home":
+                        assert page.locator("#venue-logs article").evaluate_all(
+                            "cards=>cards.length===2 && cards.every(el=>el.scrollWidth===el.clientWidth)")
                         assert page.locator("#pair-prices").evaluate("""el=>
                             el.querySelector('.stats').clientWidth===el.clientWidth &&
                             [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
@@ -144,6 +162,8 @@ def run():
             assert "합의 불가" not in page.locator("#sheet").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
+            assert report["observations"]["bybit"]["status"]=="FAILED"
+            assert report["observations"]["okx"]["status"]=="CURRENT"
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]
@@ -160,7 +180,7 @@ def run():
             assert "수집 지연" in page.locator("#sheet").inner_text()
             assert "OKX 종가" not in page.locator("#sheet").inner_text()
             page.context.set_offline(True)
-            page.get_by_text("연결 끊김",exact=True).wait_for()
+            page.locator("#health").filter(has_text="연결 끊김").wait_for()
             assert page.locator("#reissue").is_disabled()
             page.context.set_offline(False)
             page.get_by_text("수집 지연",exact=True).wait_for()
