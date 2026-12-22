@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/analysis-workspace.yml'
       - 'agents/analysis_*.py'
+      - 'agents/atlas.py'
       - 'agents/paper_room*.py'
       - 'agents/multi_agent_v26.py'
       - 'agents/ohlcv_indicators_v225.py'

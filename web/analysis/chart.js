@@ -7,12 +7,15 @@ const ctx = canvas.getContext('2d')
 let touch = false
 const UP = '#00aa8b', DOWN = '#ed5369'
 const average = (rows, end, n) => rows.slice(end-n, end).reduce((sum, r) => sum+r.close, 0)/n
-let rows = [], length = 72, selected = null, line = false, displayTime
+let rows = [], points = [], metrics, length = 72, selected = null, line = false, displayTime
 export const number = (v, digits=2) => v.toLocaleString('en-US', {
   minimumFractionDigits: digits, maximumFractionDigits: digits
 })
 
-export function plot(bars, hours, time) {
+export function plot(market, hours, time) {
+  const {bars, studies} = market
+  points = studies.points.slice(-hours*12)
+  metrics = market.metrics
   if (rows.at(-1)?.timestamp_ms !== bars.at(-1).timestamp_ms || length !== hours*12) selected = null
   rows = bars
   length = hours*12
@@ -35,7 +38,7 @@ function draw() {
   const lines = [[20,'#586bff'],[50,'#e9a132']].map(([n, color]) => {
     const series = bars.map((_,i) => average(rows, rows.length-length+i+1, n))
     const button = document.querySelector('#ma'+n)
-    button.querySelector('b').textContent = number(series.at(-1))
+    button.querySelector('b').textContent = number(metrics['sma'+n])
     return {color, series:button.ariaPressed === 'true' ? series : []}
   })
   const values = lines.flatMap(l => l.series)
@@ -95,6 +98,10 @@ function draw() {
   const stamp = displayTime(b.timestamp_ms)+' '+document.querySelector('#zone').textContent
   const fields = ['시가   '+number(b.open),'고가   '+number(b.high),'저가   '+number(b.low),
     '종가   '+number(b.close),'거래량   '+number(b.volume)+' BTC']
+  const point = points[selected]
+  if (point?.open_ms===b.timestamp_ms) {
+    fields.push('RSI 14   '+number(point.rsi14),'ATR 14   '+number(point.atr14)+' USDT')
+  }
   if (touch) {
     document.querySelector('#candle-time').textContent=stamp
     document.querySelector('#candle-values').replaceChildren(...fields.map(value=>{

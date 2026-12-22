@@ -69,6 +69,29 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+### Technical indicators
+
+Open **기술 지표** below the chart. The heading shows the latest
+confirmed bar. Tap or hover over a candle or move with the keyboard
+to read RSI and ATR for that candle. The two small charts follow the
+selected 1, 3, 6 or 12 hours. RSI uses a 0–100 scale. ATR is in USDT
+and uses the visible range, drawn flat if the displayed extrema match.
+
+The application reuses the ATLAS 14-period Wilder calculations. For
+each point the input is exactly 55 consecutive closed five-minute
+bars ending with that point. The first 14 price changes and true ranges
+seed their respective averages. Each new value then has weight 1/14.
+RSI is 50 when prices are flat. True range includes gaps from the
+previous close. The fixed seed keeps the same candle comparable when
+the viewport or fetch window changes. A chart using a different seed
+or a longer recursive history can differ.
+
+The frozen report prints the latest pair. Its JSON includes all 144
+points in `market.studies.points`, oldest first, keyed by `open_ms`.
+The last point starts five minutes before `market.close_ms`. No
+additional requests are made. Neither indicator enters the rules,
+model features, account archive or backtest.
+
 ## Optional read-only observation logs
 
 Pass either or both options to display **모의 관측 일지** on the home page.

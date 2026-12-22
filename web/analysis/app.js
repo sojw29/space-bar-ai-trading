@@ -56,7 +56,31 @@ function priceChart() {
     ['거래량 (BTC)',number(slice.reduce((s,r)=>s+r.volume,0))],
     ['MA 200',number(metrics.sma200)]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')
-  plot(bars,hours,time)
+  plot(data.market,hours,time)
+  indicatorPanel(data.market)
+}
+
+function studyLabel(point) {
+  return 'RSI 14 · '+number(point.rsi14)+'　ATR 14 · '+number(point.atr14)+' USDT'
+}
+
+function indicatorPanel({studies,close_ms}) {
+  const points=studies.points.slice(-hours*12)
+  $('study-label').textContent=studyLabel(points.at(-1))
+  const line=(name,label,unit,color)=>{
+    const values=points.map(p=>p[name])
+    const low=Math.min(...values), high=Math.max(...values)
+    // RSI spans its natural scale. ATR uses the visible range, in USDT.
+    const flat=number(high)===number(low)
+    const y=v=>name==='rsi14'?96-v*.92:flat?50:96-92*(v-low)/(high-low)
+    const path=values.map((v,i)=>(400*i/(values.length-1)).toFixed(2)+','+y(v).toFixed(2)).join(' ')
+    return '<div><b>'+label+'</b><svg viewBox="0 0 400 100" preserveAspectRatio="none" aria-hidden="true">'+
+      '<polyline points="'+path+'" stroke="'+color+'" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"/></svg>'+
+      '<small>최저 '+number(low)+' · 최고 '+number(high)+unit+'</small></div>'
+  }
+  $('study-lines').innerHTML=line('rsi14','RSI 14 · 상대 강도','','#385bd5')+
+    line('atr14','ATR 14 · 변동폭',' USDT','#007962')
+  $('study-window').textContent=time(close_ms)+' '+$('zone').textContent+' 마감 · 최근 '+hours+'시간 · 각 지표는 해당 봉을 포함한 최근 '+studies.lookback+'개 확정봉으로 계산합니다.'
 }
 
 const comparisonStatus={
@@ -763,7 +787,8 @@ function showReport() {
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
-    chart+crossCheck+'<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
+    chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
+    '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
