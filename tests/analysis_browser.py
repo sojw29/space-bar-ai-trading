@@ -332,7 +332,7 @@ def check_news_report(page):
 def check_resolved_forecast(page, app, paths):
     database,polls,journal,seed = paths
     model = DailyModels.from_history(read_history(seed))
-    for step in range(1,9):
+    for step in range(1,14):
         observation(database.parent,"okx",step)
         now = NOW+timedelta(minutes=step*5)
         record(database,polls,journal,model,clock=lambda:now)
@@ -344,6 +344,18 @@ def check_resolved_forecast(page, app, paths):
     page.locator('#paper-venue button[data-venue="okx"]').click()
     page.locator("#refresh").click()
     expect(page.locator("#forward-stamp")).to_contain_text("이전 검산 기록")
+    trade, = app.observations["okx"]["ledger"]["closed"]["recent"]
+    detail = page.locator("#closed-detail")
+    expect(detail).to_contain_text("60분 보유")
+    expect(detail).to_contain_text("진입 판단부터 청산까지 직접 관측")
+    expect(page.locator("#closed-summary")).to_contain_text("이전 검산 기록 · 전체 청산 1건")
+    assert f'{trade["net_pnl"]:+,.4f} USDT' in detail.inner_text()
+    assert not page.locator("#closed-select").is_visible()
+    assert page.locator("#paper-closed").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.locator('#paper-venue button[data-venue="bybit"]').click()
+    expect(detail).to_be_empty()
+    page.locator('#paper-venue button[data-venue="okx"]').click()
+    expect(detail).to_contain_text("60분 보유")
     expect(page.locator("#forward-classes .class-result")).to_have_count(3)
     for name,agent in verified["agents"].items():
         page.locator('#forward-agent button[value="'+name+'"]').click()
@@ -353,6 +365,8 @@ def check_resolved_forecast(page, app, paths):
         assert page.locator("#forward-classes .class-result").first.locator(".class-bar b").all_text_contents()==[
             f'{100*expected[k]:.2f}%' for k in ("mean_probability","observed_frequency","mean_reference")]
     page.locator("#export").click()
+    expect(page.locator("#report-closed")).to_contain_text(f'실현 손익 {trade["net_pnl"]:+,.4f} USDT')
+    assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
     assert "Bybit" not in page.locator("#report-forward").inner_text()
 
@@ -832,6 +846,8 @@ def run_workspace(observers,mobile_webkit):
             assert "시가보다 약 10.000초 늦음" in page.locator("#paper-trades li").inner_text()
             assert "체결할 수 있었는지는 검증되지 않았습니다" in page.locator(".fill-note").inner_text()
             assert "보유 중" in page.locator("#paper-risk").inner_text()
+            assert "청산이 완료된 거래가 없습니다" in page.locator("#closed-summary").inner_text()
+            expect(page.locator("#closed-detail")).to_be_empty()
             expect(comparison).to_contain_text("검산 당시 기록 대기 1건")
             book = app.observations["okx"]["ledger"]
             protection = book["levels"]["protection"]
