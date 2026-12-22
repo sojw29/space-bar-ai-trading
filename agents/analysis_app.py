@@ -38,6 +38,7 @@ from agents.paper_room_news import MAX_AGE, collect_news
 from agents.paper_room_news_health import NewsHistory, source_states
 from agents.paper_room_observer import check_market_status
 from agents.paper_room_timing import slot_ms
+from agents.paper_room_venues import compare_rule_inputs
 
 CHART_VENUES = {"market":"bybit", "reference":"okx"}
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
@@ -187,21 +188,21 @@ def compare_venues(primary, reference):
     """The display window is independent of the audited paper observation journal."""
     left, right = primary["bars"], reference["bars"]
     if (len(left) != 200 or len(right) != 200 or primary["close_ms"] != reference["close_ms"]
+            or left[-1]["timestamp_ms"] + INTERVAL_MS != primary["close_ms"]
             or any(a["timestamp_ms"] != b["timestamp_ms"] for a,b in zip(left,right))):
         raise ValueError("UNALIGNED_CANDLES")
     differences = [10000 * (a["close"]/b["close"] - 1) for a,b in zip(left,right)]
     if not all(map(isfinite, differences)):
         raise ValueError("INVALID_CLOSE_COMPARISON")
-    votes = primary["meeting"]["analysis"]["agents"]
-    peer = {v["agent"]:v["decision"] for v in reference["meeting"]["analysis"]["agents"]}
-    changed = [dict(agent=v["agent"], primary=v["decision"], reference=peer[v["agent"]])
-               for v in votes if v["decision"] != peer[v["agent"]]]
+    rules = compare_rule_inputs(left[-1]["timestamp_ms"], (left[-1]["close"],primary),
+                                (right[-1]["close"],reference), left, right)
+    changed = rules.pop("vote_differences")
     return dict(status="PAIRED", source="OKX", paired_bars=len(left), close_ms=primary["close_ms"],
                 checked=reference["checked"], reference_close=right[-1]["close"],
                 difference_bps=differences[-1], max_absolute_bps=max(map(abs,differences)),
                 primary_verdict=primary["meeting"]["verdict"],
                 reference_verdict=reference["meeting"]["verdict"],
-                reference_review=reference["meeting"]["review"], vote_differences=changed,
+                reference_review=reference["meeting"]["review"], vote_differences=changed, rules=rules,
                 reference_volume_ratio=reference["meeting"]["analysis"]["metrics"]["volume_ratio"],
                 used_for_decisions=False)
 

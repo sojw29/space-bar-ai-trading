@@ -113,6 +113,19 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #quality .stats b{font-size:14px}
 #pair-review{font-weight:600;color:#253c66}
 #pair-method,#comparison-note{font-size:12px}
+#pair-volume,#report-venues>p{word-break:normal;overflow-wrap:normal;text-wrap:pretty}
+.pair-evidence{margin:10px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.pair-evidence table{table-layout:fixed;white-space:normal;font-variant-numeric:tabular-nums;background:white}
+.pair-evidence :is(th,td){position:static;padding:7px 6px;font-size:13px;word-break:keep-all}
+.pair-evidence thead th{background:#eaf0fa;color:#27416a}
+.pair-evidence tbody th{background:transparent;font-weight:500;color:#465d7d}
+.pair-evidence .changed :is(th,td){background:#fff6e3;color:#805000;font-weight:600}
+.pair-evidence .recount{margin-top:10px;border-left:3px solid #4366ca;background:#eef3ff;padding:10px 12px;color:#304e82}
+.recount :is(b,span){display:block;margin-bottom:3px}
+@media(max-width:620px){
+  .pair-evidence :is(th,td){font-size:12px;padding:6px 2px}
+  .pair-evidence thead th:first-child{width:29%}
+}
 #outcome{background:linear-gradient(110deg,#eef3ff,#f5f7ff);border:1px solid #e4eaff;padding:16px 18px;margin:21px 0 19px;border-radius:12px}
 #outcome strong{display:block;color:#2855d8;font-size:23px;margin-bottom:4px}
 #outcome p{color:#526487}
@@ -538,6 +551,11 @@ dialog::backdrop{background:#16233a69}
   #report-journal-news .journal-news{font-size:12px;padding:8px 10px}
   #sheet #report-journal-news .journal-news p{font-size:11px;margin:3px 0}
   #report-assumptions{break-inside:avoid}
+  #report-venues{break-inside:avoid}
+  #sheet #report-venues :is(th,td){padding:3px 6px;font-size:11px}
+  #sheet #report-venues :is(p,.pair-evidence,.recount){font-size:11px;line-height:1.45;margin:4px 0}
+  #report-venues .recount{padding:5px 8px}
+  #report-venues .recount :is(b,span){margin:0}
   #report-forward h3,#report-models .model-alignment{break-after:avoid}
   #sheet .report-chart{margin:10px 0}
   #sheet .report-chart .sparkline{height:90px;margin:8px 0 4px}

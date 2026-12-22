@@ -323,7 +323,8 @@ def check_report_layout(page, report):
         page.set_viewport_size({"width":width,"height":820})
         assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
                             "#report-journal-news, #report-journal-news .journal-news, "
-                            "#report-risk, #report-risk article").evaluate_all(
+                            "#report-risk, #report-risk article, #report-venues, "
+                            "#report-venues :is(th,td,.recount)").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
     page.set_viewport_size(size)
 
@@ -671,6 +672,9 @@ def run_workspace(observers,mobile_webkit):
             assert "OKX 대비 -10.00 bp" in page.locator("#quality-label").inner_text()
             assert "200개 마감 시각 일치" in page.locator("#pair-method").inner_text()
             assert "ATLAS" in page.locator("#pair-votes").inner_text()
+            expect(page.locator("#pair-votes .changed")).to_have_count(4)
+            expect(page.locator("#pair-votes .recount")).to_contain_text("Bybit → OKX · ATLAS + ORBIT + ECHO + PULSE")
+            assert page.locator("#pair-votes .recount span").last.inner_text()=="OKX → Bybit · ATLAS + ORBIT + ECHO"
             assert "ORBIT 기준 1.3배" in page.locator("#pair-volume").inner_text()
             # Simulate an audited day at the presentation boundary only.
             with app.lock:
@@ -685,6 +689,7 @@ def run_workspace(observers,mobile_webkit):
                 app.observations["okx"] = previous
             page.context.set_offline(True)
             page.locator("#comparison").wait_for(state="hidden")
+            expect(page.locator("#pair-votes")).to_be_empty()
             assert "최근 봉 확인" not in page.locator("#observation-label").inner_text()
             assert "24시간 충족" not in page.locator("#venue-logs").inner_text()
             assert page.locator("#venue-logs").inner_text().count("이전 검산 기록")==2
@@ -953,6 +958,8 @@ def run_workspace(observers,mobile_webkit):
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]
+            assert report["comparison"]["rules"]["minimum_changes"]["to_primary"]==[["ATLAS","ORBIT","ECHO"]]
+            assert page.locator("#report-venues .pair-evidence").text_content()==page.locator("#pair-votes .pair-evidence").text_content()
             assert "OKX 종가 100.00" in page.locator("#sheet").inner_text()
             assert len(report["closes_6h"])==73
             check_report_layout(page,report)
@@ -988,6 +995,7 @@ def run_workspace(observers,mobile_webkit):
             expect(entry).to_contain_text("가격 봉 수집 2025-01-01 12:05:10 UTC")
             expect(entry).to_contain_text("시가 99.9900")
             assert "OKX 종가" not in page.locator("#sheet").inner_text()
+            expect(page.locator("#report-venues")).to_have_count(0)
             page.context.set_offline(True)
             page.locator("#health").filter(has_text="연결 끊김").wait_for()
             assert page.locator("#reissue").is_disabled()

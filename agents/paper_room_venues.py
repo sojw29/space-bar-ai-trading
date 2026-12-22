@@ -68,7 +68,8 @@ def _indicator_evidence(stamp, bars, step, changed):
     return inputs
 
 
-def _disagreement(stamp, main, ref, primary_bars, reference_bars):
+def compare_rule_inputs(stamp, main, ref, primary_bars, reference_bars):
+    """Explain two verified meetings at one open time without changing either ballot."""
     def inputs(observation):
         meeting = observation[1]["meeting"]
         analysis = meeting["analysis"]
@@ -81,14 +82,15 @@ def _disagreement(stamp, main, ref, primary_bars, reference_bars):
     left,right = inputs(main),inputs(ref)
     primary,reference = _rule_summary(*main),_rule_summary(*ref)
     changed = {name for name in left if left[name]!=right[name]}
+    different = primary["verdict"] != reference["verdict"]
     return {"bar_open_ms":stamp,"primary":primary,"reference":reference,
             "vote_differences":[{"agent":name,"primary":vote,"reference":right[name]}
                                 for name,vote in left.items() if name!="APEX" and vote!=right[name]],
             "indicators":{"primary":_indicator_evidence(stamp,primary_bars,main[1],changed),
                           "reference":_indicator_evidence(stamp,reference_bars,ref[1],changed)},
             "minimum_changes":{
-                "to_reference":_minimum_changes(left,right,reference["verdict"]),
-                "to_primary":_minimum_changes(right,left,primary["verdict"])}}
+                "to_reference":_minimum_changes(left,right,reference["verdict"]) if different else [],
+                "to_primary":_minimum_changes(right,left,primary["verdict"]) if different else []}}
 
 
 def _book_state(step):
@@ -148,8 +150,8 @@ def _paired(primary, other, now, news=None):
             raise ValueError("INVALID_CLOSE_COMPARISON")
         maximum = max(maximum,abs(difference))
         if verdict != peer:
-            differences.append(_disagreement(stamp,main[stamp],ref[stamp],
-                                             primary["_evidence"][0],other["_evidence"][0]))
+            differences.append(compare_rule_inputs(stamp,main[stamp],ref[stamp],
+                                                   primary["_evidence"][0],other["_evidence"][0]))
         matched.append(stamp)
     # Both latest direct timestamps matched, so the final iteration is current.
     result = {"status":"PAIRED", "source":source, "bar_open_ms":latest,
