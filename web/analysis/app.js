@@ -137,6 +137,12 @@ function reviewMessage(market) {
   return unavailableModel[market.model_check?.status] || unavailableModel.UNVERIFIED
 }
 
+function excludedDirections(market) {
+  const excluded=market.model_check?.limits?.excluded_consensus
+  if (!market.models || !excluded?.length) return ''
+  return excluded.map(side=>decision[side]).join('·')+' 합의 불가'
+}
+
 function modelCard(v,peers) {
   const scores=v.probabilities
   const labels=['LONG','WAIT','SHORT']
@@ -153,10 +159,13 @@ function modelReview(market) {
   const {models,model_check:check}=market
   if (!models) return '<section><h2>모델 교차 검토 · 미제공</h2><p>'+reviewMessage(market)+'</p></section>'
   const header='<div class="row"><h2>모델 교차 검토 · '+decision[models.decision]+'</h2><small>입력·확률·표결 검산 완료</small></div>'
+  const excluded=excludedDirections(market)
+  const warning=excluded?'<div class="fit-warning"><b>현재 모델 · '+excluded+
+    '</b><p>해당 방향은 어떤 입력에서도 두 모델이 투표 기준을 함께 충족할 수 없습니다. 재학습 후 달라질 수 있습니다.</p></div>':''
   const cards=models.votes.map((v,i)=>modelCard(v,models.peer_reviews[i])).join('')
   return '<section id="model-review">'+header+
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 분류한 뒤 서로의 방향 표를 검토합니다. 표시된 확률은 거래 승률이 아닙니다.</p>'+
-    '<div class="model-cards">'+cards+'</div>'+
+    warning+'<div class="model-cards">'+cards+'</div>'+
     '<p>상승 또는 하락 확률이 가장 높고 50% 이상이며, 두 번째 확률과 10%p 이상 차이가 나야 방향을 제시합니다.</p>'+
     '<p>'+(check.daily?'288봉마다 갱신 · 최근 7일 학습':'고정 학습')+' · 마지막 학습 봉 시작 '+time(check.trained_through_ms)+' '+$('zone').textContent+
     '<br>'+(check.daily?'누적 자료':'학습 자료')+'와 최근 확정봉 '+check.overlap+'개 대조</p></section>'
@@ -168,7 +177,7 @@ function reviewSteps(market) {
   const tally='상승 '+commander.long_votes+' · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+' · 하락 '+commander.short_votes
   const change=commander.decision!==meeting.verdict
   const label=models?decision[models.decision]:'미제공'
-  const summary=models?reason[models.reason]:reviewMessage(market)
+  const summary=models?[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · '):reviewMessage(market)
   return '<section id="rounds"><div class="row"><h2>판단 과정</h2><small>'+time(market.close_ms)+' '+$('zone').textContent+' 마감</small></div>'+
     '<ol><li><small>01 · 규칙 표결</small><strong>'+tally+'</strong><p>한 방향으로 3표 이상이고 반대 표가 없어야 합니다.</p></li>'+
     '<li><small>02 · 규칙 최종 판단</small><strong>'+(change?decision[commander.decision]+' → ':'')+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p></li>'+
@@ -503,7 +512,7 @@ function showReport() {
   const feedback=models ? models.votes.map((v,i)=>{
     const peers=models.peer_reviews[i]
     return v.agent+' '+decision[v.decision]+(peers.opposition.length?' (반대 '+peers.opposition.join(', ')+')':'')
-  }).join(' · ')+' — '+reason[models.reason] : reviewMessage(market)
+  }).join(' · ')+' — '+[reason[models.reason],excludedDirections(market)].filter(Boolean).join(' · ') : reviewMessage(market)
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+

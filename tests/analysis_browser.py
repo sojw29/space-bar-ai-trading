@@ -129,6 +129,8 @@ def run():
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
             assert report["market"]["model_check"]["status"]=="VERIFIED"
+            assert report["market"]["model_check"]["limits"]["excluded_consensus"]==[]
+            assert "합의 불가" not in page.locator("#sheet").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
@@ -207,6 +209,17 @@ def run():
             page.locator("#model-review").wait_for()
             assert "288봉마다 갱신" in page.locator("#model-review").inner_text()
             assert "86개 대조" in page.locator("#model-review").inner_text()
+            clock[0] += timedelta(minutes=5)
+            limits = {"excluded_consensus":["LONG","SHORT"]}
+            with patch("agents.analysis_app.joint_vote_limits",return_value=limits), \
+                    patch("agents.analysis_app.fetch_public",return_value=market(289)):
+                app.update("market")
+            page.locator("#refresh").click()
+            page.locator(".fit-warning").wait_for()
+            assert "상승·하락 합의 불가" in page.locator("#rounds").inner_text()
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            page.locator("#export").click()
+            page.locator("#sheet").filter(has_text="상승·하락 합의 불가").wait_for()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             assert not errors, errors
             browser.close()
