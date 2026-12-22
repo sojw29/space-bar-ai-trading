@@ -28,6 +28,56 @@ function matchesPoint(bars,end,point) {
   return Math.abs(rsi-point.rsi14)<=1e-8 && Math.abs(atr-point.atr14)<=1e-8
 }
 
+// Adjacent meetings can share a training cutoff. Check each model's
+// unrounded inputs against the received bars, including abstentions.
+function matchingInputs(bars,models) {
+  const last=bars.at(-1), prior=bars.slice(-21,-1)
+  const scale=ratio=>Math.max(-3,Math.min(3,100*(ratio-1)))
+  const fast=average(bars,bars.length,20), slow=average(bars,bars.length,50)
+  const volume=prior.reduce((total,b)=>total+b.volume,0)/20
+  const ratio=volume?Math.min(4,last.volume/volume):0
+  const body=scale(last.close/last.open)
+  const high=Math.max(...prior.map(b=>b.high)), low=Math.min(...prior.map(b=>b.low))
+  const inputs={
+    ATLAS:[scale(last.close/bars.at(-6).close),scale(last.close/fast),scale(fast/slow)],
+    ORBIT:volume && last.volume?[ratio-1,body,body*ratio]:null,
+    ECHO:high===low?null:[Math.max(-2,Math.min(2,2*(last.close-low)/(high-low)-1)),
+      Number(last.close>high),Number(last.close<low)]
+  }
+  return Object.entries(inputs).every(([agent,expected],i)=>{
+    const vote=models.votes[i]
+    if (vote.agent!==agent || models.peer_reviews?.[i]?.agent!==agent) return false
+    const given=vote.features
+    if (!expected) return given===null && vote.probabilities===null &&
+      vote.decision==='WAIT' && vote.reason==='MISSING_FEATURE'
+    return Array.isArray(given) && given.length===3 &&
+      expected.every((value,j)=>Number.isFinite(given[j]) && Math.abs(value-given[j])<=1e-8)
+  })
+}
+
+function meetingIssue(market,asof) {
+  const {close_ms:end,meeting,metrics,models,model_check:check}=market
+  const rules=meeting?.analysis
+  if (rules?.symbol!=='BTCUSDT' || rules.timeframe!=='5m' ||
+      Date.parse(rules.last_closed_candle_utc)!==end-300000 ||
+      ['sma20','sma50','volume_ratio','realized_volatility'].some(key=>rules.metrics?.[key]!==metrics[key]))
+    return '회의의 판단 봉 또는 규칙 지표가 차트와 일치하지 않습니다.'
+  if (models===null && check?.status!=='VERIFIED' && !check?.target) return ''
+  const target=check?.target, checked=Date.parse(market.checked)
+  if (!models || check?.status!=='VERIFIED' || check.used_for_book!==false || models.orders_enabled!==false ||
+      target?.start_ms!==end || target.end_ms!==end+1800000 || target.label_band_pct!==.19 ||
+      target.checked_utc!==market.checked || !Number.isFinite(checked) || checked<end ||
+      checked>=end+300000 || checked>asof)
+    return '회의의 모델 분류 구간 또는 검산 시각이 차트와 일치하지 않습니다.'
+  const cutoff=check.trained_through_ms
+  if (!Number.isSafeInteger(cutoff) || cutoff%300000!==0 || cutoff>=end-300000 ||
+      end-300000-cutoff>86400000 || !Array.isArray(models.votes) || models.votes.length!==3 ||
+      models.votes.some(v=>v?.trained_through_ms!==cutoff))
+    return '회의의 모델별 학습 기준 시각을 확인할 수 없습니다.'
+  if (!matchingInputs(market.bars,models)) return '회의의 모델 입력값이 확정봉과 일치하지 않습니다.'
+  return ''
+}
+
 export function chartIssue(next,previous) {
   const {bars,close_ms:end,studies,metrics}=next.market||{}
   const asof=Date.parse(next.asof)
@@ -64,7 +114,7 @@ export function chartIssue(next,previous) {
       !Array.isArray(studies.points) || studies.points.length!==144 ||
       !studies.points.every((p,i)=>matchesPoint(bars,56+i,p)))
     return 'RSI 또는 ATR이 확정봉과 일치하지 않습니다.'
-  return ''
+  return meetingIssue(next.market,asof)
 }
 
 let rows = [], points = [], metrics, length = 72, selected = null, line = false, displayTime

@@ -218,6 +218,26 @@ def check_received_chart(page, app):
     expect(page.locator("#report-state")).to_have_attribute("data-state","changed")
     page.locator("#reissue").click()
     sheet = page.locator("#sheet").inner_text()
+    for field,reason in (("rule","판단 봉"),("model","분류 구간"),("check","검산 시각"),
+                         ("fit","학습 기준"),("input","모델 입력값")):
+        bad = deepcopy(original)
+        view = bad["market"]
+        if field=="rule":
+            view["meeting"]["analysis"]["last_closed_candle_utc"] = original["asof"]
+        elif field=="model":
+            view["model_check"]["target"]["end_ms"] += 300000
+        elif field=="check":
+            view["model_check"]["target"]["checked_utc"] = (NOW-timedelta(minutes=5)).isoformat()
+        elif field=="input":
+            view["models"]["votes"][0]["features"] = [1.,1.,1.]
+        else:
+            view["models"]["votes"][1]["trained_through_ms"] += 300000
+        with patch.object(app,"report",return_value=bad):
+            page.locator("#refresh").click()
+            expect(page.locator("#notice")).to_contain_text(reason)
+            expect(page.locator("#refresh")).to_be_enabled()
+            expect(page.locator("#reissue")).to_be_disabled()
+            assert page.locator("#sheet").inner_text()==sheet
     for field,value,reason in (("timestamp_ms",0,"5분봉 시각"),("volume",-1,"거래량"),
                                ("close",0,"가격"),("high",1,"가격"),("volume",777,"확정봉의 값이 변경")):
         bad = deepcopy(original)
@@ -309,6 +329,8 @@ def check_home_ballots(page):
     shortcut.tap()
     expect(page.locator("#ballot-title")).to_be_focused()
     expect(page.locator("#ballot-clock")).to_contain_text("2025-01-01 21:00 KST")
+    expect(page.locator("#ballot-window")).to_contain_text("21:00 → 21:30 KST")
+    expect(page.locator("#ballot-window")).to_contain_text("서버 검산 21:00:10 · 시작 10초 후")
     expect(page.locator("#outcome strong")).to_have_text("상승")
     expect(page.locator("#outcome b")).to_have_text("관망")
     expect(page.locator("#outcome")).to_contain_text("모델 간 방향 충돌")
@@ -323,6 +345,7 @@ def check_home_ballots(page):
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
     page.locator("#zone").click()
     expect(page.locator("#ballot-clock")).to_contain_text("12:00 UTC")
+    expect(page.locator("#ballot-window")).to_contain_text("12:00 → 12:30 UTC")
     expect(atlas.locator(".ballot-detail")).to_be_visible()
     page.locator("#zone").click()
     pulse=rows.nth(3)
@@ -992,6 +1015,7 @@ def run_workspace(observers,mobile_webkit):
                         assert page.locator(".model-cards .probability b").count()==9
                         alignment="규칙 상승 제안 · 지지 ECHO · 반대 ATLAS · 관망 ORBIT"
                         assert page.locator("#model-review .model-alignment").inner_text()==alignment
+                        expect(page.locator("#model-review .model-window")).to_contain_text("시작 10초 후")
                         assert page.locator(".model-inputs dd").all_text_contents()==[
                             "+0.5030%","+0.9601%","+1.5393%","+0.8182","+0.0100%","+0.0182",
                             "+1.0825","예","아니요"]
@@ -1074,6 +1098,8 @@ def run_workspace(observers,mobile_webkit):
             assert label in page.locator("#report-studies").inner_text()
             assert report["market"]["studies"]==app.latest["studies"]
             assert report["market"]["model_check"]["status"]=="VERIFIED"
+            assert report["market"]["model_check"]["target"]==app.latest["model_check"]["target"]
+            expect(page.locator("#report-models .model-window")).to_contain_text("시작 10초 후")
             assert page.locator("#report-models .model-alignment").inner_text()==alignment
             assert "모델 간 방향 충돌" in page.locator("#report-models").inner_text()
             assert page.locator("#report-models .vote-explanation").count()==6
@@ -1255,6 +1281,8 @@ def run_workspace(observers,mobile_webkit):
                 archive.get_by_text("저장한 회의록 JSON").click()
             saved = json.loads(downloaded.value.path().read_bytes())
             assert saved["meeting"]==app.latest["meeting"]
+            assert saved["model_check"]["target"]==app.latest["model_check"]["target"]
+            expect(archive.locator(".model-window")).to_contain_text("12:05 → 12:35 UTC")
             # Tuples of model features are arrays on the wire.
             assert saved["models"]==json.loads(json.dumps(app.latest["models"],allow_nan=False))
             assert archive.locator(".model-values").count()==3
@@ -1352,6 +1380,8 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#meeting .model-alignment,#meeting .model-inputs,#meeting .vote-diagnostics").count()==0
             page.locator('nav [href="#home"]').click()
             expect(page.locator("#outcome b")).to_have_text("미제공")
+            expect(page.locator("#ballot-window")).to_be_hidden()
+            expect(page.locator("#ballot-window")).to_be_empty()
             assert page.locator("#agents .model-side").all_text_contents()==["미제공"]*3+["—"]*3
             expect(page.locator("#agents .ballot-probability")).to_have_count(0)
             expect(page.locator("#agents .signal")).to_have_count(6)

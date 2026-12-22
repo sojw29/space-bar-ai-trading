@@ -162,10 +162,30 @@ class WorkspaceTests(unittest.TestCase):
             self.daily_slot(300)
             self.assertEqual(self.app.latest["model_check"]["status"],"EXPIRED")
             self.assertIsNone(self.app.latest["models"])
+            self.assertNotIn("target",self.app.latest["model_check"])
             self.assertEqual(self.app.report()["status"],"CURRENT")
             self.assertIs(self.app.training,initial)
             run.assert_not_called()
             fit.assert_not_called()
+
+    def test_model_target_follows_signal_open_and_keeps_the_publish_time(self):
+        from agents.analysis_accounts import snapshot, snapshot_id
+        self.now += timedelta(seconds=57,microseconds=123456)
+        self.update(market())
+        doc = snapshot(self.app.report())
+        expected = dict(start_ms=doc["close_ms"],end_ms=doc["close_ms"]+1800000,
+                        label_band_pct=.19,checked_utc=self.now.isoformat())
+        self.assertEqual(doc["model_check"]["target"],expected)
+        self.assertEqual(self.app.latest["checked"],expected["checked_utc"])
+        self.now += timedelta(seconds=20)
+        later = snapshot(self.app.report())
+        self.assertNotEqual(doc["asof"],later["asof"])
+        self.assertEqual(snapshot_id(doc),snapshot_id(later))
+        changed = dict(doc["model_check"],target=dict(expected,checked_utc=later["asof"]))
+        self.assertNotEqual(snapshot_id(doc),snapshot_id(dict(doc,model_check=changed)))
+        self.daily_slot(1)
+        self.assertEqual(self.app.latest["model_check"]["target"]["start_ms"],doc["close_ms"]+300000)
+        self.assertEqual(doc["model_check"]["target"],expected)
 
     def test_daily_does_not_advance_on_expired_view_or_failed_fit(self):
         self.app.daily = True
