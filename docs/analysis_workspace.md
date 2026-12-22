@@ -134,6 +134,35 @@ Each entry includes `source` (chart or audited observer), a fixed reason
 code and `remaining_seconds` rounded up, or null for a suspended request.
 Raw response messages, headers and URLs are excluded.
 
+### Rejected chart reads and recovery
+
+In **시세 검증**, the latest rejected chart request for each venue shows
+its reason and the number of consecutive rejected reads. A verified price
+window remains unchanged on rejection. Each venue keeps one incident in
+memory, independently of the paper observer, news feed, account history
+and the other venue. Nothing is written to the trading or training path.
+
+- The API and frozen report JSON expose `chart_incidents` keyed by
+  `bybit` and `okx`. A venue has no entry until its first chart failure
+  in this server process. `first_attempt` and `last_attempt` are request
+  start timestamps for the first and latest failures. `retained_close_ms`
+  is the previous verified chart close or null. A CSV fallback is never
+  counted as a previously verified public chart.
+- An `OPEN` incident records actual rejected attempts only. Page views,
+  skipped requests, observer failures and an expired wait add no attempts.
+  The last reason replaces earlier ones. A known provider status, transport
+  error, stale or revised bar, series validation issue or time boundary has
+  a fixed category. Unknown errors use `UNVERIFIED`. No raw messages,
+  response bodies or request URLs are included.
+- Only publishing a verified chart changes the state to `RECOVERED`.
+  The first successful publication time and its candle close are retained
+  as `recovered_at` and `recovered_close_ms`. Later successes do not
+  move them. A subsequent rejection starts a new incident. Successful
+  revalidation does not certify continuous coverage of missed candles.
+- The timestamped report and JSON retain the incident as seen when the
+  report was issued. Reissue to check a recovery. These fields are
+  independent of `market_waits`, which describes current retry limits.
+
 ### Technical indicators
 
 Open **기술 지표** below the chart. The heading shows the latest

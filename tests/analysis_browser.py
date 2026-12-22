@@ -184,6 +184,56 @@ def check_archive_lock(browser, app, mobile):
             thread.join(3)
 
 
+def check_chart_recovery(page, app, clock):
+    """Keep the meeting and its incident frozen until explicitly reissued."""
+    previous = app.latest
+    clock[0] += timedelta(minutes=5)
+    revised = market(290)
+    revised["result"]["list"][2][5] += 20
+    with patch("agents.analysis_app.fetch_public",return_value=revised):
+        app.update("market")
+    assert app.latest is previous
+    page.locator("#refresh").click()
+    expect(page.locator("#notice")).to_contain_text("기존 확정봉 값 변경")
+    records = page.locator("#chart-incidents")
+    page.locator("#quality").evaluate("el=>el.open=true")
+    expect(records).to_contain_text("복구 미확인")
+    expect(records).to_contain_text("당시 유지한 봉 마감")
+    assert page.evaluate("document.body.scrollWidth<=innerWidth")
+    before = records.inner_text()
+    page.locator("#zone").click()
+    assert before!=records.inner_text()
+    page.locator("#zone").click()
+    assert before==records.inner_text()
+    clock[0] += timedelta(seconds=30)
+    with patch("agents.analysis_app.fetch_public",return_value=market(289)):
+        app.update("market")
+    page.locator("#refresh").click()
+    expect(records).to_contain_text("2회 실패")
+    expect(records).to_contain_text("최신 확정봉 누락")
+    page.locator("#export").click()
+    report = page.locator("#report-incidents")
+    expect(report).to_contain_text("복구 미확인")
+    original = report.inner_text()
+    clock[0] += timedelta(seconds=30)
+    with patch("agents.analysis_app.fetch_public",return_value=market(290)):
+        app.update("market")
+    page.locator("#refresh").click()
+    page.locator("#health.good").wait_for()
+    assert report.inner_text()==original
+    with page.expect_download() as out:
+        page.locator("#json").click()
+    frozen=json.loads(out.value.path().read_bytes())
+    assert frozen["chart_incidents"]["bybit"]["status"]=="OPEN"
+    assert frozen["market"]["close_ms"]==previous["close_ms"]
+    page.locator("#reissue").click()
+    expect(report).to_contain_text("재검증 성공")
+    expect(report).to_contain_text("복구 봉 마감")
+    page.locator('nav [href="#home"]').click()
+    expect(records.locator(".recovered")).to_have_count(1)
+    assert "복구 미확인" not in page.locator("#notice").inner_text()
+
+
 def check_touch_chart(page):
     page.set_viewport_size({"width":320,"height":740})
     chart = page.locator("#chart")
@@ -845,8 +895,9 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#export").click()
             page.locator("#sheet").filter(has_text="상승·하락 합의 불가").wait_for()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
-            # Keep the prior verified chart and publish only safe waiting metadata.
             page.locator('nav [href="#home"]').click()
+            check_chart_recovery(page,app,clock)
+            # Keep the prior verified chart and publish only safe waiting metadata.
             clock[0] += timedelta(minutes=5)
             with patch("agents.analysis_app.fetch_public",return_value={"retCode":10006,"retMsg":"private-message"}):
                 app.update("market")
@@ -868,6 +919,8 @@ def run_workspace(observers,mobile_webkit):
             raw=out.value.path().read_bytes()
             saved=json.loads(raw)
             assert saved["status"]=="DELAYED" and saved["orders_enabled"] is False
+            assert saved["chart_incidents"]["bybit"]["attempts"]==1
+            assert saved["chart_incidents"]["okx"]["reason"]=="SERVER"
             assert saved["market_waits"]["bybit"]["reason"]=="MARKET_RATE_LIMITED"
             assert 300<saved["market_waits"]["okx"]["remaining_seconds"]<=620
             assert b"private-message" not in raw and b"private-url" not in raw

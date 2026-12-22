@@ -106,6 +106,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app.clock = lambda:self.now
         self.app.failed = set()
         self.app.market_waits = MarketWaits()
+        self.app.chart_incidents = {}
         self.app.news_deadlines = {}
         self.app.pending = set()
         self.app.next_attempt = dict(market=0, news=0, reference=0)
@@ -456,6 +457,81 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(cause=cause),self.assertLogs(level="WARNING"):
                 self.update(raw)
                 self.assertIsNone(self.app.latest)
+                self.assertEqual(self.app.chart_incidents["bybit"]["reason"],{
+                    "wrong":"IDENTITY","gap":"GAP","expired":"WINDOW_CHANGED","future":"CLOCK"}[cause])
+
+    def test_rejected_chart_retains_the_last_window_until_verified_recovery(self):
+        self.update(market())
+        verified = self.app.latest
+        self.now += timedelta(minutes=5)
+        first = self.now.isoformat()
+        revised = market(1)
+        revised["result"]["list"][3][5] += 100
+        with self.assertLogs(level="WARNING"):
+            self.update(revised)
+        before = self.app.report()
+        issue = before["chart_incidents"]["bybit"]
+        self.assertEqual(issue,dict(status="OPEN",reason="REVISED",attempts=1,
+                                   first_attempt=first,last_attempt=first,
+                                   retained_close_ms=verified["close_ms"]))
+        self.now += timedelta(seconds=35)
+        with self.assertLogs(level="WARNING"):
+            self.update(market())
+        second = self.app.report()
+        self.assertEqual(second["status"],"DELAYED")
+        self.assertIs(second["market"],verified)
+        self.assertEqual(second["chart_incidents"]["bybit"],dict(issue,reason="STALE",
+                         attempts=2,last_attempt=self.now.isoformat()))
+        self.now += timedelta(seconds=31)
+        self.update(market(1))
+        restored = self.app.report()["chart_incidents"]["bybit"]
+        self.assertEqual(restored,dict(second["chart_incidents"]["bybit"],status="RECOVERED",
+                         recovered_at=self.now.isoformat(),recovered_close_ms=verified["close_ms"]+300000))
+        self.assertEqual(issue["status"],"OPEN")
+        self.assertEqual(issue["attempts"],1)
+        self.now += timedelta(minutes=5)
+        self.update(market(2))
+        self.assertEqual(self.app.report()["chart_incidents"]["bybit"],restored)
+        with self.assertLogs(level="WARNING"):
+            self.update(dict(retCode=10000))
+        latest = self.app.report()["chart_incidents"]["bybit"]
+        self.assertEqual(latest["attempts"],1)
+        self.assertEqual(latest["reason"],"TIMEOUT")
+        self.assertNotIn("recovered_at",latest)
+
+    def test_chart_incidents_are_redacted_and_isolated_by_venue(self):
+        self.app.compare_okx=True
+        for error,reason in [(URLError(socket.gaierror("private")),"DNS"),
+                             (SSLError("private"),"TLS"),(TimeoutError("private"),"TIMEOUT"),
+                             (HTTPError("private",403,"private",{},None),"ACCESS_DENIED"),
+                             (ValueError("private"),"UNVERIFIED"),
+                             (RuntimeError("STALE_MARKET"),"UNVERIFIED")]:
+            with patch("agents.analysis_app.fetch_public",side_effect=error),self.assertLogs(level="WARNING"):
+                self.app.update("reference")
+            data=self.app.report()["chart_incidents"]
+            self.assertEqual(set(data),{"okx"})
+            self.assertIsNone(data["okx"]["retained_close_ms"])
+            self.assertEqual(data["okx"]["reason"],reason)
+            self.assertNotIn("private",json.dumps(data))
+        self.update(market())
+        self.assertEqual(self.app.report()["chart_incidents"],data)
+        self.reference(okx(market()["result"]["list"][1:]))
+        self.assertEqual(self.app.report()["chart_incidents"]["okx"]["status"],"RECOVERED")
+
+    def test_chart_wait_expiry_alone_does_not_mark_recovery_or_count_an_attempt(self):
+        with patch("agents.analysis_app.monotonic",return_value=0) as tick:
+            with self.assertLogs(level="WARNING"):
+                self.update(dict(retCode=10006))
+            first=self.app.report()["chart_incidents"]
+            self.assertEqual(first["bybit"]["reason"],"RATE_LIMIT")
+            with patch("agents.analysis_app.fetch_public") as read:
+                self.app.update("market")
+                read.assert_not_called()
+            tick.return_value=300
+            self.assertFalse(self.app.report()["market_waits"])
+            self.assertEqual(self.app.report()["chart_incidents"],first)
+            self.update(market())
+            self.assertEqual(self.app.report()["chart_incidents"]["bybit"]["status"],"RECOVERED")
 
     def reference(self, raw):
         self.app.compare_okx = True
