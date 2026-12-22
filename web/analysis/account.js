@@ -158,7 +158,8 @@ export function attach(current, format, helpers) {
       if (error.message==='403') {
         render({signed_in:false})
         note.textContent='세션 또는 체험 코드를 확인하세요. 계정이 바뀐 경우 다시 열어주세요.'
-      } else if (error.message==='409') note.textContent='체험 계정 또는 보관 한도에 도달했습니다.'
+      } else if (error.message==='408') note.textContent='요청 수신 시간이 초과됐습니다. 창을 다시 열어 상태를 확인하세요.'
+      else if (error.message==='409') note.textContent='체험 계정 또는 보관 한도에 도달했습니다.'
       else note.textContent='결과를 확인할 수 없습니다. 창을 다시 열어 상태를 확인하세요.'
     } finally {
       clearTimeout(timeout)

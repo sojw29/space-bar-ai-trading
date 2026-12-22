@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BufferedReader, RawIOBase
 import json
 import logging
 from math import isfinite
@@ -432,10 +433,51 @@ class WorkspaceServer(ThreadingHTTPServer):
             self._slots.release()
 
 
+class _RequestInput(RawIOBase):
+    """Share a single monotonic read deadline across all buffered socket reads."""
+
+    def __init__(self, connection, budget):
+        self.connection = connection
+        self.deadline = monotonic() + budget
+
+    def readable(self):
+        return True
+
+    def remaining(self):
+        seconds = self.deadline - monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Request read deadline reached")
+        return seconds
+
+    def readinto(self, buffer):
+        idle = self.connection.gettimeout()
+        remaining = self.remaining()
+        self.connection.settimeout(min(idle, remaining) if idle is not None else remaining)
+        try:
+            return self.connection.recv_into(buffer)
+        finally:
+            # A late final read must not shorten the timeout on the response.
+            self.connection.settimeout(idle)
+
+
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
     class Workspace(BaseHTTPRequestHandler):
-        timeout = 5  # Socket inactivity during headers, body and response writes.
+        timeout = 5
+        read_budget = 8
+
+        def setup(self):
+            super().setup()
+            # The server owns the socket. Replace only the unread input stream.
+            self.rfile.close()
+            self.input_stream = _RequestInput(self.connection, self.read_budget)
+            self.rfile = BufferedReader(self.input_stream)
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            self.input_stream.remaining()
+            return True
 
         def reply(self, code, content=b"", mime="text/plain", cookie=None):
             self.send_response(code)
@@ -480,22 +522,35 @@ def handler(research, accounts=None, *, three_dir=None):
                     or self.headers.get_all("Content-Type") != ["application/json"]
                     or self.headers.get("Transfer-Encoding") is not None):
                 return self.reply(403)
+            lengths = self.headers.get_all("Content-Length",[])
+            if len(lengths)!=1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                return self.reply(413)
+            digits = lengths[0].lstrip("0")
+            if not digits or len(digits)>3:
+                return self.reply(413)
+            length = int(digits)
+            if length > 512:
+                return self.reply(413)
             try:
-                lengths = self.headers.get_all("Content-Length",[])
-                if len(lengths)!=1 or not lengths[0].isdigit() or not 1 <= int(lengths[0]) <= 512:
-                    return self.reply(413)
-                body = self.rfile.read(int(lengths[0]))
+                body = self.rfile.read(length)
+                self.input_stream.remaining()
+            except TimeoutError:
+                return self.reply(408)
+            if len(body)!=length:
+                return self.reply(400)
+            try:
                 request = json.loads(body.decode("utf-8"))
                 result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
-                self.reply(200,json.dumps(result,allow_nan=False).encode(),"application/json",cookie)
+                content = json.dumps(result,allow_nan=False).encode()
             except (PermissionError,CookieError):
-                self.reply(403)
+                return self.reply(403)
             except (ValueError,RecursionError):
-                self.reply(400)
+                return self.reply(400)
             except OverflowError:
-                self.reply(409)
+                return self.reply(409)
             except (TimeoutError,sqlite3.Error):
-                self.reply(503)
+                return self.reply(503)
+            self.reply(200,content,"application/json",cookie)
 
     return Workspace
 
