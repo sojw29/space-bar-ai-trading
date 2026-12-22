@@ -58,6 +58,56 @@ function priceChart() {
   plot(bars,hours,time)
 }
 
+const comparisonStatus={
+  DISABLED:'단일 출처',PRIMARY_UNAVAILABLE:'기준 시세 대기',PENDING:'OKX 확인 중',
+  UNAVAILABLE:'OKX 확인 불가',EXPIRED:'최신 시세 대기'
+}
+const volumeRatio=n=>n===null?'산출 불가':number(n,4)+'배'
+const bp=n=>(n>0?'+':'')+number(n)+' bp'
+
+function visibleComparison() {
+  const pair=data.comparison
+  if (pair.status!=='PAIRED') return pair
+  if (checking || lost || !currentBar() || pair.close_ms!==data.market.close_ms) return {status:'EXPIRED'}
+  return pair
+}
+
+let qualityKey
+function quality() {
+  const pair=visibleComparison()
+  const {market,status,history}=data
+  const key=[status,market.close_ms,market.checked,pair.status,pair.checked,zone].join('/')
+  if (qualityKey===key) return
+  qualityKey=key
+  const label=$('quality-label')
+  const paired=pair.status==='PAIRED'
+  const conflict=paired && pair.primary_verdict!==pair.reference_verdict
+  label.className=conflict || pair.status==='UNAVAILABLE'?'warning':paired?'paired':''
+  label.textContent=paired ? 'OKX 대비 '+bp(pair.difference_bps)+(conflict?' · 판단 차이':'') :
+    status==='HISTORY'?'과거 CSV':comparisonStatus[pair.status]
+  const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
+  $('primary-check').textContent=status==='HISTORY' ?
+    'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인'+stamp :
+    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(market.checked,false)
+  $('comparison').hidden=!paired
+  $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
+    paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
+    pair.status==='DISABLED'?'다른 거래소와 비교하지 않은 시세입니다.':'같은 시각의 두 거래소 확정봉이 모두 확인되면 비교 결과가 표시됩니다.'
+  if (!paired) return
+  $('pair-prices').innerHTML=stats([
+    ['Bybit 종가',number(market.bars.at(-1).close)],['OKX 종가',number(pair.reference_close)],
+    ['현재 차이',bp(pair.difference_bps)],['최대 절대 차이',number(pair.max_absolute_bps)+' bp']])
+  $('pair-review').classList.toggle('warning',conflict)
+  $('pair-review').textContent='규칙 판단 · Bybit '+decision[pair.primary_verdict]+' / OKX '+decision[pair.reference_verdict]
+  $('pair-votes').textContent=pair.vote_differences.length ?
+    '의견 차이 (Bybit / OKX) · '+pair.vote_differences.map(v=>v.agent+' '+decision[v.primary]+' / '+decision[v.reference]).join(' · ') :
+    '분석가 6명의 방향 표결이 두 거래소에서 같습니다.'
+  $('pair-volume').textContent='직전 20개 봉 평균 대비 거래량 · Bybit '+volumeRatio(market.metrics.volume_ratio)+
+    ' / OKX '+volumeRatio(pair.reference_volume_ratio)+' · ORBIT 기준 1.3배'
+  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+
+    ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'
+}
+
 function analyst(vote, detail='') {
   const {agent,decision:d}=vote
   return '<div class="analyst '+agent+'"><i>'+icon(agent)+'</i><b>'+agent+'</b><small>'+role[agent]+'</small>'+
@@ -221,6 +271,7 @@ function health() {
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data?.failed.includes('market')) alerts.push('시세 검증 실패 · 다음 수집을 기다리고 있습니다.')
   if (data?.news_health.status==='UNAVAILABLE') alerts.push('뉴스 갱신 실패 · 다음 수집을 기다리고 있습니다.')
+  if (data && page==='home') quality()
   if (data && (page==='home' || page==='news')) news()
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
@@ -381,11 +432,15 @@ function showReport() {
     frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
-      news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
+      comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
-  const {market,close,source,asof,status,trials}=frozen
+  const {market,close,source,asof,status,trials,comparison}=frozen
+  const crossCheck=comparison.status==='PAIRED' ?
+    '<p>OKX 종가 '+number(comparison.reference_close)+' USDT · Bybit 차이 '+bp(comparison.difference_bps)+
+    ' · '+comparison.paired_bars+'개 봉 시각 일치 · OKX 규칙 판단 '+decision[comparison.reference_verdict]+
+    ' (비교용) · 거래량 '+volumeRatio(comparison.reference_volume_ratio)+'</p>' : ''
   const {meeting,models,metrics:m}=market
   const {commander,agents}=meeting.analysis
   const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김'}
@@ -405,7 +460,7 @@ function showReport() {
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
-    chart+'<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
+    chart+crossCheck+'<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
     '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+

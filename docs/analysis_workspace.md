@@ -67,6 +67,35 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+## Optional OKX price comparison
+
+Use `--public --compare-okx` to compare the Bybit perpetual with
+OKX BTC-USDT-SWAP. The extra public request runs independently from
+the primary read, at most once per verified five-minute slot, with
+failed attempts spaced at least 30 seconds apart. The normal run
+without this option makes no OKX calls.
+
+Open **시세 검증** below the chart. The primary check shows the number
+of contiguous completed bars validated, the closing time and the time
+of the check. For historical data it reports the CSV length only.
+The comparison requires two current windows with all 200 displayed
+timestamps aligned. For every matched close the difference in basis
+points is `10000 * (Bybit / OKX - 1)`. The maximum is the largest
+absolute difference over those 200 closes, independent of chart zoom.
+Different venue prices, volumes and even rule votes can be legitimate.
+Review the two verdicts, changed votes and the volume multiple compared
+with the prior 20 bars. Volume uses the base asset on both venues.
+
+The secondary read uses only confirmed OKX candles and runs the existing
+six rules. It never fills a missing Bybit price, trains or queries the
+Bybit models, modifies the decision, or enters the simulated ledger.
+A missing, expired or rejected input hides the comparison. The old
+analysis report remains frozen. Reissue it to get the newest available
+pair. Printed reports summarize a matched pair and JSON includes the
+vote differences. The private account record still stores only the
+primary decision. No comparison establishes continuous coverage, venue
+authenticity, settlement quality or a profitable spread.
+
 ## Headline availability
 
 The workspace reuses the paper observer's source, timestamp, category

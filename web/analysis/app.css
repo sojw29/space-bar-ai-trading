@@ -76,6 +76,19 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .stats div{display:grid;gap:6px}
 .stats b{font-size:16px;overflow-wrap:anywhere}
 .stats small{font-size:12px}
+#quality{order:6;border-top:1px solid var(--border);margin-top:18px;padding-top:7px}
+#quality summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;min-height:38px;color:#425675;font-size:13px;font-weight:600}
+#quality summary::-webkit-details-marker{display:none}
+#quality summary:after{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 4px 1px}
+#quality[open] summary:after{transform:rotate(225deg);margin-top:7px}
+#quality-label{margin-left:auto;text-align:right;font-size:12px;color:var(--muted)}
+#quality-label.paired{color:#08775f}
+#quality-label.warning,#pair-review.warning{color:#8c5400}
+#quality .evidence{background:#f5f8fc;border-radius:10px;padding:14px 16px;display:grid;gap:8px}
+#quality .stats{padding:12px 0;margin:10px 0;border-bottom:1px solid var(--border)}
+#quality .stats b{font-size:14px}
+#pair-review{font-weight:600;color:#253c66}
+#pair-method,#comparison-note{font-size:12px}
 #outcome{background:linear-gradient(110deg,#eef3ff,#f5f7ff);border:1px solid #e4eaff;padding:16px 18px;margin:21px 0 19px;border-radius:12px}
 #outcome strong{display:block;color:#2855d8;font-size:23px;margin-bottom:4px}
 #outcome p{color:#526487}

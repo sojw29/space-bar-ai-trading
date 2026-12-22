@@ -10,16 +10,18 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.analysis_app import compare_venues, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.paper_room_news import collect_news
 
 if __package__:
     from .test_paper_room_observer import NOW, market, rss
+    from .test_paper_room_seed import okx
     from .test_paper_room_news_health import partial as partial_feed
     from .test_paper_room_advisors import history
 else:
     from test_paper_room_observer import NOW, market, rss
+    from test_paper_room_seed import okx
     from test_paper_room_news_health import partial as partial_feed
     from test_paper_room_advisors import history
 
@@ -35,7 +37,7 @@ class WorkspaceTests(unittest.TestCase):
         self.app.clock = lambda:self.now
         self.app.failed = set()
         self.app.pending = set()
-        self.app.next_attempt = dict(market=0, news=0)
+        self.app.next_attempt = dict(market=0, news=0, reference=0)
 
     def update(self, raw):
         with patch("agents.analysis_app.fetch_public", return_value=raw) as read:
@@ -98,6 +100,90 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(cause=cause),self.assertLogs(level="WARNING"):
                 self.update(raw)
                 self.assertIsNone(self.app.latest)
+
+    def reference(self, raw):
+        self.app.compare_okx = True
+        with patch("agents.analysis_app.fetch_public",return_value=raw) as read:
+            self.app.update("reference")
+            read.assert_called_once_with("BTCUSDT","okx")
+
+    def test_reference_is_opt_in_and_fetches_once_independently(self):
+        with self.assertRaisesRegex(ValueError,"PUBLIC_READS_REQUIRED"):
+            Research([],compare_okx=True)
+        self.assertEqual(self.app.report()["comparison"],{"status":"DISABLED"})
+        self.app.public = self.app.compare_okx = True
+        with patch("agents.analysis_app.Thread") as worker:
+            for _ in range(4):
+                self.app.report()
+            self.assertEqual(worker.call_count,3)
+            self.assertEqual(self.app.pending,{"reference","market","news"})
+            self.update(market())
+            self.assertEqual(self.app.report()["comparison"]["status"],"PENDING")
+            self.reference(okx(market()["result"]["list"][1:]))
+            self.app.next_attempt.update(reference=0,market=0)
+            self.assertEqual(self.app.report()["comparison"]["status"],"PAIRED")
+            self.assertEqual(worker.call_count,3)
+
+    def test_reference_never_substitutes_or_changes_the_primary_analysis(self):
+        rows = market()["result"]["list"][1:]
+        for i,row in enumerate(rows):
+            price = 100+i*.05
+            row[1:5] = [price+.01,price+.02,price-.02,price]
+        self.reference(okx(rows))
+        report = self.app.report()
+        self.assertEqual(report["status"],"HISTORY")
+        self.assertEqual(report["comparison"],{"status":"PRIMARY_UNAVAILABLE"})
+        self.assertIsNone(self.app.reference["models"])
+        self.update(market())
+        paired = self.app.report()["comparison"]
+        self.assertEqual(paired["paired_bars"],200)
+        self.assertEqual(paired["reference_close"],100)
+        self.assertAlmostEqual(paired["difference_bps"],-10)
+        self.assertAlmostEqual(paired["max_absolute_bps"],10000*(1-80/109.95))
+        self.assertTrue(paired["vote_differences"])
+        self.assertFalse(paired["used_for_decisions"])
+        self.assertEqual(self.app.latest["bars"][-1]["close"],99.9)
+        self.assertIs(self.app.report()["market"],self.app.latest)
+        self.now += timedelta(minutes=5)
+        self.assertEqual(self.app.report()["comparison"],{"status":"PRIMARY_UNAVAILABLE"})
+        self.update(market(1))
+        self.assertEqual(self.app.report()["comparison"],{"status":"UNAVAILABLE"})
+
+    def test_invalid_reference_cannot_replace_prices_or_disclose_stale_comparison(self):
+        self.update(market())
+        good = okx(market()["result"]["list"][1:])
+        for invalid in ("gap","stale","unconfirmed"):
+            raw = okx(market()["result"]["list"][1:])
+            if invalid=="gap":
+                raw["data"].pop(3)
+            elif invalid=="stale":
+                raw["data"].pop(0)
+            else:
+                raw["data"][0][-1]="0"
+            with self.subTest(invalid=invalid),self.assertLogs(level="WARNING"):
+                self.reference(raw)
+                self.assertIsNone(self.app.reference)
+                report = self.app.report()
+                self.assertEqual(report["comparison"],{"status":"UNAVAILABLE"})
+                self.assertEqual(report["status"],"CURRENT")
+                self.assertFalse(report["orders_enabled"])
+        self.reference(good)
+        self.assertFalse(self.app.failed)
+        previous = self.app.reference
+        self.assertEqual(self.app.report()["comparison"]["difference_bps"],0)
+        self.now += timedelta(minutes=5)
+        self.update(market(1))
+        raw = okx(market(1)["result"]["list"][1:])
+        raw["data"][1][6] += 1
+        with self.assertLogs(level="WARNING"):
+            self.reference(raw)
+        self.assertIs(self.app.reference,previous)
+        self.assertEqual(self.app.report()["comparison"],{"status":"UNAVAILABLE"})
+        self.reference(okx(market(1)["result"]["list"][1:]))
+        self.assertEqual(self.app.report()["comparison"]["status"],"PAIRED")
+        shuffled = dict(self.app.reference,bars=self.app.reference["bars"][::-1])
+        with self.assertRaisesRegex(ValueError,"UNALIGNED_CANDLES"):
+            compare_venues(self.app.latest,shuffled)
 
     def news_update(self, fetch):
         with patch("agents.analysis_app.collect_news", side_effect=lambda **kw: collect_news(fetch=fetch,**kw)):

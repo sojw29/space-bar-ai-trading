@@ -1,4 +1,4 @@
-"""Private BTC research workspace. Public reads are opt-in and fixed to Bybit."""
+"""Private BTC research workspace. Bybit primary, optional read-only OKX comparison."""
 import argparse
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -6,6 +6,7 @@ from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+from math import isfinite
 import os
 import sqlite3
 from pathlib import Path
@@ -65,10 +66,37 @@ def market_view(rows, panel=None):
                 close_ms=rows[-1]["timestamp_ms"] + INTERVAL_MS)
 
 
+def compare_venues(primary, reference):
+    """The display window is independent of the audited paper observation journal."""
+    left, right = primary["bars"], reference["bars"]
+    if (len(left) != 200 or len(right) != 200 or primary["close_ms"] != reference["close_ms"]
+            or any(a["timestamp_ms"] != b["timestamp_ms"] for a,b in zip(left,right))):
+        raise ValueError("UNALIGNED_CANDLES")
+    differences = [10000 * (a["close"]/b["close"] - 1) for a,b in zip(left,right)]
+    if not all(map(isfinite, differences)):
+        raise ValueError("INVALID_CLOSE_COMPARISON")
+    votes = primary["meeting"]["analysis"]["agents"]
+    peer = {v["agent"]:v["decision"] for v in reference["meeting"]["analysis"]["agents"]}
+    changed = [dict(agent=v["agent"], primary=v["decision"], reference=peer[v["agent"]])
+               for v in votes if v["decision"] != peer[v["agent"]]]
+    return dict(status="PAIRED", source="OKX", paired_bars=len(left), close_ms=primary["close_ms"],
+                checked=reference["checked"], reference_close=right[-1]["close"],
+                difference_bps=differences[-1], max_absolute_bps=max(map(abs,differences)),
+                primary_verdict=primary["meeting"]["verdict"],
+                reference_verdict=reference["meeting"]["verdict"],
+                reference_review=reference["meeting"]["review"], vote_differences=changed,
+                reference_volume_ratio=reference["meeting"]["analysis"]["metrics"]["volume_ratio"],
+                used_for_decisions=False)
+
+
 class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
-    def __init__(self, history, *, public=False, clock=utc_now):
+    def __init__(self, history, *, public=False, compare_okx=False, clock=utc_now):
+        if compare_okx and not public:
+            raise ValueError("PUBLIC_READS_REQUIRED")
+        self.compare_okx = compare_okx
+        self.reference = None
         self.clock = clock
         self.public = public
         self.quality = validate_candles(history, now=clock(), min_bars=TRAIN_BARS)
@@ -82,19 +110,22 @@ class Research:
         self.news = None
         self.news_check = None
         self.lock = Lock()
-        self.next_attempt = {"market": 0, "news": 0}
+        self.next_attempt = {"market": 0, "reference": 0, "news": 0}
         self.pending = set()
         self.failed = set()
 
-    def read_market(self):
+    def read_market(self, provider="bybit"):
         before = self.clock()
-        raw = fetch_public("BTCUSDT", "bybit")
-        bars = completed_bars("BTCUSDT", lambda _: raw, now=before, strict=True)
+        raw = fetch_public("BTCUSDT", provider)
+        bars = completed_bars("BTCUSDT", lambda _: raw, provider=provider, now=before, strict=True)
         validate_candles(bars, now=before, min_bars=200)
-        if raw["time"] > self.clock().timestamp()*1000 + 60000:
-            raise ValueError("MARKET_CLOCK_AHEAD")
         if bars[-1]["timestamp_ms"] + INTERVAL_MS != slot_ms(before):
             raise ValueError("STALE_MARKET")
+        if provider == "okx":
+            # Never evaluate the Bybit training panel on the reference feed.
+            return market_view(bars)
+        if raw["time"] > self.clock().timestamp()*1000 + 60000:
+            raise ValueError("MARKET_CLOCK_AHEAD")
         for row in bars:
             if self.history.get(row["timestamp_ms"], row) != row:
                 raise ValueError("HISTORY_CONFLICT")
@@ -102,6 +133,35 @@ class Research:
         view["quality"] = len(bars)
         view["technical"] = indicators("BTCUSDT", lambda _: raw, now=before)
         return view
+
+    def publish_market(self, key, result):
+        now = self.clock()
+        if result["close_ms"] != slot_ms(now):
+            raise ValueError("MARKET_WINDOW_EXPIRED")
+        prior = self.latest if key == "market" else self.reference
+        if prior:
+            if result["close_ms"] < prior["close_ms"]:
+                raise ValueError("MARKET_CLOCK_ROLLBACK")
+            previous = {r["timestamp_ms"]: r for r in prior["bars"]}
+            if any(previous.get(r["timestamp_ms"], r) != r for r in result["bars"]):
+                raise ValueError("CLOSED_BAR_CHANGED")
+        result["checked"] = now.isoformat()
+        if key == "market":
+            self.latest = result
+        else:
+            self.reference = result
+
+    def comparison(self, active, reference_current):
+        if not self.compare_okx:
+            return {"status":"DISABLED"}
+        if not active:
+            return {"status":"PRIMARY_UNAVAILABLE"}
+        if reference_current:
+            try:
+                return compare_venues(self.latest, self.reference)
+            except ValueError:
+                return {"status":"UNAVAILABLE"}
+        return {"status":"PENDING" if "reference" in self.pending else "UNAVAILABLE"}
 
     def read_news(self):
         started = self.clock()
@@ -141,18 +201,15 @@ class Research:
 
     def update(self, key):
         try:
-            result = self.read_market() if key == "market" else self.read_news()
+            if key == "reference":
+                if not self.compare_okx:
+                    raise ValueError("REFERENCE_DISABLED")
+                result = self.read_market("okx")
+            else:
+                result = self.read_market() if key == "market" else self.read_news()
             with self.lock:
-                if key == "market":
-                    if result["close_ms"] != slot_ms(self.clock()):
-                        raise ValueError("MARKET_WINDOW_EXPIRED")
-                    if self.latest:
-                        if result["close_ms"] < self.latest["close_ms"]:
-                            raise ValueError("MARKET_CLOCK_ROLLBACK")
-                        previous = {r["timestamp_ms"]: r for r in self.latest["bars"]}
-                        if any(previous.get(r["timestamp_ms"], r) != r for r in result["bars"]):
-                            raise ValueError("CLOSED_BAR_CHANGED")
-                    self.latest = result
+                if key in ("market","reference"):
+                    self.publish_market(key, result)
                 else:
                     self.news_check, feed = result
                     if feed is None:
@@ -174,9 +231,12 @@ class Research:
         with self.lock:
             now = self.clock()
             active = self.latest is not None and self.latest["close_ms"] == slot_ms(now)
+            reference_current = self.reference is not None and self.reference["close_ms"] == slot_ms(now)
             if self.public:
-                for key, interval in (("market", 30), ("news", 300)):
+                for key, interval in (("market", 30), ("reference", 30), ("news", 300)):
                     if key == "market" and active:
+                        continue
+                    if key == "reference" and (not self.compare_okx or reference_current):
                         continue
                     if key not in self.pending and monotonic() >= self.next_attempt[key]:
                         self.pending.add(key)
@@ -188,6 +248,7 @@ class Research:
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
                         market=self.latest or self.archive, news=news, news_health=news_health,
+                        comparison=self.comparison(active, reference_current),
                         history=self.quality, trials_path=self.trial_path)
 
 
@@ -312,6 +373,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--history", type=Path, required=True, help="BTCUSDT 5m CSV, at least 2016 bars")
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
+    parser.add_argument("--compare-okx", action="store_true",
+                        help="Compare public BTC-USDT-SWAP closes without using them for decisions")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
@@ -319,7 +382,9 @@ def main():
     args = parser.parse_args()
     if args.cloud_preview and not os.environ.get("CODEX_PREVIEW_HOST"):
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
-    app = Research(read_history(args.history), public=args.public)
+    if args.compare_okx and not args.public:
+        parser.error("--compare-okx requires --public")
+    app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
