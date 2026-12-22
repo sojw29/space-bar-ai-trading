@@ -49,8 +49,19 @@
         <div class="legend"><button id="ma20" aria-pressed="true">MA 20 <b></b></button><button id="ma50" aria-pressed="true">MA 50 <b></b></button>
         <button id="type" aria-label="선 차트로 변경" title="차트 유형 변경" data-icon="line"></button></div>
         <div class="plot">
-          <canvas id="chart" role="img" tabindex="0" aria-label="5분봉 가격과 거래량. 좌우 방향키로 각 봉을 확인할 수 있습니다."></canvas>
+          <canvas id="chart" role="img" tabindex="0" aria-label="5분봉 가격과 거래량. 차트를 탭하거나 좌우 방향키로 봉을 선택하세요."></canvas>
           <div id="tip" role="status" hidden></div>
+        </div>
+        <div id="candle" hidden>
+          <div class="row">
+            <b id="candle-time"></b>
+            <div role="group" aria-label="선택한 봉 이동">
+              <button id="earlier" aria-label="이전 5분봉">‹</button>
+              <button id="later" aria-label="다음 5분봉">›</button>
+              <button id="dismiss" aria-label="봉 상세 닫기">×</button>
+            </div>
+          </div>
+          <div id="candle-values" role="status" aria-atomic="true"></div>
         </div>
         <div id="stats" class="stats"></div>
         <details id="quality">

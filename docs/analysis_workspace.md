@@ -23,9 +23,12 @@ the outbound proxy or CA configuration may only be able to show CSV data.
 
 * The home chart uses 200 completed bars. For each range the comparison is
   against the immediately preceding close. Tick labels identify bar opens.
-  The header shows the last close. Tap a candle or focus the chart and
-  press the arrow keys to inspect individual bars. The clock switches
-  between KST and UTC.
+  The header shows the last close. Tap a candle for the open time,
+  OHLC and BTC volume below the chart. The arrows move one bar at a
+  time within the visible range. Tap outside, use the close control or
+  change the range to dismiss the selection. A new last bar clears it.
+  Mouse hover and keyboard arrows keep the floating readout. Escape
+  dismisses it. The clock switches between KST and UTC.
 * While a page is open the server coalesces market requests and skips
   repeated collection within a verified five-minute slot. It bounds
   retries to one per 30 seconds. RSS refreshes at most once per five
@@ -275,14 +278,30 @@ load testing. Keep the preview private.
 ## Checks
 
 ```sh
-python -m unittest discover -s tests -p 'test_paper_room_workspace.py'
-PYTHONPATH=.:tests CHROMIUM_PATH=/usr/bin/chromium python tests/analysis_browser.py
+export PYTHONPATH=.:tests
+python -m unittest test_paper_room_workspace test_paper_room_accounts \
+  test_paper_room_evaluation test_paper_room_observation_log
+python -m pip install playwright==1.62.0
+python -m playwright install --only-shell chromium webkit
+python tests/analysis_browser.py
+python tests/analysis_browser.py --mobile-webkit
 ```
 
-The optional Playwright check uses local fixtures, six viewport widths,
-keyboard input, download readback, a simulated network outage and a
-reconnect. It requires Playwright and Chromium. Test on physical Android
-and iOS hardware with owner sign-in before claiming PWA support there.
+The analysis workspace workflow runs on pull requests touching the
+app, shared scene, listed analysis dependencies or their tests. It
+checks JavaScript syntax, the Python modules above, both 2D browser
+runs and the Chromium WebGL check below. It has read-only repository
+permissions. Installation requires network access. The checks run
+against loopback with generated candles, mock news and temporary
+accounts. No market or payment credentials are needed.
+
+Use a virtual environment with the Playwright system dependencies.
+Optionally set `CHROMIUM_PATH` or `WEBKIT_PATH` to the matching executable.
+Both runs exercise six viewport widths, touch selection at the chart
+boundaries, keyboard input, the frozen report download, an outage and
+reconnection. Mobile WebKit uses a touch viewport and device scale
+factor of two. Test on physical Android and iOS hardware with owner
+sign-in before claiming PWA support there.
 
 ## Release gates
 

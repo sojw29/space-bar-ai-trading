@@ -1,6 +1,10 @@
 const canvas = document.querySelector('#chart')
 const tip = document.querySelector('#tip')
+const candle = document.querySelector('#candle')
+const earlier = document.querySelector('#earlier')
+const later = document.querySelector('#later')
 const ctx = canvas.getContext('2d')
+let touch = false
 const UP = '#00aa8b', DOWN = '#ed5369'
 const average = (rows, end, n) => rows.slice(end-n, end).reduce((sum, r) => sum+r.close, 0)/n
 let rows = [], length = 72, selected = null, line = false, displayTime
@@ -83,27 +87,51 @@ function draw() {
   ctx.fillStyle = color
   ctx.fillRect(width,price-10,64,20)
   label(number(end.close),width+32,price+4,'center','white')
-  tip.hidden = selected === null
-  if (!tip.hidden) {
-    const b = bars[selected]
-    stroke([[x(selected),0],[x(selected),bottom]],'#526077')
+  tip.hidden = selected === null || touch
+  candle.hidden = selected === null || !touch
+  if (selected === null) return
+  const b = bars[selected]
+  stroke([[x(selected),0],[x(selected),bottom]],'#526077')
+  const stamp = displayTime(b.timestamp_ms)+' '+document.querySelector('#zone').textContent
+  const fields = ['시가   '+number(b.open),'고가   '+number(b.high),'저가   '+number(b.low),
+    '종가   '+number(b.close),'거래량   '+number(b.volume)+' BTC']
+  if (touch) {
+    document.querySelector('#candle-time').textContent=stamp
+    document.querySelector('#candle-values').replaceChildren(...fields.map(value=>{
+      const span=document.createElement('span')
+      span.textContent=value
+      return span
+    }))
+    earlier.disabled=selected===0
+    later.disabled=selected===length-1
+  } else {
     tip.style.left = x(selected)>width/2 ? '0' : 'auto'
     tip.style.right = x(selected)>width/2 ? 'auto' : '0'
-    tip.textContent = [displayTime(b.timestamp_ms)+' 시가 기준', '시가   '+number(b.open),
-      '고가   '+number(b.high),'저가   '+number(b.low),'종가   '+number(b.close),
-      '거래량   '+number(b.volume)+' BTC'].join('\n')
+    tip.textContent = [stamp+' 시가 기준', ...fields].join('\n')
   }
 }
 
-function select(i) {
+function select(i, byTouch=false) {
   const next = i === null ? null : Math.min(length-1,Math.max(0,i))
-  if (next !== selected) {
+  if (next !== selected || byTouch !== touch) {
     selected = next
+    touch = byTouch
     requestAnimationFrame(draw)
   }
 }
-canvas.onpointermove = canvas.onpointerdown = e => select(Math.floor(e.offsetX*length/(canvas.clientWidth-64)))
-canvas.onpointerleave = canvas.onblur = () => select(null)
+canvas.onpointermove = canvas.onpointerdown = e => {
+  if (e.isPrimary) select(Math.floor(e.offsetX*length/(canvas.clientWidth-64)),e.pointerType==='touch')
+}
+// Touch releases generate pointerleave even when the tap ended on the chart.
+canvas.onpointerleave = canvas.onblur = () => { if (!touch) select(null) }
+canvas.onpointercancel = () => select(null)
+earlier.onclick = () => select(selected-1,true)
+later.onclick = () => select(selected+1,true)
+document.querySelector('#dismiss').onclick = () => select(null)
+// Mobile WebKit can omit click on non-interactive text.
+document.addEventListener('pointerup',e=>{
+  if (touch && e.target!==canvas && !candle.contains(e.target)) select(null)
+})
 canvas.onkeydown = e => {
   if (e.key==='Escape') select(null)
   if (e.key==='ArrowLeft' || e.key==='ArrowRight') {

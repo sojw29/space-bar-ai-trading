@@ -1,0 +1,57 @@
+name: SPACE BAR analysis workspace
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/analysis-workspace.yml'
+      - 'agents/analysis_*.py'
+      - 'agents/paper_room*.py'
+      - 'agents/multi_agent_v26.py'
+      - 'agents/ohlcv_indicators_v225.py'
+      - 'tests/analysis_*browser.py'
+      - 'tests/test_paper_room*.py'
+      - 'web/analysis/**'
+      - 'web/office_scene.js'
+      - 'web/e2e/package.json'
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PYTHONPATH: '.:tests'
+      THREE_DIR: web/e2e/node_modules/three
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check the app modules and shared scene
+        run: |
+          for script in web/analysis/*.js web/office_scene.js; do
+            node --input-type=module --check < "$script"
+          done
+      - name: Test offline analysis, accounts, evaluation and observation logs
+        run: |
+          python -m unittest test_paper_room_workspace test_paper_room_accounts \
+            test_paper_room_evaluation test_paper_room_observation_log
+      - name: Install browser engines and the pinned local scene dependency
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps --only-shell chromium webkit
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          npm install --prefix web/e2e --ignore-scripts --no-audit --no-fund
+      - name: Chromium chart, reports and trial account
+        run: python tests/analysis_browser.py
+      - name: WebKit mobile viewport and touch input
+        run: python tests/analysis_browser.py --mobile-webkit
+      - name: Chromium software WebGL and recovery
+        run: python tests/analysis_office_browser.py
