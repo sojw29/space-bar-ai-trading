@@ -344,12 +344,13 @@ dialog::backdrop{background:#16233a69}
   body:has(#report:not([hidden])) :is(header,.title,footer,.report-tools,.notice,dialog){display:none}
   .wrap,#report,#sheet{width:100%;max-width:none}
   #sheet{padding:0;border:none;box-shadow:none}
-  #sheet .vote-list{grid-template-columns:repeat(6,1fr)}
+  #sheet .vote-list{grid-template-columns:repeat(6,1fr);margin:10px 0}
   #sheet .stats{grid-template-columns:repeat(4,1fr)}
-  #sheet p{font-size:12px;line-height:1.55}
+  #sheet p{font-size:12px;line-height:1.55;margin:6px 0}
+  #sheet .caution{margin-top:12px;padding:10px;break-inside:avoid}
   #sheet .scroll{overflow:visible;max-height:none}
   #sheet th,#sheet td{padding:8px;position:static}
-  #sheet h3{margin-top:16px;padding-top:13px}
+  #sheet h3{margin-top:10px;padding-top:10px}
 }
 #office.unavailable{grid-template-columns:1fr}
 .studio{display:flex;flex-direction:column;gap:16px}
