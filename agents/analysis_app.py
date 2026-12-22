@@ -466,7 +466,8 @@ class Research:
                 elif venue not in self.observations:
                     observations[venue] = {"status":"PENDING"}
                 else:
-                    observations[venue] = observation_status(self.observations[venue], now)
+                    primary = self.latest if self.public and venue == "bybit" else None
+                    observations[venue] = observation_status(self.observations[venue], now, primary=primary)
             news, news_health = self.news_view(now)
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else

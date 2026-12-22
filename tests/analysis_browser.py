@@ -194,6 +194,64 @@ def check_archive_lock(browser, app, mobile):
             thread.join(3)
 
 
+def check_journal_refresh(page, app):
+    """Only the audit changes. Keep the current meeting and any issued report intact."""
+    response = deepcopy(app.report())
+    bybit = response["observations"]["bybit"]
+    forecasts = deepcopy(response["observations"]["okx"]["forecasts"])
+    bybit.update(status="CURRENT", incident=None, recovery=None, failures=0,
+                 forecasts=forecasts, chart_review="MATCHED")
+    latest = forecasts["forecast_timing"]["latest"]
+    signal = latest["signal_ms"]
+    home = page.locator("#ballot-window")
+    meeting = page.locator("#model-review .model-window")
+    sheet = page.locator("#report-models .model-window")
+    matched = "Bybit 예측 기록 21:00:10 · 55봉·AI 회의 일치"
+    refresh = page.locator("#refresh")
+    with patch.object(app,"report",return_value=response):
+        latest["signal_ms"] -= 300000
+        refresh.click()
+        expect(home).to_contain_text("이 봉의 기록 대기 중")
+        latest["signal_ms"] = signal
+        refresh.click()
+        expect(home).to_contain_text(matched)
+        page.locator('nav [href="#meeting"]').click()
+        expect(meeting).to_contain_text(matched)
+        page.locator("#zone").click()
+        expect(meeting).to_contain_text("Bybit 예측 기록 12:00:10")
+        page.locator("#zone").click()
+        bybit["chart_review"] = "DIFFERENT"
+        refresh.click()
+        expect(meeting).to_contain_text("55봉 또는 AI 회의 불일치")
+        page.locator("#export").click()
+        expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
+        bybit["chart_review"] = "MATCHED"
+        refresh.click()
+        expect(page.locator("#report-state-title")).to_contain_text("Bybit 모의 원장")
+        expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
+        page.locator("#reissue").click()
+        expect(sheet).to_contain_text(matched)
+        page.locator('nav [href="#home"]').click()
+        forecasts["latest_record_utc"] = (NOW+timedelta(minutes=5)).isoformat()
+        refresh.click()
+        expect(home).to_contain_text("대조 불가")
+        forecasts["latest_record_utc"] = NOW.isoformat()
+        refresh.click()
+        expect(home).to_contain_text(matched)
+        response["market"]["studies"]["points"][0]["rsi14"] = 55.
+        refresh.click()
+        expect(home).to_contain_text("대조 불가")
+        page.locator("#export").click()
+        expect(sheet).to_contain_text("대조 불가")
+        with page.expect_download() as saved:
+            page.locator("#json").click()
+        frozen = json.loads(saved.value.path().read_bytes())
+        assert "chart_review" not in frozen["observations"]["bybit"]
+        page.locator('nav [href="#home"]').click()
+    refresh.click()
+    expect(home).not_to_contain_text("Bybit 예측")
+
+
 def check_received_chart(page, app):
     """A malformed chart must never replace the previous report or price."""
     original = app.report()
@@ -693,6 +751,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            check_journal_refresh(page,app)
             check_received_chart(page,app)
             check_home_ballots(page)
             check_touch_chart(page)

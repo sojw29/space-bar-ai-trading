@@ -47,9 +47,10 @@ def observation(folder, venue, step=0):
     return paths
 
 
-def journal_fixture(folder, paths):
+def journal_fixture(folder, paths, *, rows=None):
     training = folder/"training.csv"
-    rows = seed_data()
+    if rows is None:
+        rows = seed_data()
     with training.open("w",newline="") as stream:
         writer = csv.DictWriter(stream,fieldnames=list(rows[0]))
         writer.writeheader()
@@ -75,6 +76,54 @@ class ObservationLogTests(unittest.TestCase):
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
 
+    def test_chart_review_requires_a_verified_current_bybit_ballot_and_its_exact_window(self):
+        if __package__:
+            from .test_paper_room_workspace import workspace_seed
+        else:
+            from test_paper_room_workspace import workspace_seed
+        seed = workspace_seed()
+        journal, training = journal_fixture(self.root, self.paths, rows=seed)
+        app = Research(history(2016), public=True, training=read_history(training), daily=True,
+                       observers=dict(bybit=(*self.paths,journal,training)), clock=lambda:NOW)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        app.update("bybit")
+        view = app.observations["bybit"]
+        before = json.dumps(view)
+        self.assertNotIn("chart_review",app.report()["observations"]["bybit"])
+        with patch("agents.analysis_app.fetch_public",return_value=market()):
+            app.update("market")
+        primary = app.latest
+        with patch("agents.analysis_observers.summarize",side_effect=AssertionError("replay")):
+            report = app.report()
+        self.assertEqual(report["observations"]["bybit"]["chart_review"],"MATCHED")
+        self.assertNotIn("_meeting_key",json.dumps(report))
+        self.assertNotIn("chart_review",report["market"])
+        self.assertFalse(report["orders_enabled"])
+        def compare(chart, now=NOW, **changes):
+            result = observation_status(dict(view,**changes),now,primary=chart)
+            self.assertNotIn("_meeting_key",json.dumps(result))
+            return result.get("chart_review")
+        # Hold the decision and inputs constant while changing the exact evidence.
+        for change in ("training_sha256","peer_reviews"):
+            altered = dict(primary["models"], **{change:None})
+            self.assertEqual(compare(dict(primary,models=altered)),"DIFFERENT")
+        rows = list(primary["bars"])
+        rows[-55] = dict(rows[-55],volume=0.)
+        self.assertEqual(compare(dict(primary,bars=rows)),"DIFFERENT")
+        self.assertIsNone(compare(dict(primary,close_ms=primary["close_ms"]-300000)))
+        self.assertIsNone(compare(dict(primary,models=None)))
+        self.assertIsNone(compare(primary,NOW+timedelta(minutes=5)))
+        self.assertIsNone(compare(primary,incident=dict(recovery="PENDING")))
+        self.assertIsNone(compare(primary,forecasts=dict(status="UNVERIFIED")))
+        self.assertEqual(json.dumps(view),before)
+        app.observations["okx"] = view
+        app.observers["okx"] = app.observers["bybit"]
+        app.next_attempt["okx"] = float("inf")
+        self.assertNotIn("chart_review",app.report()["observations"]["okx"])
+        app.public = False
+        self.assertNotIn("chart_review",app.report()["observations"]["bybit"])
+
     def test_forecast_clock_counts_only_recorded_votes_even_after_a_new_direct_close(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
@@ -85,6 +134,7 @@ class ObservationLogTests(unittest.TestCase):
         observation(self.root,"bybit",2)
         now = NOW+timedelta(minutes=10)
         view = reader.read(lambda:now)
+        self.assertNotIn("_meeting_key",view)
         timing = view["forecasts"]["forecast_timing"]
         self.assertEqual(timing,inspect(*self.paths,journal,model,clock=lambda:now)["forecast_timing"])
         self.assertEqual((view["observations"],timing["samples"]),(3,2))

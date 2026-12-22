@@ -1402,3 +1402,26 @@ This optional Playwright check uses local fixtures and software WebGL.
 It covers lazy loading, six votes and the reviewed conclusion, label
 bounds, camera changes, a lost and restored graphics context, stale
 market data, recovery, and a browser without WebGL 2.
+
+### Comparing the chart with the paper forecast journal
+
+When the public Bybit chart and its local forecast journal are both
+current, the workspace compares all 55 timestamped OHLCV rows and
+the complete AI discussion, including training identity, votes, peer
+reviews and final decision. The observer uses only the exact latest
+index from its existing journal replay. A previous vote cannot fill a
+missing slot, even when the inputs and votes look identical.
+
+- The home and meeting views show the journal issuance time separately
+  from the chart server check. **일치** requires matching evidence.
+  **불일치** can reflect a different training history or data window.
+  Neither result measures predictive accuracy or changes the paper book.
+- A verified journal ending one or more bars earlier shows a waiting
+  message while the observed bar is current. Stale or failed checks
+  cannot establish agreement. CSV, OKX and an unconfigured journal
+  cannot supply the Bybit comparison.
+- The response sets `observations.bybit.chart_review` to `MATCHED` or
+  `DIFFERENT` only for a comparable ballot. The private digest stays
+  server-side. The frozen report includes the comparison at issue time
+  alongside the forecast timing. Personal meeting snapshots retain
+  only the chart evidence. Later journal updates do not change their ID.

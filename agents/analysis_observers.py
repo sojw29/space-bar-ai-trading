@@ -1,6 +1,7 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import logging
 from math import isclose
 
@@ -15,6 +16,7 @@ from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
+from agents.paper_room_observer import encode
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_timing import slot_ms
 
@@ -375,6 +377,12 @@ def _entry_reviews(evidence, ledger, records, fits, now):
     return reviews
 
 
+def _meeting_key(history, discussion):
+    # Bind the entire signed-off ballot (including the fit and peer reviews)
+    # to the exact timestamped input window. Never publish a second copy.
+    return sha256(encode([history[-LOOKBACK:], discussion]).encode()).hexdigest()
+
+
 def _journal_view(report, ledger, journal, training, now, prior_head):
     # Reuse the audited bars, receipt times and poll history in this read.
     with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
@@ -383,6 +391,10 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
         records = {}
         review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
         scores = _forward_scores(review, now, evidence, records, model.references)
+        current = records.get(len(evidence[0])-1)
+        key = None
+        if current is not None and report["source"] == PROVIDERS["bybit"]:
+            key = _meeting_key(evidence[0], current[1])
         scores["entry_reviews"] = _entry_reviews(evidence, ledger, records, review["fit_scores"], now)
         scores["consensus"] = _consensus_audit(evidence, records, review["fit_scores"])
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
@@ -395,7 +407,7 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
     view.update(status="VERIFIED", recorded=review["recorded"], checked=now.isoformat(),
                 scenarios={cost:_delayed_pair(result["scenarios"][cost])
                            for cost in ("base","double_cost")})
-    return view, scores, (review["recorded"], review["head_sha256"])
+    return view, scores, key, (review["recorded"], review["head_sha256"])
 
 
 class ObservationLog:
@@ -427,10 +439,10 @@ class ObservationLog:
             if checked < max(latest, started) or (self.checked and checked < self.checked):
                 raise ValueError("OBSERVER_CLOCK_ROLLBACK")
             ledger = _ledger(result)
-            delayed = None
+            delayed = meeting_key = None
             if self.journal is not None:
                 try:
-                    delayed, forecasts, prefix.vote_head = _journal_view(
+                    delayed, forecasts, meeting_key, prefix.vote_head = _journal_view(
                         result, ledger, self.journal, self.training, checked, prefix.vote_head)
                 except Exception as exc:
                     # A missing or invalid journal cannot replace the pinned head.
@@ -462,15 +474,27 @@ class ObservationLog:
                         ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
+            if meeting_key:
+                view["_meeting_key"] = meeting_key
             unchanged()
         self.prefix, self.checked = state, checked
         return view
 
 
-def observation_status(view, now):
-    """A successful historical audit cannot establish current feed availability."""
+def observation_status(view, now, *, primary=None):
+    """Publish a point-in-time comparison without changing either cached input."""
     if now < datetime.fromisoformat(view["checked"]):
         return {"status":"UNVERIFIED"}
+    status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     if view["incident"] and view["incident"]["recovery"] == "PENDING":
-        return dict(view, status="FAILED")
-    return dict(view, status="CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED")
+        status = "FAILED"
+    result = dict(view, status=status)
+    key = result.pop("_meeting_key", None)
+    scores = view.get("forecasts")
+    if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"
+            and primary and primary["close_ms"] == view["close_ms"]
+            and primary["models"] and primary["model_check"]["status"] == "VERIFIED"
+            and scores["forecast_timing"]["latest"]["signal_ms"] + INTERVAL_MS == view["close_ms"]):
+        same = key == _meeting_key(primary["bars"], primary["models"])
+        result["chart_review"] = "MATCHED" if same else "DIFFERENT"
+    return result
