@@ -220,6 +220,39 @@ and disconnected views identify the last verified values.
   simulation conditions only. They do not specify an executable price
   or guarantee that a simulated fill will occur.
 
+## Optional delayed paper comparison
+
+Add either pair of flags to the corresponding venue's observer configuration.
+
+```text
+--bybit-journal /private/bybit/votes.sqlite /private/bybit/training.csv
+--okx-journal /private/okx/votes.sqlite /private/okx/training.csv
+```
+
+Use the vote database and frozen training history from the same session.
+The server checks the journal against the audited observations and receipt
+times, replays daily model votes and checks the previously accepted journal
+prefix for this process. A failed check hides the comparison with
+`UNVERIFIED` while keeping a separately reconciled ledger available.
+Omitting the journal hides the section. The app never writes these files.
+
+**지연 체결 비교** and `observations[venue].delayed` summarize two paper
+simulations starting at the first recorded forecast. Both require a timely
+forecast record for entry. Only the reviewed simulation also requires a
+`LONG` consensus. Exit decisions do not need model approval. The assumed
+open is five minutes after the decision candle closes. The price is known
+after the fill candle closes. Neither simulation changes the original book.
+
+Base costs use a 5.5 bp fee, 3 bp slippage and half the 2 bp spread per
+side. The stress view doubles all three inputs. P&L already includes costs.
+Check the audit time, gaps, overdue forecasts and records still within the
+recording window. Reconstructed attempts used prices without direct receipts.
+`VERIFIED` describes the record check at that time. Performance remains
+`BLOCKED` if coverage or simulation checks fail, including fewer than 30
+closed trades per book and cost setting. Even `REVIEW_REQUIRED` only
+calls for further research. The comparison cannot establish an investable
+edge or enable orders.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**

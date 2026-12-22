@@ -17,7 +17,7 @@ from test_paper_room_workspace import workspace_seed
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
 from test_paper_room_seed import okx
-from test_paper_room_observation_log import observation, append, failure
+from test_paper_room_observation_log import observation, append, failure, journal_fixture
 
 
 def check_touch_chart(page):
@@ -104,6 +104,7 @@ def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
         observation(Path(folder), "bybit", -2)  # One recovered close before the current slot.
         observers = {v:observation(Path(folder),v) for v in ("bybit","okx")}
+        observers["okx"] += journal_fixture(Path(folder),observers["okx"])
         append(observers["bybit"],failure(NOW))
         run_workspace(observers,mobile_webkit)
 
@@ -179,6 +180,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#paper-message.warning").wait_for()
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
+            expect(page.locator("#delayed")).to_be_hidden()
             page.locator('#paper-venue button[data-venue="okx"]').tap()
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
@@ -191,6 +193,26 @@ def run_workspace(observers,mobile_webkit):
                 "10,000.00","0.0000","9,800.00","+200.0000",
                 "10,000.00","0.0000%","9,500.00","+500.0000"]
             assert not page.locator(".exit-levels").count()
+            comparison = page.locator("#delay-results")
+            status = page.locator("#delay-status")
+            expect(status).to_contain_text("성과 판단 보류")
+            expect(comparison.locator("article")).to_have_count(2)
+            assert "체결 대기" in comparison.locator("article").first.inner_text()
+            original = page.locator("#paper-equity").inner_text()
+            page.locator("#delay-cost button").last.tap()
+            expect(page.locator("#delay-cost button").last).to_have_attribute("aria-pressed","true")
+            assert page.locator("#paper-equity").inner_text()==original
+            with app.lock:
+                previous = app.observations["okx"]
+                app.observations["okx"] = dict(previous,delayed={"status":"UNVERIFIED"})
+            page.locator("#refresh").click()
+            expect(status).to_contain_text("예측 기록을 검산할 수 없어")
+            assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
+            assert page.locator("#paper-equity").inner_text()==original
+            with app.lock:
+                app.observations["okx"] = previous
+            page.locator("#refresh").click()
+            expect(status).to_contain_text("성과 판단 보류")
             for width in (320,390,768,851,1024,1440):
                 page.set_viewport_size({"width":width,"height":850})
                 assert page.evaluate("document.body.scrollWidth<=innerWidth")
@@ -200,6 +222,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#paper-message.warning").wait_for()
             assert "연결 끊김" in page.locator("#health").inner_text()
             assert "이전 검산 기록" in levels.inner_text()
+            assert "이전 검산 기록" in status.inner_text()
             page.context.set_offline(False)
             page.locator("#health.good").wait_for()
             page.locator('nav [href="#home"]').click()
@@ -344,6 +367,8 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["okx"]["coverage"]["market"]["bars"]==1
             assert report["observations"]["okx"]["status"]=="CURRENT"
             assert report["observations"]["okx"]["ledger"]["pending"]=="BUY"
+            assert report["observations"]["okx"]["delayed"]==app.observations["okx"]["delayed"]
+            assert "delayed" not in report["observations"]["bybit"]
             for venue in ("okx","bybit"):
                 assert (report["observations"][venue]["ledger"]["levels"]==
                         app.observations[venue]["ledger"]["levels"])
@@ -387,6 +412,7 @@ def run_workspace(observers,mobile_webkit):
             assert "시가보다 약 10.000초 늦음" in page.locator("#paper-trades li").inner_text()
             assert "체결할 수 있었는지는 검증되지 않았습니다" in page.locator(".fill-note").inner_text()
             assert "보유 중" in page.locator("#paper-risk").inner_text()
+            expect(comparison).to_contain_text("검산 당시 기록 대기 1건")
             book = app.observations["okx"]["ledger"]
             protection = book["levels"]["protection"]
             exits = page.locator(".exit-levels")

@@ -1,4 +1,5 @@
 """Private web observer views use real locally generated books, never exchange accounts."""
+import csv
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -8,15 +9,20 @@ import unittest
 from unittest.mock import patch
 
 from agents.analysis_app import Research
+from agents.historical_ohlcv_quality_v244 import read_history
+from agents.paper_room_daily import DailyModels
+from agents.paper_room_forward_votes import inspect, record
 from agents.analysis_observers import ObservationLog, observation_status, _attempt_timing
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
 if __package__:
+    from .test_paper_room_daily import seed_data
     from .test_paper_room_advisors import history
     from .test_paper_room_observer import NOW, market, rss
     from .test_paper_room_seed import okx
 else:
+    from test_paper_room_daily import seed_data
     from test_paper_room_advisors import history
     from test_paper_room_observer import NOW, market, rss
     from test_paper_room_seed import okx
@@ -39,6 +45,19 @@ def observation(folder, venue, step=0):
     return paths
 
 
+def journal_fixture(folder, paths):
+    training = folder/"training.csv"
+    rows = seed_data()
+    with training.open("w",newline="") as stream:
+        writer = csv.DictWriter(stream,fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    journal = folder/"votes.sqlite"
+    model = DailyModels.from_history(read_history(training))
+    record(*paths,journal,model,clock=lambda:NOW)
+    return journal,training
+
+
 def failure(when, code="MARKET_RATE_LIMITED"):
     return dict(error=code,poll_utc=when.isoformat(),orders_enabled=False,strategy_approved=False)
 
@@ -53,6 +72,76 @@ class ObservationLogTests(unittest.TestCase):
 
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
+
+    def test_delayed_projection_reuses_receipts_and_keeps_the_book_separate(self):
+        before = self.read()
+        self.assertNotIn("delayed",before)
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        model = DailyModels.from_history(read_history(seed))
+        first = reader.read(lambda:NOW)
+        self.assertEqual(first["ledger"],before["ledger"])
+        self.assertEqual(first["delayed"]["recorded"],1)
+        self.assertTrue(first["delayed"]["scenarios"]["base"]["rules"]["pending"])
+        observation(self.root,"bybit",1)
+        second = reader.read(lambda:NOW+timedelta(minutes=5))
+        self.assertEqual(second["delayed"]["awaiting_record"],1)
+        self.assertIsNotNone(second["ledger"]["entry"])
+        self.assertFalse(second["delayed"]["scenarios"]["base"]["rules"]["open"])
+        observation(self.root,"bybit",3)
+        now = NOW+timedelta(minutes=15)
+        record(*self.paths,journal,model,clock=lambda:now)
+        files = [*self.paths,journal,seed]
+        saved = [p.read_bytes() for p in files]
+        with patch("socket.socket",side_effect=AssertionError("network")):
+            delayed = reader.read(lambda:now)["delayed"]
+        self.assertEqual([p.read_bytes() for p in files],saved)
+        expected = inspect(*self.paths,journal,model,clock=lambda:now)["delayed"]
+        self.assertEqual(delayed["status"],"VERIFIED")
+        self.assertEqual(delayed["screen"],"BLOCKED")
+        self.assertEqual((delayed["market_gaps"],delayed["missing_records"],delayed["awaiting_record"]),(1,1,0))
+        self.assertFalse(delayed["used_for_book"] or delayed["orders_enabled"] or delayed["validated_edge"])
+        for cost in ("base","double_cost"):
+            for name in ("rules","reviewed"):
+                item = delayed["scenarios"][cost][name]
+                ref = expected["scenarios"][cost][name]
+                self.assertEqual(item["costs"],ref["settlement"]["total"])
+                self.assertEqual(item["unrealized"],ref["settlement"]["unrealized"])
+                self.assertEqual(item["closed"],ref["summary"]["closed_trades"])
+                self.assertEqual(item["failures"],ref["failures"])
+                self.assertEqual(item["recovered"],ref["reconstructed_attempts"])
+        self.assertGreater(delayed["scenarios"]["double_cost"]["rules"]["costs"],
+                           delayed["scenarios"]["base"]["rules"]["costs"])
+        for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights"):
+            self.assertNotIn(token,json.dumps(delayed))
+
+    def test_vote_rollback_and_missing_training_hide_only_the_comparison(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        previous = journal.read_bytes()
+        now = NOW+timedelta(minutes=5)
+        observation(self.root,"bybit",1)
+        record(*self.paths,journal,DailyModels.from_history(read_history(seed)),clock=lambda:now)
+        latest = journal.read_bytes()
+        expected = reader.read(lambda:now)
+        self.assertEqual(expected["delayed"]["recorded"],2)
+        pin = reader.prefix["votes"]
+        def rejected():
+            with self.assertLogs(level="WARNING"):
+                view = reader.read(lambda:now)
+            self.assertEqual(view["delayed"],{"status":"UNVERIFIED"})
+            self.assertEqual(view["ledger"],expected["ledger"])
+            self.assertEqual(reader.prefix["votes"],pin)
+        journal.write_bytes(previous)
+        rejected()
+        journal.write_bytes(latest)
+        with patch("agents.analysis_observers.compare",side_effect=ValueError("invalid")):
+            rejected()
+        self.assertEqual(reader.read(lambda:now),expected)
+        seed.unlink()
+        rejected()
+        with self.assertRaisesRegex(ValueError,"INCOMPLETE_REVIEW_INPUTS"):
+            ObservationLog("bybit",*self.paths,journal)
 
     def test_clocks_recovery_and_backfill_are_separate_from_direct_observation(self):
         view = self.read()

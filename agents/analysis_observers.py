@@ -1,11 +1,15 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
 from datetime import datetime, timedelta, timezone
+import logging
 
-from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
+from agents.paper_room_daily import DailyModels
+from agents.paper_room_delayed import compare
+from agents.paper_room_forward_votes import verified_records
 from agents.paper_room_timing import slot_ms
 
 
@@ -68,10 +72,43 @@ def _ledger(result):
                 limits={k:POLICY[k] for k in ("drawdown","daily_loss","max_holding_bars","stop","take")})
 
 
+def _delayed_run(run):
+    """Only aggregate results, never individual model records or position plans."""
+    summary = run["summary"]
+    return dict(closed=summary["closed_trades"], open=bool(summary["open_quantity"]),
+                costs=run["settlement"]["total"], realized=run["settlement"]["realized"],
+                unrealized=run["settlement"]["unrealized"], drawdown_pct=summary["max_drawdown_pct"],
+                candidates=run["candidates"], vetoes=run["model_vetoes"],
+                recovered=run["reconstructed_attempts"], pending=bool(run["pending"]),
+                failures=run["failures"])
+
+
+def _delayed_view(report, journal, training, now, prior_head):
+    # Reuse the audited bars, receipt times and poll history in this read.
+    with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
+        model = DailyModels.from_history(read_history(training))
+        _, votes, head = verified_records(report, journal, model, now, prior_head)
+        result = compare(report["_evidence"], votes, now)
+        unchanged()
+    view = {key:result[key] for key in (
+        "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
+        "minimum_closed_trades", "screen", "paper_only", "orders_enabled", "used_for_book",
+        "validated_edge")}
+    view.update(status="VERIFIED", recorded=len(votes), checked=now.isoformat(),
+                scenarios={cost:{key:_delayed_run(result["scenarios"][cost][key])
+                                 for key in ("rules","reviewed")}
+                           for cost in ("base","double_cost")})
+    return view, (len(votes), head)
+
+
 class ObservationLog:
     """Remember the last accepted observation and poll history for this process."""
 
-    def __init__(self, venue, database, polls):
+    def __init__(self, venue, database, polls, journal=None, training=None):
+        if (journal is None) != (training is None):
+            raise ValueError("INCOMPLETE_REVIEW_INPUTS")
+        self.journal = journal
+        self.training = training
         self.source = PROVIDERS[venue]
         self.database = database
         self.polls = polls
@@ -87,12 +124,25 @@ class ObservationLog:
                            with_evidence=True, with_levels=True)
             if result["source"] != self.source or not result["reconciled"]:
                 raise ValueError("OBSERVER_SOURCE_MISMATCH")
-            state = prefix.checkpoint()
             health = result["poll_health"]
             latest = datetime.fromisoformat(health["last_poll_utc"])
             checked = clock()
             if checked < max(latest, started) or (self.checked and checked < self.checked):
                 raise ValueError("OBSERVER_CLOCK_ROLLBACK")
+            delayed = None
+            if self.journal is not None:
+                try:
+                    delayed, prefix.vote_head = _delayed_view(
+                        result, self.journal, self.training, checked, prefix.vote_head)
+                except Exception as exc:
+                    # A missing or invalid journal cannot replace the pinned head.
+                    logging.warning("Delayed paper comparison unavailable (%s)", type(exc).__name__)
+                    delayed = {"status":"UNVERIFIED"}
+                finished = clock()
+                if finished < checked:
+                    raise ValueError("OBSERVER_CLOCK_ROLLBACK")
+                checked = finished
+            state = prefix.checkpoint()
             # Never forward log lines, headlines, file paths, account details or raw ledger rows.
             coverage = health["coverage_runs"]
             view = dict(checked=checked.isoformat(), last_poll=health["last_poll_utc"],
@@ -106,6 +156,8 @@ class ObservationLog:
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         ledger=_ledger(result), paper_only=True, orders_enabled=False, used_for_decisions=False)
+            if delayed is not None:
+                view["delayed"] = delayed
             unchanged()
         self.prefix, self.checked = state, checked
         return view
