@@ -14,6 +14,9 @@ from playwright.sync_api import expect, sync_playwright
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
+from agents.paper_room_daily import DailyModels
+from agents.paper_room_forward_votes import record
+from agents.historical_ohlcv_quality_v244 import read_history
 from test_paper_room_workspace import workspace_seed
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
@@ -326,6 +329,34 @@ def check_news_report(page):
     expect(page.locator("#articles .story")).to_have_count(3)
 
 
+def check_resolved_forecast(page, app, paths):
+    database,polls,journal,seed = paths
+    model = DailyModels.from_history(read_history(seed))
+    for step in range(1,9):
+        observation(database.parent,"okx",step)
+        now = NOW+timedelta(minutes=step*5)
+        record(database,polls,journal,model,clock=lambda:now)
+    app.update("okx")
+    verified = app.observations["okx"]["forecasts"]
+    assert verified["matured"]==1 and verified["uncertainty"]["status"]=="AVAILABLE"
+    page.locator('nav [href="#home"]').click()
+    page.locator('#observation-panel a[href="#paper"]').click()
+    page.locator('#paper-venue button[data-venue="okx"]').click()
+    page.locator("#refresh").click()
+    expect(page.locator("#forward-stamp")).to_contain_text("이전 검산 기록")
+    expect(page.locator("#forward-classes .class-result")).to_have_count(3)
+    for name,agent in verified["agents"].items():
+        page.locator('#forward-agent button[value="'+name+'"]').click()
+        expect(page.locator("#forward-coverage")).to_contain_text(name+" · 완료 1구간 중 1구간 채점")
+        assert "기대 오차 차이 범위" in page.locator("#forward-interval").inner_text()
+        expected = agent["class_errors"]["LONG"]
+        assert page.locator("#forward-classes .class-result").first.locator(".class-bar b").all_text_contents()==[
+            f'{100*expected[k]:.2f}%' for k in ("mean_probability","observed_frequency","mean_reference")]
+    page.locator("#export").click()
+    expect(page.locator("#report-forward")).to_contain_text("OKX")
+    assert "Bybit" not in page.locator("#report-forward").inner_text()
+
+
 def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
         observation(Path(folder), "bybit", -2)  # One recovered close before the current slot.
@@ -425,6 +456,9 @@ def run_workspace(observers,mobile_webkit):
             assert not page.locator(".exit-levels").count()
             expect(forward).to_contain_text("예측 기록 1회 · 채점 완료 0구간 · 결과 대기 1구간")
             expect(forward).to_contain_text("2025-01-01 21:40 KST")
+            expect(page.locator("#forward-interval")).to_contain_text("첫 결과 대기")
+            assert not forward.locator(".class-result").count()
+            page.locator('#forward-agent button[value="ORBIT"]').tap()
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
             assert proposal.locator(".proposal-votes span").count()==6
             assert proposal.locator("article strong").all_text_contents()==["하락","관망","상승"]
@@ -441,6 +475,7 @@ def run_workspace(observers,mobile_webkit):
             assert forward.locator("article .row b").all_text_contents()==["ATLAS","ORBIT","ECHO"]
             page.locator("#zone").click()
             expect(forward).to_contain_text("2025-01-01 12:40 UTC")
+            expect(page.locator("#forward-coverage")).to_contain_text("OKX · ORBIT")
             expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
             assert selector.input_value()==stamp
             expect(proposal).to_contain_text("예측 기록 2025-01-01 12:00:10 UTC")
@@ -1000,6 +1035,8 @@ def run_workspace(observers,mobile_webkit):
             assert not errors, errors
             check_archive_lock(browser,app,mobile_webkit)
             check_installation(browser,app,mobile_webkit)
+            check_resolved_forecast(page,app,observers["okx"])
+            assert not errors,errors
             browser.close()
         finally:
             server.shutdown()
