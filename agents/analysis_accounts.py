@@ -11,7 +11,7 @@ from time import time
 SESSION_TTL = 8*3600
 ACCOUNT_TTL = 7*86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-ACTIONS = {"create","login","view","save","approve_test","decline_test","cancel_test","logout","delete"}
+ACTIONS = {"create","login","view","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
 
 
 def digest(token):
@@ -59,19 +59,24 @@ class Accounts:
         self.clock = clock
         self.secure = origin.startswith("https://")
         self.name = "__Host-sb_demo" if self.secure else "sb_local_demo"
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS accounts(
                     id TEXT PRIMARY KEY, login TEXT UNIQUE NOT NULL, session TEXT UNIQUE,
                     expires INTEGER NOT NULL, created INTEGER NOT NULL,
                     premium INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS records(
                     id INTEGER PRIMARY KEY, owner TEXT REFERENCES accounts(id) ON DELETE CASCADE,
-                    stamp INTEGER NOT NULL, document TEXT NOT NULL, UNIQUE(owner,stamp));
+                    stamp INTEGER NOT NULL, document TEXT NOT NULL, record_key TEXT, UNIQUE(owner,stamp));
                 CREATE TABLE IF NOT EXISTS receipts(
                     id INTEGER PRIMARY KEY, owner TEXT REFERENCES accounts(id) ON DELETE CASCADE,
                     stamp INTEGER NOT NULL, result TEXT NOT NULL);
             """)
+            # Keep keys separate from immutable documents, including pre-upgrade saves.
+            if "record_key" not in {row[1] for row in db.execute("PRAGMA table_info(records)")}:
+                db.execute("ALTER TABLE records ADD COLUMN record_key TEXT")
+            db.execute("UPDATE records SET record_key=lower(hex(randomblob(16))) WHERE record_key IS NULL")
 
     def cookie(self, token):
         age = SESSION_TTL if token else 0
@@ -90,6 +95,7 @@ class Accounts:
             raise ValueError()
         action = payload["action"]
         fields = {"login":{"code"}, "save":{"close_ms","snapshot_id"}, "approve_test":{"version"},
+                  "remove_record":{"close_ms","record_key"},
                   "decline_test":{"version"},"cancel_test":{"version"}}
         required = {"action"} | fields.get(action,set())
         if action not in ("create","login","view"):
@@ -144,11 +150,22 @@ class Accounts:
                 if (type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]
                         or snapshot_id(current)!=payload["snapshot_id"]):
                     raise ValueError()
-                db.execute("INSERT OR IGNORE INTO records(owner,stamp,document) VALUES(?,?,?)",
+                db.execute("""INSERT OR IGNORE INTO records(owner,stamp,document,record_key)
+                           VALUES(?,?,?,lower(hex(randomblob(16))))""",
                            (owner,current["close_ms"],json.dumps(current,allow_nan=False)))
                 count = db.execute("SELECT count(*) FROM records WHERE owner=?",(owner,)).fetchone()[0]
                 if count > (30 if premium else 5):
                     raise OverflowError()
+            elif action=="remove_record":
+                stamp,key = payload["close_ms"],payload["record_key"]
+                if (type(stamp) is not int or not 0 < stamp < 2**53
+                        or type(key) is not str or not re.fullmatch("[0-9a-f]{32}",key)):
+                    raise ValueError()
+                # A re-save at the same close can reuse a SQLite rowid. Match this save only.
+                removed = db.execute("DELETE FROM records WHERE owner=? AND stamp=? AND record_key=?",
+                                     (owner,stamp,key))
+                if removed.rowcount!=1:
+                    raise ValueError()
             elif action.endswith("_test"):
                 if (type(payload["version"]) is not int or payload["version"]!=version
                         or bool(premium)!=(action=="cancel_test")):
@@ -160,9 +177,11 @@ class Accounts:
                 db.execute("""DELETE FROM receipts WHERE owner=? AND id NOT IN
                            (SELECT id FROM receipts WHERE owner=? ORDER BY id DESC LIMIT 20)""",
                            (owner,owner))
-            entries = db.execute("SELECT document FROM records WHERE owner=? ORDER BY id DESC",(owner,))
+            entries = db.execute("SELECT stamp,record_key,document FROM records WHERE owner=? ORDER BY id DESC",
+                                 (owner,)).fetchall()
             receipts = db.execute("SELECT stamp,result FROM receipts WHERE owner=? ORDER BY id DESC",(owner,))
             result.update(signed_in=True,id=owner,premium=bool(premium),version=version,
-                          expires=created+ACCOUNT_TTL,history=[json.loads(r[0]) for r in entries],
+                          expires=created+ACCOUNT_TTL,history=[json.loads(doc) for _,_,doc in entries],
+                          record_keys={str(stamp):key for stamp,key,_ in entries},
                           receipts=[dict(stamp=t,result=r) for t,r in receipts])
             return result,header

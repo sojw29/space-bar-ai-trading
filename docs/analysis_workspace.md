@@ -644,11 +644,31 @@ The HTTP loopback test cookie lacks the Secure flag.
   records, news, raw candle history and paper ledger. Use the separate
   analysis report JSON for the news and observation context at report
   time. Store exports privately. Account deletion cannot revoke downloads.
+- **전체 회의록 JSON** exports the saved records shown in the dialog, newest
+  save first, with paper-only and order-disabled flags. It contains no
+  profile, receipt, login, session or record management fields. Reopen
+  the dialog to include changes made elsewhere. The file cannot be
+  imported to restore deleted records.
+- Open a meeting and confirm **이 회의록 삭제** to remove just that record.
+  The server matches the active session, account, close and a random key
+  per save inside one transaction. Duplicate saves keep the original
+  key. Saving again after removal uses a fresh key even for identical
+  evidence. A stale removal fails without removing the replacement.
+  Reopen the dialog to check current records after an error. This is
+  logical deletion, with the same storage and backup limitations as
+  profile deletion. It does not change plan status, receipts, paper
+  observations, strategy inputs or anyone else's archive.
+- On startup the sandbox adds a record key column to older stores and
+  assigns any missing keys in one transaction. Saved JSON is unchanged.
+  Run one preview version per store. Keys are supplied separately from
+  the meeting documents in authenticated account responses.
 - The three plan controls exercise success, decline and cancellation with
   zero charge and no provider. A version check rejects concurrent replays.
   The service retains the last 20 test receipts. Approval increases the
   storage limit from 5 to 30. Cancellation preserves existing records and
-  blocks new saves while over the basic limit. The plan has no renewal.
+  blocks new saves until fewer than five remain. The dialog displays
+  how many records must be removed to make space for one more.
+  The plan has no renewal.
 - These are temporary preview parameters. Production identity recovery,
   abuse prevention, audit retention, processor integration and a security
   review of the hosted authentication boundary remain open.
