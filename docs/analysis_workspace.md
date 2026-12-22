@@ -70,6 +70,33 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+### Checking for changes while reading a report
+
+The report distinguishes the market close, server query time (`asof`)
+and estimated issue time (`display_asof`). The sheet and PDF describe
+conditions at issue. Changing KST/UTC changes how those instants are
+displayed. The downloaded JSON keeps the same timestamps and values.
+
+Above the sheet, **작성 시점 고정** indicates that the document stays
+fixed while the workspace refreshes. **작성 후 변경된 항목** identifies
+differences from the currently loaded view in primary analysis, chart
+incidents or request limits, the venue comparison, news and each paper
+ledger. Differences can include lost verification, a recovery or a
+freshness threshold crossed while the device slept. A change does not
+imply that the newer view has better coverage.
+
+- Rechecking the same ledger without changing its status or evidence
+  does not trigger a notice. A change in a nested forecast or delayed
+  review's verification status does. A ticking chart retry countdown
+  alone does not count as a change.
+- While offline or awaiting a resume check, comparison and reissue are
+  unavailable. The existing report can still be printed or downloaded.
+  On reconnect the browser compares the loaded data again.
+- The change notice is screen-only and never becomes part of the
+  issued JSON or printout. Choose **다시 작성** to replace the report
+  with a new snapshot of the loaded view. The account archive continues
+  to cover the primary analysis only.
+
 ### Install from a private preview
 
 Open the owner-only HTTPS URL in a browser, sign in, and use the phone

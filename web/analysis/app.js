@@ -1302,6 +1302,7 @@ function health() {
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
   $('reissue').disabled=!data || lost || checking
+  if (page==='report' && frozen) reportState()
   if (page==='office' && office) office.availability(!checking && !lost && (current || data?.status==='HISTORY'))
 }
 
@@ -1523,6 +1524,58 @@ function savableAnalysis() {
   if (page==='report' && (!frozen || frozen.snapshot_id!==data.snapshot_id || frozen.status!==data.status)) return null
   return data
 }
+// Keep the live comparison outside the immutable print sheet and JSON.
+// Each response creates new observation objects. Ignore audit-only timestamps
+// and cache their evidence so the one-second clock never rescans the ledger.
+const ledgerKeys=new WeakMap()
+function ledgerKey(view) {
+  if (!view) return null
+  if (!ledgerKeys.has(view)) {
+    // The top-level status ages independently. Retain nested verification states.
+    const {status,...evidence}=view
+    ledgerKeys.set(view,JSON.stringify(evidence,(key,value)=>key==='checked'?undefined:value))
+  }
+  return ledgerKeys.get(view)
+}
+
+function reportChanges(now) {
+  const changed=[]
+  const status=data.status==='CURRENT' && !currentBar(now)?'DELAYED':data.status
+  if (status!==frozen.status || data.snapshot_id!==frozen.snapshot_id) changed.push('시세·분석')
+  const chartKey=view=>JSON.stringify([view.chart_incidents,Object.keys(venueLabel).map(venue=>{
+    const wait=view.market_waits?.[venue]
+    return wait && [wait.source,wait.reason,wait.remaining_seconds===null]
+  })])
+  if (chartKey(data)!==chartKey(frozen)) changed.push('차트 수집 상태')
+  if (JSON.stringify(visibleComparison(now))!==JSON.stringify(frozen.comparison)) changed.push('거래소 비교')
+  const news=visibleNews(now)
+  if (JSON.stringify(news.news_health)!==JSON.stringify(frozen.news_health) ||
+      JSON.stringify(news.news)!==JSON.stringify(frozen.news)) changed.push('뉴스')
+  const observed=visibleObservations(now)
+  for (const [venue,label] of Object.entries(venueLabel)) {
+    const issued=frozen.observations[venue]
+    if (observed[venue]?.status!==issued?.status || ledgerKey(data.observations?.[venue])!==ledgerKey(issued))
+      changed.push(label+' 모의 원장')
+  }
+  return changed
+}
+
+function reportState() {
+  const box=$('report-state')
+  const paused=lost || checking
+  const changes=paused?[]:reportChanges(viewTime())
+  const state=paused?'unavailable':changes.length?'changed':'fixed'
+  const title=paused?(lost?'연결 끊김 · 변경 확인 불가':'재연결 확인 중'):changes.length?
+    '작성 후 변경된 항목 · '+changes.join(' / '):'작성 시점 고정'
+  const detail=paused?'연결을 확인할 때까지 다시 작성할 수 없습니다.':
+    changes.length?'현재 불러온 자료를 반영하려면 ‘다시 작성’을 누르세요.':'새 자료를 불러와도 보고서는 자동으로 바뀌지 않습니다.'
+  const message='본문과 내보내기는 '+time(frozen.display_asof,true,true)+' '+$('zone').textContent+' 기준입니다. '+detail
+  if (box.dataset.state!==state) box.dataset.state=state
+  if ($('report-state-title').textContent!==title) $('report-state-title').textContent=title
+  if ($('report-state-detail').textContent!==message) $('report-state-detail').textContent=message
+  box.hidden=false
+}
+
 function showReport() {
   if (!frozen) {
     const {history,market,source,status,asof,trials}=data
@@ -1537,6 +1590,7 @@ function showReport() {
       evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
+  reportState()
   const {market,close,source,asof,status,trials,comparison}=frozen
   const crossCheck=comparison.status==='PAIRED' ?
     '<p>OKX 종가 '+number(comparison.reference_close)+' USDT · Bybit 차이 '+bp(comparison.difference_bps)+
@@ -1559,7 +1613,8 @@ function showReport() {
   const votes=agents.map(v=>'<div><b>'+v.agent+'</b><small>'+role[v.agent]+' · '+decision[v.decision]+'</small></div>').join('')
   const notes=analysisNotes({...market,close})
   $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
-    '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
+    '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof,true,true)+' '+$('zone').textContent+
+    '<br>보고서 작성 기준 '+time(frozen.display_asof,true,true)+' '+$('zone').textContent+' · 모든 상태는 작성 당시 기준입니다.</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+

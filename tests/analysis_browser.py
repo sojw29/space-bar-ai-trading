@@ -226,6 +226,8 @@ def check_chart_recovery(page, app, clock):
     page.locator("#refresh").click()
     page.locator("#health.good").wait_for()
     assert report.inner_text()==original
+    expect(page.locator("#report-state-title")).to_contain_text("차트 수집 상태")
+    expect(page.locator("#report-state-title")).to_contain_text("시세·분석")
     assert "입력값 없음" not in page.locator("#report-models").inner_text()
     with page.expect_download() as out:
         page.locator("#json").click()
@@ -233,6 +235,7 @@ def check_chart_recovery(page, app, clock):
     assert frozen["chart_incidents"]["bybit"]["status"]=="OPEN"
     assert frozen["market"]["close_ms"]==previous["close_ms"]
     page.locator("#reissue").click()
+    expect(page.locator("#report-state")).to_have_attribute("data-state","fixed")
     expect(report).to_contain_text("재검증 성공")
     expect(report).to_contain_text("복구 봉 마감")
     orbit = page.locator("#report-models .saved-model").nth(1)
@@ -299,6 +302,10 @@ def check_news_report(page):
     expect(page.locator("#articles .story")).to_have_count(1)
     page.locator("#export").click()
     summary = page.locator("#report-news")
+    state = page.locator("#report-state")
+    expect(state).to_have_attribute("data-state","fixed")
+    expect(page.locator("#sheet")).to_contain_text("보고서 작성 기준")
+    assert page.locator("#report-state-detail").inner_text().split(" 기준입니다")[0].split("내보내기는 ")[1] in page.locator("#sheet").inner_text()
     expect(summary).to_contain_text("뉴스 · 갱신 지연 · 2건")
     report = download_report()
     assert report["news_health"]["status"]=="DELAYED"
@@ -309,8 +316,19 @@ def check_news_report(page):
     page.evaluate("() => {Date.now=window.originalWall;delete window.originalWall}")
     page.locator("#refresh").click()
     page.locator("#health.good").wait_for()
+    expect(state).to_have_attribute("data-state","changed")
+    for label in ("시세·분석","뉴스","거래소 비교","OKX 모의 원장"):
+        expect(state).to_contain_text(label)
     assert download_report()==report
     page.locator("#reissue").click()
+    expect(state).to_have_attribute("data-state","fixed")
+    fresh = download_report()
+    page.evaluate("() => {window.previousNow=Date.now;Date.now=()=>window.previousNow()+305000}")
+    expect(state).to_have_attribute("data-state","changed")
+    expect(state).to_contain_text("뉴스")
+    assert download_report()==fresh
+    page.evaluate("() => {Date.now=window.previousNow;delete window.previousNow}")
+    expect(state).to_have_attribute("data-state","fixed")
     expect(summary).to_contain_text("뉴스 · 수집 완료 · 3건")
 
     page.locator('nav [href="#news"]').click()
@@ -320,11 +338,18 @@ def check_news_report(page):
     expect(page.locator("#sources .warning")).to_contain_text("이전 확인")
     page.locator("#export").click()
     expect(summary).to_contain_text("뉴스 · 연결 확인 대기 · 3건")
+    expect(state).to_have_attribute("data-state","unavailable")
+    expect(state).to_contain_text("연결 끊김")
+    expect(page.locator("#reissue")).to_be_disabled()
     offline = download_report()
     assert offline["news_health"]["status"]=="OFFLINE"
     assert offline["news_health"]["server_status"]=="OK"
     page.context.set_offline(False)
     page.locator("#health.good").wait_for()
+    expect(state).to_have_attribute("data-state","changed")
+    assert download_report()==offline
+    page.locator("#reissue").click()
+    expect(state).to_have_attribute("data-state","fixed")
     page.locator('nav [href="#news"]').click()
     expect(page.locator("#articles .story")).to_have_count(3)
 
@@ -592,6 +617,7 @@ def run_workspace(observers,mobile_webkit):
                 page.locator("#refresh").click()
             page.locator("#health.good").wait_for()
             expect(source_note).to_contain_text("확인 당시 420초 대기")
+            expect(page.locator("#report-state-title")).to_have_text("작성 후 변경된 항목 · 뉴스")
             page.locator('nav [href="#news"]').click()
             expect(page.locator("#sources .warning")).to_contain_text("응답 시간 초과")
             assert "OTHER_UNCLASSIFIED" not in page.locator("#articles").inner_text()
@@ -820,6 +846,12 @@ def run_workspace(observers,mobile_webkit):
             page.get_by_text("수집 지연",exact=True).wait_for()
             assert sum("/api/trials/" in url for url in resources)==1
             assert page.locator("#sheet").inner_text()==before
+            expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
+            page.emulate_media(media="print")
+            expect(page.locator("#report-state")).to_be_hidden()
+            expect(page.locator("#sheet")).to_be_visible()
+            page.emulate_media(media="screen")
+            expect(page.locator("#report-state")).to_be_visible()
             page.locator("#profile").click()
             page.get_by_text("체험 계정 생성",exact=True).click()
             save = page.get_by_text("현재 분석 저장",exact=True)
