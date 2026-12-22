@@ -168,6 +168,30 @@ follow UTC even if display times use KST. Model votes and news never
 enter the simulation. No real funds, exchange account or orders are
 involved.
 
+### When a paper attempt was observed
+
+The open time in each attempt is the **assumed** next-bar open. The
+observer records the preceding signal bar after market and news reads,
+usually several seconds into that slot. The calculated fill price does
+not establish that execution at that price was possible. A direct
+observation means there is a receipt for the bar. It does not establish
+an order submission, arrival time at an exchange or a trade.
+
+Each of the last eight attempts in `ledger.recent`, including rejected
+attempts, has the following fields in the report JSON.
+
+- `open_ms` is the UTC start of the attempted fill bar.
+- `signal_observed_utc` is the preceding signal bar's own observation
+  timestamp. `signal_lag_us` measures its difference from `open_ms` in
+  whole microseconds. Zero denotes the same recorded instant. A null
+  value means the signal bar was backfilled without a direct receipt.
+- `price_observed_utc` is the receipt for the attempted fill bar, recorded
+  after that bar closes. It is null for a recovered price bar, independently
+  of the signal bar. Later receipts never stand in for missing timestamps.
+
+This display preserves the original replay schedule. The separate delayed
+execution evaluation continues to apply its own timing and gap checks.
+
 ### Reading paper loss limits
 
 **손실 한도 점검** and `observations[venue].ledger.levels` in the JSON
