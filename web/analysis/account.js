@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id)
 const labels = {approve_test:'승인',decline_test:'거절',cancel_test:'해지'}
 const message = {approve_test:'승인 처리했습니다.',decline_test:'거절 처리했습니다.',cancel_test:'해지했습니다.',
+  remove_record:'선택한 회의록 한 건을 삭제했습니다.',
   save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'체험 계정과 저장 자료를 삭제했습니다.'}
 
 export function attach(current, format, helpers) {
@@ -25,7 +26,7 @@ export function attach(current, format, helpers) {
     node.onclick=()=>request(action)
     return node
   }
-  function savedMeeting(doc) {
+  function savedMeeting(doc, key) {
     const {meeting,models}=doc
     const {agents,commander}=meeting.analysis
     const item=element('details','')
@@ -68,6 +69,15 @@ export function attach(current, format, helpers) {
       } else element('p',reviewMessage(doc),sheet)
       const download=element('button','저장한 회의록 JSON',sheet)
       download.onclick=()=>downloadJSON(doc,'SPACE-BAR-MEETING-'+doc.close_ms+'.json')
+      if (key) {
+        const remove=element('button','이 회의록 삭제',sheet)
+        remove.className='remove-record'
+        remove.onclick=()=>{
+          if (confirm(stamp(doc.close_ms)+' 마감 회의록 한 건을 삭제할까요? 삭제 후 복구할 수 없습니다.')) {
+            request('remove_record',{close_ms:doc.close_ms,record_key:key})
+          }
+        }
+      }
     }
   }
   function render(result) {
@@ -103,17 +113,25 @@ export function attach(current, format, helpers) {
     remove.onclick=()=>{
       if (confirm('체험 계정과 보관함을 영구 삭제할까요?')) request('delete')
     }
-    element('h3','내 분석 보관함 · '+member.history.length+' / '+(member.premium?30:5))
+    const limit=member.premium?30:5
+    const count=member.history.length
+    element('h3','내 분석 보관함 · '+count+' / '+limit)
     reviewed=current()
     const save=button('현재 분석 저장','save')
     save.className='primary'
-    save.disabled=!reviewed || member.history.some(r=>r.close_ms===reviewed.market.close_ms)
+    save.disabled=count>=limit || !reviewed || member.history.some(r=>r.close_ms===reviewed.market.close_ms)
+    if (count) {
+      const all=element('button','전체 회의록 JSON')
+      all.onclick=()=>downloadJSON({paper_only:true,orders_enabled:false,history:member.history},
+        'SPACE-BAR-MEETINGS-'+member.history[0].close_ms+'.json')
+    }
+    if (count>=limit) element('p','새로 저장하려면 회의록을 '+(count-limit+1)+'건 삭제하세요. 보관할 자료는 먼저 내려받으세요.')
     if (reviewed) element('p',stamp(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])
     if (!reviewed) element('p',location.hash==='#report'?
       '보고서와 최신 분석이 일치하는지 확인할 수 없습니다. 연결을 확인하고 보고서를 다시 작성하세요.':
       '현재 분석을 저장할 수 없습니다. 연결 상태와 최신 봉을 확인한 뒤 다시 열어주세요.')
     element('p','마감 시점의 시세와 회의록을 저장합니다. 뉴스와 모의 원장은 포함되지 않습니다.')
-    for (const doc of member.history) savedMeeting(doc)
+    for (const doc of member.history) savedMeeting(doc,member.record_keys?.[doc.close_ms])
     element('h3','구독 결제 테스트')
     element('p','실제 청구 0원 · 자동 갱신 없음. 프리미엄은 보관 한도를 5개에서 30개로 늘립니다. 해지해도 기존 기록은 유지됩니다.')
     if (member.premium) button('해지 테스트','cancel_test')
@@ -123,7 +141,7 @@ export function attach(current, format, helpers) {
     }
     for (const item of member.receipts) element('p',format(item.stamp*1000)+' · 모의 '+labels[item.result]+' · 0원')
   }
-  async function request(action) {
+  async function request(action, record) {
     if (busy) return
     const payload={action}
     if (action==='login') {
@@ -131,6 +149,10 @@ export function attach(current, format, helpers) {
       $('login-code').value=''
     }
     if (member && action!=='view') payload.account=member.id
+    if (action==='remove_record') {
+      payload.close_ms=record.close_ms
+      payload.record_key=record.record_key
+    }
     if (action.endsWith('_test')) payload.version=member.version
     if (action==='save') {
       if (!reviewed || reviewed.snapshot_id!==current()?.snapshot_id) {
@@ -154,10 +176,14 @@ export function attach(current, format, helpers) {
       if (!dialog.open) return
       render(result)
       note.textContent=message[action]||''
+      if (action==='remove_record') dialog.scrollTop=0
     } catch(error) {
       if (error.message==='403') {
         render({signed_in:false})
         note.textContent='세션 또는 체험 코드를 확인하세요. 계정이 바뀐 경우 다시 열어주세요.'
+      } else if (action==='remove_record' && error.message==='400') {
+        note.textContent='삭제하지 않았습니다. 보관함을 다시 열어 해당 회의록을 확인하세요.'
+        dialog.scrollTop=0
       } else if (error.message==='408') note.textContent='요청 수신 시간이 초과됐습니다. 창을 다시 열어 상태를 확인하세요.'
       else if (error.message==='409') note.textContent='체험 계정 또는 보관 한도에 도달했습니다.'
       else note.textContent='결과를 확인할 수 없습니다. 창을 다시 열어 상태를 확인하세요.'

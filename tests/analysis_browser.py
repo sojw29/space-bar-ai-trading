@@ -531,6 +531,43 @@ def run_workspace(observers,mobile_webkit):
             archive.wait_for()
             assert archive.inner_text()==saved_text
             assert code not in page.content()
+            # Archive export includes only saved evidence, never removal keys or receipts.
+            save.click()
+            summaries = page.locator("#sandbox details summary")
+            expect(summaries).to_have_count(2)
+            with page.expect_download() as downloaded:
+                page.get_by_text("전체 회의록 JSON",exact=True).click()
+            bundle = json.loads(downloaded.value.path().read_bytes())
+            assert set(bundle)=={"paper_only","orders_enabled","history"}
+            assert bundle["paper_only"] and not bundle["orders_enabled"]
+            assert bundle["history"][1]==saved
+            assert bundle["history"][0]["close_ms"]==app.latest["close_ms"]
+            assert code not in json.dumps(bundle) and "record_key" not in json.dumps(bundle)
+            summaries.last.click()
+            remove = page.get_by_text("이 회의록 삭제",exact=True)
+            assert page.locator("#sandbox").evaluate("el=>el.scrollWidth<=el.clientWidth")
+            removed_label = summaries.last.inner_text().split(" · ")[0]
+            page.once("dialog",lambda dialog:dialog.dismiss())
+            remove.click()
+            expect(summaries).to_have_count(2)
+            def confirm_one(dialog):
+                assert removed_label in dialog.message
+                dialog.accept()
+            page.once("dialog",confirm_one)
+            remove.click()
+            expect(page.locator("#account-status")).to_contain_text("한 건을 삭제")
+            expect(summaries).to_have_count(1)
+            expect(save).to_be_disabled()
+            page.locator("#close-account").click()
+            page.locator("#profile").click()
+            expect(summaries).to_have_count(1)
+            assert removed_label not in summaries.inner_text()
+            summaries.click()
+            page.once("dialog",lambda dialog:dialog.accept())
+            remove.click()
+            expect(save).to_be_enabled()
+            expect(summaries).to_have_count(0)
+            expect(page.get_by_text("전체 회의록 JSON",exact=True)).to_have_count(0)
             page.once("dialog",lambda dialog:dialog.accept())
             page.get_by_text("계정 삭제",exact=True).click()
             page.locator("#login-code").wait_for()

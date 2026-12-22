@@ -118,6 +118,78 @@ class AccountTests(unittest.TestCase):
         with closing(sqlite3.connect(self.store.path)) as db:
             self.assertFalse(db.execute("SELECT 1 FROM records").fetchone())
 
+    def test_remove_requires_exact_owner_save_and_active_session(self):
+        first,a = self.call("create")
+        second,b = self.call("create")
+        stamp = self.stamp
+        saved,_ = self.call("save",a,account=first["id"],close_ms=stamp)
+        other,_ = self.call("save",b,account=second["id"],close_ms=stamp)
+        key = saved["record_keys"][str(stamp)]
+        self.assertNotIn(key,json.dumps(saved["history"]))
+        self.assertNotEqual(other["record_keys"],saved["record_keys"])
+        self.stamp+=1
+        both,_ = self.call("save",a,account=first["id"],close_ms=self.stamp)
+        request = dict(account=first["id"],close_ms=stamp,record_key=key)
+        with self.assertRaises(PermissionError):
+            self.call("remove_record",b,**request)
+        with self.assertRaises(ValueError):
+            self.call("remove_record",b,**dict(request,account=second["id"]))
+        for fields in ({"close_ms":self.stamp},{"close_ms":True},{"close_ms":float(stamp)},
+                       {"record_key":None},{"record_key":"invalid"},{"extra":1}):
+            with self.subTest(fields=fields),self.assertRaises(ValueError):
+                self.call("remove_record",a,**dict(request,**fields))
+        self.assertEqual(self.call("view",a)[0],both)
+        after,_ = self.call("remove_record",a,**request)
+        self.assertEqual(after["history"],both["history"][:1])
+        self.assertNotIn(str(stamp),after["record_keys"])
+        self.assertEqual(self.call("view",b)[0],other)
+        self.now+=SESSION_TTL
+        with self.assertRaises(PermissionError):
+            self.call("remove_record",a,account=first["id"],close_ms=self.stamp,
+                      record_key=after["record_keys"][str(self.stamp)])
+
+    def test_concurrent_removal_and_late_replay_do_not_delete_a_replacement(self):
+        first,token = self.call("create")
+        target = dict(account=first["id"],close_ms=self.stamp)
+        saved,_ = self.call("save",token,**target)
+        self.assertEqual(self.call("save",token,**target)[0],saved)
+        key = saved["record_keys"][str(self.stamp)]
+        def remove(_):
+            try:
+                return self.call("remove_record",token,record_key=key,**target)[0]
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(2) as pool:
+            results = list(filter(None,pool.map(remove,range(2))))
+        self.assertEqual(len(results),1)
+        self.assertEqual(results[0]["history"],[])
+        replacement,_ = self.call("save",token,**target)
+        self.assertEqual(replacement["history"],saved["history"])
+        self.assertNotEqual(replacement["record_keys"],saved["record_keys"])
+        self.assertIsNone(remove(None))
+        self.assertEqual(self.call("view",token)[0],replacement)
+
+    def test_existing_records_gain_stable_keys_without_rewriting_documents(self):
+        first,token = self.call("create")
+        old = '{"close_ms":10, "orders_enabled":false}'
+        with closing(sqlite3.connect(self.store.path)) as db,db:
+            db.execute("DROP TABLE records")
+            db.execute("""CREATE TABLE records(id INTEGER PRIMARY KEY,
+                       owner TEXT REFERENCES accounts(id) ON DELETE CASCADE, stamp INTEGER NOT NULL,
+                       document TEXT NOT NULL, UNIQUE(owner,stamp))""")
+            db.execute("INSERT INTO records(owner,stamp,document) VALUES(?,?,?)",(first["id"],10,old))
+        def reopen(_):
+            store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now)
+            return store.handle({"action":"view"},token,self.report)[0]
+        with ThreadPoolExecutor(2) as pool:
+            a,b = pool.map(reopen,range(2))
+        self.assertEqual(a,b)
+        self.assertEqual(a["history"],[json.loads(old)])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            self.assertEqual(db.execute("SELECT document FROM records").fetchone(),(old,))
+        self.call("remove_record",token,account=first["id"],close_ms=10,record_key=a["record_keys"]["10"])
+        self.assertEqual(reopen(None)["history"],[])
+
     def test_test_plan_receipts_are_serialized_and_never_bill(self):
         first,a = self.call("create")
         owner = first["id"]
@@ -145,6 +217,17 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(OverflowError):
             self.call("save",a,account=owner,close_ms=self.stamp)
         self.assertEqual(self.call("view",a)[0]["history"],cancelled["history"])
+        for remaining,doc in zip((5,4),cancelled["history"]):
+            stamp = doc["close_ms"]
+            current,_ = self.call("remove_record",a,account=owner,close_ms=stamp,
+                                  record_key=cancelled["record_keys"][str(stamp)])
+            self.assertEqual(len(current["history"]),remaining)
+            self.assertEqual(current["receipts"],cancelled["receipts"])
+            self.assertEqual(current["version"],cancelled["version"])
+            if remaining==5:
+                with self.assertRaises(OverflowError):
+                    self.call("save",a,account=owner,close_ms=self.stamp)
+        self.assertEqual(len(self.call("save",a,account=owner,close_ms=self.stamp)[0]["history"]),5)
         with self.assertRaises(ValueError):
             self.call("approve_test",a,account=owner,version=3,amount=100)
 
