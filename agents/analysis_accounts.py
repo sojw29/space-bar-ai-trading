@@ -11,7 +11,7 @@ from time import time
 SESSION_TTL = 8*3600
 ACCOUNT_TTL = 7*86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-ACTIONS = {"create","login","view","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
+ACTIONS = {"create","login","view","check_session","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
 
 
 def digest(token):
@@ -90,6 +90,13 @@ class Accounts:
             return digest(jar[self.name].value)
         return None
 
+    def session_window(self, expires, created):
+        end = min(expires,created+ACCOUNT_TTL)
+        remaining = int(1000*(end-self.clock()))
+        if remaining<=0:
+            raise PermissionError()
+        return dict(session_expires=end,session_remaining_ms=min(SESSION_TTL*1000,remaining))
+
     def handle(self, payload, cookie, report):
         if type(payload) is not dict or type(payload.get("action")) is not str:
             raise ValueError()
@@ -102,10 +109,19 @@ class Accounts:
             required.add("account")
         if action not in ACTIONS or set(payload) != required:
             raise ValueError()
-        now = int(self.clock())
+        if action=="check_session":
+            # No renewal, cleanup, Set-Cookie or access to stored documents.
+            with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
+                row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?",
+                                 (self.session(cookie),)).fetchone()
+            if not row or row[0]!=payload["account"]:
+                raise PermissionError()
+            return dict(sandbox=True,charged=False,signed_in=True,
+                        **self.session_window(row[1],row[2])),None
         with closing(sqlite3.connect(self.path,timeout=2)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
+            now = int(self.clock())
             db.execute("DELETE FROM accounts WHERE created<=?",(now-ACCOUNT_TTL,))
             row = db.execute("SELECT id FROM accounts WHERE session=? AND expires>?",
                              (self.session(cookie),now)).fetchone()
@@ -143,8 +159,8 @@ class Accounts:
                 else:
                     db.execute("UPDATE accounts SET session=NULL,expires=0 WHERE id=?",(owner,))
                 return result,self.cookie("")
-            premium,version,created = db.execute(
-                "SELECT premium,version,created FROM accounts WHERE id=?",(owner,)).fetchone()
+            premium,version,created,expires = db.execute(
+                "SELECT premium,version,created,expires FROM accounts WHERE id=?",(owner,)).fetchone()
             if action=="save":
                 current = snapshot(report())
                 if (type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]
@@ -184,4 +200,5 @@ class Accounts:
                           expires=created+ACCOUNT_TTL,history=[json.loads(doc) for _,_,doc in entries],
                           record_keys={str(stamp):key for stamp,key,_ in entries},
                           receipts=[dict(stamp=t,result=r) for t,r in receipts])
+            result.update(self.session_window(expires,created))
             return result,header

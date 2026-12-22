@@ -12,7 +12,13 @@ export function attach(current, format, helpers) {
   const open = $('profile')
   const body = $('account-body')
   const note = $('account-status')
-  let member = null, busy = false, reviewed = null
+  let member=null, reviewed=null, active=null, probe=null, lockTimer, checkTimer, deadline
+  // Other tabs only need to know to discard their view, never who signed in.
+  let changes
+  try {
+    changes=new BroadcastChannel('space-bar-trial')
+    changes.onmessage=event=>{if (event.data==='reset' && dialog.open) lock()}
+  } catch { /* A restricted browser can still check the session with the server. */ }
   open.hidden=false
 
   function element(tag, text, parent=body) {
@@ -80,9 +86,76 @@ export function attach(current, format, helpers) {
       }
     }
   }
-  function render(result) {
-    member=result.signed_in ? result : null
+  function clearPrivateView() {
+    clearTimeout(lockTimer)
+    clearTimeout(checkTimer)
+    probe?.abort()
+    probe=null
+    member=null
+    reviewed=null
+    deadline=null
     body.replaceChildren()
+    note.textContent=''
+  }
+  function lock() {
+    active?.abort()
+    active=null
+    body.inert=false
+    clearPrivateView()
+    if (dialog.open) {
+      note.textContent='보관함을 잠갔습니다. 창을 닫고 다시 열어 세션을 확인하세요.'
+      dialog.scrollTop=0
+    }
+  }
+  function dismiss() {
+    dialog.close()
+    lock()
+  }
+  const startTime=()=>({wall:Date.now(),tick:performance.now()})
+  function left(limit) {
+    return limit.ms-Math.max(0,Date.now()-limit.wall,performance.now()-limit.tick)
+  }
+  function watch(result,start) {
+    const ms=result.session_remaining_ms
+    if (!Number.isSafeInteger(ms) || ms<=0 || ms>8*3600000 ||
+        !Number.isSafeInteger(result.session_expires) || result.session_expires<=0) return false
+    // Anchor the server's remaining time to request start, never receipt.
+    const next={...start,ms}
+    if (!deadline || left(next)<left(deadline)) deadline=next
+    const remaining=left(deadline)
+    if (remaining<=0) return false
+    clearTimeout(lockTimer)
+    clearTimeout(checkTimer)
+    lockTimer=setTimeout(lock,remaining)
+    if (remaining>30000) checkTimer=setTimeout(checkSession,30000)
+    return true
+  }
+  async function checkSession() {
+    if (!member || !dialog.open) return
+    if (document.hidden || left(deadline)<=0) return lock()
+    if (active) {
+      checkTimer=setTimeout(checkSession,1000)
+      return
+    }
+    const control=new AbortController()
+    probe=control
+    const start=startTime()
+    const timeout=setTimeout(()=>control.abort(),5000)
+    try {
+      const result=await send({action:'check_session',account:member.id},control)
+      if (probe===control && (result.signed_in!==true ||
+          result.session_expires!==member.session_expires || !watch(result,start))) lock()
+    } catch {
+      if (probe===control) lock()
+    } finally {
+      clearTimeout(timeout)
+      if (probe===control) probe=null
+    }
+  }
+  function render(result,start) {
+    clearPrivateView()
+    if (result.signed_in && !watch(result,start)) return lock()
+    member=result.signed_in ? result : null
     if (!member) {
       element('h3','체험 계정 만들기')
       element('p','개인정보 없이 발급한 코드로 로그인합니다. 세션은 최대 8시간 유지되며 새 로그인은 이전 세션을 종료합니다. 계정과 기록은 생성 7일 후 접근이 만료되고 다음 계정 요청에서 삭제됩니다.')
@@ -100,13 +173,14 @@ export function attach(current, format, helpers) {
     }
     if (member.code) {
       element('h3','체험 코드를 별도로 보관하세요')
-      element('p','다시 표시되지 않습니다. 코드를 가진 사람은 보관함을 열 수 있습니다. 다른 사람과 공유하지 마세요.')
+      element('p','이 화면을 벗어나면 코드가 사라집니다. 지금 안전한 곳에 보관하고 다른 사람과 공유하지 마세요.')
       const secret=element('code',member.code)
       secret.id='new-code'
       delete member.code
     }
     element('h3',member.premium?'프리미엄 체험':'기본 체험')
-    element('p','계정 '+member.id+' · '+format(member.expires*1000)+' 만료')
+    element('p','계정 '+member.id+' · 체험 종료 '+stamp(member.expires*1000))
+    element('p','세션 종료 '+stamp(member.session_expires*1000)+' · 다른 화면으로 이동하면 보관함이 닫힙니다.').id='session-limit'
     const actions=element('div','')
     button('로그아웃','logout',actions)
     const remove=button('계정 삭제','delete',actions)
@@ -141,8 +215,17 @@ export function attach(current, format, helpers) {
     }
     for (const item of member.receipts) element('p',format(item.stamp*1000)+' · 모의 '+labels[item.result]+' · 0원')
   }
+  async function send(payload,control) {
+    const response=await fetch('/api/sandbox',{method:'POST',cache:'no-store',signal:control.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+    if (!response.ok) throw Error(String(response.status))
+    const result=await response.json()
+    if (result.sandbox!==true || result.charged!==false || typeof result.signed_in!=='boolean') throw Error()
+    return result
+  }
   async function request(action, record) {
-    if (busy) return
+    if (active || !dialog.open) return
+    if (document.hidden || (member && left(deadline)<=0)) return lock()
     const payload={action}
     if (action==='login') {
       payload.code=$('login-code').value.trim()
@@ -162,22 +245,22 @@ export function attach(current, format, helpers) {
       payload.close_ms=reviewed.market.close_ms
       payload.snapshot_id=reviewed.snapshot_id
     }
-    busy=true
     note.textContent='확인 중…'
     body.inert=true
     const control=new AbortController()
+    active=control
+    const start=startTime()
     const timeout=setTimeout(()=>control.abort(),10000)
     try {
-      const response=await fetch('/api/sandbox',{method:'POST',cache:'no-store',signal:control.signal,
-        headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-      if (!response.ok) throw Error(String(response.status))
-      const result=await response.json()
-      if (!result.sandbox || result.charged!==false) throw Error()
-      if (!dialog.open) return
-      render(result)
-      note.textContent=message[action]||''
+      const result=await send(payload,control)
+      if (control!==active || !dialog.open || document.hidden) return
+      if (['create','login','logout','delete','remove_record'].includes(action)) changes?.postMessage('reset')
+      if (member && left(deadline)<=0) return lock()
+      render(result,start)
+      if (active===control) note.textContent=message[action]||''
       if (action==='remove_record') dialog.scrollTop=0
     } catch(error) {
+      if (control!==active || !dialog.open) return
       if (error.message==='403') {
         render({signed_in:false})
         note.textContent='세션 또는 체험 코드를 확인하세요. 계정이 바뀐 경우 다시 열어주세요.'
@@ -189,22 +272,28 @@ export function attach(current, format, helpers) {
       else note.textContent='결과를 확인할 수 없습니다. 창을 다시 열어 상태를 확인하세요.'
     } finally {
       clearTimeout(timeout)
-      busy=false
-      body.inert=false
+      if (control===active) {
+        active=null
+        body.inert=false
+      }
     }
   }
   open.onclick=()=>{
-    if (busy) return
+    if (active || document.hidden) return
     dialog.showModal()
     request('view')
   }
-  $('close-account').onclick=()=>dialog.close()
-  dialog.oncancel=e=>{if (busy) e.preventDefault()}
-  dialog.onclose=()=>{
-    member=null
-    reviewed=null
-    body.replaceChildren()
-    note.textContent=''
-  }
-  window.addEventListener('pagehide',()=>dialog.close())
+  $('close-account').onclick=dismiss
+  dialog.oncancel=event=>{event.preventDefault();dismiss()}
+  dialog.onclose=()=>{if (!dialog.open) lock()}
+  dialog.addEventListener('click',event=>{
+    if (member && left(deadline)<=0) {
+      event.stopImmediatePropagation()
+      event.preventDefault()
+      lock()
+    }
+  },true)
+  document.addEventListener('visibilitychange',()=>{if (document.hidden) dismiss()})
+  window.addEventListener('pagehide',dismiss)
+  window.addEventListener('offline',()=>{if (dialog.open) lock()})
 }

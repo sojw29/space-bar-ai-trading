@@ -750,6 +750,37 @@ A new login invalidates the previous session. Sessions expire after eight
 hours. HTTPS sessions use a Secure, HttpOnly, SameSite=Strict host cookie.
 The HTTP loopback test cookie lacks the Secure flag.
 
+### Keeping an open archive private
+
+**세션 종료** shows the earlier of the eight-hour session limit and
+seven-day trial limit. **체험 종료** remains the account expiry. Privately
+retain the one-time code before switching apps. Closing or hiding the
+document clears the dialog including an unsubmitted login or newly
+displayed code. This does not sign the device out. An offline event or
+an unverifiable session clears and locks the open archive. Reopen the
+profile to ask the server for current state.
+
+- An authenticated response supplies an effective deadline and remaining
+  milliseconds. The client subtracts elapsed time from request start,
+  using both wall and monotonic clocks. A local timer clears the display
+  at expiry. A capture-phase check also blocks clicks after the deadline,
+  including the local JSON download controls.
+- While signed in with the archive open, the browser checks the session
+  after 30 seconds if more time remains. A normal authenticated operation
+  also rechecks the session. The check uses the existing same-origin
+  sandbox POST with action `check_session` and the displayed account ID.
+  It reads the session and creation timestamps using a read-only SQLite
+  connection. It sends no documents, login codes, renewal or Set-Cookie.
+  The browser fails closed on errors including a five-second check timeout.
+- Other tabs supporting BroadcastChannel receive a reset signal without
+  identifiers on login, signup, logout, account deletion or record removal.
+  Rotation on another device is detected on the next server check.
+  Suspension, throttled timers and requests in flight can delay detection.
+  Client cleanup cannot undo a server transaction or revoke a downloaded
+  file. Reopen after an interruption to verify an operation before retrying.
+
+### Trial records and retention
+
 - The service issues at most 32 concurrent trial profiles. Trial access
   expires after seven days. Expired rows are removed on a subsequent
   successful account request. Deletion removes the account, saved analysis

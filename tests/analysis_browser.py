@@ -118,6 +118,72 @@ def check_installation(browser, app, mobile):
             thread.join(3)
 
 
+def check_archive_lock(browser, app, mobile):
+    """Use a temporary server clock and accelerated browser time for open dialogs."""
+    now = [1800000000]
+    with tempfile.TemporaryDirectory() as private, WorkspaceServer(
+            ("127.0.0.1",0),handler(app)) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        store = Accounts(Path(private),url.rstrip("/"),clock=lambda:now[0])
+        server.RequestHandlerClass = handler(app,store)
+        thread = Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        context = browser.new_context(has_touch=True,is_mobile=mobile,viewport={"width":320,"height":700})
+        try:
+            page = context.new_page()
+            page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror",lambda error:errors.append(str(error)))
+            page.clock.install()
+            page.goto(url)
+            profile = page.locator("#profile")
+            profile.tap()
+            page.get_by_text("체험 계정 생성",exact=True).tap()
+            code = page.locator("#new-code").inner_text()
+            expect(page.locator("#session-limit")).to_contain_text("세션 종료")
+            assert page.locator("#sandbox").evaluate("d=>d.scrollWidth<=d.clientWidth")
+            with page.expect_response(lambda r:r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json["action"]=="check_session") as checked:
+                page.clock.fast_forward(31000)
+            assert checked.value.ok and "history" not in checked.value.json()
+            assert page.locator("#new-code").inner_text()==code
+            # Another client signs in. No cross-tab notification is available.
+            store.handle({"action":"login","code":code},"",app.report)
+            page.clock.fast_forward(31000)
+            status = page.locator("#account-status")
+            expect(status).to_contain_text("잠갔습니다")
+            body = page.locator("#account-body")
+            assert not body.inner_html() and code not in page.content()
+            page.locator("#close-account").tap()
+            profile.tap()
+            page.locator("#login-code").fill(code)
+            page.get_by_text("로그인",exact=True).tap()
+            page.get_by_text("현재 분석 저장",exact=True).tap()
+            saved = page.locator("#sandbox details summary")
+            saved.wait_for()
+            page.context.set_offline(True)
+            expect(status).to_contain_text("잠갔습니다")
+            assert not body.inner_html()
+            page.context.set_offline(False)
+            page.locator("#close-account").tap()
+            # The remaining session lifetime is shorter than the next check.
+            now[0] += 8*3600-10
+            profile.tap()
+            saved.wait_for()
+            page.clock.fast_forward(11000)
+            expect(status).to_contain_text("잠갔습니다")
+            assert not body.inner_html()
+            now[0] += 11
+            page.locator("#close-account").tap()
+            profile.tap()
+            page.locator("#login-code").wait_for()
+            assert not saved.count() and not errors, errors
+        finally:
+            context.close()
+            server.shutdown()
+            thread.join(3)
+
+
 def check_touch_chart(page):
     page.set_viewport_size({"width":320,"height":740})
     chart = page.locator("#chart")
@@ -806,6 +872,7 @@ def run_workspace(observers,mobile_webkit):
             assert 300<saved["market_waits"]["okx"]["remaining_seconds"]<=620
             assert b"private-message" not in raw and b"private-url" not in raw
             assert not errors, errors
+            check_archive_lock(browser,app,mobile_webkit)
             check_installation(browser,app,mobile_webkit)
             browser.close()
         finally:

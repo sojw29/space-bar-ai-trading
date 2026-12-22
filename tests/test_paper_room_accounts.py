@@ -93,6 +93,51 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.call("login",code=account["code"])
 
+    def test_session_check_is_minimal_read_only_and_does_not_renew(self):
+        owner,cookie = self.call("create")
+        self.call("save",cookie,account=owner["id"],close_ms=self.stamp)
+        end = self.now+SESSION_TTL
+        self.assertEqual(owner["session_expires"],end)
+        self.assertEqual(owner["session_remaining_ms"],SESSION_TTL*1000)
+        self.now = end-1.25
+        query = {"action":"check_session","account":owner["id"]}
+        before = self.store.path.read_bytes()
+        result,header = self.store.handle(query,cookie,lambda:self.fail("read market"))
+        self.assertIsNone(header)
+        self.assertEqual(result,dict(sandbox=True,charged=False,signed_in=True,
+                                     session_expires=end,session_remaining_ms=1250))
+        self.assertEqual(self.store.path.read_bytes(),before)
+        self.assertEqual(self.call("view",cookie)[0]["session_remaining_ms"],1250)
+        self.now = end
+        with self.assertRaises(PermissionError):
+            self.call("check_session",cookie,account=owner["id"])
+
+    def test_access_deadline_cannot_outlive_the_trial(self):
+        owner,cookie = self.call("create")
+        self.now += ACCOUNT_TTL-2
+        signed,other = self.call("login",code=owner["code"])
+        self.assertEqual(signed["session_expires"],owner["expires"])
+        self.assertEqual(signed["session_remaining_ms"],2000)
+        self.now += 2
+        with self.assertRaises(PermissionError):
+            self.call("check_session",other,account=owner["id"])
+        self.assertFalse(self.call("view",other)[0]["signed_in"])
+
+    def test_session_check_rejects_other_accounts_replaced_sessions_and_extra_fields(self):
+        owner,cookie = self.call("create")
+        second,other = self.call("create")
+        with self.assertRaises(ValueError):
+            self.call("check_session",cookie,account=owner["id"],code=owner["code"])
+        with self.assertRaises(ValueError):
+            self.call("check_session",cookie)
+        active,new = self.call("login",code=owner["code"])
+        for token in ("",cookie,other):
+            with self.assertRaises(PermissionError):
+                self.call("check_session",token,account=owner["id"])
+        self.call("logout",new,account=owner["id"])
+        with self.assertRaises(PermissionError):
+            self.call("check_session",new,account=owner["id"])
+
     def test_server_owned_documents_and_account_isolation(self):
         first,a = self.call("create")
         second,b = self.call("create")
