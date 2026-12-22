@@ -85,6 +85,12 @@ outage left an older list on screen. The report JSON records both
   contextual only. These checks do not verify the truth of a story, its
   market impact or rights to redistribute it.
 
+The news page filters the current list locally. **BTC 언급** uses
+explicit Bitcoin or BTC mentions from V128. **규제·보안** uses the
+regulation and exchange security categories. The original headline stays
+in its source language. Unclassified titles remain in the full list.
+These filters have no effect on the brief, report, model or strategy.
+
 ## Preview server capacity
 
 The private app requests a 32-connection listen backlog and accepts at
