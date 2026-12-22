@@ -485,9 +485,10 @@ def observation_status(view, now, *, primary=None):
     """Publish a point-in-time comparison without changing either cached input."""
     if now < datetime.fromisoformat(view["checked"]):
         return {"status":"UNVERIFIED"}
-    status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     if view["incident"] and view["incident"]["recovery"] == "PENDING":
         status = "FAILED"
+    else:
+        status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     result = dict(view, status=status)
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
