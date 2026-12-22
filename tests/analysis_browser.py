@@ -94,6 +94,16 @@ def run():
             assert len(code)==43 and code not in page.url
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             assert page.locator("#sandbox").evaluate("el=>el.scrollWidth<=el.clientWidth")
+            # An open dialog must not silently follow a different bar.
+            with patch("agents.analysis_app.fetch_public",return_value=market(1)):
+                app.update("market")
+            page.evaluate("document.querySelector('#refresh').click()")
+            page.locator("#health.good").wait_for()
+            page.get_by_text("현재 분석 저장",exact=True).click()
+            page.get_by_text("분석이 바뀌었거나",exact=False).wait_for()
+            assert not page.locator("#sandbox details").count()
+            page.locator("#close-account").click()
+            page.locator("#profile").click()
             page.get_by_text("현재 분석 저장",exact=True).click()
             page.locator("#sandbox details").wait_for()
             page.get_by_text("거절 테스트",exact=True).click()

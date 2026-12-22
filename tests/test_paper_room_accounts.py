@@ -9,7 +9,7 @@ import tempfile
 from threading import Thread
 import unittest
 
-from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
+from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL, snapshot, snapshot_id
 from agents.analysis_app import handler, WorkspaceServer
 
 
@@ -27,7 +27,23 @@ class AccountTests(unittest.TestCase):
                     trials_path="/api/trials/fixture")
 
     def call(self, action, cookie="", **params):
+        if action == "save":
+            params.setdefault("snapshot_id",snapshot_id(snapshot(self.report())))
         return self.store.handle({"action":action,**params},cookie,self.report)
+
+    def test_save_rechecks_the_reviewed_snapshot_even_for_the_same_close(self):
+        account,token = self.call("create")
+        payload = dict(action="save",account=account["id"],close_ms=self.stamp)
+        with self.assertRaises(ValueError):
+            self.store.handle(payload,token,self.report)
+        payload["snapshot_id"] = snapshot_id(snapshot(self.report()))
+        for change in ({"status":"DELAYED"}, {"trials_path":"/api/trials/other"},
+                       {"market":dict(self.report()["market"],models={"decision":"WAIT"})}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.store.handle(payload,token,lambda:dict(self.report(),**change))
+        self.assertFalse(self.call("view",token)[0]["history"])
+        result,_ = self.store.handle(payload,token,lambda:dict(self.report(),asof="later"))
+        self.assertEqual(result["history"][0]["asof"],"later")
 
     def test_generated_credentials_rotate_are_hashed_and_expire(self):
         account,token = self.call("create")

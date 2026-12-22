@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
-from agents.analysis_accounts import Accounts
+from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
@@ -229,6 +229,7 @@ def handler(research, accounts=None, *, three_dir=None):
                 report = research.report()
                 report["sandbox"] = accounts is not None
                 report["office"] = bool(three)
+                report["snapshot_id"] = snapshot_id(snapshot(report))
                 data = json.dumps(report, allow_nan=False, separators=(",", ":"))
                 return self.reply(200, data.encode(), "application/json")
             self.reply(404)

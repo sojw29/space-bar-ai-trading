@@ -10,7 +10,7 @@ export function attach(current, format) {
   const open = $('profile')
   const body = $('account-body')
   const note = $('account-status')
-  let member = null, busy = false
+  let member = null, busy = false, reviewed = null
   open.hidden=false
 
   function element(tag, text, parent=body) {
@@ -58,11 +58,12 @@ export function attach(current, format) {
       if (confirm('체험 계정과 보관함을 영구 삭제할까요?')) request('delete')
     }
     element('h3','내 분석 보관함 · '+member.history.length+' / '+(member.premium?30:5))
-    const live=current()
+    reviewed=current()
     const save=button('현재 분석 저장','save')
     save.className='primary'
-    save.disabled=!live || member.history.some(r=>r.close_ms===live.close_ms)
-    if (!live) element('p','연결 상태를 확인한 뒤 다시 열어주세요.')
+    save.disabled=!reviewed || member.history.some(r=>r.close_ms===reviewed.market.close_ms)
+    if (reviewed) element('p',format(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])
+    if (!reviewed) element('p','연결 상태를 확인한 뒤 다시 열어주세요.')
     for (const doc of member.history) {
       const item=element('details','')
       const label={CURRENT:'수집',DELAYED:'지연',HISTORY:'과거'}[doc.status]
@@ -89,7 +90,14 @@ export function attach(current, format) {
     }
     if (member && action!=='view') payload.account=member.id
     if (action.endsWith('_test')) payload.version=member.version
-    if (action==='save') payload.close_ms=current()?.close_ms
+    if (action==='save') {
+      if (!reviewed || reviewed.snapshot_id!==current()?.snapshot_id) {
+        note.textContent='분석이 바뀌었거나 연결이 끊겼습니다. 창을 닫고 다시 확인하세요.'
+        return
+      }
+      payload.close_ms=reviewed.market.close_ms
+      payload.snapshot_id=reviewed.snapshot_id
+    }
     busy=true
     note.textContent='확인 중…'
     body.inert=true
@@ -125,6 +133,7 @@ export function attach(current, format) {
   dialog.oncancel=e=>{if (busy) e.preventDefault()}
   dialog.onclose=()=>{
     member=null
+    reviewed=null
     body.replaceChildren()
     note.textContent=''
   }

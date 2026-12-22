@@ -30,6 +30,12 @@ def snapshot(report):
     }
 
 
+def snapshot_id(document):
+    # Poll time changes independently of the evidence displayed to the user.
+    evidence = {key: value for key, value in document.items() if key != "asof"}
+    return sha256(json.dumps(evidence, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 class Accounts:
     def __init__(self, folder, origin, *, clock=time):
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -72,7 +78,7 @@ class Accounts:
         if type(payload) is not dict or type(payload.get("action")) is not str:
             raise ValueError()
         action = payload["action"]
-        fields = {"login":{"code"}, "save":{"close_ms"}, "approve_test":{"version"},
+        fields = {"login":{"code"}, "save":{"close_ms","snapshot_id"}, "approve_test":{"version"},
                   "decline_test":{"version"},"cancel_test":{"version"}}
         required = {"action"} | fields.get(action,set())
         if action not in ("create","login","view"):
@@ -124,7 +130,8 @@ class Accounts:
                 "SELECT premium,version,created FROM accounts WHERE id=?",(owner,)).fetchone()
             if action=="save":
                 current = snapshot(report())
-                if type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]:
+                if (type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]
+                        or snapshot_id(current)!=payload["snapshot_id"]):
                     raise ValueError()
                 db.execute("INSERT OR IGNORE INTO records(owner,stamp,document) VALUES(?,?,?)",
                            (owner,current["close_ms"],json.dumps(current,allow_nan=False)))
