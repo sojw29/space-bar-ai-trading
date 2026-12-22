@@ -319,7 +319,8 @@ def check_report_layout(page, report):
     size = page.viewport_size
     for width in (320,390,540,541,1024):
         page.set_viewport_size({"width":width,"height":820})
-        assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range").evaluate_all(
+        assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
+                            "#report-journal-news, #report-journal-news .journal-news").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
     page.set_viewport_size(size)
 
@@ -508,10 +509,18 @@ def run_workspace(observers,mobile_webkit):
             assert "복구한 봉 마감 · 20:55" in page.locator("#venue-logs").inner_text()
             assert "시세 0 / 289개" in page.locator("#venue-logs").inner_text()
             assert "뉴스 1 / 289개" in page.locator("#venue-logs").inner_text()
+            feeds = page.locator("#venue-logs .journal-news")
+            expect(feeds).to_have_count(2)
+            expect(feeds.first).to_contain_text("시세 수집 실패로 미확인")
+            expect(feeds.last).to_contain_text("기본 출처 정상")
             page.locator('#observation-panel a[href="#paper"]').tap()
             page.locator("#paper-message.warning").wait_for()
             assert "마지막 검산" in page.locator("#paper-message").inner_text()
             assert "수집 실패" in page.locator("#health").inner_text()
+            journal = page.locator("#paper-news")
+            expect(journal).to_contain_text("과거 기록")
+            expect(journal).to_contain_text("시세 수집 실패로 미확인")
+            assert "CoinDesk 정상" not in journal.inner_text()
             expect(page.locator("#delayed")).to_be_hidden()
             proposal = page.locator("#proposal-review")
             expect(proposal).to_be_hidden()
@@ -520,6 +529,9 @@ def run_workspace(observers,mobile_webkit):
             page.locator('#paper-venue button[data-venue="okx"]').tap()
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
+            expect(journal).to_contain_text("마지막 요청 및 저장 2025-01-01 21:00:10 KST")
+            expect(journal).to_contain_text("총 2건 · 최초 관측 2건 · 제목 변경 0건")
+            expect(journal).to_contain_text("CoinDesk 정상 / Cointelegraph 정상")
             assert "매수 대기" in page.locator("#paper-risk").inner_text()
             assert "10,000" in page.locator("#paper-equity").inner_text()
             assert "체결 시도가 없습니다" in page.locator("#paper-trades").inner_text()
@@ -550,6 +562,7 @@ def run_workspace(observers,mobile_webkit):
             assert forward.locator("article .row b").all_text_contents()==["ATLAS","ORBIT","ECHO"]
             page.locator("#zone").click()
             expect(forward).to_contain_text("2025-01-01 12:40 UTC")
+            expect(journal).to_contain_text("마지막 요청 및 저장 2025-01-01 12:00:10 UTC")
             expect(page.locator("#forward-coverage")).to_contain_text("OKX · ORBIT")
             expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
             assert selector.input_value()==stamp
@@ -589,6 +602,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#paper-message.warning").wait_for()
             assert "연결 끊김" in page.locator("#health").inner_text()
             assert "이전 검산 기록" in levels.inner_text()
+            expect(journal).to_contain_text("과거 기록")
             assert "이전 검산 기록" in status.inner_text()
             assert "이전 검산 기록" in forward.inner_text()
             assert "이전 검산 기록" in proposal.inner_text() and selector.input_value()==stamp
@@ -626,7 +640,7 @@ def run_workspace(observers,mobile_webkit):
                 app.failed.add("news")
                 app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"UNAVAILABLE"})
             page.locator("#refresh").click()
-            page.get_by_text("수집 실패",exact=False).first.wait_for()
+            expect(page.locator("#news-status")).to_contain_text("수집 실패")
             assert "onerror" in page.locator("#brief").inner_text()
             page.locator('nav [href="#news"]').click()
             assert "CoinDesk 응답 없음" in page.locator("#sources .warning").inner_text()
@@ -641,6 +655,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#export").click()
             source_note = page.locator("#report-feeds")
             expect(source_note).to_contain_text("확인 당시 420초 대기")
+            expect(page.locator("#report-journal-news")).to_contain_text("CoinDesk 정상")
             with page.expect_download() as news_file:
                 page.locator("#json").click()
             outage = json.loads(news_file.value.path().read_bytes())
@@ -667,7 +682,7 @@ def run_workspace(observers,mobile_webkit):
                 app.failed.clear()
                 app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"OK"},accepted={"coindesk":1})
             page.locator("#refresh").click()
-            page.get_by_text("CoinDesk 정상",exact=False).wait_for()
+            expect(page.locator("#sources")).to_contain_text("CoinDesk 정상")
             expect(page.locator("#sources")).to_contain_text("검증 1건")
             assert page.locator("#articles .story").count()==1
             page.locator("#topics button").first.click()
@@ -855,6 +870,11 @@ def run_workspace(observers,mobile_webkit):
             assert "ORBIT · 303개 채점 · 상승 +0.00175" in page.locator("#report-class-errors").inner_text()
             assert "상승 합의 불가 0 / 2구간" in page.locator("#report-evaluation").inner_text()
             assert report["observations"]["bybit"]["status"]=="FAILED"
+            recorded_news = page.locator("#report-journal-news")
+            expect(recorded_news).to_contain_text("시세 수집 실패로 미확인")
+            expect(recorded_news).to_contain_text("마지막 요청 및 저장 2025-01-01 12:00:10 UTC")
+            for venue in ("okx","bybit"):
+                assert report["observations"][venue]["news_evidence"]==app.observations[venue]["news_evidence"]
             assert (report["observations"]["bybit"]["ledger"]["recent"]==
                     app.observations["bybit"]["ledger"]["recent"])
             assert [b["direct"] for b in report["observations"]["bybit"]["recent_closes"]]==[True,False,True]

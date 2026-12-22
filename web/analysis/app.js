@@ -792,6 +792,40 @@ function news(force=false) {
 
 const logStatus={CURRENT:'최근 봉 확인',FAILED:'수집 실패',DELAYED:'갱신 지연',UNVERIFIED:'검증 실패',PENDING:'검증 중',OFFLINE:'연결 끊김'}
 const venueLabel={bybit:'Bybit',okx:'OKX'}
+const journalNewsStatus={COVERED:'기본 출처 정상',BACKUP:'대체 출처 확인',PARTIAL:'일부 출처 정상',
+  NO_COVERAGE:'연속 수집 중단',UNKNOWN:'시세 수집 실패로 미확인'}
+
+function journalNews(view) {
+  const news=view.news_evidence
+  if (!news) return ''
+  const saved=news.committed
+  const stamp=value=>time(value,true,true)+' '+$('zone').textContent
+  const healthy=saved.healthy_sources.map(key=>publishers[key]).join(', ')||'없음'
+  const sources=sourceResults(news).map(s=>s.text).join(' / ')
+  const same=view.last_poll===saved.observed_utc && news.status==='COVERED' &&
+    saved.healthy_sources.length===Object.keys(news.sources).length &&
+    saved.healthy_sources.every(key=>news.sources[key]==='OK')
+  const interrupted=news.status==='NO_COVERAGE'
+  const warning=view.status!=='CURRENT' || news.status!=='COVERED'
+  const tally='총 '+count(saved.total)+'건 · 최초 관측 '+count(saved.new)+'건 · 제목 변경 '+count(saved.revised)+'건'
+  return '<div class="journal-news'+(warning?' warning':'')+'">'+
+    '<div class="row"><b>원장 뉴스'+(view.status==='CURRENT'?'':' · 과거 기록')+'</b>'+
+    '<span>'+journalNewsStatus[news.status]+'</span></div>'+
+    '<p>'+(same?'마지막 요청 및 저장 ':'마지막 요청 ')+stamp(view.last_poll)+(sources?'<br>'+sources:'')+
+    (same?'<br>'+tally:'')+'</p>'+
+    (interrupted?'<p>정상 출처가 있는 새 봉을 저장해야 연속 관측이 다시 시작됩니다.</p>':'')+
+    (same?'':'<p>마지막 저장 '+stamp(saved.observed_utc)+'<br>저장 당시 정상 출처 '+healthy+'<br>'+tally+'</p>')+'</div>'
+}
+
+function reportJournalNews(observations) {
+  const rows=Object.entries(observations).map(([venue,view])=>{
+    const heading=venueLabel[venue]+' · '+logStatus[view.status]
+    return '<div><b>'+heading+'</b>'+(journalNews(view)||'<p>검증된 뉴스 기록이 없습니다.</p>')+'</div>'
+  })
+  if (!rows.length) return ''
+  return '<div id="report-journal-news"><h3>모의 원장 · 뉴스 관측</h3><div>'+rows.join('')+'</div>'+
+    '<p>시장 뉴스와 별도로 수집합니다. 같은 봉의 재시도는 저장된 기사를 바꾸지 않습니다. 매매 판단에 사용하지 않습니다.</p></div>'
+}
 
 function visibleObservations(now=viewTime()) {
   const result={}
@@ -1146,6 +1180,7 @@ function paperLedger() {
     warning?'위험 확인 · '+warning:'모의 원장 검산 완료 · 실제 주문 차단'
   $('paper-message').textContent=message
   $('paper-message').classList.toggle('warning',!current || !!warning)
+  $('paper-news').innerHTML=view?journalNews(view):''
   if (!book) {
     for (const id of ['paper-equity','paper-risk','paper-levels','paper-trades']) $(id).replaceChildren()
     return
@@ -1210,9 +1245,11 @@ function observationHistory() {
   const warnings=entries.filter(([,v])=>v.status==='CURRENT' && ledgerAlert(v.ledger))
   $('paper-alert').textContent=warnings.map(([v,d])=>venueLabel[v]+' · '+ledgerAlert(d.ledger)).join(' / ')
   $('paper-alert').hidden=!warnings.length
-  const label=([venue,d])=>venueLabel[venue]+' · '+logStatus[d.status]
+  const newsIssue=d=>d.status==='CURRENT' && d.news_evidence && d.news_evidence.status!=='COVERED'
+  const label=([venue,d])=>venueLabel[venue]+' · '+logStatus[d.status]+
+    (newsIssue(d)?' · 뉴스 '+journalNewsStatus[d.news_evidence.status]:'')
   $('observation-label').textContent=entries.map(label).join('　')
-  $('observation-label').classList.toggle('warning',entries.some(([,d])=>d.status!=='CURRENT'))
+  $('observation-label').classList.toggle('warning',entries.some(([,d])=>d.status!=='CURRENT'||newsIssue(d)))
   $('venue-logs').innerHTML=entries.map(([venue,d])=>{
     const heading='<div class="row"><b>'+venueLabel[venue]+'</b><small>'+logStatus[d.status]+'</small></div>'
     if (!d.checked) return '<article>'+heading+'<p>검증된 기록을 기다리고 있습니다.</p></article>'
@@ -1220,7 +1257,7 @@ function observationHistory() {
     return '<article>'+heading+'<p>'+stamp+'</p>'+
       stats([['직접 관측',number(d.observations,0)+'개'],['복구 봉',number(d.backfilled,0)+'개'],
         ['수집 실패',number(d.failures,0)+'회']])+
-      recentCloses(d.recent_closes)+coverageRuns(d)+
+      recentCloses(d.recent_closes)+coverageRuns(d)+journalNews(d)+
       recoveryNote(d.incident)+'<small>일지 검산 '+time(d.checked)+' '+$('zone').textContent+'</small></article>'
   }).join('')
 }
@@ -1652,6 +1689,7 @@ function showReport() {
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
     '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportForwardErrors(frozen.observations)+
     reportTrials(trials)+

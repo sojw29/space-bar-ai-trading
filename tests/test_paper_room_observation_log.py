@@ -371,12 +371,66 @@ class ObservationLogTests(unittest.TestCase):
         first = self.read()
         append(self.paths, failure(NOW))
         failed = self.read()
+        self.assertEqual(failed["news_evidence"]["status"], "UNKNOWN")
+        self.assertIsNone(failed["news_evidence"]["sources"])
+        self.assertEqual(failed["news_evidence"]["committed"],first["news_evidence"]["committed"])
         self.assertEqual(failed["coverage"]["market"]["last_interruption"]["reason"], "MARKET_FAILURE")
         observation(self.root, "bybit")
         retried = self.read()
         self.assertEqual(retried["recent_closes"], first["recent_closes"])
         self.assertEqual(retried["coverage"]["market"]["bars"], 0)
         self.assertEqual(retried["incident"]["recovery"], "SAME_SLOT")
+        self.assertEqual(retried["news_evidence"]["status"], "NO_COVERAGE")
+
+    def test_news_retry_cannot_replace_the_saved_list_or_restart_coverage(self):
+        first = self.read()
+        committed = first["news_evidence"]["committed"]
+        self.assertEqual(committed,dict(observed_utc=NOW.isoformat(),total=2,new=2,revised=0,
+                                        healthy_sources=["coindesk","cointelegraph"]))
+        for second,fetch in [(1,lambda _:b"bad"),(2,rss)]:
+            now = NOW+timedelta(seconds=second)
+            event = observe(self.paths[0],provider="bybit",market_fetch=lambda _:market(),
+                            clock=lambda:now,news_fetch=fetch)
+            self.assertFalse(event["inserted"])
+            append(self.paths,event)
+            view = self.read(now)
+            evidence = view["news_evidence"]
+            self.assertEqual(view["last_poll"],now.isoformat())
+            self.assertEqual(evidence["committed"],committed)
+            self.assertEqual(evidence["status"],"NO_COVERAGE")
+            self.assertEqual(evidence["sources"]["coindesk"],"INVALID" if second==1 else "OK")
+            self.assertFalse(evidence["used_for_decisions"])
+            self.assertEqual((view["market_run"],view["news_run"]),(1,0))
+            self.assertEqual(view["ledger"],first["ledger"])
+        observation(self.root,"bybit",1)
+        updated = self.read(NOW+timedelta(minutes=5))
+        self.assertEqual(updated["news_run"],1)
+        self.assertEqual(updated["news_evidence"]["status"],"COVERED")
+        self.assertEqual(updated["news_evidence"]["committed"]["new"],0)
+
+    def test_backup_and_partial_coverage_keep_only_audited_counts_and_source_states(self):
+        for step,expected in [(1,"BACKUP"),(2,"PARTIAL")]:
+            now = NOW+timedelta(minutes=step*5)
+            def fetch(name):
+                if name=="coindesk":
+                    return rss(name,title="changed private headline "+str(step))
+                if name=="theblock" and step==1:
+                    return rss(name).replace(b"theblock.com/",b"www.theblock.co/")
+                raise OSError("private message")
+            event = observe(self.paths[0], provider="bybit", market_fetch=lambda _:market(step),
+                            clock=lambda:now, news_fetch=fetch)
+            append(self.paths,event)
+            view = self.read(now)
+            evidence = view["news_evidence"]
+            self.assertEqual(evidence["status"],expected)
+            self.assertEqual(evidence["sources"]["cointelegraph"],"UNAVAILABLE")
+            self.assertEqual(evidence["sources"]["theblock"],"OK" if step==1 else "UNAVAILABLE")
+            saved = evidence["committed"]
+            self.assertEqual(saved["healthy_sources"],["coindesk","theblock"] if step==1 else ["coindesk"])
+            self.assertEqual((saved["total"],saved["new"],saved["revised"]),(3-step,2-step,1))
+            self.assertEqual(view["news_run"],step+1)
+            for token in ("private","article_id","title","article?","Bitcoin"):
+                self.assertNotIn(token,json.dumps(evidence))
 
     def test_news_failure_interrupts_only_news_coverage(self):
         now = NOW + timedelta(minutes=5)
@@ -389,6 +443,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(view["news_run"], 0)
         self.assertEqual(view["coverage"]["news"]["last_interruption"]["reason"], "NO_USABLE_FEED")
         self.assertFalse(view["news_day"])
+        self.assertEqual(view["news_evidence"]["status"],"NO_COVERAGE")
+        self.assertEqual(view["news_evidence"]["committed"]["total"],0)
 
     def step(self, index, *, drop=None, dry=0, gap=False):
         raw = market(index)

@@ -11,11 +11,24 @@ from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_attribution import closed_totals
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
+from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_timing import slot_ms
+
+
+def _news_evidence(result):
+    """Keep poll availability separate from the last immutable headline list."""
+    health = result["poll_health"]
+    history = result["news_health"]
+    committed = dict(observed_utc=result["latest_utc"],
+                     healthy_sources=history["coverage"]["latest_healthy_sources"],
+                     total=history["latest_articles"], new=history["latest_new"],
+                     revised=history["latest_revised"])
+    return dict(status=news_coverage_status(health), sources=health["latest_news_status"],
+                committed=committed, used_for_decisions=False)
 
 
 def _recent_closes(result):
@@ -288,6 +301,7 @@ class ObservationLog:
                         recent_closes=_recent_closes(result),
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
+                        news_evidence=_news_evidence(result),
                         ledger=_ledger(result), paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
