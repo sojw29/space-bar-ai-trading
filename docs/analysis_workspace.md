@@ -100,6 +100,13 @@ Only install a staged fit and history if the corresponding view is
 still current at publication. An unavailable refit blocks model advice
 and leaves the last accepted training history intact for the next slot.
 
+A warning such as **상승·하락 합의 불가** applies to the current
+fit. It means the existing journal's joint vote bounds rule out two
+votes for each listed direction, even before looking at the latest
+bar. Absence of this warning does not establish that agreement is
+attainable. The same exclusions are shown in the frozen report.
+The bounds do not change predictions, strategy or the paper book.
+
 For each new eligible Bybit view, one local subprocess per trader
 receives only its coefficients and the latest 55 candles. The parent
 reconstructs each model input and distribution and checks the tally,

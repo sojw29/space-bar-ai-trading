@@ -22,6 +22,7 @@ from agents.paper_room_daily import DAY_BARS, DAY_MS
 from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
 from agents.paper_room_rule_evidence import verify_rule_evidence
 from agents.paper_room_workers import isolated
+from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import MAX_AGE, collect_news
 from agents.paper_room_news_health import NewsHistory, source_states
@@ -110,6 +111,10 @@ def model_review(rows, meeting, advisory, training):
     try:
         panel = isolated(advisory, window).panel
         discussion = checked_discussion(panel, window, meeting)
+        limits = joint_vote_limits(advisory.panel)
+        if discussion["decision"] in limits["excluded_consensus"]:
+            raise ValueError("IMPOSSIBLE_MODEL_CONSENSUS")
+        check["limits"] = limits
     except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, RuntimeError, OSError):
         # The verified rule meeting remains usable without a model quorum.
         return None, dict(check, status="UNVERIFIED")

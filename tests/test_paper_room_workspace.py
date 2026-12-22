@@ -132,6 +132,28 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.app.latest["model_check"]["status"],"VERIFIED")
         self.assertEqual(len(self.app.training), TRAIN_BARS+3)
 
+    def test_limits_follow_current_fit_and_reject_impossible_confirmation(self):
+        from dataclasses import replace
+        panel = self.app.advisory.panel
+        def force(choice):
+            weights = tuple((10. if k == choice else 0.,0.,0.,0.) for k in range(3))
+            fixed = replace(panel,models=tuple(replace(m,weights=weights) for m in panel.models))
+            self.app.advisory = replace(self.app.advisory,panel=fixed)
+        force(2)
+        self.update(market())
+        first = self.app.latest["model_check"]
+        self.assertEqual(first["limits"]["excluded_consensus"],["LONG","SHORT"])
+        force(0)
+        self.update(market())
+        self.assertEqual(self.app.latest["models"]["decision"],"LONG")
+        self.assertEqual(self.app.latest["model_check"]["limits"]["excluded_consensus"],["SHORT"])
+        self.assertEqual(first["limits"]["excluded_consensus"],["LONG","SHORT"])
+        with patch("agents.analysis_app.joint_vote_limits",return_value=first["limits"]):
+            self.update(market())
+        self.assertIsNone(self.app.latest["models"])
+        self.assertEqual(self.app.latest["model_check"]["status"],"UNVERIFIED")
+        self.assertNotIn("limits",self.app.latest["model_check"])
+
     def test_offline_uses_csv_only_and_verifies_both_costs(self):
         with patch("agents.analysis_app.Thread",side_effect=AssertionError("offline")):
             report = self.app.report()
@@ -187,6 +209,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(check["status"],"VERIFIED")
         self.assertFalse(check["used_for_book"])
         self.assertEqual(check["overlap"],218)
+        self.assertEqual(check["limits"]["excluded_consensus"],[])
+        self.assertFalse(check["limits"]["used_for_book"])
         meeting = view["meeting"]
         expected = self.app.advisory.panel.discuss(view["bars"][-55:],meeting["verdict"],
                                                     meeting["analysis"]["commander"]["risk_veto"])
