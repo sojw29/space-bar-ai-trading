@@ -239,10 +239,18 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #paper-news:not(:empty){margin-bottom:12px}
 #paper-news .journal-news p{margin-top:6px}
 .journal-news p+p{border-top:1px solid var(--border);padding-top:7px}
-#report-journal-news>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;font-size:13px}
+:is(#report-risk,#report-journal-news)>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;font-size:13px}
+#report-risk article{padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
+#report-risk article>.row>b{font-size:15px}
+#report-risk .row span{font-size:12px;color:#53637b}
+#sheet #report-risk .paper-decision{padding:8px 10px;color:#254ab6}
+#sheet #report-risk .warning{background:#fff3d7;color:#834b00}
+#report-risk .risk-limit{padding-top:7px;margin-top:7px;border-top:1px solid var(--border);line-height:1.7}
+#report-risk .risk-limit .row{gap:4px}
+#report-risk .risk-limit span{padding:1px 6px;border-radius:5px;font-weight:600}
 #report-journal-news .journal-news{margin-top:6px}
 @media screen and (max-width:720px){
-  #report-journal-news>div{grid-template-columns:minmax(0,1fr)}
+  :is(#report-risk,#report-journal-news)>div{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:620px){
   #paper-trades li{display:grid;gap:4px}
@@ -512,7 +520,10 @@ dialog::backdrop{background:#16233a69}
 @page{size:A4;margin:15mm}
 @media print{
   html:has(#report:not([hidden])){background:white;print-color-adjust:exact}
-  #report-rules,#report-trials,#report-folds,.report-chart,#report-journal-news{break-inside:avoid}
+  #report-rules,#report-trials,#report-folds,.report-chart,#report-journal-news,#report-risk,#report-risk article{break-inside:avoid}
+  #report-risk article{font-size:12px;padding:8px}
+  #report-risk :is(.risk-limit,.exit-levels){padding-top:4px;margin-top:4px}
+  #sheet #report-risk article p{margin:4px 0}
   #report-journal-news .journal-news{font-size:12px;padding:8px 10px}
   #sheet #report-journal-news .journal-news p{font-size:11px;margin:3px 0}
   #report-forward h3,#report-evaluation,#report-models .model-alignment{break-after:avoid}

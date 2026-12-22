@@ -863,8 +863,17 @@ function ledgerAlert(book) {
   if (!book) return ''
   const reasons=[]
   if (book.guard) reasons.push(paperReason[book.guard])
-  if (book.pending==='SELL') reasons.push('청산 대기')
+  if (book.pending==='SELL') {
+    reasons.push('청산 대기')
+    if (book.reason!==book.guard) reasons.push(paperReason[book.reason])
+    if (book.entry?.rejected_exits) reasons.push('청산 거절 '+count(book.entry.rejected_exits)+'회')
+  }
   return reasons.join(' · ')
+}
+
+function paperDecision(book) {
+  const pending=book.pending?paperSide[book.pending]+' 대기':'추가 동작 없음'
+  return pending+' · '+paperReason[book.reason]
 }
 
 function signalTiming(event) {
@@ -948,16 +957,41 @@ function reportClosedTrades(observations) {
     '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다.</p></div>':''
 }
 
+const stopLabel=stopped=>stopped?'중단 유지':'미작동'
+const riskDay=levels=>new Date(levels.day_start_ms).toISOString().slice(0,10)+' UTC'
+
+function reportRisk(observations) {
+  const rows=Object.entries(observations).map(([venue,view])=>{
+    const book=view.ledger, levels=book?.levels
+    const title='<div class="row"><b>'+venueLabel[venue]+'</b><span>'+logStatus[view.status]+'</span></div>'
+    if (!levels) return '<article>'+title+'<p>검증된 한도 자료가 없습니다.</p></article>'
+    const limit=(name,stopped,floor)=>'<div class="risk-limit"><div class="row"><b>'+name+'</b>'+
+      '<span class="'+(stopped?'warning':'')+'">'+stopLabel(stopped)+'</span></div>'+
+      '중단 기준 '+number(floor)+' · 차이 '+money(book.equity-floor)+'</div>'
+    const position=book.entry?'보유 '+number(book.quantity,6)+' BTC':'미보유'
+    const historical=view.status!=='CURRENT'
+    return '<article>'+title+
+      '<small>'+time(view.close_ms)+' '+$('zone').textContent+' 마감'+(historical?' · 이전 검산 기록':'')+'</small>'+
+      '<p class="paper-decision'+(ledgerAlert(book)?' warning':'')+'">'+position+'<br>'+paperDecision(book)+'</p>'+
+      '<p>평가 자산 '+number(book.equity)+' · 미실현 손익 '+money(book.costs.unrealized)+'<br>'+
+      '일일 손익 '+money(levels.day_pnl)+' · 현재 낙폭 '+number(levels.current_drawdown_pct,4)+'%</p>'+
+      limit('일일 손실 · '+riskDay(levels),levels.daily_stopped,levels.daily_floor)+
+      limit('누적 낙폭',levels.drawdown_halted,levels.drawdown_floor)+exitLevels(book)+'</article>'
+  })
+  if (!rows.length) return ''
+  return '<div id="report-risk"><h3>모의 원장 · 보유 및 손실 한도</h3><div>'+rows.join('')+'</div>'+
+    '<p>금액은 USDT 기준입니다. 차이는 평가 자산에서 중단 기준을 뺀 값입니다. 자산이 회복돼도 일일 중단은 다음 UTC 날짜의 첫 봉까지, 낙폭 중단은 운용 종료까지 유지됩니다. 대기 중인 거래는 체결 전입니다.</p></div>'
+}
+
 function riskLevels(book,current) {
   const l=book.levels
   if (!l) return '<p>검산된 한도 자료가 없습니다.</p>'
-  const day=new Date(l.day_start_ms).toISOString().slice(0,10)
   const row=(title,stopped,reference,amount,metric,value,floor)=>
     '<article><div class="row"><b>'+title+'</b><span class="'+(stopped?'warning':'')+'">'+
-      (stopped?'중단 유지':'미작동')+'</span></div>'+
+      stopLabel(stopped)+'</span></div>'+
     stats([[reference,number(amount)],[metric,value],['중단 기준',number(floor)],['기준과 차이',money(book.equity-floor)]])+'</article>'
   return '<div class="row"><h2>손실 한도 점검</h2><small>'+(current?'최근 마감':'이전 검산 기록')+' · USDT</small></div>'+
-    row('일일 손실 · '+day+' UTC',l.daily_stopped,'시작 자산',l.day_open,'일일 손익',money(l.day_pnl),l.daily_floor)+
+    row('일일 손실 · '+riskDay(l),l.daily_stopped,'시작 자산',l.day_open,'일일 손익',money(l.day_pnl),l.daily_floor)+
     row('누적 낙폭',l.drawdown_halted,'최고 평가 자산',l.peak,'마감 시 낙폭',number(l.current_drawdown_pct,4)+'%',l.drawdown_floor)+
     '<p>차이는 평가 자산에서 중단 기준을 뺀 값입니다. 중단 후 자산이 회복돼도 일일 제한은 다음 UTC 날짜의 첫 봉까지, 낙폭 제한은 이 모의 운용이 끝날 때까지 유지됩니다.</p>'
 }
@@ -965,7 +999,11 @@ function riskLevels(book,current) {
 function exitLevels(book) {
   const p=book.levels?.protection
   if (!p) return ''
+  const entry=book.entry
+  const evidence=entry?.rejected_exits==null?'':'<p>진입 판단부터 복구 봉 '+count(entry.recovered_bars)+
+    '개 · 청산 거절 '+count(entry.rejected_exits)+'회</p>'
   return '<div class="exit-levels"><b>보유분 청산 기준</b>'+
+    evidence+
     '<p>손절 종가 '+number(p.stop_close,4)+' · 익절 종가 '+number(p.take_close,4)+' USDT</p>'+
     '<p>보유 기한 '+time(p.limit_close_ms)+' '+$('zone').textContent+' 마감 · 다음 봉 체결은 보장되지 않습니다.</p></div>'
 }
@@ -1188,7 +1226,6 @@ function paperLedger() {
   const {costs,entry,limits}=book
   const pnl=book.equity-book.initial
   const state=entry?'보유 중':'미보유'
-  const pending=book.pending?paperSide[book.pending]+' 대기':'추가 동작 없음'
   $('paper-equity').innerHTML='<h2>모의 평가 자산</h2><div class="row"><strong>'+number(book.equity)+' USDT</strong>'+
     '<b class="'+tone(pnl)+'">'+(pnl>0?'+':'')+number(pnl,4)+' USDT</b></div>'+
     stats([['초기 자산',number(book.initial)],['실현 손익',number(costs.realized,4)],['미실현 손익',number(costs.unrealized,4)],['누적 비용',number(costs.total,4)]])+
@@ -1196,7 +1233,7 @@ function paperLedger() {
     '<p>비용은 손익에 반영했습니다. 보유 중인 수량의 진입 비용은 청산 전까지 미실현 손익에 포함됩니다.</p>'
   const pct=value=>number(100*value,1)+'%'
   $('paper-risk').innerHTML='<div class="row"><h2>보유 및 위험 한도</h2><b>'+state+'</b></div>'+
-    '<p class="paper-decision">'+(current?'':'마지막 검산 당시 · ')+pending+' · '+paperReason[book.reason]+'</p>'+
+    '<p class="paper-decision">'+(current?'':'마지막 검산 당시 · ')+paperDecision(book)+'</p>'+
     stats([['보유 수량 (BTC)',number(book.quantity,6)],['최근 종가',number(book.close)],['진입가',entry?number(entry.price):'—'],
       ['보유 봉 수',(entry?entry.held_bars:0)+' / '+limits.max_holding_bars]])+
     '<p>최대 낙폭 '+number(book.drawdown_pct)+'% · 낙폭 중단 기준 '+pct(limits.drawdown)+' · 일일 손실 한도 '+pct(limits.daily_loss)+' (UTC)</p>'+
@@ -1683,12 +1720,13 @@ function showReport() {
     '<br>보고서 작성 기준 '+time(frozen.display_asof,true,true)+' '+$('zone').textContent+' · 모든 상태는 작성 당시 기준입니다.</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
-    '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
+    '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'변동성 한도 초과':'변동성 한도 이내')+'</p>'+
     '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<div id="report-rules"><h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
     '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    reportRisk(frozen.observations)+
     reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportForwardErrors(frozen.observations)+
