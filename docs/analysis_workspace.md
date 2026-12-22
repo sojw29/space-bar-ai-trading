@@ -50,7 +50,12 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   checks. An unclosed position is marked at the final close. The CSV
   period is independent of the chart range. A cost sensitivity test does
   not establish out-of-sample performance or executable returns.
-* The JSON download contains the current meeting, model evidence, headline
+* Open **분석 보고서** for a fixed snapshot. **인쇄 · PDF** opens the browser
+  print dialog. The report uses 73 closes for the six-hour change and
+  identifies the separate CSV test period. **다시 작성** replaces the report
+  with the most recently loaded view. Check its own timestamp and status
+  before sharing. Market polling can continue while reading a report.
+* The report JSON contains the same meeting, model evidence, headline
   context, and both sets of trade records and costs. Keep downloads private.
   The browser verifies the trial resource digest and reuses it in memory.
   Neither the service worker nor a browser database retains private reports.

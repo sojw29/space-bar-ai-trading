@@ -179,3 +179,31 @@ dialog::backdrop{background:#16233a69}
   .brand{font-size:14px;gap:4px}.brand img{width:24px;height:24px}
   .tools{gap:1px}#profile,#install{width:26px}
 }
+.report-tools,#sheet{width:min(900px,100%);margin:auto}
+.report-tools button{background:white;border:1px solid var(--border);border-radius:8px;font-size:13px;padding:0 10px}
+#print{background:var(--blue);color:white}
+#sheet{padding:clamp(18px,4vw,50px)}
+#sheet .row strong{letter-spacing:.08em;color:var(--blue)}
+#sheet h2{font-size:26px;margin:16px 0 5px}
+#sheet h3{border-top:1px solid var(--border);padding-top:20px;margin:20px 0 7px}
+#sheet p{margin:8px 0;color:#50617a}
+#sheet .stats{border:0;padding-top:5px}
+.vote-list{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0}
+.vote-list small{display:block;margin-top:5px}
+#sheet .caution{margin-top:17px;padding:14px;border-radius:9px;background:#f4f6fa;color:#33435b}
+@media(max-width:750px){.vote-list{grid-template-columns:repeat(3,1fr)}.report-tools{justify-content:flex-end}.report-tools a{margin-right:auto}}
+.report-chart .sparkline{height:110px;margin:20px 0 5px}
+@page{size:A4;margin:15mm}
+@media print{
+  html:has(#report:not([hidden])){background:white;print-color-adjust:exact}
+  #sheet .report-chart .sparkline{height:94px;margin:14px 0 6px}
+  body:has(#report:not([hidden])) :is(header,.title,footer,.report-tools,.notice,dialog){display:none}
+  .wrap,#report,#sheet{width:100%;max-width:none}
+  #sheet{padding:0;border:none;box-shadow:none}
+  #sheet .vote-list{grid-template-columns:repeat(6,1fr)}
+  #sheet .stats{grid-template-columns:repeat(4,1fr)}
+  #sheet p{font-size:12px;line-height:1.55}
+  #sheet .scroll{overflow:visible;max-height:none}
+  #sheet th,#sheet td{padding:8px;position:static}
+  #sheet h3{margin-top:16px;padding-top:13px}
+}

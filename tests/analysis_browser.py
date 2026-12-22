@@ -65,18 +65,26 @@ def run():
             page.locator('nav [href="#test"]').click()
             page.locator("#costs button").last.click()
             assert "11bp" in page.locator("#trial").inner_text()
+            page.locator("#export").click()
+            page.locator("#sheet h2").wait_for()
             with page.expect_download() as download:
-                page.locator("#export").click()
+                page.locator("#json").click()
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
             assert sum("/api/trials/" in url for url in resources)==1
+            assert len(report["closes_6h"])==73
+            assert report["closes_6h"][-1]==report["close"]
+            before=page.locator("#sheet").inner_text()
             clock[0]+=timedelta(minutes=5)
             page.locator("#refresh").click()
             page.get_by_text("수집 지연",exact=True).wait_for()
             assert sum("/api/trials/" in url for url in resources)==1
+            assert page.locator("#sheet").inner_text()==before
+            page.locator("#reissue").click()
+            assert "수집 지연" in page.locator("#sheet").inner_text()
             page.context.set_offline(True)
             page.get_by_text("연결 끊김",exact=True).wait_for()
-            assert page.locator("#export").is_disabled()
+            assert page.locator("#reissue").is_disabled()
             page.context.set_offline(False)
             page.get_by_text("수집 지연",exact=True).wait_for()
             page.set_viewport_size({"width":320,"height":720})

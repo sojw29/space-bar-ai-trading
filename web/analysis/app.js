@@ -1,7 +1,7 @@
 import {plot, number} from './chart.js'
 
 const $ = id => document.getElementById(id)
-const titles = {home:'트레이딩룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스'}
+const titles = {home:'트레이딩룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
 const icons = {
   profile:'M15.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M4 21v-2q0-5 8-5t8 5v2z',
   download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
@@ -174,7 +174,7 @@ function health() {
   if (data?.failed.includes('news')) alerts.push('뉴스 갱신 실패')
   $('notice').hidden=!alerts.length
   $('notice').textContent=alerts.join(' ')
-  $('export').disabled=!data || lost
+  $('reissue').disabled=!data || lost
 }
 
 function render() {
@@ -182,6 +182,7 @@ function render() {
   health()
   $('loading').hidden=true
   $('pages').hidden=false
+  if (page==='report') showReport()
   if (page==='home') priceChart()
   if (page==='meeting' || page==='home') meeting()
   if (page==='test' || page==='home') backtest()
@@ -189,6 +190,7 @@ function render() {
 }
 
 function navigate() {
+  if (page==='report') frozen=null
   page=Object.keys(titles).find(k=>'#'+k===location.hash)||'home'
   document.querySelector('h1').textContent=titles[page]
   document.title='SPACE BAR · '+titles[page]
@@ -261,16 +263,55 @@ $('zone').onclick=()=>{zone=zone?0:9;$('zone').textContent=zone?'KST':'UTC';rend
 $('install').onclick=()=>$('guide').showModal()
 $('guide').querySelector('button').onclick=()=>$('guide').close()
 $('refresh').onclick=refresh
-$('export').onclick=()=>{
-  if (lost || !data) return
+// Freeze the report as a single snapshot. Polling must never splice two bars
+// or a refreshed headline collection into a report being read or printed.
+let frozen=null
+function showReport() {
+  if (!frozen) {
+    const {history,market,source,status,asof,trials,news}=data
+    frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
+      status:lost?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
+      market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
+      close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
+      trial_digest:data.trials_path.split('/').at(-1),
+      paper_only:true,orders_enabled:false,validated_edge:false}
+  }
+  const {market,close,source,asof,status,trials}=frozen
+  const {meeting,models,metrics:m}=market
+  const {commander,agents}=meeting.analysis
+  const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김'}
+  const base=trials[0]
+  const prices=frozen.closes_6h
+  const chart='<div class="report-chart">'+curve(prices)+'</div><div class="row"><small>6시간 종가 추이 · '+
+    time(market.close_ms-21600000,false)+' ~ '+time(market.close_ms,false)+'</small><small>'+
+    signed((close/prices[0]-1)*100)+' · '+number(Math.min(...prices))+' ~ '+number(Math.max(...prices))+' USDT</small></div>'
+  const summary=trials.map((t,i)=>'<tr><td>'+(i?'비용 2배':'기본 비용')+'</td><td>'+signed(t.summary.return_pct)+
+    '</td><td>'+number(t.summary.max_drawdown_pct)+'%</td><td>'+number(t.checks.settlement.total)+
+    '</td><td>'+t.summary.closed_trades+'건</td></tr>').join('')
+  const votes=agents.map(v=>'<div><b>'+v.agent+'</b><small>'+role[v.agent]+' · '+decision[v.decision]+'</small></div>').join('')
+  const feedback=models ? models.votes.map((v,i)=>{
+    const peers=models.peer_reviews[i]
+    return v.agent+' '+decision[v.decision]+(peers.opposition.length?' (반대 '+peers.opposition.join(', ')+')':'')
+  }).join(' · ')+' — '+reason[models.reason] : '학습 기간 이후의 관측값이 필요합니다.'
+  $('sheet').innerHTML='<div class="row"><strong>SPACE BAR</strong><small>연구 전용 · 실제 주문 차단</small></div>'+
+    '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof)+' '+$('zone').textContent+'</p>'+
+    '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
+    chart+'<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'위험 한도 초과':'위험 한도 이내')+'</p>'+
+    '<h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
+    '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
+    '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
+    '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
+    '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
+    '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
+}
+$('reissue').onclick=()=>{frozen=null;showReport()}
+$('print').onclick=()=>window.print()
+$('json').onclick=()=>{
   const a=document.createElement('a')
-  const {history,market,source,status,asof,trials,news}=data
-  const report={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
-    status:status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
-    market: {...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
-    paper_only:true,orders_enabled:false,validated_edge:false}
+  const report=frozen
   a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
-  a.download='SPACE-BAR-BTCUSDT-'+market.close_ms+'.json'
+  a.download='SPACE-BAR-BTCUSDT-'+report.market.close_ms+'.json'
   a.click()
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
