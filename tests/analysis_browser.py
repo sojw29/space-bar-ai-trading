@@ -504,6 +504,10 @@ def check_resolved_forecast(page, app, paths):
     expect(page.locator("#forward-stamp")).to_contain_text("이전 검산 기록")
     trade, = app.observations["okx"]["ledger"]["closed"]["recent"]
     detail = page.locator("#closed-detail")
+    entry_review = detail.locator(".entry-review")
+    expect(entry_review).to_contain_text("AI 관망 · 모델 간 방향 충돌")
+    expect(page.locator("#zone")).to_have_text("UTC")
+    expect(entry_review).to_contain_text("규칙 매수 판단 · 2025-01-01 12:00 UTC")
     expect(detail).to_contain_text("60분 보유")
     review = trade["exit_review"]
     bridge = detail.locator(".exit-review")
@@ -537,6 +541,7 @@ def check_resolved_forecast(page, app, paths):
     expect(page.locator("#report-closed")).to_contain_text(f'실현 손익 {trade["net_pnl"]:+,.4f} USDT')
     expect(page.locator("#report-closed")).to_contain_text(f'최근 청산 1건 · {trade["net_pnl"]:+,.4f} USDT')
     assert page.locator("#report-closed .fill-leg").all_text_contents()==detail.locator(".fill-leg").all_text_contents()
+    assert page.locator("#report-closed .entry-review").text_content()==entry_review.text_content()
     assert page.locator("#report-closed .exit-review").text_content()==bridge.text_content()
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
@@ -669,6 +674,11 @@ def run_workspace(observers,mobile_webkit):
             expect(page.locator("#forward-interval")).to_contain_text("첫 결과 대기")
             assert not forward.locator(".class-result").count()
             page.locator('#forward-agent button[value="ORBIT"]').tap()
+            entry_review = page.locator("#paper-risk .entry-review")
+            expect(entry_review).to_contain_text("규칙 매수 판단 · 2025-01-01 21:00 KST")
+            expect(entry_review).to_contain_text("AI 관망 · 모델 간 방향 충돌")
+            expect(entry_review).to_contain_text("가정 시가보다 약 10.000초 늦음")
+            assert entry_review.locator("span").all_text_contents()==["ATLAS 하락","ORBIT 관망","ECHO 상승"]
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
             summary = proposal.locator("#proposal-summary")
             expect(summary).to_contain_text("OKX · 전체 기록 1건")
@@ -693,6 +703,7 @@ def run_workspace(observers,mobile_webkit):
             expect(journal).to_contain_text("마지막 요청 및 저장 2025-01-01 12:00:10 UTC")
             expect(page.locator("#forward-coverage")).to_contain_text("OKX · ORBIT")
             expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
+            expect(entry_review).to_contain_text("AI 기록 2025-01-01 12:00:10 UTC")
             assert selector.input_value()==stamp
             expect(proposal).to_contain_text("예측 기록 2025-01-01 12:00:10 UTC")
             page.locator("#zone").click()
@@ -719,6 +730,8 @@ def run_workspace(observers,mobile_webkit):
             assert not page.locator("#forward-body").inner_html()
             expect(proposal).to_be_hidden()
             assert not summary.inner_html()
+            expect(entry_review).to_contain_text("AI 기록 검증 불가")
+            assert not entry_review.locator("span").count()
             assert not page.locator("#proposal-body").inner_html() and not selector.inner_html()
             assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
             assert page.locator("#paper-equity").inner_text()==original

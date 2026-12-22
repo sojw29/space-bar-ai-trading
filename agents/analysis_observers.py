@@ -328,7 +328,44 @@ def _recent_proposals(evidence, records, models, fits):
     return recent
 
 
-def _journal_view(report, journal, training, now, prior_head):
+def _entry_reviews(evidence, ledger, records, fits, now):
+    """Join only displayed rule entries to their signal's verified, advisory vote."""
+    history, steps, receipts = evidence
+    # Signal close is the assumed next open, even after capacity rejection.
+    # Neither the latest eight proposals nor the fill bar identifies the vote.
+    stamps = {trade["entry_ms"] for trade in ledger["closed"]["recent"]}
+    stamps.update(event["open_ms"] for event in ledger["recent"] if event["side"] == "BUY")
+    if ledger["entry"]:
+        stamps.add(ledger["entry"]["open_ms"])
+    if ledger["pending"] == "BUY":
+        stamps.add(history[-1]["timestamp_ms"] + INTERVAL_MS)
+    limits = {fit["training_sha256"]:fit["joint_vote_limits"]["excluded_consensus"] for fit in fits}
+    reviews = []
+    for stamp in sorted(stamps, reverse=True):
+        i = (stamp - history[0]["timestamp_ms"]) // INTERVAL_MS - 1
+        if (not LOOKBACK-1 <= i < len(history) or history[i]["timestamp_ms"] + INTERVAL_MS != stamp
+                or (steps[i-LOOKBACK+1]["next_intent"] or {}).get("side") != "BUY"):
+            raise ValueError("MISALIGNED_ENTRY_SIGNAL")
+        close = datetime.fromtimestamp(stamp//1000, timezone.utc)
+        if i not in records:
+            if i not in receipts:
+                status = "RECOVERED"
+            elif i == len(history)-1 and now < close + timedelta(milliseconds=INTERVAL_MS):
+                status = "AWAITING_RECORD"
+            else:
+                status = "MISSING"
+            reviews.append(dict(close_ms=stamp, status=status))
+            continue
+        issued, discussion = records[i]
+        reviews.append(dict(close_ms=stamp, status="VERIFIED", recorded_utc=issued.isoformat(),
+                            lag_us=(issued-close)//timedelta(microseconds=1),
+                            decision=discussion["decision"], reason=discussion["reason"],
+                            excluded="LONG" in limits[discussion["training_sha256"]],
+                            votes={v["agent"]:v["decision"] for v in discussion["votes"]}))
+    return reviews
+
+
+def _journal_view(report, ledger, journal, training, now, prior_head):
     # Reuse the audited bars, receipt times and poll history in this read.
     with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
         evidence = report["_evidence"]
@@ -336,6 +373,7 @@ def _journal_view(report, journal, training, now, prior_head):
         records = {}
         review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
         scores = _forward_scores(review, now, evidence, records, model.references)
+        scores["entry_reviews"] = _entry_reviews(evidence, ledger, records, review["fit_scores"], now)
         scores["consensus"] = _consensus_audit(evidence, records, review["fit_scores"])
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
         result = review["delayed"]
@@ -378,11 +416,12 @@ class ObservationLog:
             checked = clock()
             if checked < max(latest, started) or (self.checked and checked < self.checked):
                 raise ValueError("OBSERVER_CLOCK_ROLLBACK")
+            ledger = _ledger(result)
             delayed = None
             if self.journal is not None:
                 try:
                     delayed, forecasts, prefix.vote_head = _journal_view(
-                        result, self.journal, self.training, checked, prefix.vote_head)
+                        result, ledger, self.journal, self.training, checked, prefix.vote_head)
                 except Exception as exc:
                     # A missing or invalid journal cannot replace the pinned head.
                     logging.warning("Paper forecast review unavailable (%s)", type(exc).__name__)
@@ -410,7 +449,7 @@ class ObservationLog:
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         news_evidence=_news_evidence(result),
-                        ledger=_ledger(result), paper_only=True, orders_enabled=False, used_for_decisions=False)
+                        ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
             unchanged()

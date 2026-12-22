@@ -470,6 +470,33 @@ signal through the latest close. Both span the whole position, even if
 the entry is older than the eight most recent attempts. On sale the
 closed trade includes the exit bar and the open entry disappears.
 
+### Which AI opinion belongs to a rule entry?
+
+The rule ledger alone decides whether to attempt a buy. For a pending
+buy, an open position, a rejected recent buy or a selected closed trade,
+match its original signal close to `forecasts.entry_reviews[].close_ms`
+within the same venue. This is the assumed entry open, one interval
+before the fill bar closes. The recorded forecast is advisory. It never
+changes the book. In particular, a model opinion recorded after the
+assumed open could not have been used at that open.
+
+The web app independently matches the latest eight completed trades,
+the open or pending entry, and buys in the latest eight attempts. A
+signal keeps its own record even if it no longer appears in the latest
+eight proposal details. Only the verified journal supplies these rows.
+
+- `VERIFIED` includes the three model decisions, final direction, reason,
+  and whether the original fit ruled out upward consensus. `recorded_utc`
+  is the issue time, with `lag_us` measured from the assumed entry open.
+- `RECOVERED` means the signal was reconstructed. Recovery of only the
+  fill bar does not invalidate a direct signal. `AWAITING_RECORD` means
+  the recording window was still open at audit time. `MISSING` means
+  no vote was recorded in time. None of these states is an AI abstention.
+- When journal verification fails, the rule ledger remains visible and
+  the AI values disappear. A frozen report retains its original evidence
+  until reissued. An installation without an advisory journal omits the
+  comparison.
+
 ### Reconciling closed paper trades
 
 Open **모의 청산 손익** to review completed long trades in the selected

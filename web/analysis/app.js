@@ -1090,18 +1090,43 @@ function exitReview(position,reason,result) {
       '청산 비용은 수수료, 스프레드, 슬리피지를 포함합니다.')+'</small></div>'
 }
 
-function tradeLegs(t) {
-  return '<div class="trade-legs">'+fillLeg('진입',t.entry_ms,t.entry_open,t.entry_price,t.entry_timing)+
-    fillLeg('청산',t.exit_ms,t.exit_open,t.exit_price,t.exit_timing)+'</div>'+exitReview(t,t.reason,t.net_pnl)
+function entryReview(f,stamp) {
+  if (!f || stamp==null) return ''
+  const r=f.status==='VERIFIED'?f.entry_reviews?.find(item=>item.close_ms===stamp):null
+  const zone=$('zone').textContent
+  const header='<div class="entry-review"><b>규칙 매수 판단 · '+time(stamp)+' '+zone+'</b>'
+  if (r?.status!=='VERIFIED') {
+    const missing={RECOVERED:'복구 봉 · 직접 관측한 AI 기록 없음',MISSING:'해당 봉의 AI 기록 없음',
+      AWAITING_RECORD:'검산 당시 AI 기록 대기'}
+    return header+'<small>'+(missing[r?.status]||'AI 기록 검증 불가')+'</small></div>'
+  }
+  const ballots=Object.entries(r.votes).map(([name,side])=>'<span>'+name+' '+decision[side]+'</span>').join('')
+  const constraint=r.excluded?' · 당시 모델로 상승 합의 불가':''
+  const lag=signalTiming({signal_lag_us:r.lag_us})
+  return header+'<p>AI '+decision[r.decision]+' · '+reason[r.reason]+constraint+'</p>'+
+    '<div class="entry-votes">'+ballots+'</div>'+
+    '<small>AI 기록 '+time(r.recorded_utc,true,true)+' '+zone+' · 가정 '+lag+
+    '<br>모의 매수는 규칙으로만 결정했습니다.</small></div>'
 }
 
-function ledgerEvents(book) {
+function currentEntryReview(view) {
+  const book=view.ledger
+  return entryReview(view.forecasts,book.pending==='BUY'?view.close_ms:book.entry?.open_ms)
+}
+
+function tradeLegs(t,forecasts) {
+  return '<div class="trade-legs">'+fillLeg('진입',t.entry_ms,t.entry_open,t.entry_price,t.entry_timing)+
+    fillLeg('청산',t.exit_ms,t.exit_open,t.exit_price,t.exit_timing)+'</div>'+entryReview(forecasts,t.entry_ms)+exitReview(t,t.reason,t.net_pnl)
+}
+
+function ledgerEvents(book,forecasts) {
   if (!book.recent.length) return '<p>검산한 구간에 모의 체결 시도가 없습니다.</p>'
   return '<p class="fill-note">다음 봉 시가를 가정한 모의 기록입니다. 판단 봉을 확인한 뒤 이 가격에 체결할 수 있었는지는 검증되지 않았습니다.</p><ol>'+book.recent.map(event=>{
     const recovered=[event.signal_recovered?'판단 봉':'',event.price_recovered?'체결 시도 봉':''].filter(Boolean)
     const source=recovered.length?recovered.join('·')+' 복구':'직접 관측'
     const cost=event.fee==null?'체결 없음':number(event.price)+' USDT × '+number(event.quantity,6)+' BTC · 수수료 '+number(event.fee,4)+' USDT'
-    return '<li><div><b>'+paperSide[event.side]+' · '+executionStatus[event.status]+'</b><p>'+paperReason[event.reason]+'</p></div>'+
+    const rejected=event.side==='BUY' && event.status!=='FILLED'?entryReview(forecasts,event.open_ms):''
+    return '<li><div><b>'+paperSide[event.side]+' · '+executionStatus[event.status]+'</b><p>'+paperReason[event.reason]+'</p>'+rejected+'</div>'+
       '<div><small>'+time(event.open_ms)+' 시가 가정 · '+source+'</small><p>'+cost+'</p>'+receiptTimes(event)+'</div></li>'
   }).join('')+'</ol>'
 }
@@ -1110,7 +1135,7 @@ const money=v=>(v>0?'+':'')+number(v,4)
 const tradeCosts=t=>t.fees+t.spread_cost+t.slippage_cost
 const selectedExit=new Map()
 
-function closedTrades(closed,current) {
+function closedTrades(closed,current,forecasts) {
   const select=$('closed-select'), summary=$('closed-summary'), detail=$('closed-detail')
   const rows=closed?.recent||[], total=closed?.totals
   const tz=$('zone').textContent
@@ -1141,7 +1166,7 @@ function closedTrades(closed,current) {
     const source=t.recovered_bars?'진입 판단부터 청산까지 복구 봉 '+count(t.recovered_bars)+'개 포함':'진입 판단부터 청산까지 직접 관측'
     detail.innerHTML='<article><div class="row"><b>'+paperReason[t.reason]+' · '+count(t.held_bars*5)+'분 보유</b>'+
       '<strong class="'+tone(t.net_pnl)+'">'+money(t.net_pnl)+' USDT</strong></div>'+
-      tradeLegs(t)+
+      tradeLegs(t,forecasts)+
       '<p>'+number(t.quantity,6)+' BTC · 청산 거절 '+count(t.rejected_exits)+'회 · '+source+'</p>'+
       '<p>비용 전 손익 '+money(t.gross_pnl)+' − 왕복 비용 '+number(tradeCosts(t),4)+' = 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
       '<p>수수료 '+number(t.fees,4)+' · 스프레드 '+number(t.spread_cost,4)+' · 슬리피지 '+number(t.slippage_cost,4)+' USDT</p></article>'+
@@ -1164,7 +1189,7 @@ function reportClosedTrades(observations) {
     lines.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(view.close_ms)+' '+$('zone').textContent+' 마감</b><br>'+
       '청산 '+count(t.closed_trades)+'건 · 복구 봉 포함 '+count(trades.with_recovery)+'건 · 비용 전 손익 '+money(t.gross_pnl)+
       ' · 왕복 비용 '+number(tradeCosts(t),4)+' · 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
-      '<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest)+'</article>')
+      '<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest,view.forecasts)+'</article>')
   }
   return lines.length?'<div id="report-closed"><h3>모의 원장 · 청산 손익</h3>'+lines.join('')+
     '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다. 수집 시각은 해당 봉의 마감 후이며 실제 체결 가능성을 입증하지 않습니다.</p></div>':''
@@ -1189,7 +1214,7 @@ function reportRisk(observations) {
       '<p>평가 자산 '+number(book.equity)+' · 미실현 손익 '+money(book.costs.unrealized)+'<br>'+
       '일일 손익 '+money(levels.day_pnl)+' · 현재 낙폭 '+number(levels.current_drawdown_pct,4)+'%</p>'+
       limit('일일 손실 · '+riskDay(levels),levels.daily_stopped,levels.daily_floor)+
-      limit('누적 낙폭',levels.drawdown_halted,levels.drawdown_floor)+exitLevels(book)+'</article>'
+      limit('누적 낙폭',levels.drawdown_halted,levels.drawdown_floor)+currentEntryReview(view)+exitLevels(book)+'</article>'
   })
   if (!rows.length) return ''
   return '<div id="report-risk"><h3>모의 원장 · 보유 및 손실 한도</h3><div>'+rows.join('')+'</div>'+
@@ -1507,7 +1532,7 @@ function paperLedger() {
   }
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
-  closedTrades(book?.closed,current)
+  closedTrades(book?.closed,current,view?.forecasts)
   delayedResults(view?.delayed,current)
   proposalReview(view?.forecasts,current)
   forwardScores(view?.forecasts,current)
@@ -1539,10 +1564,10 @@ function paperLedger() {
     stats([['보유 수량 (BTC)',number(book.quantity,6)],['최근 종가',number(book.close)],['진입가',entry?number(entry.price):'—'],
       ['보유 봉 수',(entry?entry.held_bars:0)+' / '+limits.max_holding_bars]])+
     '<p>최대 낙폭 '+number(book.drawdown_pct)+'% · 낙폭 중단 기준 '+pct(limits.drawdown)+' · 일일 손실 한도 '+pct(limits.daily_loss)+' (UTC)</p>'+
-    '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'+exitLevels(book)
+    '<p>종가 기준 손절 '+pct(limits.stop)+' · 익절 '+pct(limits.take)+' · 한도 작동 '+book.guarded_bars+'개 봉</p>'+currentEntryReview(view)+exitLevels(book)
   $('paper-levels').innerHTML=riskLevels(book,current)
   $('paper-trades').innerHTML='<div class="row"><h2>최근 모의 체결 시도</h2><small>전체 매수 '+book.buys+' · 청산 '+book.sells+' · 거절 '+book.rejected+'</small></div>'+
-    ledgerEvents(book)+'<p>최근 8건까지 표시합니다. 관측 시각은 시세와 뉴스 수집을 마친 시점입니다. 복구된 봉은 별도로 표시합니다.</p>'+
+    ledgerEvents(book,view.forecasts)+'<p>최근 8건까지 표시합니다. 관측 시각은 시세와 뉴스 수집을 마친 시점입니다. 복구된 봉은 별도로 표시합니다.</p>'+
     '<p>검산한 봉 '+book.checked_bars+'개 · 복구 봉 '+view.backfilled+'개 · 확인 '+time(view.checked)+' '+$('zone').textContent+'</p>'
 }
 
