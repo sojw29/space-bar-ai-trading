@@ -26,6 +26,7 @@ def snapshot(report):
         "close_ms": market["close_ms"], "close": market["bars"][-1]["close"],
         "meeting": market["meeting"], "models": market["models"],
         "model_check": market.get("model_check"),
+        "evaluation_digest": (report.get("evaluation") or {}).get("input_sha256"),
         "trial_digest": report["trials_path"].split("/")[-1],
         "paper_only": True, "orders_enabled": False,
     }

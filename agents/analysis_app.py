@@ -14,6 +14,7 @@ from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
+from agents.analysis_evaluation import evaluate
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
@@ -148,7 +149,7 @@ class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
     def __init__(self, history, *, public=False, compare_okx=False, training=None,
-                 daily=False, clock=utc_now):
+                 daily=False, evaluation=None, clock=utc_now):
         if daily and training is None:
             raise ValueError("TRAINING_SEED_REQUIRED")
         self.daily = daily
@@ -166,6 +167,13 @@ class Research:
             validate_candles(training, now=clock(), min_bars=TRAIN_BARS)
         self.training = {r["timestamp_ms"]: dict(r) for r in training[-TRAIN_BARS:]}
         self.advisory = Advisory.from_history(training)
+        self.evaluation = None
+        if evaluation is not None:
+            self.evaluation = evaluate(evaluation, now=clock())
+            for row in evaluation:
+                stamp = row["timestamp_ms"]
+                if self.history.get(stamp, row) != row or self.training.get(stamp, row) != row:
+                    raise ValueError("EVALUATION_HISTORY_CONFLICT")
         self.archive = market_view(history)
         self.trials = [simulation(history, stress) for stress in (False, True)]
         self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
@@ -330,7 +338,7 @@ class Research:
                         pending=sorted(self.pending), failed=sorted(self.failed),
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),
-                        history=self.quality, trials_path=self.trial_path)
+                        history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
 
 
 # Match the existing V56 browser dependency. No client CDN requests or
@@ -458,6 +466,8 @@ def main():
                         help="Compare public BTC-USDT-SWAP closes without using them for decisions")
     parser.add_argument("--training-btc", type=Path,
                         help="Separate recent Bybit BTCUSDT five-minute CSV for local model review")
+    parser.add_argument("--evaluation-btc", type=Path,
+                        help="Offline historical evaluation on a separate BTCUSDT 5m CSV (2031+ bars)")
     parser.add_argument("--daily-review", action="store_true",
                         help="Refit from overlapping Bybit windows in memory every 288 closed bars")
     parser.add_argument("--port", type=int, default=3000)
@@ -475,7 +485,8 @@ def main():
         parser.error("--daily-review requires --training-btc")
     training = read_history(args.training_btc) if args.training_btc else None
     app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
-                   training=training, daily=args.daily_review)
+                   training=training, daily=args.daily_review,
+                   evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")

@@ -20,7 +20,8 @@ from test_paper_room_seed import okx
 
 def run():
     clock = [NOW]
-    app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,clock=lambda:clock[0])
+    app = Research(history(TRAIN_BARS),training=workspace_seed(),daily=True,
+                   evaluation=history(TRAIN_BARS+24),clock=lambda:clock[0])
     with patch("agents.analysis_app.fetch_public",return_value=market()):
         app.update("market")
     app.compare_okx=True
@@ -100,6 +101,14 @@ def run():
                         assert page.locator("#pair-prices").evaluate("""el=>
                             el.querySelector('.stats').clientWidth===el.clientWidth &&
                             [...el.querySelectorAll('b')].every(n=>n.clientHeight<24)"""),width
+                    if key=="test":
+                        assert page.locator("#evaluation article").count()==3
+                        assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
+                        page.locator("#evaluation summary").click()
+                        assert page.locator("#evaluation tbody tr").count()==7
+                        assert page.locator("#evaluation .scroll").evaluate("el=>el.scrollWidth<=el.clientWidth")
+                        assert page.evaluate("document.body.scrollWidth<=innerWidth")
+                        page.locator("#evaluation summary").click()
                     if key=="meeting":
                         assert page.locator("#meeting .analyst").count()==9
                         assert page.locator("#rounds li").count()==3
@@ -121,6 +130,8 @@ def run():
             page.locator('nav [href="#test"]').click()
             page.locator("#costs button").last.click()
             assert "11bp" in page.locator("#trial").inner_text()
+            assert "UTC" in page.locator("#evaluation-period").inner_text()
+            assert "결과 확인 16개" in page.locator("#evaluation-body").inner_text()
             page.locator("#export").click()
             page.locator("#sheet h2").wait_for()
             with page.expect_download() as download:
@@ -132,6 +143,7 @@ def run():
             assert report["market"]["model_check"]["limits"]["excluded_consensus"]==[]
             assert "합의 불가" not in page.locator("#sheet").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
+            assert report["evaluation"]==app.evaluation
             assert report["news_health"]["status"]=="OK"
             assert report["comparison"]["paired_bars"]==200
             assert not report["comparison"]["used_for_decisions"]

@@ -66,6 +66,34 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   Neither the service worker nor a browser database retains private reports.
   The offline page only provides a reconnect link.
 
+## Historical forecast evaluation
+
+Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**
+in **백테스트**. Supply a trusted Bybit BTCUSDT five-minute CSV with
+2,031–10,000 closed, contiguous bars. The server checks shared timestamps
+against the strategy history and the latest training seed. Disjoint data
+cannot establish source identity. Invalid inputs stop startup. The file
+is evaluated locally once, independently of the live review, rule-based
+backtest and fees switch. No new public requests are needed.
+
+The existing historical delay study fits on the first 2,016 bars and
+refits every 288 bars. For a decision at i, the reference move uses
+opens i+2 and i+8 and the existing ±0.19% neutral band. The last eight
+decisions have no complete outcome. Each earlier decision belongs to
+exactly one of seven offsets. Each offset advances seven bars at a time.
+Adjacent offsets overlap in market time and are not independent trials.
+
+Each card compares multiclass Brier loss with the delayed class
+frequencies from the training window active when the forecast was made.
+Pool by scored forecast counts, including neutral predictions but excluding
+missing probabilities. Do not count missing probabilities as abstentions.
+With incomplete coverage the card withholds its overall comparison and
+count of better offsets. The expandable table shows all seven offsets.
+The frozen JSON includes the compact results and normalized input digest.
+The sandbox record retains the digest only. The print sheet remains
+focused on the selected market close. This is hypothetical replay and
+does not authorize advisory use in the paper book.
+
 ## Verified local review
 
 With `--public`, optionally pass `--training-btc /path/to/recent.csv`
