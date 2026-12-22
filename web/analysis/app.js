@@ -134,6 +134,12 @@ function backtest() {
     (!trial.executions.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
 }
 
+const publishers={coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The Block'}
+const categories={MONETARY_POLICY:'통화 정책',INFLATION:'인플레이션',REGULATION:'규제',ETF:'ETF',
+  EXCHANGE_SECURITY:'보안',TOKEN_SUPPLY:'토큰 공급',NETWORK:'네트워크'}
+const topics=[()=>true, item=>item.assets.includes('BTC'),
+  item=>item.categories.some(c=>c==='REGULATION' || c==='EXCHANGE_SECURITY')]
+let topic=0
 const feedLabels={OK:'정상',PARTIAL:'일부 수집',STALE:'기간 초과',EMPTY:'기사 없음',INVALID:'검증 실패',UNAVAILABLE:'응답 없음'}
 const newsLabels={OK:'수집 완료',PARTIAL:'일부 출처만 확인',DELAYED:'갱신 지연',EMPTY:'최근 기사 없음',
   UNAVAILABLE:'수집 실패',PENDING:'수집 중',DISABLED:'수집 꺼짐'}
@@ -160,26 +166,33 @@ function news(force=false) {
   const label=$('news-status')
   label.textContent=state+(feed?' · '+time(feed.observed,false):'')
   label.classList.toggle('warning',['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
-  const sources=Object.entries(check.sources||{}).map(([k,v])=>k+' '+feedLabels[v]).join(' / ')
-  $('feeds').textContent='제목 기반 분류 · 매매 판단에서 제외합니다.'
-  $('news-detail').textContent=[state,feed?'표시 자료 '+time(feed.observed):'',
-    check.checked && check.checked!==feed?.observed?'수집 시도 '+time(check.checked):'',sources].filter(Boolean).join(' · ')
+  $('sources').replaceChildren()
+  for (const [key,value] of Object.entries(check.sources||{})) {
+    const source=document.createElement('small')
+    source.textContent=publishers[key]+' '+feedLabels[value]
+    source.classList.toggle('warning',value!=='OK')
+    $('sources').append(source)
+  }
+  $('news-detail').textContent=[state,feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
+    check.checked && check.checked!==feed?.observed?'수집 시도 '+time(check.checked):''].filter(Boolean).join(' · ')
   const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
     DELAYED:'뉴스 갱신이 지연되고 있습니다.'}
   for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
     el.replaceChildren()
     if (!items.length) el.textContent=data.pending.includes('news')?'뉴스를 수집하고 있습니다.':emptyMessage[status]||'최근 24시간 내 확인된 헤드라인이 없습니다.'
-    for (const item of items.slice(0,count)) {
+    const matches=el.id==='articles'?items.filter(topics[topic]):items
+    if (items.length && !matches.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
+    for (const item of matches.slice(0,count)) {
       const node=document.createElement('div')
       node.className='story'
-      for (const [tag,text] of [['strong',item.source],['span',item.title],['small',time(item.published_claim_utc).slice(5)]]) {
+      for (const [tag,text] of [['strong',publishers[item.source]],['span',item.title],['small',time(item.published_claim_utc).slice(5)]]) {
         const part=document.createElement(tag)
         part.textContent=text
         node.append(part)
       }
       if (el.id==='articles') {
-        const labels=[...item.assets,...item.categories]
+        const labels=[...item.assets,...item.categories.map(c=>categories[c]).filter(Boolean)]
         if (labels.length) {
           const tags=document.createElement('small')
           tags.className='tags'
@@ -352,6 +365,7 @@ function choose(id, callback) {
     callback(b,i)
   })
 }
+choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
 choose('costs', (_,i)=>{stress=i;backtest()})
 $('zone').onclick=()=>{zone=zone?0:9;$('zone').textContent=zone?'KST':'UTC';render()}

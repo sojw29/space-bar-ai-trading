@@ -23,7 +23,11 @@ def run():
         app.update("market")
     app.news = dict(observed=NOW.isoformat(),sources={},degraded=False,articles=[
         dict(source="coindesk",title="<img src=x onerror=alert(1)>",published_claim_utc=NOW.isoformat(),
-             categories=["ETF"],assets=["BTC"])])
+             categories=["ETF"],assets=["BTC"]),
+        dict(source="theblock",title="A test regulation",published_claim_utc=NOW.isoformat(),
+             categories=["REGULATION"],assets=[]),
+        dict(source="cointelegraph",title="Other headline",published_claim_utc=NOW.isoformat(),
+             categories=["OTHER_UNCLASSIFIED"],assets=[])])
     with tempfile.TemporaryDirectory() as private, WorkspaceServer(
             ("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
         accounts = Accounts(Path(private),f"http://127.0.0.1:{server.server_port}")
@@ -51,12 +55,22 @@ def run():
             page.get_by_text("수집 실패",exact=False).first.wait_for()
             assert "onerror" in page.locator("#brief").inner_text()
             page.locator('nav [href="#news"]').click()
-            assert "coindesk 응답 없음" in page.locator("#news-detail").inner_text()
+            assert "CoinDesk 응답 없음" in page.locator("#sources .warning").inner_text()
+            assert "OTHER_UNCLASSIFIED" not in page.locator("#articles").inner_text()
+            page.get_by_role("button",name="BTC 언급").click()
+            assert page.locator("#articles .story").count()==1
+            assert "BTC · ETF" in page.locator("#articles").inner_text()
+            page.get_by_role("button",name="규제·보안").click()
+            assert page.locator("#articles .story").count()==1
+            assert page.locator("#articles .tags").inner_text()=="규제"
             with app.lock:
                 app.failed.clear()
                 app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"OK"})
             page.locator("#refresh").click()
-            page.get_by_text("coindesk 정상",exact=False).wait_for()
+            page.get_by_text("CoinDesk 정상",exact=False).wait_for()
+            assert page.locator("#articles .story").count()==1
+            page.locator("#topics button").first.click()
+            assert page.locator("#articles .story").count()==3
             for width in (320,390,768,851,1024,1440):
                 page.set_viewport_size({"width":width,"height":850})
                 for key in ("meeting","news","test","home"):
