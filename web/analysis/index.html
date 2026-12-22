@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>SPACE BAR · 트레이딩룸</title>
+<link rel="manifest" href="/app.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="#home"><img src="/icon-192.png" width="33" height="33" alt="">SPACE BAR</a>
+    <nav aria-label="주 메뉴">
+      <a href="#home">트레이딩룸</a><a href="#meeting">AI 회의록</a><a href="#test">백테스트</a><a href="#news">시장 뉴스</a>
+    </nav>
+    <div class="tools">
+      <button id="zone" aria-label="표시 시간대 전환">KST</button>
+      <button id="install" title="앱 설치 안내" aria-label="앱 설치 안내" data-icon="phone"></button>
+      <button id="export" disabled><i data-icon="download"></i>분석 보고서</button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="row title">
+    <h1>트레이딩룸</h1>
+    <div class="status"><strong id="health" role="status">연결 중</strong><span id="stamp"></span>
+      <button id="refresh" aria-label="데이터 새로고침" title="데이터 새로고침" data-icon="refresh"></button>
+    </div>
+  </div>
+  <p class="notice" id="notice" hidden></p>
+  <div id="loading">분석 데이터를 확인하고 있습니다.</div>
+  <div id="pages" hidden>
+    <div id="home" class="grid">
+      <section class="market">
+        <div class="row instrument">
+          <div class="pair"><svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#ff9617"/><text x="20" y="29" text-anchor="middle" fill="white" font-size="25" font-weight="bold" transform="rotate(14 20 20)">₿</text></svg>
+          <div><h2>BTC<span> / </span>USDT</h2><small id="source"></small></div></div>
+          <div class="switch" id="ranges" aria-label="차트 표시 기간">
+            <button data-hours="1">1시간</button><button data-hours="3">3시간</button><button data-hours="6" aria-pressed="true">6시간</button><button data-hours="12">12시간</button>
+          </div>
+        </div>
+        <div class="quote"><strong id="price"></strong><span id="change"></span><small id="period"></small></div>
+        <div class="legend"><button id="ma20" aria-pressed="true">MA 20 <b></b></button><button id="ma50" aria-pressed="true">MA 50 <b></b></button>
+        <button id="type" aria-label="선 차트로 변경" title="차트 유형 변경" data-icon="line"></button></div>
+        <div class="plot">
+          <canvas id="chart" role="img" tabindex="0" aria-label="5분봉 가격과 거래량. 좌우 방향키로 각 봉을 확인할 수 있습니다."></canvas>
+          <div id="tip" role="status" hidden></div>
+        </div>
+        <div id="stats" class="stats"></div>
+      </section>
+      <section class="panel">
+        <div class="row"><h2><i data-icon="spark"></i>분석가 회의</h2><a href="#meeting">회의록 <i data-icon="arrow"></i></a></div>
+        <div id="outcome"></div>
+        <div id="votes"></div>
+        <div id="agents"></div>
+      </section>
+      <section class="headlines">
+        <div class="row"><h2><i data-icon="news"></i>시장 뉴스</h2><a href="#news">전체 보기 <i data-icon="arrow"></i></a></div>
+        <div id="brief"></div>
+      </section>
+      <section>
+        <div class="row"><h2><i data-icon="test"></i>전략 백테스트</h2><a href="#test">상세 결과 <i data-icon="arrow"></i></a></div>
+        <div id="summary"></div>
+      </section>
+    </div>
+    <div id="meeting" hidden></div>
+    <div id="test" hidden>
+      <section>
+        <div class="row"><h2>모의 자산 추이</h2><div class="switch" id="costs"><button aria-pressed="true">기본 비용</button><button>비용 2배</button></div></div>
+        <div id="trial"></div>
+      </section>
+      <section><h2>모의 거래 기록</h2><div id="fills" class="scroll" tabindex="0"></div></section>
+    </div>
+    <section id="news" hidden><h2>주요 헤드라인</h2><p id="feeds"></p><div id="articles"></div></section>
+  </div>
+  <footer><i data-icon="shield"></i>연구·모의 전용<span>실제 주문 차단</span><span>미래 수익을 보장하지 않습니다.</span></footer>
+</main>
+<dialog id="guide"><h2>SPACE BAR 설치</h2><p>데스크톱과 Android에서는 브라우저 메뉴에서 앱 설치를 선택하세요. iPhone에서는 Safari의 공유 메뉴에서 홈 화면에 추가할 수 있습니다.</p>
+<p>비공개 프리뷰에 로그인한 상태에서 사용하세요. 최신 분석을 보려면 인터넷 연결이 필요합니다.</p><button>닫기</button></dialog>
+</body>
+</html>

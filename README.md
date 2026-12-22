@@ -22,3 +22,10 @@ The [paper room research screen](docs/paper_room.md) connects V26 votes,
 a volume review and bounded next-open simulation to chronological cost
 checks. It runs offline on a V244 BTCUSDT CSV. The initial strategy failed
 the research screen and remains blocked for unattended paper operation.
+
+## Private investment analysis workspace
+
+[Open the setup and verification guide](docs/analysis_workspace.md) for
+the Korean desktop and mobile workspace, local model review, five-minute
+chart, public headlines and two cost scenarios. Its separate server
+defaults to offline CSV research and loopback access.
