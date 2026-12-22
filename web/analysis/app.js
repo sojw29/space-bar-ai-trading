@@ -450,7 +450,10 @@ function classComparison(study) {
   const {scored,class_errors:errors}=scope.agents[name]
   const title=(selected?'구간 '+selected:'전체')+' · '+name+' · '+count(scope.windows)+'개 중 '+count(scored)+'개 채점'
   $('class-coverage').textContent=title+(scored===scope.windows?'':' · 예측이 없는 시점은 비교에서 제외')
-  const body=$('class-comparison')
+  renderClassErrors($('class-comparison'),errors)
+}
+
+function renderClassErrors(body,errors) {
   if (!errors) {
     body.innerHTML='<p>채점할 예측이 없어 분류별 비교를 표시할 수 없습니다.</p>'
     return
@@ -957,6 +960,55 @@ function proposalReview(f,current) {
     '<p>예측이 기록된 최근 방향 제안을 최대 8건까지 표시합니다. AI 검토 결과는 기본 모의 원장에 반영하지 않습니다.</p>'
 }
 
+const forwardAgents=new Map()
+const unavailableIntervals={
+  AWAITING_OUTCOME:'첫 결과 대기',
+  MISSING_WINDOWS:'관측 공백 또는 예측 누락',
+  INCOMPLETE_PROBABILITIES:'일부 모델의 확률 누락',
+  UNORDERED_OUTCOMES:'예측·관측 순서 미확인',
+  NO_REFERENCE:'비교 기준 미확인'
+}
+
+function intervalNote(f,a) {
+  const span=a.loss_interval
+  if (!span) return '오차 차이 범위 미제공 · '+(unavailableIntervals[f.uncertainty.status]||'자료 미확인')
+  // Round endpoints outward, retaining the sign at zero.
+  const lo=Math.floor(span.lower*100000)/100000
+  const hi=Math.ceil(span.upper*100000)/100000
+  return '기대 오차 차이 범위 '+loss(lo)+' ~ '+loss(hi)+(lo<=0 && hi>=0?' · 0 포함':'')
+}
+
+function forwardClasses(f) {
+  const buttons=$('forward-agent').querySelectorAll('button')
+  const show=name=>{
+    forwardAgents.set(selectedBook,name)
+    buttons.forEach(button=>button.setAttribute('aria-pressed',String(button.value===name)))
+    const agent=f.agents[name]
+    $('forward-coverage').textContent=venueLabel[selectedBook]+' · '+name+' · 완료 '+count(f.matured)+
+      '구간 중 '+count(agent.scored)+'구간 채점 · 확률 누락 '+count(f.matured-agent.scored)+'구간'
+    renderClassErrors($('forward-classes'),agent.class_errors)
+    $('forward-interval').textContent=(agent.scored?'전체 오차 차이 '+classDifference(agent)+' · ':'')+
+      intervalNote(f,agent)
+  }
+  buttons.forEach(button=>button.onclick=()=>show(button.value))
+  show(forwardAgents.get(selectedBook)||buttons[0].value)
+}
+
+function reportForwardErrors(observations) {
+  const sections=[]
+  for (const [venue,view] of Object.entries(observations)) {
+    const f=view.forecasts
+    if (f?.status!=='VERIFIED' || !f.matured) continue
+    const rows=Object.entries(f.agents).map(([name,a])=>'<p>'+name+' · '+count(a.scored)+'구간 채점 · '+
+      (a.scored?'오차 차이 '+classDifference(a)+' · '+intervalNote(f,a):'채점 자료 없음')+'</p>')
+    sections.push('<div><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+
+      ' 검산 · 결과 확인 '+count(f.matured)+'구간</b>'+rows.join('')+'</div>')
+  }
+  if (!sections.length) return ''
+  return '<div id="report-forward"><h3>모의 원장 · 예측 사후 검증</h3>'+sections.join('')+
+    '<p>모델 오차에서 학습 기준 오차를 뺀 값입니다. 범위는 예측 당시의 평균 기대 오차 차이에 대한 탐색용 추정치입니다. 수익성 판단에 사용하지 않습니다.</p></div>'
+}
+
 function forwardScores(f,current) {
   const body=$('forward-body')
   const stamp=$('forward-stamp')
@@ -989,10 +1041,18 @@ function forwardScores(f,current) {
   body.innerHTML='<p>예측 기록 '+count(f.recorded)+'회 · 채점 완료 '+count(f.matured)+'구간 · 결과 대기 '+count(f.pending)+'구간</p>'+
     '<p>채점 구간의 실제 움직임 · 상승 '+count(tally.LONG)+' · 중립 '+count(tally.WAIT)+' · 하락 '+count(tally.SHORT)+'</p>'+
     '<div class="score-cards">'+cards+'</div>'+result+
+    '<div id="forward-review"><div class="row"><h3>기록된 예측 · 분류별 오차</h3>'+
+    '<div class="switch" id="forward-agent" role="group" aria-label="사후 검증 모델">'+
+    Object.keys(f.agents).map(name=>'<button type="button" value="'+name+'">'+name+'</button>').join('')+
+    '</div></div><div aria-live="polite"><p id="forward-coverage"></p><div id="forward-classes"></div>'+
+    '<p id="forward-interval"></p></div>'+
+    '<p>차이 = 모델 오차 − 학습 기준 오차입니다. 양수이면 모델 오차가 더 큽니다. 범위는 예측 시점별 기대 오차 차이의 평균을 추정하며, 0을 포함하면 우열을 가리기 어렵습니다.</p>'+
+    '<p>시점이 지난 '+count(f.uncertainty.elapsed_windows)+'구간 중 관측이나 예측이 빠지면 세 모델 모두 범위를 표시하지 않습니다. 채점된 구간의 수치만으로 성능을 단정할 수 없습니다.</p></div>'+
     (f.next_available_ms?'<p>다음 채점 가능 시각 · '+time(f.next_available_ms)+' '+tz+' 이후</p>':'')+
     '<p class="forward-limit">관측 공백으로 제외 '+count(f.gap)+'구간 · 예측 없음 '+count(f.missing)+'구간 · 기록 대기 '+count(f.awaiting_record)+'구간</p>'+
     '<p>투표 횟수는 전체 기록 기준입니다. 첫 예측부터 '+f.stride+'개 봉마다 채점합니다. 판단 봉 마감 5분 뒤와 35분 뒤의 시가를 비교해 변동이 <span class="band">±'+number(f.label_band_pct,2)+'%</span> 이내면 중립으로 봅니다. 관측이 끊긴 구간은 채점에서 제외합니다.</p>'+
     '<p>브라이어 점수는 예측 확률의 오차를 나타내며 낮을수록 좋습니다. 각 모델의 확률과 당시 학습 기간의 빈도를 같은 구간에서 채점합니다. 대시(—)는 채점할 자료가 없다는 뜻입니다. 이 수치로 매매 수익성을 판단할 수 없습니다.</p>'
+  forwardClasses(f)
 }
 
 function paperLedger() {
@@ -1445,6 +1505,7 @@ function showReport() {
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p>'+
     '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    reportForwardErrors(frozen.observations)+
     '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+

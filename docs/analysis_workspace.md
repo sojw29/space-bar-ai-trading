@@ -448,6 +448,28 @@ figures. An older verified snapshot carries its audit timestamp.
   shows its recorded votes and underlying price move before transaction
   costs. A score difference alone cannot establish profitability.
 
+Under **기록된 예측 · 분류별 오차**, choose an analyst separately for each
+venue. For each class, `agents[name].class_errors` shows the mean predicted
+probability, observed share, mean training frequency and the two mean
+squared errors against that class's outcome indicator. The three terms
+sum to the respective Brier scores. Each sample uses its original fit,
+including across daily refits. Only forecasts with direct observations
+from issuance through the final bar count. Missing values are never filled.
+
+The signed difference is **model loss minus reference loss**. Positive
+means worse. The optional `loss_interval` is for the average conditional
+expected difference in **total** loss, not each class or future returns.
+It reverses and negates the journal's gain bounds. The journal's
+[time-uniform procedure](paper_room.md) uses two alternating streams per
+model and nominal 95% simultaneous coverage under its assumptions for two
+preselected journals and three models. It does not cover arbitrary
+restarts or model selection. See `forecasts.uncertainty` for the method,
+elapsed windows and availability. If the elapsed grid has missing windows,
+incomplete probabilities, no reference or unverified timing, all three
+intervals are withheld for that venue. Partial scores remain descriptive.
+The frozen report includes counts, total differences and interval status
+for verified venues with resolved outcomes. JSON retains the class terms.
+
 The export omits raw journal payloads, file locations and model parameters.
 Historical CSV evaluation remains separate from forward observations.
 

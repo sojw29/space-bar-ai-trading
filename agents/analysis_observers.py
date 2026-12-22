@@ -1,6 +1,9 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
 from datetime import datetime, timedelta, timezone
 import logging
+from math import isclose
+
+from agents.analysis_evaluation import class_errors
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
@@ -8,7 +11,7 @@ from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_daily import DailyModels
-from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
+from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_timing import slot_ms
@@ -84,7 +87,28 @@ def _delayed_run(run):
                 failures=run["failures"])
 
 
-def _forward_scores(review, now):
+def _matched_samples(evidence, records, review):
+    """Independently match only journaled, mature, directly observed targets."""
+    history, _, receipts = evidence
+    groups = {name: {} for name in review["agents"]}
+    counts = dict.fromkeys(review["class_counts"], 0)
+    # The first issue anchors every seventh bar, even across gaps and refits.
+    for i in range(min(records), len(history)-EXIT_OFFSET-1, EXIT_OFFSET):
+        if i not in records or not all(j in receipts for j in range(i, i+EXIT_OFFSET+2)):
+            continue
+        discussion = records[i][1]
+        target = label(history, i+1)
+        counts[target] += 1
+        for vote in discussion["votes"]:
+            if vote["probabilities"] is not None:
+                by_fit = groups[vote["agent"]]
+                by_fit.setdefault(discussion["training_sha256"], []).append((target, vote["probabilities"]))
+    if counts != review["class_counts"] or sum(counts.values()) != review["matured"]:
+        raise ValueError("FORWARD_CLASS_MISMATCH")
+    return groups
+
+
+def _forward_scores(review, now, evidence, records, references):
     """Keep the precommitted scoring grid separate from every-bar paper decisions."""
     scores = {key:review[key] for key in (
         "recorded", "matured", "pending", "gap", "missing", "awaiting_record",
@@ -92,8 +116,24 @@ def _forward_scores(review, now):
         "used_for_book", "validated_edge")}
     scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
                   label_band_pct=100*LABEL_BAND, agents={})
+    samples = _matched_samples(evidence, records, review)
+    uncertainty = review["gain_uncertainty"]
+    scores["uncertainty"] = {k: uncertainty[k] for k in (
+        "status", "elapsed_windows", "method", "family_coverage", "comparisons", "streams")}
     for name, agent in review["agents"].items():
+        interval = None
+        if uncertainty["status"] == "AVAILABLE":
+            bound = uncertainty["bounds"][name]
+            # The journal reports gain. The workspace consistently displays
+            # model minus reference loss, so negate and reverse the endpoints.
+            if (agent["scored"] != uncertainty["elapsed_windows"]
+                    or not isclose(agent["frequency_brier"]-agent["brier"], bound["observed"],
+                                   rel_tol=0, abs_tol=1e-12)
+                    or not bound["lower"] <= bound["observed"] <= bound["upper"]):
+                raise ValueError("FORWARD_INTERVAL_MISMATCH")
+            interval = dict(lower=-bound["upper"], upper=-bound["lower"])
         scores["agents"][name] = dict(
+            class_errors=class_errors(agent, samples[name], references), loss_interval=interval,
             scored=agent["scored"], brier=agent["brier"], frequency_brier=agent["frequency_brier"],
             ballots=review["contributions"]["ballots"][name])
     last, upcoming = review["last_outcome"], review["next_outcome"]
@@ -146,7 +186,7 @@ def _journal_view(report, journal, training, now, prior_head):
         model = DailyModels.from_history(read_history(training)).bind(evidence[0])
         records = {}
         review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
-        scores = _forward_scores(review, now)
+        scores = _forward_scores(review, now, evidence, records, model.references)
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
         result = review["delayed"]
         unchanged()

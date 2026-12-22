@@ -194,6 +194,9 @@ class ObservationLogTests(unittest.TestCase):
                 early = reader.read(lambda:now)["forecasts"]
                 self.assertEqual((early["pending"],early["matured"],early["last"]),(2,0,None))
                 self.assertTrue(all(a["brier"] is None for a in early["agents"].values()))
+                self.assertEqual(early["uncertainty"]["status"],"AWAITING_OUTCOME")
+                self.assertTrue(all(a["class_errors"] is None and a["loss_interval"] is None
+                                    for a in early["agents"].values()))
         result = reader.read(lambda:now)["forecasts"]
         ref = inspect(*self.paths,journal,model,clock=lambda:now)
         self.assertEqual((result["recorded"],result["matured"],result["pending"]),(9,1,1))
@@ -207,6 +210,18 @@ class ObservationLogTests(unittest.TestCase):
         for name,a in result["agents"].items():
             self.assertEqual(sum(a["ballots"].values()),9)
             self.assertEqual(a["scored"],1)
+            self.assertEqual(result["uncertainty"]["status"],"AVAILABLE")
+            bounds = ref["gain_uncertainty"]["bounds"][name]
+            self.assertEqual(a["loss_interval"],dict(lower=-bounds["upper"],upper=-bounds["lower"]))
+            self.assertAlmostEqual(a["brier"]-a["frequency_brier"],-bounds["observed"])
+            profile = ref["agents"][name]["forecast_profile"]
+            for side, details in a["class_errors"].items():
+                outcome = int(side==result["last"]["target"])
+                self.assertEqual(details["observed_frequency"],outcome)
+                self.assertEqual(details["mean_probability"],profile["mean_probabilities"][side])
+                self.assertEqual(details["mean_reference"],profile["mean_reference"][side])
+                self.assertAlmostEqual(details["brier"],(details["mean_probability"]-outcome)**2)
+                self.assertAlmostEqual(details["frequency_brier"],(details["mean_reference"]-outcome)**2)
             for key in ("brier","frequency_brier"):
                 self.assertIsNotNone(a[key])
                 self.assertEqual(a[key],ref["agents"][name][key])
@@ -233,6 +248,47 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(scores["recorded"],view["delayed"]["recorded"])
         self.assertGreater(view["delayed"]["market_gaps"],scores["gap"])
         self.assertTrue(all(a["frequency_brier"] is None for a in scores["agents"].values()))
+        self.assertEqual(scores["uncertainty"]["status"],"MISSING_WINDOWS")
+        # A later complete interval can supply descriptive losses. It cannot
+        # restore a full-grid comparison or reset the seven-bar schedule.
+        for step in range(16,23):
+            observation(self.root,"bybit",step)
+            now = NOW+timedelta(minutes=step*5)
+            record(*self.paths,journal,model,clock=lambda:now)
+        partial = reader.read(lambda:now)["forecasts"]
+        self.assertEqual(partial["uncertainty"]["status"],"MISSING_WINDOWS")
+        self.assertEqual(partial["uncertainty"]["elapsed_windows"],3)
+        self.assertEqual(partial["matured"],1)
+        for agent in partial["agents"].values():
+            self.assertEqual(agent["scored"],1)
+            self.assertIsNone(agent["loss_interval"])
+            self.assertAlmostEqual(sum(r["brier"] for r in agent["class_errors"].values()),agent["brier"])
+
+    def test_invalid_forward_score_projection_cannot_replace_verified_history(self):
+        from agents.analysis_observers import summarize
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        model = DailyModels.from_history(read_history(seed))
+        for step in range(1,9):
+            observation(self.root,"bybit",step)
+            now = NOW+timedelta(minutes=step*5)
+            record(*self.paths,journal,model,clock=lambda:now)
+        valid = reader.read(lambda:now)
+        pin = reader.prefix["votes"]
+        for key in ("class_counts","gain_uncertainty"):
+            def corrupt(*args,**kwargs):
+                result = summarize(*args,**kwargs)
+                if key=="class_counts":
+                    result[key]["WAIT"] += 1
+                else:
+                    result[key]["bounds"]["ORBIT"]["observed"] += .1
+                return result
+            with patch("agents.analysis_observers.summarize",side_effect=corrupt), self.assertLogs(level="WARNING"):
+                invalid = reader.read(lambda:now)
+            self.assertEqual(invalid["forecasts"],{"status":"UNVERIFIED"})
+            self.assertEqual(invalid["ledger"],valid["ledger"])
+            self.assertEqual(reader.prefix["votes"],pin)
+        self.assertEqual(reader.read(lambda:now)["forecasts"],valid["forecasts"])
 
     def test_vote_rollback_and_missing_training_hide_only_the_comparison(self):
         journal,seed = journal_fixture(self.root,self.paths)
