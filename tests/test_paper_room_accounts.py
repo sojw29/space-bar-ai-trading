@@ -4,6 +4,7 @@ from contextlib import closing
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import socket
 import sqlite3
 import tempfile
 from threading import Thread
@@ -146,6 +147,33 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.call("view",a)[0]["history"],cancelled["history"])
         with self.assertRaises(ValueError):
             self.call("approve_test",a,account=owner,version=3,amount=100)
+
+    def test_incomplete_or_expired_body_cannot_create_a_profile(self):
+        class Reader(handler(self,self.store)):
+            timeout = 3
+            read_budget = .4
+
+        with WorkspaceServer(("127.0.0.1",0),Reader) as server:
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                body = b'{"action":"create"}'
+                for finish, expected in ((True,400),(False,408)):
+                    with self.subTest(finish=finish), closing(HTTPConnection(
+                            *server.server_address,timeout=2)) as client:
+                        client.request("POST","/api/sandbox",body,{"Origin":self.store.origin,
+                            "Content-Type":"application/json","Content-Length":str(len(body)+1)})
+                        if finish:
+                            client.sock.shutdown(socket.SHUT_WR)
+                        response = client.getresponse()
+                        self.assertEqual(response.status,expected)
+                        self.assertIsNone(response.getheader("Set-Cookie"))
+                        self.assertEqual(response.read(),b"")
+                with closing(sqlite3.connect(self.store.path)) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM accounts").fetchone(),(0,))
+            finally:
+                server.shutdown()
+                thread.join(3)
 
     def test_exact_origin_no_credentials_in_requests_and_bounded_input(self):
         with WorkspaceServer(("127.0.0.1",0),handler(self,self.store)) as server:

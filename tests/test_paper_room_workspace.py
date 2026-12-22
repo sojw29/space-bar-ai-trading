@@ -9,9 +9,9 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from agents.analysis_app import chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
+from agents.analysis_app import _RequestInput, chart_studies, compare_venues, model_review, market_view, Research, WorkspaceServer, handler, ASSETS, THREE_FILES, three_assets
 from agents.paper_room_advisors import Panel, TRAIN_BARS
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_news import collect_news
@@ -492,7 +492,30 @@ class WorkspaceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"UNVERIFIED_THREE_ASSET"):
                     three_assets(root)
 
+    def test_receive_budget_is_shared_and_restores_response_timeout(self):
+        connection = Mock()
+        connection.gettimeout.return_value = 5
+        connection.recv_into.side_effect = [5,1,TimeoutError()]
+        with patch("agents.analysis_app.monotonic",side_effect=[90,90,94,97.75,98]):
+            reader = _RequestInput(connection,8)
+            buffer = bytearray(8)
+            self.assertEqual(reader.readinto(buffer),5)
+            self.assertEqual(reader.readinto(buffer),1)
+            with self.assertRaises(TimeoutError):
+                reader.readinto(buffer)
+            with self.assertRaises(TimeoutError):
+                reader.readinto(buffer)
+        self.assertEqual(connection.recv_into.call_count,3)
+        self.assertEqual([call.args[0] for call in connection.settimeout.call_args_list],
+                         [5,5,4,5,.25,5])
+
     def test_idle_reader_releases_capacity_for_queued_request(self):
+        self.check_queued_request(idle_timeout=.7, budget=8)
+
+    def test_request_deadline_releases_capacity_before_idle_timeout(self):
+        self.check_queued_request(idle_timeout=8, budget=.7)
+
+    def check_queued_request(self, *, idle_timeout, budget):
         admitted = threading.Event()
         queued = threading.Event()
 
@@ -507,7 +530,8 @@ class WorkspaceTests(unittest.TestCase):
                     raise
 
         class Reader(handler(self.app)):
-            timeout = .7
+            timeout = idle_timeout
+            read_budget = budget
 
             def setup(self):
                 super().setup()

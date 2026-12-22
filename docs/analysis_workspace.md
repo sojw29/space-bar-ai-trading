@@ -390,15 +390,26 @@ These filters have no effect on the brief, report, model or strategy.
 The private app requests a 32-connection listen backlog and accepts at
 most 16 active HTTP connections per process. On saturation the accept
 loop waits briefly for a free worker while connections stay in the OS
-queue. The OS can clamp this backlog. Socket inactivity times out after
-five seconds, including while reading headers. The timeout covers idle
-I/O only. Slow continuous transfers can still occupy a worker.
+queue. The OS can clamp this backlog. Each handler allows up to five
+seconds of socket inactivity. The request line, headers and any sandbox
+body also share an eight-second receive deadline from handler setup.
+Reading another fragment does not restart the clock. The normal socket
+timeout applies again to response writes.
+
+If input expires before the headers finish, the server closes the
+connection. After accepting sandbox headers it returns 408 on a body
+timeout, or 400 on early EOF. The declared body must arrive in full
+(1–512 bytes) before account processing starts, even if a prefix alone
+would parse as JSON. The client does not retry a mutation automatically.
+If a response is lost, reopen the account dialog and check the current
+state before repeating an action.
 
 These limits address local bursts when a browser starts the app and
 loads the optional room. Public market and news reads remain independently
-coalesced. A production service still needs an authenticated gateway,
-absolute request deadlines, per-user rate limits and deployment-specific
-load testing. Keep the preview private.
+coalesced. The receive deadline excludes OS queue time, database work,
+computation and sending the response. A production service still needs
+an authenticated gateway, end-to-end deadlines, per-user rate limits
+and deployment-specific load testing. Keep the preview private.
 
 ## Checks
 
