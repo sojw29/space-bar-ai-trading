@@ -1,0 +1,84 @@
+"""Optional offline Chromium regression. See docs/analysis_workspace.md."""
+from datetime import timedelta
+import json
+import os
+from threading import Thread
+from unittest.mock import patch
+
+from playwright.sync_api import sync_playwright
+
+from agents.analysis_app import Research, ThreadingHTTPServer, handler
+from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room_advisors import history
+from test_paper_room_observer import NOW, market
+
+
+def run():
+    clock = [NOW]
+    app = Research(history(TRAIN_BARS),clock=lambda:clock[0])
+    with patch("agents.analysis_app.fetch_public",return_value=market()):
+        app.update("market")
+    app.news = dict(observed=NOW.isoformat(),sources={},degraded=False,articles=[
+        dict(source="coindesk",title="<img src=x onerror=alert(1)>",published_claim_utc=NOW.isoformat(),
+             categories=["ETF"],assets=["BTC"])])
+    with ThreadingHTTPServer(("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
+        thread = Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+            page = browser.new_page()
+            page.set_default_timeout(6000)
+            errors, resources = [], []
+            page.on("pageerror",lambda exc:errors.append(str(exc)))
+            page.on("request",lambda request:resources.append(request.url))
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.locator("#health.good").wait_for()
+            assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
+            assert page.locator("#agents .analyst").count()==6
+            assert not page.locator("#brief img").count()
+            assert "onerror" in page.locator("#brief").inner_text()
+            for width in (320,390,768,851,1024,1440):
+                page.set_viewport_size({"width":width,"height":850})
+                for key in ("meeting","news","test","home"):
+                    page.locator(f'nav [href="#{key}"]').click()
+                    page.locator("#"+key).wait_for()
+                    assert page.evaluate("document.body.scrollWidth<=innerWidth"),(key,width)
+                    if key=="meeting":
+                        assert page.locator("#meeting .analyst").count()==9
+            page.locator('[data-hours="1"]').click()
+            assert "1시간" in page.locator("#period").inner_text()
+            page.locator("#chart").press("ArrowLeft")
+            page.locator("#tip").wait_for()
+            assert "거래량" in page.locator("#tip").inner_text()
+            page.locator("#chart").press("Escape")
+            page.locator("#tip").wait_for(state="hidden")
+            page.locator("#ma20").click()
+            assert page.locator("#ma20").get_attribute("aria-pressed")=="false"
+            page.locator("#zone").click()
+            assert "UTC" in page.locator("#stamp").inner_text()
+            page.locator('nav [href="#test"]').click()
+            page.locator("#costs button").last.click()
+            assert "11bp" in page.locator("#trial").inner_text()
+            with page.expect_download() as download:
+                page.locator("#export").click()
+            report = json.loads(download.value.path().read_bytes())
+            assert report["orders_enabled"] is False and len(report["trials"])==2
+            assert sum("/api/trials/" in url for url in resources)==1
+            clock[0]+=timedelta(minutes=5)
+            page.locator("#refresh").click()
+            page.get_by_text("수집 지연",exact=True).wait_for()
+            assert sum("/api/trials/" in url for url in resources)==1
+            page.context.set_offline(True)
+            page.get_by_text("연결 끊김",exact=True).wait_for()
+            assert page.locator("#export").is_disabled()
+            page.context.set_offline(False)
+            page.get_by_text("수집 지연",exact=True).wait_for()
+            assert not errors, errors
+            browser.close()
+        finally:
+            server.shutdown()
+            thread.join(3)
+
+
+if __name__ == "__main__":
+    run()

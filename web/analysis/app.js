@@ -1,0 +1,279 @@
+import {plot, number} from './chart.js'
+
+const $ = id => document.getElementById(id)
+const titles = {home:'트레이딩룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스'}
+const icons = {
+  download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  phone:'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M11 18h2',
+  refresh:'M20 4v6h-6M4 20v-6h6M20 10A8.2 8.2 0 0 0 5 7M4 14a8.2 8.2 0 0 0 15 3',
+  shield:'M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM8 12l3 3 5-6',
+  line:'M2 17 9 9l4 5 8-10M2 21h20',arrow:'m9 5 7 7-7 7',
+  news:'M6 5H2v14q0 2 2 2h15q2 0 2-2V3H6v16q0 2-2 2M10 8h7m-7 4h7m-7 4h4',
+  test:'M3 21h18M6 17v-6m6 6V3m6 14V8',
+  spark:'M10 3q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9M19 2v6m-3-3h6',
+  ATLAS:'m2 17 7-8 4 5 8-10m-6 0h6v6', ORBIT:'M4 15v3m5-9v9m5-14v14m5-7v7',
+  ECHO:'M12 2 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
+  PULSE:'M2 12h5l3-9 4 18 3-9h5',QUANT:'m2 7 10-5 10 5v10l-10 5-10-5zM2 7l10 5 10-5m-10 5v10'
+}
+icons.APEX = icons.shield
+const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[key]+'"/></svg>'
+document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon))
+const role = {ATLAS:'추세',ORBIT:'거래량',ECHO:'돌파',PULSE:'모멘텀',QUANT:'통계 검증',APEX:'리스크'}
+const decision = {LONG:'상승',WAIT:'관망',SHORT:'하락'}
+const reason = {
+  NO_CONSENSUS:'한 방향으로 3표 이상 모이고 반대가 없어야 합니다.',
+  VOLATILITY_VETO:'변동성이 한도를 넘어 리스크 검토에서 보류했습니다.',
+  VOLUME_UNCONFIRMED:'가격 상승 의견을 거래량이 뒷받침하지 못했습니다.',
+  CONSENSUS:'방향 합의와 위험 검토를 통과한 모의 판단입니다.',
+  RISK_VETO:'위험 한도 초과',INCOMPLETE_EVIDENCE:'일부 모델의 입력 부족',
+  DISAGREEMENT:'모델 간 방향 충돌',NO_CONFIRMATION:'규칙과 일치하는 방향 합의 부족',CONFIRMED:'규칙 판단을 두 모델 이상이 지지',
+  MISSING_FEATURE:'입력 부족',INSUFFICIENT_TRAINING:'학습 표본 부족',NEUTRAL_CLASS:'중립 클래스 우세',
+  WEAK_MARGIN:'판단 기준 미달',DIRECTIONAL:'방향 판단 기준 충족'
+}
+const signed = v => (v>0?'+':'')+number(v)+'%'
+const tone = v => v>0?'up':v<0?'down':''
+const stats = pairs => '<div class="stats">'+pairs.map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')+'</div>'
+let received=0, data, hours=6, zone=9, page='home', stress=0, timer, fetching=false, lost=false
+function time(value, full=true) {
+  const iso = new Date(+new Date(value)+zone*3600000).toISOString()
+  return full ? iso.slice(0,16).replace('T',' ') : iso.slice(11,16)
+}
+function priceChart() {
+  const {bars,metrics} = data.market, last = bars.at(-1)
+  const slice = bars.slice(-hours*12), delta = 100*(last.close/bars.at(-hours*12-1).close-1)
+  $('price').textContent=number(last.close)
+  $('change').textContent=signed(delta)
+  $('change').className=tone(delta)
+  $('period').textContent=hours+'시간 전 대비'
+  $('source').textContent=(data.status==='HISTORY'?'과거 CSV':'Bybit 무기한')+' · 5분봉'
+  $('ma20').title='20개 종가 이동평균'
+  $('ma50').title='50개 종가 이동평균'
+  $('stats').innerHTML=[
+    ['구간 고가',number(Math.max(...slice.map(r=>r.high)))],
+    ['구간 저가',number(Math.min(...slice.map(r=>r.low)))],
+    ['거래량 (BTC)',number(slice.reduce((s,r)=>s+r.volume,0))],
+    ['MA 200',number(metrics.sma200)]
+  ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')
+  plot(bars,hours,time)
+}
+
+function analyst(vote, detail='') {
+  const {agent,decision:d}=vote
+  return '<div class="analyst '+agent+'"><i>'+icon(agent)+'</i><b>'+agent+'</b><small>'+role[agent]+'</small>'+
+    (detail?'<div>'+detail+'</div>':'')+'<span class="signal '+d+'">'+decision[d]+'</span></div>'
+}
+
+function meeting() {
+  const {meeting,models,metrics:m,bars} = data.market
+  const {agents,commander} = meeting.analysis
+  const labels = [['상승',commander.long_votes,'up'],['관망',agents.length-commander.short_votes-commander.long_votes,''],['하락',commander.short_votes,'down']]
+  $('outcome').innerHTML='<strong>'+decision[meeting.verdict]+'</strong><p>'+reason[meeting.review]+'</p>'
+  $('votes').innerHTML='<div class="vote">'+labels.map(([k,n,c])=>'<b class="'+c+'">'+k+' '+n+'</b>').join('')+'</div><div class="track"></div>'
+  for (const [key,count,c] of labels) {
+    if (!count) continue
+    const part = document.createElement('div')
+    part.className=c
+    part.style.flexGrow=count
+    part.title=key+' '+count+'표'
+    $('votes').lastChild.append(part)
+  }
+  $('agents').innerHTML=agents.map(v=>analyst(v)).join('')
+  const notes = {
+    ATLAS:'종가 '+number(bars.at(-1).close)+' · MA 20 '+number(m.sma20)+' · MA 50 '+number(m.sma50),
+    ORBIT:'직전 20개 봉 평균 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 기준 1.3배',
+    ECHO:'직전 20개 봉 범위 '+number(Math.min(...bars.slice(-21,-1).map(r=>r.low)))+' ~ '+number(Math.max(...bars.slice(-21,-1).map(r=>r.high))),
+    PULSE:'5개 봉 가격 변화 '+signed((bars.at(-1).close/bars.at(-6).close-1)*100)+' · 기준 ±0.30%',
+    QUANT:'독립적으로 검증된 통계 모델이 없어 판단을 유보합니다.',
+    APEX:'실현 변동성 '+number(m.realized_volatility*100,3)+'% · 한도 2% '+(commander.risk_veto?'초과':'이내')
+  }
+  const rule = '<section><h2>규칙 기반 분석 · '+decision[meeting.verdict]+'</h2><p>'+reason[meeting.review]+
+    ' 방향 표결 후 상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
+    agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
+  let advice = '<p>학습 기간 이후의 확정봉이 필요합니다.</p>'
+  if (models) {
+    advice = '<p>3개 로컬 분류 모델의 교차 검토 · '+reason[models.reason]+
+      ' · 모의 장부에는 반영하지 않습니다. 모델 확률은 승률이 아닙니다.</p>'+
+      models.votes.map((v,i)=>{
+        const peers = models.peer_reviews[i]
+        const probabilities = v.probabilities ? Object.entries(v.probabilities).map(([k,p])=>decision[k]+' '+number(100*p,1)+'%').join(' · ') : ''
+        return analyst(v,reason[v.reason]+' '+probabilities+'<br>지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음'))
+      }).join('')+'<p>학습 마지막 봉 시작 시각 '+time(models.votes[0].trained_through_ms)+' · CSV 기반 다항 로지스틱 회귀</p>'
+  }
+  $('meeting').innerHTML=rule+'<section><h2>AI 검토 의견'+(models?' · '+decision[models.decision]:'')+'</h2>'+advice+'</section>'
+}
+
+function curve(values) {
+  const min=Math.min(...values), range=Math.max(...values)-min
+  const pts=values.map((v,i)=>numberPoint(i*800/(values.length-1))+','+numberPoint(97-(v-min)/(range||1)*94)).join(' ')
+  function numberPoint(n){return n.toFixed(1)}
+  const color = values.at(-1)>=values[0]?'#00a388':'#e34e68'
+  return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이" preserveAspectRatio="none"><polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
+}
+function backtest() {
+  const base = data.trials[0], r = base.summary
+  $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
+    time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
+    stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
+  const trial = data.trials[stress], s=trial.summary, costs=trial.costs
+  $('trial').innerHTML='<p>BTC / USDT · 과거 CSV '+number(data.history.bars,0)+'개 봉 · 첫 판단 봉 '+time(trial.first)+' ~ 마지막 봉 '+time(trial.last)+'</p>'+
+    curve(trial.equity)+stats([['초기 자산 (USDT)',number(trial.initial)],['마지막 평가 자산',number(s.marked_equity)],
+    ['비용 차감 수익률',signed(s.return_pct)],['최대 낙폭',number(s.max_drawdown_pct)+'%'],
+    ['총 수수료',number(s.total_fees)],['슬리피지 비용',number(trial.checks.settlement.slippage)],
+    ['스프레드 비용',number(trial.checks.settlement.spread)],['미청산 수량 (BTC)',number(s.open_quantity,6)]])+
+    '<p>54개 준비 봉 이후 '+trial.checks.checked_bars+'회 판단을 검증했습니다. 기존 규칙 전략에 다음 봉 시가 체결을 가정합니다. 수수료 '+costs.fee_bps+'bp, 슬리피지 '+costs.slippage_bps+'bp, 호가 간격 '+costs.spread_bps+'bp를 적용합니다. 1bp는 0.01%입니다.</p>'+
+    '<p>같은 구간에서 비용만 변경한 모의 결과입니다. 체결 지연과 실제 시장 충격은 다를 수 있으며 전략의 수익성은 검증되지 않았습니다.</p>'
+  $('fills').innerHTML='<table><thead><tr>'+['시각','유형','체결가','수량 (BTC)','수수료','실현 손익'].map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+
+    trial.executions.slice().reverse().map(e=>'<tr><td>'+time(e.timestamp_ms)+'</td><td>'+(e.intent.side==='BUY'?'모의 매수':'모의 매도')+'</td>'+
+    (e.fill?'<td>'+number(e.fill.fill_price)+'</td><td>'+number(e.fill.quantity,6)+'</td><td>'+number(e.fill.fee,4)+'</td><td>'+number(e.realized_pnl)+'</td>':'<td colspan="4">체결 거절</td>')+'</tr>').join('')+'</tbody></table>'+
+    (!trial.executions.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
+}
+
+function news() {
+  const feed=data.news
+  $('feeds').textContent='제목 기반 분류 · 매매 판단에서 제외합니다. '+(feed?'수집 '+time(feed.observed)+' · '+Object.entries(feed.sources).map(([k,v])=>k+' '+v.status).join(' / '):'')
+  const items=(feed?.articles||[]).filter(a=>Date.parse(data.asof)-Date.parse(a.published_claim_utc)<=86400000)
+  for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
+    el.replaceChildren()
+    if (!items.length) el.textContent=data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.'
+    for (const item of items.slice(0,count)) {
+      const node=document.createElement('div')
+      node.className='story'
+      for (const [tag,text] of [['strong',item.source],['span',item.title],['small',time(item.published_claim_utc).slice(5)]]) {
+        const part=document.createElement(tag)
+        part.textContent=text
+        node.append(part)
+      }
+      if (el.id==='articles') {
+        const labels=[...item.assets,...item.categories]
+        if (labels.length) {
+          const tags=document.createElement('small')
+          tags.className='tags'
+          tags.textContent=labels.join(' · ')
+          node.querySelector('span').append(tags)
+        }
+      }
+      el.append(node)
+    }
+  }
+}
+
+function currentBar() {
+  const age = Date.parse(data.asof) + performance.now() - received - data.market.close_ms
+  return data.status==='CURRENT' && age>=0 && age<300000
+}
+
+function health() {
+  const current=!lost && data && currentBar()
+  $('health').classList.toggle('good',!!current)
+  $('health').textContent=lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
+  $('stamp').textContent=data? time(data.market.close_ms)+' '+$('zone').textContent+' 마감':''
+  const alerts=[]
+  if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
+  if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
+  if (data?.failed.includes('news')) alerts.push('뉴스 갱신 실패')
+  $('notice').hidden=!alerts.length
+  $('notice').textContent=alerts.join(' ')
+  $('export').disabled=!data || lost
+}
+
+function render() {
+  if (!data) return
+  health()
+  $('loading').hidden=true
+  $('pages').hidden=false
+  if (page==='home') priceChart()
+  if (page==='meeting' || page==='home') meeting()
+  if (page==='test' || page==='home') backtest()
+  if (page==='news' || page==='home') news()
+}
+
+function navigate() {
+  page=Object.keys(titles).find(k=>'#'+k===location.hash)||'home'
+  document.querySelector('h1').textContent=titles[page]
+  document.title='SPACE BAR · '+titles[page]
+  for (const key in titles) $(key).hidden=key!==page
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.hash==='#'+page) a.setAttribute('aria-current','page')
+    else a.removeAttribute('aria-current')
+  }
+  render()
+  window.scrollTo(0,0)
+}
+async function refresh() {
+  if (fetching || document.hidden) return
+  clearTimeout(timer)
+  fetching=true
+  $('refresh').disabled=true
+  const controller=new AbortController()
+  const deadline=setTimeout(()=>controller.abort(),10000)
+  const started=performance.now()
+  try {
+    const response=await fetch('/api/analysis',{cache:'no-store',signal:controller.signal})
+    if (!response.ok) throw Error()
+    const next=await response.json()
+    if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
+        next.validated_edge!==false || next.symbol!=='BTCUSDT' || next.market.bars.length!==200) throw Error()
+    if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
+    if (data?.trials_path===next.trials_path) next.trials=data.trials
+    else {
+      const trials=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
+      if (!trials.ok) throw Error()
+      const bytes=await trials.arrayBuffer()
+      const hash=await crypto.subtle.digest('SHA-256',bytes)
+      const hex=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
+      if (!next.trials_path.endsWith(hex)) throw Error()
+      next.trials=JSON.parse(new TextDecoder().decode(bytes))
+    }
+    received=started
+    lost=false
+    const changed=next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
+      next.pending.join()!==data?.pending.join() || next.status!==data?.status
+    data=next
+    if (changed) render()
+    else health()
+  } catch {
+    lost=true
+    health()
+    $('loading').textContent='데이터 확인 실패 · 새로고침으로 다시 시도하세요.'
+  } finally {
+    clearTimeout(deadline)
+    fetching=false
+    $('refresh').disabled=false
+    const remaining = data && currentBar() ? data.market.close_ms+300000-Date.parse(data.asof) : 0
+    timer=setTimeout(refresh, lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000)
+  }
+}
+function choose(id, callback) {
+  const buttons=Array.from($(id).children)
+  buttons.forEach((b,i)=>b.onclick=()=>{
+    for (const item of buttons) item.ariaPressed=String(item===b)
+    callback(b,i)
+  })
+}
+choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
+choose('costs', (_,i)=>{stress=i;backtest()})
+$('zone').onclick=()=>{zone=zone?0:9;$('zone').textContent=zone?'KST':'UTC';render()}
+$('install').onclick=()=>$('guide').showModal()
+$('guide').querySelector('button').onclick=()=>$('guide').close()
+$('refresh').onclick=refresh
+$('export').onclick=()=>{
+  if (lost || !data) return
+  const a=document.createElement('a')
+  const {history,market,source,status,asof,trials,news}=data
+  const report={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
+    status:status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
+    market: {...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
+    paper_only:true,orders_enabled:false,validated_edge:false}
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
+  a.download='SPACE-BAR-BTCUSDT-'+market.close_ms+'.json'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+window.onhashchange=navigate
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){health();refresh()}})
+window.addEventListener('online',refresh)
+window.addEventListener('offline',()=>{lost=true;health()})
+setInterval(()=>{if(data&&!document.hidden) health()},1000)
+navigate()
+refresh()
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/worker.js').catch(()=>{})
