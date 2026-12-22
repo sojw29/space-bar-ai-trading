@@ -17,6 +17,7 @@ from time import monotonic
 
 from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
+from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_news import NewsRequests
@@ -63,6 +64,7 @@ def simulation(rows, stress=False):
     result = replay(rows, stress=stress, trace=True)
     checks = verify_risk(result["timeline"], rows, stress=stress, summaries=result["summaries"])
     return dict(initial=INITIAL_EQUITY, checks=checks, summary=result["summary"],
+                drawdown=drawdown_window(result),
                 executions=result["executions"], costs=result["costs"],
                 first=result["first_decision_bar_ms"], last=result["last_bar_ms"],
                 equity=[s["marked_equity"] for s in result["summaries"]])

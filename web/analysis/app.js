@@ -245,12 +245,21 @@ function meeting() {
   }
 }
 
-function curve(values) {
+function curve(values,trial) {
   const min=Math.min(...values), range=Math.max(...values)-min
   const pts=values.map((v,i)=>numberPoint(i*800/(values.length-1))+','+numberPoint(97-(v-min)/(range||1)*94)).join(' ')
   function numberPoint(n){return n.toFixed(1)}
   const color = values.at(-1)>=values[0]?'#00a388':'#e34e68'
-  return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이" preserveAspectRatio="none"><polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
+  const dip=trial?.drawdown
+  let band=''
+  if (dip) {
+    const x=close=>800*(close-trial.first-300000)/(trial.last-trial.first)
+    const start=x(dip.peak_close_ms), end=x(dip.trough_close_ms)
+    band='<rect class="dip-band" x="'+start+'" width="'+(end-start)+'" height="100" fill="#fff1db"/>'+
+      '<path d="M'+start+' 0v100M'+end+' 0v100" stroke="#ba7116" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>'
+  }
+  return '<svg class="sparkline" viewBox="0 0 800 100" role="img" aria-label="모의 자산 추이'+(dip?' · 최대 낙폭 구간 강조':'')+'" preserveAspectRatio="none">'+band+
+    '<polygon points="0,100 '+pts+' 800,100" fill="'+color+'" opacity=".08"/><polyline points="'+pts+'" vector-effect="non-scaling-stroke" fill="none" stroke="'+color+'" stroke-width="1.6"/></svg>'
 }
 const count=n=>number(n,0)
 const loss=v=>v==null?'—':number(v,5)
@@ -317,6 +326,46 @@ function forecastEvaluation(study) {
   box.dataset.input=study.input_sha256
 }
 
+function drawdownPeriod(d) {
+  if (!d) return '평가 자산 하락 없음'
+  const recovered=d.recovery_close_ms!=null
+  const minutes=d.observed_bars*5
+  const duration=(minutes>=60?Math.floor(minutes/60)+'시간 ':'')+(minutes%60?minutes%60+'분':'')
+  return (recovered?'회복 '+time(d.recovery_close_ms):'종료까지 미회복')+' · 고점부터 '+duration.trim()
+}
+
+function drawdownReview(trial) {
+  const d=trial.drawdown
+  $('review-dip').hidden=$('dip-filter').hidden=!d
+  if (!d) {
+    $('dip-only').checked=false
+    $('drawdown').innerHTML='<h3>최대 낙폭</h3><p>'+drawdownPeriod(d)+'</p>'
+    return
+  }
+  const price=v=>number(v,4)
+  const mark=(title,ms,value)=>'<div><small>'+title+' · '+time(ms)+'</small><b>'+price(value)+' USDT</b></div>'
+  $('drawdown').innerHTML='<div class="row"><h3>최대 낙폭 구간 · '+number(trial.summary.max_drawdown_pct,4)+'%</h3>'+
+    '<small>주황색 영역 · 5분봉 마감 · '+$('zone').textContent+'</small></div>'+
+    '<div class="dip-marks">'+mark('고점',d.peak_close_ms,d.peak_equity)+mark('저점',d.trough_close_ms,d.trough_equity)+'</div>'+
+    '<p>하락 '+count(d.decline_bars)+'개 봉 · '+drawdownPeriod(d)+'</p>'+
+    stats([['자산 변화',price(d.change)],['실현 손익 변화',price(d.realized_change)],['미실현 손익 변화',price(d.unrealized_change)],['반영 비용',price(d.costs.total)]])+
+    '<p>고점부터 저점까지 · USDT · 체결 '+count(d.fills)+'건 · 거절 '+count(d.rejections)+'건<br>'+
+    '수수료 '+price(d.costs.fees)+' · 슬리피지 '+price(d.costs.slippage)+' · 스프레드 '+price(d.costs.spread)+'<br>'+
+    '비용은 손익에 이미 반영됐습니다. 구간 전부터 보유한 포지션의 평가 변화도 포함합니다.</p>'
+}
+
+function trialFills(trial) {
+  const d=trial.drawdown, filter=$('dip-only').checked && d
+  const events=filter?trial.executions.filter(e=>e.timestamp_ms>=d.peak_close_ms && e.timestamp_ms<d.trough_close_ms):trial.executions
+  $('fill-count').textContent=(stress?'비용 2배':'기본 비용')+' · '+(filter?'고점 마감부터 저점 마감 직전까지':'전체 기간')+
+    ' · 시도 '+count(events.length)+'건 · '+$('zone').textContent+' · USDT'
+  $('fills').innerHTML='<table><thead><tr>'+['가정 시각','유형','결과','판단 근거','체결가','수량 (BTC)','수수료','실현 손익'].map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+
+    events.slice().reverse().map(e=>'<tr><td>'+time(e.timestamp_ms)+'</td><td>'+(e.intent.side==='BUY'?'모의 매수':'모의 매도')+'</td>'+
+    '<td>'+executionStatus[e.status]+'</td><td>'+paperReason[e.intent.reason]+'</td>'+
+    (e.fill?'<td>'+number(e.fill.fill_price)+'</td><td>'+number(e.fill.quantity,6)+'</td><td>'+number(e.fill.fee,4)+'</td><td>'+number(e.realized_pnl,4)+'</td>':'<td colspan="4">체결 거절</td>')+'</tr>').join('')+'</tbody></table>'+
+    (!events.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
+}
+
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
   const base = data.trials[0], r = base.summary
@@ -325,16 +374,14 @@ function backtest() {
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
   const trial = data.trials[stress], s=trial.summary, costs=trial.costs
   $('trial').innerHTML='<p>BTC / USDT · 과거 CSV '+number(data.history.bars,0)+'개 봉 · 첫 판단 봉 '+time(trial.first)+' ~ 마지막 봉 '+time(trial.last)+'</p>'+
-    curve(trial.equity)+stats([['초기 자산 (USDT)',number(trial.initial)],['마지막 평가 자산',number(s.marked_equity)],
+    curve(trial.equity,trial)+stats([['초기 자산 (USDT)',number(trial.initial)],['마지막 평가 자산',number(s.marked_equity)],
     ['비용 차감 수익률',signed(s.return_pct)],['최대 낙폭',number(s.max_drawdown_pct)+'%'],
     ['총 수수료',number(s.total_fees)],['슬리피지 비용',number(trial.checks.settlement.slippage)],
     ['스프레드 비용',number(trial.checks.settlement.spread)],['미청산 수량 (BTC)',number(s.open_quantity,6)]])+
     '<p>54개 준비 봉 이후 '+trial.checks.checked_bars+'회 판단을 검증했습니다. 기존 규칙 전략에 다음 봉 시가 체결을 가정합니다. 수수료 '+costs.fee_bps+'bp, 슬리피지 '+costs.slippage_bps+'bp, 호가 간격 '+costs.spread_bps+'bp를 적용합니다. 1bp는 0.01%입니다.</p>'+
     '<p>같은 구간에서 비용만 변경한 모의 결과입니다. 체결 지연과 실제 시장 충격은 다를 수 있으며 전략의 수익성은 검증되지 않았습니다.</p>'
-  $('fills').innerHTML='<table><thead><tr>'+['시각','유형','체결가','수량 (BTC)','수수료','실현 손익'].map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+
-    trial.executions.slice().reverse().map(e=>'<tr><td>'+time(e.timestamp_ms)+'</td><td>'+(e.intent.side==='BUY'?'모의 매수':'모의 매도')+'</td>'+
-    (e.fill?'<td>'+number(e.fill.fill_price)+'</td><td>'+number(e.fill.quantity,6)+'</td><td>'+number(e.fill.fee,4)+'</td><td>'+number(e.realized_pnl)+'</td>':'<td colspan="4">체결 거절</td>')+'</tr>').join('')+'</tbody></table>'+
-    (!trial.executions.length?'<p>이 구간에 체결 요청이 없습니다.</p>':'')
+  drawdownReview(trial)
+  trialFills(trial)
 }
 
 const publishers={coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The Block'}
@@ -958,6 +1005,13 @@ choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
 choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
 choose('costs', (_,i)=>{stress=i;backtest()})
+$('dip-only').onchange=()=>trialFills(data.trials[stress])
+$('review-dip').onclick=()=>{
+  $('dip-only').checked=true
+  trialFills(data.trials[stress])
+  $('dip-only').focus({preventScroll:true})
+  $('dip-filter').scrollIntoView({block:'center'})
+}
 $('zone').onclick=()=>{zone=zone?0:9;$('zone').textContent=zone?'KST':'UTC';render()}
 $('install').onclick=()=>$('guide').showModal()
 $('guide').querySelector('button').onclick=()=>$('guide').close()
@@ -999,6 +1053,9 @@ function showReport() {
   const summary=trials.map((t,i)=>'<tr><td>'+(i?'비용 2배':'기본 비용')+'</td><td>'+signed(t.summary.return_pct)+
     '</td><td>'+number(t.summary.max_drawdown_pct)+'%</td><td>'+number(t.checks.settlement.total)+
     '</td><td>'+t.summary.closed_trades+'건</td></tr>').join('')
+  const windows=trials.map(({drawdown:d},i)=>'<p>'+(i?'비용 2배':'기본 비용')+' · '+
+    (d?'고점 '+time(d.peak_close_ms)+' → 저점 '+time(d.trough_close_ms)+' · '+number(d.change,4)+' USDT · ':'')+
+    drawdownPeriod(d)+'</p>').join('')
   const votes=agents.map(v=>'<div><b>'+v.agent+'</b><small>'+role[v.agent]+' · '+decision[v.decision]+'</small></div>').join('')
   const feedback=models ? models.votes.map((v,i)=>{
     const peers=models.peer_reviews[i]
@@ -1015,6 +1072,7 @@ function showReport() {
     '<h3>로컬 AI 교차 검토</h3><p>'+feedback+'</p><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
     '<h3>과거 전략 검증 · CSV</h3><p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
     '<div class="scroll"><table><thead><tr><th>가정</th><th>순수익률</th><th>최대 낙폭</th><th>총비용 (USDT)</th><th>청산</th></tr></thead><tbody>'+summary+'</tbody></table></div>'+
+    '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p>'
   const waits=marketWaitMessages(frozen.market_waits)

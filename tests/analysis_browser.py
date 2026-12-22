@@ -400,7 +400,30 @@ def run_workspace(observers,mobile_webkit):
             assert "UTC" in page.locator("#stamp").inner_text()
             page.locator('nav [href="#test"]').click()
             page.locator("#fit-select").select_option(index=2)
-            page.locator("#costs button").last.click()
+            trials=json.loads(app.trial_bytes)
+            page.locator("#review-dip").click()
+            for i,trial in enumerate(trials):
+                if i:
+                    page.locator("#costs button").last.click()
+                window=trial["drawdown"]
+                review=page.locator("#drawdown")
+                assert "종료까지 미회복" in review.inner_text()
+                assert "UTC" in review.inner_text()
+                assert f'{window["change"]:,.4f}' in review.inner_text()
+                assert f'{window["costs"]["total"]:,.4f}' in review.inner_text()
+                assert page.locator("#trial .dip-band").count()==1
+                assert page.locator("#dip-only").is_checked()
+                subset=[e for e in trial["executions"]
+                        if window["peak_close_ms"]<=e["timestamp_ms"]<window["trough_close_ms"]]
+                assert page.locator("#fills tbody tr").count()==len(subset)
+                assert "거래량 한도 초과" in page.locator("#fills").inner_text()
+                assert "undefined" not in page.locator("#fills").inner_text()
+            page.locator("#zone").click()
+            expect(review).to_contain_text("KST")
+            assert page.locator("#fills tbody tr").count()==len(subset)
+            page.locator("#zone").click()
+            page.locator("#dip-only").uncheck()
+            assert page.locator("#fills tbody tr").count()==len(trial["executions"])
             assert page.locator("#fit-select").evaluate("el=>el.selectedIndex")==2
             assert "채점 15개" in page.locator("#fit-cards").inner_text()
             assert "11bp" in page.locator("#trial").inner_text()
@@ -412,6 +435,9 @@ def run_workspace(observers,mobile_webkit):
                 page.locator("#json").click()
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
+            assert [t["drawdown"] for t in report["trials"]]==[t["drawdown"] for t in trials]
+            assert page.locator("#report-drawdown p").count()==2
+            assert "종료까지 미회복" in page.locator("#report-drawdown").inner_text()
             assert sum("/api/trials/" in url for url in resources)==1
             assert label in page.locator("#report-studies").inner_text()
             assert report["market"]["studies"]==app.latest["studies"]
