@@ -1,6 +1,6 @@
 """Offline Chromium and mobile WebKit regression. See docs/analysis_workspace.md."""
 import argparse
-from datetime import timedelta
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -56,6 +56,50 @@ def check_touch_chart(page):
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
 
 
+def check_news_report(page):
+    def download_report():
+        with page.expect_download() as download:
+            page.locator("#json").click()
+        return json.loads(download.value.path().read_bytes())
+
+    page.get_by_role("button",name="BTC 언급").click()
+    # Wall time can advance while a sleeping device pauses performance.now().
+    page.evaluate("() => {window.originalWall=Date.now;Date.now=()=>window.originalWall()+305000}")
+    expect(page.locator("#news-detail")).to_contain_text("갱신 지연 · 전체 2건")
+    expect(page.locator("#sources .warning")).to_contain_text("CoinDesk 이전 확인")
+    expect(page.locator("#articles .story")).to_have_count(1)
+    page.locator("#export").click()
+    summary = page.locator("#report-news")
+    expect(summary).to_contain_text("뉴스 · 갱신 지연 · 2건")
+    report = download_report()
+    assert report["news_health"]["status"]=="DELAYED"
+    assert report["news_health"]["server_status"]=="OK"
+    assert report["status"]=="DELAYED" and report["comparison"]["status"]=="EXPIRED"
+    assert datetime.fromisoformat(report["display_asof"].replace("Z","+00:00"))-NOW >= timedelta(seconds=305)
+    assert [item["source"] for item in report["news"]["articles"]]==["coindesk","theblock"]
+    page.evaluate("() => {Date.now=window.originalWall;delete window.originalWall}")
+    page.locator("#refresh").click()
+    page.locator("#health.good").wait_for()
+    assert download_report()==report
+    page.locator("#reissue").click()
+    expect(summary).to_contain_text("뉴스 · 수집 완료 · 3건")
+
+    page.locator('nav [href="#news"]').click()
+    page.locator("#topics button").first.click()
+    page.context.set_offline(True)
+    expect(page.locator("#health")).to_have_text("연결 끊김")
+    expect(page.locator("#sources .warning")).to_contain_text("이전 확인")
+    page.locator("#export").click()
+    expect(summary).to_contain_text("뉴스 · 연결 확인 대기 · 3건")
+    offline = download_report()
+    assert offline["news_health"]["status"]=="OFFLINE"
+    assert offline["news_health"]["server_status"]=="OK"
+    page.context.set_offline(False)
+    page.locator("#health.good").wait_for()
+    page.locator('nav [href="#news"]').click()
+    expect(page.locator("#articles .story")).to_have_count(3)
+
+
 def run(*, mobile_webkit=False):
     with tempfile.TemporaryDirectory() as folder:
         observation(Path(folder), "bybit", -2)  # One recovered close before the current slot.
@@ -87,7 +131,8 @@ def run_workspace(observers,mobile_webkit):
              categories=["ETF"],assets=["BTC"]),
         dict(source="theblock",title="A test regulation",published_claim_utc=NOW.isoformat(),
              categories=["REGULATION"],assets=[]),
-        dict(source="cointelegraph",title="Other headline",published_claim_utc=NOW.isoformat(),
+        dict(source="cointelegraph",title="Other headline",
+             published_claim_utc=(NOW-timedelta(hours=23,minutes=58)).isoformat(),
              categories=["OTHER_UNCLASSIFIED"],assets=[])])
     with tempfile.TemporaryDirectory() as private, WorkspaceServer(
             ("127.0.0.1",0),handler(app)) as server, sync_playwright() as pw:
@@ -201,6 +246,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#articles .story").count()==1
             page.locator("#topics button").first.click()
             assert page.locator("#articles .story").count()==3
+            check_news_report(page)
             for width in (320,390,768,851,1024,1440):
                 page.set_viewport_size({"width":width,"height":850})
                 for key in ("meeting","news","test","home"):
