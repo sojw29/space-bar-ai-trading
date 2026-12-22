@@ -302,6 +302,10 @@ dialog::backdrop{background:#16233a69}
 #sandbox .primary{background:var(--blue);color:white}
 #sandbox button:disabled{opacity:.55;cursor:default}
 #sandbox summary{padding:11px 0;cursor:pointer;border-bottom:1px solid var(--border)}
+.saved-meeting{padding:14px;background:var(--wash);border-radius:12px;font-size:13px;overflow-wrap:anywhere}
+.saved-meeting h4{margin:15px 0 6px;font-size:15px}
+.saved-rule,.saved-model{border-top:1px solid var(--border);padding:8px 0}
+.saved-meeting small{display:block;margin-top:4px;line-height:1.55;color:#53637b}
 #account-status{color:#2752ca}
 @media(max-width:410px){
   .tools{gap:3px}#export{padding:0 7px}#export i{display:none}

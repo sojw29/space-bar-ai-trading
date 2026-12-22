@@ -20,10 +20,19 @@ def digest(token):
 
 def snapshot(report):
     market = report["market"]
+    bars = market["bars"]
+    # The rule meeting contains the averages, volume ratio and volatility.
+    # Retain only the additional prices used to explain ECHO and PULSE.
+    inputs = None
+    if len(bars) >= 21:
+        previous = bars[-21:-1]
+        inputs = dict(low_20=min(row["low"] for row in previous),
+                      high_20=max(row["high"] for row in previous),
+                      close_5_ago=bars[-6]["close"])
     return {
         "asof": report["asof"], "status": report["status"], "symbol": report["symbol"],
         "source": "CSV" if report["status"] == "HISTORY" else report["source"],
-        "close_ms": market["close_ms"], "close": market["bars"][-1]["close"],
+        "close_ms": market["close_ms"], "close": bars[-1]["close"], "rule_inputs": inputs,
         "meeting": market["meeting"], "models": market["models"],
         "model_check": market.get("model_check"),
         "evaluation_digest": (report.get("evaluation") or {}).get("input_sha256"),

@@ -21,6 +21,7 @@ const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" str
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon))
 const role = {ATLAS:'추세',ORBIT:'거래량',ECHO:'돌파',PULSE:'모멘텀',QUANT:'통계 검증',APEX:'리스크'}
 const decision = {LONG:'상승',WAIT:'관망',SHORT:'하락'}
+const outcomeLabel = {...decision,WAIT:'중립'}
 const reason = {
   NO_CONSENSUS:'한 방향으로 3표 이상 모이고 반대가 없어야 합니다.',
   VOLATILITY_VETO:'변동성이 한도를 넘어 리스크 검토에서 보류했습니다.',
@@ -114,13 +115,19 @@ function analyst(vote, detail='') {
     (detail?'<div>'+detail+'</div>':'')+'<span class="signal '+d+'">'+decision[d]+'</span></div>'
 }
 
-function analysisNotes({bars, metrics:m, meeting}) {
-  const {commander}=meeting.analysis
+function analysisNotes({bars, meeting, close, rule_inputs:inputs}) {
+  const {commander,metrics:m}=meeting.analysis
+  if (bars) {
+    close=bars.at(-1).close
+    const prior=bars.slice(-21,-1)
+    inputs={low_20:Math.min(...prior.map(r=>r.low)),high_20:Math.max(...prior.map(r=>r.high)),close_5_ago:bars.at(-6).close}
+  }
+  const absent='이전 기록에 가격 근거가 저장되지 않았습니다.'
   return {
-    ATLAS:'종가 '+number(bars.at(-1).close)+' · MA 20 '+number(m.sma20)+' · MA 50 '+number(m.sma50),
+    ATLAS:'종가 '+number(close)+' · MA 20 '+number(m.sma20)+' · MA 50 '+number(m.sma50),
     ORBIT:'직전 20개 봉 평균 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 기준 1.3배',
-    ECHO:'직전 20개 봉 범위 '+number(Math.min(...bars.slice(-21,-1).map(r=>r.low)))+' ~ '+number(Math.max(...bars.slice(-21,-1).map(r=>r.high))),
-    PULSE:'5개 봉 가격 변화 '+signed((bars.at(-1).close/bars.at(-6).close-1)*100)+' · 기준 ±0.30%',
+    ECHO:inputs?'직전 20개 봉 범위 '+number(inputs.low_20)+' ~ '+number(inputs.high_20):absent,
+    PULSE:inputs?'5개 봉 가격 변화 '+signed((close/inputs.close_5_ago-1)*100)+' · 기준 ±0.30%':absent,
     QUANT:'독립적으로 검증된 통계 모델이 없어 판단을 유보합니다.',
     APEX:'실현 변동성 '+number(m.realized_volatility*100,3)+'% · 한도 2% '+(commander.risk_veto?'초과':'이내')
   }
@@ -147,7 +154,7 @@ function modelCard(v,peers) {
   const scores=v.probabilities
   const labels=['LONG','WAIT','SHORT']
   const distribution=scores?'<div class="probability">'+labels.map(side=>
-    '<div><small>'+decision[side]+'</small><b>'+number(scores[side]*100,1)+'%</b></div>').join('')+
+    '<div><small>'+outcomeLabel[side]+'</small><b>'+number(scores[side]*100,1)+'%</b></div>').join('')+
     '</div><div class="track" aria-hidden="true"><div class="up"></div><div></div><div class="down"></div></div>':''
   const peerNote=v.decision==='WAIT'?'관망 표는 지지·반대로 집계하지 않습니다.':
     '지지 '+(peers.support.join(', ')||'없음')+' · 반대 '+(peers.opposition.join(', ')||'없음')
@@ -677,7 +684,9 @@ async function refresh() {
       next.pending.join()!==data?.pending.join() || next.status!==data?.status
     data=next
     if (data.sandbox && !accountModule) {
-      accountModule=import('./account.js').then(({attach})=>attach(()=>lost || checking ? null : data,time))
+      accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
+        analysisNotes,decision,outcomeLabel,reason,number,excludedDirections,reviewMessage,downloadJSON
+      }))
         .catch(()=>{accountModule=null})
     }
     if (changed) render()
@@ -715,10 +724,15 @@ $('refresh').onclick=refresh
 // Freeze the report as a single snapshot. Polling must never splice two bars
 // or a refreshed headline collection into a report being read or printed.
 let frozen=null
+function savableAnalysis() {
+  if (!data || lost || checking || (data.status==='CURRENT' && !currentBar())) return null
+  if (page==='report' && (!frozen || frozen.snapshot_id!==data.snapshot_id || frozen.status!==data.status)) return null
+  return data
+}
 function showReport() {
   if (!frozen) {
     const {history,market,source,status,asof,trials,news}=data
-    frozen={symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
+    frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar()?'DELAYED':status,history,
       market:{...market,bars:undefined},trials:trials.map(t=>({...t,equity:undefined})),news,
       observations:visibleObservations(),comparison:visibleComparison(),news_health:data.news_health,close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
@@ -760,14 +774,14 @@ function showReport() {
 }
 $('reissue').onclick=()=>{frozen=null;showReport()}
 $('print').onclick=()=>window.print()
-$('json').onclick=()=>{
+function downloadJSON(report,filename) {
   const a=document.createElement('a')
-  const report=frozen
   a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
-  a.download='SPACE-BAR-BTCUSDT-'+report.market.close_ms+'.json'
+  a.download=filename
   a.click()
   setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 }
+$('json').onclick=()=>downloadJSON(frozen,'SPACE-BAR-BTCUSDT-'+frozen.market.close_ms+'.json')
 window.onhashchange=navigate
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) interrupt(false)
