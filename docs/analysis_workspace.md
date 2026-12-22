@@ -355,6 +355,29 @@ the 24-hour completion label until the observer is current again.
 The report JSON includes `recent_closes` and `coverage` per verified
 venue. Interpret these historical fields together with the venue status.
 
+### Observer news and the workspace feed
+
+The observation log, selected paper ledger and frozen report show each
+venue's own RSS checks. These run separately from the workspace news
+page. A later workspace request can fail while the earlier observer
+record still shows healthy sources, or vice versa.
+
+* `observations[venue].news_evidence.sources` describes the request at
+  `last_poll`. A failed market poll leaves these sources unknown.
+  The coverage status follows the paper monitor. A healthy backup can
+  maintain coverage. A retry with healthy sources after a break still
+  reports `NO_COVERAGE` until a new covered bar is committed.
+* `committed` describes the most recent saved list. It includes the
+  observation time, fully healthy sources, total accepted headlines,
+  first sightings and revised titles for previously seen URLs. Counts
+  cover the saved list, including accepted items from partial feeds.
+  A retry never replaces these values. Matching times and healthy
+  primary sources share a single line in the display.
+* Unverified logs expose no news metrics. Delayed and disconnected
+  views mark retained evidence as historical. This summary contains
+  no article text, URLs, identifiers or raw errors. It has no role
+  in voting, execution or strategy approval.
+
 ### Paper balances and execution attempts
 
 Open **모의 운용 → 모의 원장** (`#paper`) to switch between the independent

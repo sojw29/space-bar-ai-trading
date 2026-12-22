@@ -237,6 +237,21 @@ def verify_risk(steps, history, *, stress=False, summaries=None, reviewed=False,
     return result
 
 
+def news_coverage_status(health):
+    """A successful retry cannot restore the streak without a new observation."""
+    if not health:
+        return "NO_LOG"
+    if health["market_status"] == "FAILED":
+        return "UNKNOWN"
+    if not health["news_covered_bars"]:
+        return "NO_COVERAGE"
+    if health["latest_news_status"].get(BACKUP) == "OK":
+        return "BACKUP"
+    if any(v != "OK" for v in health["latest_news_status"].values()):
+        return "PARTIAL"
+    return "COVERED"
+
+
 def assess(report, trial=None):
     """Summarize current evidence and explicitly retain unverified release conditions."""
     if (report["reconciled"] is not True or report["paper_only"] is not True
@@ -249,18 +264,7 @@ def assess(report, trial=None):
     checks["market"] = "STALE" if report["stale"] else "CURRENT"
     checks["continuity"] = ("NO_LOG" if not health else "DAY_RECORDED"
                             if health["uninterrupted_day"] else "IN_PROGRESS")
-    if not health:
-        checks["news"] = "NO_LOG"
-    elif health["market_status"] == "FAILED":
-        checks["news"] = "UNKNOWN"
-    elif not health["news_covered_bars"]:
-        checks["news"] = "NO_COVERAGE"
-    elif health["latest_news_status"].get(BACKUP) == "OK":
-        checks["news"] = "BACKUP"
-    elif any(v != "OK" for v in health["latest_news_status"].values()):
-        checks["news"] = "PARTIAL"
-    else:
-        checks["news"] = "COVERED"
+    checks["news"] = news_coverage_status(health)
     checks["news_day"] = ("NO_LOG" if not health else "DAY_RECORDED"
                           if health["news_covered_day"] else "IN_PROGRESS")
     checks["risk"] = risk["active_guard"] or ("EXIT_PENDING" if risk["exits_pending"] else "CHECKED")
