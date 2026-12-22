@@ -836,13 +836,35 @@ Different venue prices, volumes and even rule votes can be legitimate.
 Review the two verdicts, changed votes and the volume multiple compared
 with the prior 20 bars. Volume uses the base asset on both venues.
 
+**거래소별 규칙 판단** in the frozen report uses the same comparison
+as the live chart. The table shows each meeting's directional counts,
+review, changed ballots and the indicators behind those differences.
+APEX's volatility veto is separate from its direction vote. Displayed
+inputs are rounded. For example, a volume multiple printed as 1.3000
+can still be below the ORBIT threshold before rounding.
+
+When verdicts differ, **가상 재집계** substitutes the other venue's
+votes or veto in the original rule tally. It shows every smallest set
+that reproduces the other verdict, in each direction. A plus sign
+joins inputs that must be swapped together. These sets can differ
+between directions. They explain how the rule tallies change, without
+predicting how prices would respond. No swaps are applied to the
+underlying meetings or the simulation. When verdicts agree, any ballot
+or veto differences remain visible without a hypothetical recount.
+
+In the exported JSON, `comparison.vote_differences` keeps the directional
+changes. `comparison.rules` adds the decision candle's opening time,
+two vote summaries, relevant indicator values and `minimum_changes`.
+`to_reference` starts at Bybit and targets OKX. `to_primary` reverses
+the comparison. Both lists are empty on agreement.
+
 The secondary read uses only confirmed OKX candles and runs the existing
 six rules. It never fills a missing Bybit price, trains or queries the
 Bybit models, modifies the decision, or enters the simulated ledger.
 A missing, expired or rejected input hides the comparison. The old
 analysis report remains frozen. Reissue it to get the newest available
-pair. Printed reports summarize a matched pair and JSON includes the
-vote differences. The private account record still stores only the
+pair. Printed reports include the frozen comparison. The private
+account record still stores only the
 primary decision. No comparison establishes continuous coverage, venue
 authenticity, settlement quality or a profitable spread.
 

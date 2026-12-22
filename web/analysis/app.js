@@ -97,6 +97,60 @@ function visibleComparison(now) {
   return pair
 }
 
+function pairVolume(pair,market) {
+  if (pair.rules?.indicators.primary.open!=null) return 'ORBIT 기준 1.3배 이상이면 시가와 종가로 방향을 정합니다. 배수는 직전 20개 봉 평균 대비입니다.'
+  return '직전 20개 봉 평균 대비 거래량 · Bybit '+volumeRatio(market.metrics.volume_ratio)+
+    ' / OKX '+volumeRatio(pair.reference_volume_ratio)+' · ORBIT 기준 1.3배'
+}
+
+function pairEvidence(pair) {
+  const rules=pair.rules
+  if (!rules) return ''
+  const {primary:a,reference:b,indicators,minimum_changes:changes}=rules
+  const votes=pair.vote_differences
+  const veto=a.risk_veto!==b.risk_veto
+  if (!votes.length && !veto) return '<p>두 거래소의 방향 표결과 변동성 판정이 모두 같습니다.</p>'
+  const review={CONSENSUS:'합의',NO_CONSENSUS:'합의 부족',VOLUME_UNCONFIRMED:'거래량 미확인',VOLATILITY_VETO:'변동성 초과'}
+  const row=(label,left,right,changed=false)=>'<tr'+(changed?' class="changed"':'')+'><th scope="row">'+label+
+    '</th><td>'+left+'</td><td>'+right+'</td></tr>'
+  const tally=v=>v.long_votes+' / '+v.short_votes
+  let rows=row('상승 / 하락 표',tally(a),tally(b))+row('판정 근거',review[a.review],review[b.review])
+  for (const vote of votes) rows+=row(vote.agent,decision[vote.primary],decision[vote.reference],true)
+  if (veto) rows+=row('APEX 거부권',a.risk_veto?'행사':'미행사',b.risk_veto?'행사':'미행사',true)
+  if ('open' in indicators.primary) rows+=row('거래량 배수',volumeRatio(a.volume_ratio),volumeRatio(b.volume_ratio))
+  const fields={open:'시가',sma20:'MA 20',sma50:'MA 50',high20:'직전 20봉 고가',low20:'직전 20봉 저가',
+    momentum_pct:'5봉 수익률',volatility_pct:'20봉 변동성'}
+  for (const [key,label] of Object.entries(fields)) {
+    if (!(key in indicators.primary)) continue
+    const display=values=>key.endsWith('_pct')?number(values[key],4)+'%':number(values[key],4)
+    rows+=row(label,display(indicators.primary),display(indicators.reference))
+  }
+  let detail='<table aria-label="거래소별 규칙 판단 근거"><thead><tr><th scope="col">규칙 판단</th>'+
+    '<th scope="col">Bybit · '+decision[a.verdict]+'</th><th scope="col">OKX · '+decision[b.verdict]+'</th></tr></thead>'+
+    '<tbody>'+rows+'</tbody></table>'
+  if (a.verdict===b.verdict) detail+='<p>일부 판단 근거가 다르지만 최종 결론은 같습니다.</p>'
+  else if (votes.length+Number(veto)===1) {
+    const name=veto?'APEX 거부권':votes[0].agent+' 한 표'
+    const substitute=(venue,side,target)=>{
+      const change=veto?(target.risk_veto?'거부권을 적용하면':'거부권을 해제하면'):
+        '표를 '+decision[votes[0][side]]+'으로 바꾸면'
+      return '<span>'+venue+'에서 '+change+' → '+decision[target.verdict]+'</span>'
+    }
+    detail+='<div class="recount"><b>가상 재집계 · '+name+'의 영향</b>'+
+      substitute('Bybit','reference',b)+substitute('OKX','primary',a)+'실제 판단에는 반영하지 않습니다.</div>'
+  } else {
+    const groups=sets=>sets.map(group=>group.map(key=>key==='APEX'?'APEX 거부권':key).join(' + ')).join(' 또는 ')
+    detail+='<div class="recount"><b>가상 재집계 · 상대 결론을 재현하는 최소 조합</b>'+
+      '<span>Bybit → OKX · '+groups(changes.to_reference)+'</span><span>OKX → Bybit · '+groups(changes.to_primary)+'</span>'+
+      '표나 거부권을 상대 값으로 바꿔 다시 센 결과입니다. +는 함께 바꾸는 항목입니다. 실제 판단에는 반영하지 않습니다.</div>'
+  }
+  const notes=[]
+  if ('momentum_pct' in indicators.primary) notes.push('PULSE는 5봉 수익률이 ±0.3% 범위를 벗어나면 투표합니다.')
+  if (veto) notes.push('APEX는 20봉 변동성이 2%를 넘으면 방향 판단을 보류합니다.')
+  notes.push('차이가 있는 표와 거부권만 표시합니다. 가격은 USDT 기준이며 판정에는 반올림 전 값을 씁니다.')
+  return '<div class="pair-evidence">'+detail+'<p>'+notes.join(' ')+'</p></div>'
+}
+
 let qualityKey
 function quality() {
   const pair=visibleComparison()
@@ -134,17 +188,17 @@ function quality() {
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
     paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
     pair.status==='DISABLED'?'다른 거래소와 비교하지 않은 시세입니다.':'같은 시각의 두 거래소 확정봉이 모두 확인되면 비교 결과가 표시됩니다.'
-  if (!paired) return
+  if (!paired) {
+    $('pair-votes').replaceChildren()
+    return
+  }
   $('pair-prices').innerHTML=stats([
     ['Bybit 종가',number(market.bars.at(-1).close)],['OKX 종가',number(pair.reference_close)],
     ['현재 차이',bp(pair.difference_bps)],['최대 절대 차이',number(pair.max_absolute_bps)+' bp']])
   $('pair-review').classList.toggle('warning',conflict)
   $('pair-review').textContent='규칙 판단 · Bybit '+decision[pair.primary_verdict]+' / OKX '+decision[pair.reference_verdict]
-  $('pair-votes').textContent=pair.vote_differences.length ?
-    '의견 차이 (Bybit / OKX) · '+pair.vote_differences.map(v=>v.agent+' '+decision[v.primary]+' / '+decision[v.reference]).join(' · ') :
-    '분석가 6명의 방향 표결이 두 거래소에서 같습니다.'
-  $('pair-volume').textContent='직전 20개 봉 평균 대비 거래량 · Bybit '+volumeRatio(market.metrics.volume_ratio)+
-    ' / OKX '+volumeRatio(pair.reference_volume_ratio)+' · ORBIT 기준 1.3배'
+  $('pair-votes').innerHTML=pairEvidence(pair)
+  $('pair-volume').textContent=pairVolume(pair,market)
   $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+
     ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'
 }
@@ -1722,9 +1776,9 @@ function showReport() {
   reportState()
   const {market,close,source,asof,status,trials,comparison}=frozen
   const crossCheck=comparison.status==='PAIRED' ?
-    '<p>OKX 종가 '+number(comparison.reference_close)+' USDT · Bybit 차이 '+bp(comparison.difference_bps)+
+    '<div id="report-venues"><h3>거래소별 규칙 판단</h3><p>OKX 종가 '+number(comparison.reference_close)+' USDT · Bybit 차이 '+bp(comparison.difference_bps)+
     ' · '+comparison.paired_bars+'개 봉 시각 일치 · OKX 규칙 판단 '+decision[comparison.reference_verdict]+
-    ' (비교용) · 거래량 '+volumeRatio(comparison.reference_volume_ratio)+'</p>' : ''
+    ' (비교용)</p><p>'+pairVolume(comparison,market)+'</p>'+pairEvidence(comparison)+'</div>' : ''
   const {meeting,models,metrics:m}=market
   const {commander,agents}=meeting.analysis
   const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김'}
@@ -1740,13 +1794,13 @@ function showReport() {
     '<h2>BTC / USDT 시장 분석</h2><p>'+source+' · '+labels[status]+' · 5분봉 마감 '+time(market.close_ms)+' · 자료 조회 '+time(asof,true,true)+' '+$('zone').textContent+
     '<br>보고서 작성 기준 '+time(frozen.display_asof,true,true)+' '+$('zone').textContent+' · 모든 상태는 작성 당시 기준입니다.</p>'+
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
-    chart+crossCheck+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
+    chart+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'변동성 한도 초과':'변동성 한도 이내')+'</p>'+
     '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<div id="report-rules"><h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
-    '<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
+    crossCheck+'<h3>로컬 AI 교차 검토 · '+(models?decision[models.decision]:'미제공')+'</h3><div id="report-models"></div><p>모델 의견은 참고용이며 모의 체결에 반영되지 않습니다.</p>'+
     reportRisk(frozen.observations)+
     reportJournalNews(frozen.observations)+
     reportClosedTrades(frozen.observations)+

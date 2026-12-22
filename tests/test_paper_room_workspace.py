@@ -616,7 +616,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(paired["reference_close"],100)
         self.assertAlmostEqual(paired["difference_bps"],-10)
         self.assertAlmostEqual(paired["max_absolute_bps"],10000*(1-80/109.95))
-        self.assertTrue(paired["vote_differences"])
+        self.assertEqual([v["agent"] for v in paired["vote_differences"]],["ATLAS","ORBIT","ECHO","PULSE"])
+        rules = paired["rules"]
+        self.assertEqual(rules["bar_open_ms"],paired["close_ms"]-300000)
+        self.assertEqual(rules["minimum_changes"],dict(to_reference=[["ATLAS","ORBIT","ECHO","PULSE"]],
+                                                      to_primary=[["ATLAS","ORBIT","ECHO"]]))
+        self.assertEqual(rules["primary"]["long_votes"],4)
+        self.assertEqual(rules["reference"]["short_votes"],3)
+        self.assertEqual(rules["indicators"]["primary"]["high20"],99.82)
+        self.assertAlmostEqual(rules["indicators"]["reference"]["momentum_pct"],100*(100/100.25-1))
+        self.assertNotIn("bars",rules)
         self.assertFalse(paired["used_for_decisions"])
         self.assertEqual(self.app.latest["bars"][-1]["close"],99.9)
         self.assertIs(self.app.report()["market"],self.app.latest)
@@ -624,6 +633,45 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.app.report()["comparison"],{"status":"PRIMARY_UNAVAILABLE"})
         self.update(market(1))
         self.assertEqual(self.app.report()["comparison"],{"status":"UNAVAILABLE"})
+
+    def test_volume_confirmation_can_change_verdict_with_three_long_votes(self):
+        self.update(market())
+        rows = market()["result"]["list"][1:]
+        rows[0][5] = 1429.999
+        self.reference(okx(rows))
+        pair = self.app.report()["comparison"]
+        self.assertEqual(pair["vote_differences"],[dict(agent="ORBIT",primary="LONG",reference="WAIT")])
+        self.assertEqual(pair["reference_review"],"VOLUME_UNCONFIRMED")
+        self.assertEqual(pair["reference_volume_ratio"],1.3)  # rounded, below threshold before display
+        detail = pair["rules"]
+        self.assertEqual(detail["reference"]["long_votes"],3)
+        self.assertEqual(detail["indicators"]["reference"],{"open":99.89})
+        self.assertEqual(detail["minimum_changes"],dict(to_reference=[["ORBIT"]],to_primary=[["ORBIT"]]))
+
+    def test_identical_votes_can_disagree_on_the_volatility_veto(self):
+        self.update(market())
+        rows = market()["result"]["list"][1:]
+        rows[13][1:5] = [80.,80.1,79.9,80.]
+        self.reference(okx(rows))
+        pair = self.app.report()["comparison"]
+        self.assertEqual(pair["vote_differences"],[])
+        self.assertEqual(pair["reference_review"],"VOLATILITY_VETO")
+        rules = pair["rules"]
+        self.assertTrue(rules["reference"]["risk_veto"])
+        self.assertFalse(rules["primary"]["risk_veto"])
+        self.assertGreater(rules["indicators"]["reference"]["volatility_pct"],2.)
+        self.assertEqual(rules["minimum_changes"],dict(to_reference=[["APEX"]],to_primary=[["APEX"]]))
+
+    def test_different_votes_can_agree_without_a_recount(self):
+        self.update(market())
+        rows = market()["result"]["list"][1:]
+        rows[1][2] = 100.
+        self.reference(okx(rows))
+        pair = self.app.report()["comparison"]
+        self.assertEqual(pair["primary_verdict"],pair["reference_verdict"])
+        self.assertEqual(pair["vote_differences"],[dict(agent="ECHO",primary="LONG",reference="WAIT")])
+        self.assertEqual(pair["rules"]["indicators"]["reference"]["high20"],100.)
+        self.assertEqual(pair["rules"]["minimum_changes"],dict(to_reference=[],to_primary=[]))
 
     def test_invalid_reference_cannot_replace_prices_or_disclose_stale_comparison(self):
         self.update(market())
@@ -647,6 +695,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.app.failed)
         previous = self.app.reference
         self.assertEqual(self.app.report()["comparison"]["difference_bps"],0)
+        self.assertEqual(self.app.report()["comparison"]["rules"]["indicators"],dict(primary={},reference={}))
         self.now += timedelta(minutes=5)
         self.update(market(1))
         raw = okx(market(1)["result"]["list"][1:])
@@ -660,6 +709,8 @@ class WorkspaceTests(unittest.TestCase):
         shuffled = dict(self.app.reference,bars=self.app.reference["bars"][::-1])
         with self.assertRaisesRegex(ValueError,"UNALIGNED_CANDLES"):
             compare_venues(self.app.latest,shuffled)
+        with self.assertRaisesRegex(ValueError,"UNALIGNED_CANDLES"):
+            compare_venues(dict(self.app.latest,close_ms=0),dict(self.app.reference,close_ms=0))
 
     def news_update(self, fetch):
         with patch("agents.analysis_news.fetch_rss", side_effect=fetch):
