@@ -545,6 +545,44 @@ function delayedResults(d,current) {
     '<p>금액 단위는 USDT입니다. 손익에는 수수료, 슬리피지와 스프레드를 반영했습니다. 미실현 손익만으로 모델의 효과를 판단할 수 없습니다.</p>'
 }
 
+function forwardScores(f,current) {
+  const body=$('forward-body')
+  const stamp=$('forward-stamp')
+  const verified=f?.status==='VERIFIED'
+  $('forward').hidden=!verified
+  if (!verified) {
+    stamp.textContent=''
+    body.replaceChildren()
+    return
+  }
+  const tz=$('zone').textContent
+  stamp.textContent=(current?'검산 ':'이전 검산 기록 · ')+time(f.checked)+' '+tz
+  const tally=f.class_counts
+  const cards=Object.entries(f.agents).map(([name,a])=>{
+    const votes=a.ballots
+    const up=votes.LONG||0, down=votes.SHORT||0
+    const waits=['NEUTRAL_CLASS','WEAK_MARGIN','MISSING_FEATURE','INSUFFICIENT_TRAINING']
+      .filter(key=>votes[key]).map(key=>reason[key]+' '+count(votes[key])+'회')
+    return '<article><div class="row"><b><i>'+icon(name)+'</i>'+name+'</b><small>채점 '+count(a.scored)+'구간</small></div>'+
+      stats([['모델 오차',loss(a.brier)],['기준 오차',loss(a.frequency_brier)]])+
+      '<p>상승 '+count(up)+' · 하락 '+count(down)+' · 관망 '+count(f.recorded-up-down)+'</p>'+
+      (waits.length?'<p>'+waits.join(' · ')+'</p>':'')+'</article>'
+  }).join('')
+  const last=f.last
+  const result=last?'<p class="forward-result"><b>최근 채점 · '+outcomeLabel[last.target]+' '+signed(last.move_pct)+'</b>'+
+    '<span>'+time(last.recorded_utc)+' '+tz+' 예측 기록 · '+
+    Object.entries(last.decisions).map(([name,v])=>name+' '+decision[v]).join(' · ')+'</span>'+
+    '<span>비교 시가 '+time(last.start_ms)+' ~ '+time(last.end_ms)+' · 결과 관측 '+time(last.observed_utc)+' '+tz+'</span></p>':
+    '<p class="forward-result">아직 채점이 끝난 구간이 없습니다.</p>'
+  body.innerHTML='<p>예측 기록 '+count(f.recorded)+'회 · 채점 완료 '+count(f.matured)+'구간 · 결과 대기 '+count(f.pending)+'구간</p>'+
+    '<p>채점 구간의 실제 움직임 · 상승 '+count(tally.LONG)+' · 중립 '+count(tally.WAIT)+' · 하락 '+count(tally.SHORT)+'</p>'+
+    '<div class="score-cards">'+cards+'</div>'+result+
+    (f.next_available_ms?'<p>다음 채점 가능 시각 · '+time(f.next_available_ms)+' '+tz+' 이후</p>':'')+
+    '<p class="forward-limit">관측 공백으로 제외 '+count(f.gap)+'구간 · 예측 없음 '+count(f.missing)+'구간 · 기록 대기 '+count(f.awaiting_record)+'구간</p>'+
+    '<p>투표 횟수는 전체 기록 기준입니다. 첫 예측부터 '+f.stride+'개 봉마다 채점합니다. 판단 봉 마감 5분 뒤와 35분 뒤의 시가를 비교해 변동이 <span class="band">±'+number(f.label_band_pct,2)+'%</span> 이내면 중립으로 봅니다. 관측이 끊긴 구간은 채점에서 제외합니다.</p>'+
+    '<p>브라이어 점수는 예측 확률의 오차를 나타내며 낮을수록 좋습니다. 각 모델의 확률과 당시 학습 기간의 빈도를 같은 구간에서 채점합니다. 대시(—)는 채점할 자료가 없다는 뜻입니다. 이 수치로 매매 수익성을 판단할 수 없습니다.</p>'
+}
+
 function paperLedger() {
   const venues=visibleObservations()
   if (!venues[selectedBook]) selectedBook=Object.keys(venues)[0]||'bybit'
@@ -564,6 +602,7 @@ function paperLedger() {
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
   delayedResults(view?.delayed,current)
+  forwardScores(view?.forecasts,current)
   $('paper-name').textContent=view?venueLabel[selectedBook]+' · BTC / USDT':'모의 관측기 미연결'
   const warning=ledgerAlert(book)
   const message=!view?'연결된 모의 원장이 없습니다.':!book?'검증된 원장 자료가 없습니다.':
