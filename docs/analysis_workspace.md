@@ -242,6 +242,33 @@ The last point starts five minutes before `market.close_ms`. No
 additional requests are made. Neither indicator enters the rules,
 model features, account archive or backtest.
 
+### Checking the chart on receipt
+
+Before replacing the displayed analysis, the browser checks the server
+timestamp against the previous response and the 5-minute close. A
+`CURRENT` response must be in the same interval as its close. All 200
+bars need consecutive times, finite positive prices, consistent highs
+and lows and finite nonnegative volume. When a live window follows a
+live window, its close cannot go backwards and overlapping closed bars
+must agree, even across a server restart. CSV history is a separate
+source and is excluded from the live overlap comparison.
+
+The browser recalculates the three displayed moving averages and all
+144 pairs of 14-period RSI and ATR from those candles, including points
+outside the visible range. It checks point timestamps and accepts an
+absolute numeric difference of at most 1e-8, allowing for rounding the
+server's MA 20 and MA 50 to eight decimal places. These are consistency
+checks on the received data. They cannot independently establish that
+the exchange supplied accurate data.
+
+On **차트 검증 실패**, the browser discards the response before publishing
+any of it. The last accepted chart stays visible with a warning, or the
+first load stays pending. Account saves and report reissue are disabled.
+An already issued report remains unchanged. A report opened during the
+failure uses the prior data with status `UNVERIFIED`. Once a valid response
+arrives, use **다시 작성** to replace that report. This client warning does
+not change server incident records, the journal or any trading decision.
+
 ## Inspecting the worst historical drawdown
 
 On **백테스트**, switch the cost setting to review each CSV simulation

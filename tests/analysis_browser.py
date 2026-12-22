@@ -1,5 +1,6 @@
 """Offline Chromium and mobile WebKit regression. See docs/analysis_workspace.md."""
 import argparse
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -191,6 +192,47 @@ def check_archive_lock(browser, app, mobile):
             context.close()
             server.shutdown()
             thread.join(3)
+
+
+def check_received_chart(page, app):
+    """A malformed chart must never replace the previous report or price."""
+    original = app.report()
+    price = page.locator("#price").inner_text()
+    bad = deepcopy(original)
+    bad["market"]["studies"]["points"][0]["rsi14"] = 55.
+    with patch.object(app,"report",return_value=bad):
+        page.locator("#refresh").click()
+        expect(page.locator("#health")).to_have_text("차트 검증 실패")
+        expect(page.locator("#notice")).to_contain_text("RSI 또는 ATR")
+        expect(page.locator("#jump-ballots")).to_have_text("이전 판단 보기")
+        expect(page.locator("#comparison")).to_be_hidden()
+        page.locator("#export").click()
+        expect(page.locator("#reissue")).to_be_disabled()
+        expect(page.locator("#sheet")).to_contain_text("차트 검증 실패 · 이전 자료")
+        with page.expect_download() as saved:
+            page.locator("#json").click()
+        frozen = json.loads(saved.value.path().read_bytes())
+        assert frozen["status"]=="UNVERIFIED" and frozen["market"]["studies"]==original["market"]["studies"]
+    page.locator("#refresh").click()
+    expect(page.locator("#reissue")).to_be_enabled()
+    expect(page.locator("#report-state")).to_have_attribute("data-state","changed")
+    page.locator("#reissue").click()
+    sheet = page.locator("#sheet").inner_text()
+    for field,value,reason in (("timestamp_ms",0,"5분봉 시각"),("volume",-1,"거래량"),
+                               ("close",0,"가격"),("high",1,"가격"),("volume",777,"확정봉의 값이 변경")):
+        bad = deepcopy(original)
+        bad["market"]["bars"][-1][field] = value
+        with patch.object(app,"report",return_value=bad):
+            page.locator("#refresh").click()
+            expect(page.locator("#notice")).to_contain_text(reason)
+            expect(page.locator("#refresh")).to_be_enabled()
+            expect(page.locator("#reissue")).to_be_disabled()
+            assert page.locator("#sheet").inner_text()==sheet
+    page.locator('nav [href="#home"]').click()
+    expect(page.locator("#price")).to_have_text(price)
+    page.locator("#refresh").click()
+    page.locator("#health.good").wait_for()
+    expect(page.locator("#ballot-clock")).to_contain_text("확정봉")
 
 
 def check_chart_recovery(page, app, clock):
@@ -628,6 +670,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            check_received_chart(page,app)
             check_home_ballots(page)
             check_touch_chart(page)
             page.locator("#studies summary").tap()

@@ -7,6 +7,66 @@ const ctx = canvas.getContext('2d')
 let touch = false
 const UP = '#00aa8b', DOWN = '#ed5369'
 const average = (rows, end, n) => rows.slice(end-n, end).reduce((sum, r) => sum+r.close, 0)/n
+
+// Independently check the values the browser will plot. Never substitute
+// client calculations for the server's meeting, studies or decision.
+function matchesPoint(bars,end,point) {
+  if (point?.open_ms!==bars[end].timestamp_ms || !Number.isFinite(point.rsi14) ||
+      point.rsi14<0 || point.rsi14>100 || !Number.isFinite(point.atr14) || point.atr14<0) return false
+  let gain=0, loss=0, atr=0
+  const start=end-54, seed=start+14
+  for (let i=start+1;i<=end;i++) {
+    const bar=bars[i], previous=bars[i-1].close, move=bar.close-previous
+    const range=Math.max(bar.high,previous)-Math.min(bar.low,previous)
+    // First 14 changes seed the Wilder averages, followed by 40 updates.
+    const weight=i>seed?13:1, divisor=i>=seed?14:1
+    gain=(weight*gain+Math.max(move,0))/divisor
+    loss=(weight*loss+Math.max(-move,0))/divisor
+    atr=(weight*atr+range)/divisor
+  }
+  const rsi=loss===0?(gain===0?50:100):100-100/(1+gain/loss)
+  return Math.abs(rsi-point.rsi14)<=1e-8 && Math.abs(atr-point.atr14)<=1e-8
+}
+
+export function chartIssue(next,previous) {
+  const {bars,close_ms:end,studies,metrics}=next.market||{}
+  const asof=Date.parse(next.asof)
+  if (typeof next.asof!=='string' || !Number.isFinite(asof) ||
+      !Number.isSafeInteger(end) || end%300000!==0 || end>asof ||
+      !['CURRENT','DELAYED','HISTORY'].includes(next.status) ||
+      (next.status==='CURRENT' && asof-end>=300000) ||
+      (previous && asof<Date.parse(previous.asof))) return '마감 시각과 조회 시각을 확인할 수 없습니다.'
+  if (!Array.isArray(bars) || bars.length!==200) return '확정봉 200개가 필요합니다.'
+  // The server can restart while a tab stays open. Only compare live
+  // windows with live windows, never with the offline CSV fallback.
+  const prior=previous && previous.status!=='HISTORY' && next.status!=='HISTORY'?previous.market:null
+  const shift=prior?(end-prior.close_ms)/300000:200
+  if (shift<0) return '이전보다 오래된 차트입니다.'
+  for (let i=0;i<bars.length;i++) {
+    const bar=bars[i]
+    if (!(bar?.timestamp_ms>0) || bar.timestamp_ms!==end-(200-i)*300000)
+      return '5분봉 시각이 연속되지 않습니다.'
+    const {open,high,low,close,volume}=bar
+    if (![open,high,low,close,volume].every(Number.isFinite) || low<=0 || volume<0 ||
+        low>Math.min(open,close) || high<Math.max(open,close)) return '가격 또는 거래량이 올바르지 않습니다.'
+    if (i+shift<200) {
+      const old=prior.bars[i+shift]
+      if (open!==old.open || high!==old.high || low!==old.low || close!==old.close || volume!==old.volume)
+        return '이미 확인한 확정봉의 값이 변경됐습니다.'
+    }
+  }
+  for (const n of [20,50,200]) {
+    const value=metrics?.['sma'+n]
+    if (!Number.isFinite(value) || Math.abs(value-average(bars,200,n))>1e-8)
+      return '이동평균이 확정봉과 일치하지 않습니다.'
+  }
+  if (studies?.lookback!==55 || studies.used_for_decisions!==false ||
+      !Array.isArray(studies.points) || studies.points.length!==144 ||
+      !studies.points.every((p,i)=>matchesPoint(bars,56+i,p)))
+    return 'RSI 또는 ATR이 확정봉과 일치하지 않습니다.'
+  return ''
+}
+
 let rows = [], points = [], metrics, length = 72, selected = null, line = false, displayTime
 export const number = (v, digits=2) => v.toLocaleString('en-US', {
   minimumFractionDigits: digits, maximumFractionDigits: digits
