@@ -458,8 +458,13 @@ dialog::backdrop{background:#16233a69}
   .brand{font-size:14px;gap:4px}.brand img{width:24px;height:24px}
   .tools{gap:1px}#profile,#install{width:26px}
 }
-.report-tools,#sheet{width:min(900px,100%);margin:auto}
+.report-tools,#report-state,#sheet{width:min(900px,100%);margin:auto}
 .report-tools button{background:white;border:1px solid var(--border);border-radius:8px;font-size:13px;padding:0 10px}
+#report-state{margin-top:14px;padding:13px 16px;border-radius:11px;border:1px solid #d0defa;background:#eef4ff;color:#2547a2}
+#report-state p{margin-top:4px;color:#405677}
+#report-state[data-state=changed],#report-state[data-state=unavailable]{background:#fff6dc;border-color:#efd9a6;color:#805000}
+#report-state[data-state=changed] p,#report-state[data-state=unavailable] p{color:#74511b}
+#reissue:disabled{cursor:default;opacity:.55}
 #print{background:var(--blue);color:white}
 #sheet{padding:clamp(18px,4vw,50px)}
 #sheet .row strong{letter-spacing:.08em;color:var(--blue)}
@@ -478,7 +483,7 @@ dialog::backdrop{background:#16233a69}
 @media print{
   html:has(#report:not([hidden])){background:white;print-color-adjust:exact}
   #sheet .report-chart .sparkline{height:94px;margin:14px 0 6px}
-  body:has(#report:not([hidden])) :is(header,.title,footer,.report-tools,.notice,dialog){display:none}
+  body:has(#report:not([hidden])) :is(header,.title,footer,.report-tools,#report-state,.notice,dialog){display:none}
   .wrap,#report,#sheet{width:100%;max-width:none}
   #sheet{padding:0;border:none;box-shadow:none}
   #sheet .vote-list{grid-template-columns:repeat(6,1fr);margin:10px 0}
