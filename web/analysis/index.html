@@ -22,7 +22,7 @@
       <button id="zone" aria-label="표시 시간대 전환">KST</button>
       <button id="install" title="앱 설치 안내" aria-label="앱 설치 안내" data-icon="phone"></button>
       <button id="profile" aria-label="내 보관함" title="내 보관함" hidden data-icon="profile"></button>
-      <button id="export" disabled><i data-icon="download"></i>분석 보고서</button>
+      <a id="export" href="#report"><i data-icon="news"></i>분석 보고서</a>
     </div>
   </div>
 </header>
@@ -68,6 +68,17 @@
         <div class="row"><h2><i data-icon="test"></i>전략 백테스트</h2><a href="#test">상세 결과 <i data-icon="arrow"></i></a></div>
         <div id="summary"></div>
       </section>
+    </div>
+    <div id="report" hidden>
+      <div class="row report-tools">
+        <a href="#home">← 트레이딩룸</a>
+        <div>
+          <button id="reissue">다시 작성</button>
+          <button id="json"><i data-icon="download"></i>JSON</button>
+          <button id="print">인쇄 · PDF</button>
+        </div>
+      </div>
+      <section id="sheet" aria-label="BTC 시장 분석 보고서"></section>
     </div>
     <div id="meeting" hidden></div>
     <div id="test" hidden>
