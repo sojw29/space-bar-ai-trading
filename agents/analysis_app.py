@@ -14,6 +14,7 @@ from math import isfinite
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
@@ -46,6 +47,7 @@ from agents.paper_room_timing import slot_ms
 from agents.paper_room_venues import compare_rule_inputs
 
 CHART_VENUES = {"market":"bybit", "reference":"okx"}
+logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
 ASSETS = {
     "/": ("index.html", "text/html"),
@@ -664,6 +666,17 @@ class WorkspaceServer(ThreadingHTTPServer):
         finally:
             self._slots.release()
 
+    def handle_error(self, request, client_address):
+        # socketserver normally prints the peer address and full exception.
+        # Keep a source location for diagnosis without logging request data.
+        _, error, frame = sys.exc_info()
+        while frame.tb_next is not None:
+            frame = frame.tb_next
+        interrupted = isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError))
+        logger.log(logging.DEBUG if interrupted else logging.ERROR,
+                   "Workspace HTTP %s at %s:%d", type(error).__name__,
+                   Path(frame.tb_frame.f_code.co_filename).name, frame.tb_lineno)
+
 
 class _RequestInput(RawIOBase):
     """Share a single monotonic read deadline across all buffered socket reads."""
@@ -742,7 +755,37 @@ def handler(research, accounts=None, *, three_dir=None):
             if not super().parse_request():
                 return False
             self.input_stream.remaining()
+            if self.request_version == "HTTP/0.9":
+                # A headerless response would omit the workspace privacy policy.
+                self.send_error(400)
+                return False
             return True
+
+        def send_error(self, code, message=None, explain=None):
+            # Parser diagnostics may quote untrusted input. Use the same empty
+            # error response and security headers as the application routes.
+            self.close_connection = True
+            self.request_version = self.protocol_version
+            self.reply(code)
+
+        def address_string(self):
+            return "workspace"
+
+        def log_request(self, code="-", size="-"):
+            method = self.command if self.command in ("GET", "HEAD", "POST") else "OTHER"
+            path = getattr(self, "path", "")
+            if path in ("/api/analysis", "/api/sandbox"):
+                route = path[5:]
+            elif path in files:
+                route = "trials" if path.startswith("/api/trials/") else "asset"
+            else:
+                route = "unknown"
+            self.log_message("%s %s %s", method, route, code)
+
+        def log_error(self, format, *args):
+            # Includes idle browser preconnections. Never interpolate parser
+            # arguments or network exception messages into the access log.
+            self.log_message("Request interrupted")
 
         def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None):
             self.send_response(code)

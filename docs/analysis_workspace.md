@@ -1514,6 +1514,25 @@ computation and sending the response. A production service still needs
 an authenticated gateway, end-to-end deadlines, per-user rate limits
 and deployment-specific load testing. Keep the preview private.
 
+### Private HTTP diagnostics
+
+The workspace access log records a timestamp, a known method (or
+`OTHER`), a route category and the response status. For example,
+`GET trials 200` omits the trial digest. Unknown targets, including
+URLs with query strings, are logged as `unknown`. The peer address,
+raw request line, cookies and body are not included. A logged status
+is selected before the write and does not prove delivery to the client.
+Interrupted reads use a fixed message. Broken pipes, connection resets
+and aborts are debug events. Unexpected handler exceptions remain
+errors with the exception type and source file name and line number.
+These rules cover the app's HTTP logs only. Review gateway logs and
+retention separately before allowing access beyond the owner.
+
+Parser and unsupported-method errors return an empty body with the
+same no-store and security headers as application errors. The server
+rejects headerless HTTP/0.9 requests so a report cannot be delivered
+without those headers. A disconnected client does not trigger a retry.
+
 ## Checks
 
 ```sh
