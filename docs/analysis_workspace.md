@@ -520,6 +520,21 @@ raw poll messages, raw ledger rows or journal identifiers enter this view.
 
 ### Reading the observation log
 
+For each venue with a forecast journal, the home page and the selected
+paper ledger show the bar close, original collection time and forecast
+issue time in the selected zone. Collection uses the committed receipt.
+A same-bar poll retry cannot move this time. The AI timestamp appears
+only for the matching, verified five-minute bar. An older signal leaves
+the time blank with **AI 기록 대기**. The seven-bar scoring grid can have
+zero pending records even while the latest bar is awaiting a vote.
+Offline or expired views suppress these times. The issued report retains
+its original status and times until reissued.
+
+**차트와 기록 일치** means that the Bybit chart and the journal agree
+on the 55-bar input and recorded discussion. Analysts can still disagree
+with each other. **AI 기록 확인** confirms a journal entry without
+claiming a chart match. Each venue uses its own journal.
+
 The strip shows up to 24 closed five-minute bars, oldest first. It ends
 at the last reconciled close even when collection has since failed.
 Solid marks are direct observations. Striped marks are backfilled bars,
