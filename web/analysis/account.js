@@ -66,7 +66,7 @@ export function attach(current, format, helpers) {
       element('h4','모델 교차 검토 · '+(models?verdict[models.decision]:'미제공'),sheet)
       appendModelRecord(sheet,doc)
       const download=element('button','저장한 회의록 JSON',sheet)
-      download.onclick=()=>downloadJSON(doc,'SPACE-BAR-MEETING-'+doc.close_ms+'.json')
+      download.onclick=()=>checkSession(()=>downloadJSON(doc,'SPACE-BAR-MEETING-'+doc.close_ms+'.json'))
       if (key) {
         const remove=element('button','이 회의록 삭제',sheet)
         remove.className='remove-record'
@@ -122,31 +122,51 @@ export function attach(current, format, helpers) {
     if (remaining>30000) checkTimer=setTimeout(checkSession,30000)
     return true
   }
-  async function checkSession() {
+  async function checkSession(onVerified) {
     if (!member || !dialog.open) return
     if (document.hidden || left(deadline)<=0) return lock()
     if (active) {
-      checkTimer=setTimeout(checkSession,1000)
+      if (!onVerified) checkTimer=setTimeout(checkSession,1000)
       return
     }
+    // An export needs a fresh check started after the click. A periodic
+    // check already in flight may predate a deletion in another tab.
+    probe?.abort()
     const control=new AbortController()
     probe=control
+    if (onVerified) {
+      clearTimeout(checkTimer)
+      active=control
+      body.inert=true
+    }
     const start=startTime()
     const timeout=setTimeout(()=>control.abort(),5000)
     try {
       const result=await send({action:'check_session',account:member.id},control)
-      if (probe===control && (result.signed_in!==true ||
-          result.session_expires!==member.session_expires || !watch(result,start))) lock()
+      if (probe!==control) return
+      if (document.hidden || !dialog.open || control.signal.aborted || left({...start,ms:5000})<=0 ||
+          result.signed_in!==true || result.session_expires!==member.session_expires ||
+          !watch(result,start)) return lock()
+      if (result.archive_revision!==member.archive_revision) {
+        lock()
+        note.textContent='보관함이나 구독 내역이 바뀌어 잠갔습니다. 창을 닫고 다시 열어 확인하세요.'
+        return
+      }
+      onVerified?.()
     } catch {
       if (probe===control) lock()
     } finally {
       clearTimeout(timeout)
       if (probe===control) probe=null
+      if (active===control) {
+        active=null
+        body.inert=false
+      }
     }
   }
   function render(result,start) {
     clearPrivateView()
-    if (result.signed_in && !watch(result,start)) return lock()
+    if (result.signed_in && (!/^[0-9a-f]{64}$/.test(result.archive_revision) || !watch(result,start))) return lock()
     member=result.signed_in ? result : null
     if (!member) {
       element('h3','체험 계정 만들기')
@@ -191,8 +211,8 @@ export function attach(current, format, helpers) {
     save.disabled=count>=limit || !reviewed || !!existing
     if (count) {
       const all=element('button','전체 회의록 JSON')
-      all.onclick=()=>downloadJSON({paper_only:true,orders_enabled:false,history:member.history},
-        'SPACE-BAR-MEETINGS-'+member.history[0].close_ms+'.json')
+      all.onclick=()=>checkSession(()=>downloadJSON({paper_only:true,orders_enabled:false,history:member.history},
+        'SPACE-BAR-MEETINGS-'+member.history[0].close_ms+'.json'))
     }
     if (!existing && count>=limit) element('p','새로 저장하려면 회의록을 '+(count-limit+1)+'건 삭제하세요. 보관할 자료는 먼저 내려받으세요.')
     if (reviewed) element('p',stamp(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])

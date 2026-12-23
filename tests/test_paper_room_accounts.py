@@ -144,7 +144,7 @@ class AccountTests(unittest.TestCase):
 
     def test_session_check_is_minimal_read_only_and_does_not_renew(self):
         owner,cookie = self.call("create")
-        self.call("save",cookie,account=owner["id"],close_ms=self.stamp)
+        saved,_ = self.call("save",cookie,account=owner["id"],close_ms=self.stamp)
         end = self.now+SESSION_TTL
         self.assertEqual(owner["session_expires"],end)
         self.assertEqual(owner["session_remaining_ms"],SESSION_TTL*1000)
@@ -154,12 +154,50 @@ class AccountTests(unittest.TestCase):
         result,header = self.store.handle(query,cookie,lambda:self.fail("read market"))
         self.assertIsNone(header)
         self.assertEqual(result,dict(sandbox=True,charged=False,signed_in=True,
+                                     archive_revision=saved["archive_revision"],
                                      session_expires=end,session_remaining_ms=1250))
         self.assertEqual(self.store.path.read_bytes(),before)
         self.assertEqual(self.call("view",cookie)[0]["session_remaining_ms"],1250)
         self.now = end
         with self.assertRaises(PermissionError):
             self.call("check_session",cookie,account=owner["id"])
+
+    def test_late_signed_out_view_does_not_clear_a_newer_login_cookie(self):
+        account,stale = self.call("create")
+        _,fresh = self.call("login",code=account["code"])
+        for header in ("",stale):
+            result,change = self.call("view",header)
+            self.assertFalse(result["signed_in"])
+            self.assertIsNone(change)
+        self.assertIn("Max-Age=0",self.call("logout",fresh,account=account["id"])[1])
+
+    def test_archive_revision_tracks_replacement_plan_and_only_the_current_owner(self):
+        owner,cookie = self.call("create")
+        who = dict(account=owner["id"])
+        def check(expected):
+            reply,change = self.call("check_session",cookie,**who)
+            revision = reply["archive_revision"]
+            self.assertRegex(revision,r"^[0-9a-f]{64}$")
+            self.assertEqual(revision,expected["archive_revision"])
+            self.assertIsNone(change)
+            return revision
+        initial = check(owner)
+        first,_ = self.call("save",cookie,close_ms=self.stamp,**who)
+        original = check(first)
+        self.assertNotEqual(initial,original)
+        self.populated()
+        duplicate,_ = self.call("save",cookie,close_ms=self.stamp,**who)
+        self.assertEqual(check(duplicate),original)
+        key = first["record_keys"][str(self.stamp)]
+        empty,_ = self.call("remove_record",cookie,close_ms=self.stamp,record_key=key,**who)
+        self.assertNotEqual(check(empty),original)
+        second,_ = self.call("save",cookie,close_ms=self.stamp,**who)
+        self.assertEqual(first["history"],second["history"])
+        replacement = check(second)
+        self.assertNotEqual(replacement,original)
+        declined,_ = self.call("decline_test",cookie,version=0,**who)
+        self.assertNotEqual(check(declined),replacement)
+        self.assertNotIn("archive_revision",json.dumps(declined["history"]))
 
     def populated(self):
         profile,cookie = self.call("create")

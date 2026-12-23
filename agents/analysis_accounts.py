@@ -22,6 +22,12 @@ def digest(token):
     return sha256(token.encode("ascii")).hexdigest()
 
 
+def archive_revision(version, keys):
+    # Saved documents are immutable. Removing and re-saving the same close
+    # produces a different key, even when the document and rowid are reused.
+    return digest(json.dumps([version, list(keys)]))
+
+
 def snapshot(report):
     market = report["market"]
     bars = market["bars"]
@@ -171,11 +177,16 @@ class Accounts:
         if action=="check_session":
             # No renewal, cleanup, Set-Cookie or access to stored documents.
             with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
-                row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?",
+                # Read the plan version and save identities at the same instant.
+                db.execute("BEGIN")
+                row = db.execute("SELECT id,expires,created,version FROM accounts WHERE session=?",
                                  (self.session(cookie),)).fetchone()
-            if not row or row[0]!=payload["account"]:
-                raise PermissionError()
+                if not row or row[0]!=payload["account"]:
+                    raise PermissionError()
+                keys = db.execute("SELECT record_key FROM records WHERE owner=? ORDER BY id DESC",(row[0],))
+                revision = archive_revision(row[3], (key for key, in keys))
             return dict(sandbox=True,charged=False,signed_in=True,
+                        archive_revision=revision,
                         **self.session_window(row[1],row[2])),None
         with self._writer() as (db,now):
             row = db.execute("SELECT id FROM accounts WHERE session=? AND expires>?",
@@ -203,7 +214,8 @@ class Accounts:
                 header = self.cookie(token)
             if not row:
                 if action=="view":
-                    return result,self.cookie("")
+                    # A delayed view must not clear another tab's newer login.
+                    return result,None
                 raise PermissionError()
             owner = row[0]
             if action not in ("create","login","view") and owner!=payload["account"]:
@@ -259,6 +271,7 @@ class Accounts:
             if action=="save" and snapshots[str(payload["close_ms"])]!=payload["snapshot_id"]:
                 result["save_conflict"] = True
             result.update(signed_in=True,id=owner,premium=bool(premium),version=version,
+                          archive_revision=archive_revision(version, (key for _,key,_ in entries)),
                           expires=created+ACCOUNT_TTL,history=history,record_snapshots=snapshots,
                           record_keys={str(stamp):key for stamp,key,_ in entries},
                           receipts=[dict(stamp=t,result=r) for t,r in receipts])
