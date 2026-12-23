@@ -276,17 +276,35 @@ function modelSummary(market) {
 const modelLabels=['LONG','WAIT','SHORT']
 const probabilityText=scores=>modelLabels.map(key=>outcomeLabel[key]+' '+number(scores[key]*100,1)+'%').join(' · ')
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
+// The scoring grid samples every seventh bar. Match journal timestamps to
+// the actual venue close, independently of the chart and of grid counts.
+function forecastReceipt(view) {
+  const {forecasts:f,close_ms:close}=view
+  if (view.status!=='CURRENT') return {state:'inactive',label:logStatus[view.status]}
+  // A retry of an existing bar changes last_poll, not its original receipt.
+  const observed=Date.parse(view.news_evidence?.committed?.observed_utc)
+  const collected=Number.isSafeInteger(close) && close<=observed && observed<close+freshnessMs
+    ?time(observed,true,true).slice(11):'—'
+  const invalid={state:'invalid',label:'AI 기록 검증 불가',collected}
+  const signal=f?.forecast_timing?.latest?.signal_ms
+  if (f?.status!=='VERIFIED' || !Number.isSafeInteger(close) || !Number.isSafeInteger(signal)) return invalid
+  if (signal+freshnessMs<close) return {state:'waiting',label:'AI 기록 대기',collected}
+  const issued=Date.parse(f.latest_record_utc)
+  if (signal!==close-freshnessMs || !(issued>=close && issued<close+freshnessMs && issued<=Date.parse(f.checked))
+      || (Number.isFinite(observed) && issued<observed)) return invalid
+  const stamp=time(issued,true,true).slice(11)
+  if (view.chart_review==='DIFFERENT') return {state:'conflict',label:'차트와 기록 불일치',collected,stamp}
+  return {state:'recorded',label:view.chart_review==='MATCHED'?'차트와 기록 일치':'AI 기록 확인',collected,stamp}
+}
+
 function journalLine(market,view) {
   if (!view?.forecasts) return ''
-  const f=view.forecasts, close=market.close_ms
   const unavailable='\nBybit 예측 원장 · 대조 불가'
-  if (view.status!=='CURRENT' || view.close_ms!==close || f.status!=='VERIFIED') return unavailable
-  const signal=f.forecast_timing?.latest?.signal_ms
-  if (Number.isSafeInteger(signal) && signal+300000<close) return '\nBybit 예측 원장 · 이 봉의 기록 대기 중'
-  const issued=Date.parse(f.latest_record_utc)
-  if (signal!==close-300000 || !(issued>=close && issued<close+300000 && issued<=Date.parse(f.checked)))
-    return unavailable
-  const stamp='\nBybit 예측 기록 '+time(issued,true,true).slice(11)+' · '
+  if (view.close_ms!==market.close_ms) return unavailable
+  const receipt=forecastReceipt(view)
+  if (receipt.state==='waiting') return '\nBybit 예측 원장 · 이 봉의 기록 대기 중'
+  if (!receipt.stamp) return unavailable
+  const stamp='\nBybit 예측 기록 '+receipt.stamp+' · '
   if (view.chart_review==='MATCHED') return stamp+'55봉·AI 회의 일치'+(market.observed_utc?' · 시세 자료 공유':'')
   if (view.chart_review==='DIFFERENT') return stamp+'55봉 또는 AI 회의 불일치'
   return unavailable
@@ -1098,6 +1116,25 @@ function news(force=false) {
 
 const logStatus={CURRENT:'최근 봉 확인',FAILED:'수집 실패',DELAYED:'갱신 지연',UNVERIFIED:'검증 실패',PENDING:'검증 중',OFFLINE:'연결 끊김'}
 const venueLabel={bybit:'Bybit',okx:'OKX'}
+
+function receiptCard(venue,view) {
+  if (!view?.forecasts) return ''
+  const receipt=forecastReceipt(view)
+  const close=view.close_ms
+  const cell=(name,value)=>'<div><dt>'+name+'</dt><dd>'+value+'</dd></div>'
+  const details=receipt.state==='inactive'?'':('<dl>'+
+    cell('봉 마감',Number.isSafeInteger(close)?time(close,false):'—')+
+    cell('원장 수집',receipt.collected)+
+    cell('AI 기록',receipt.stamp||'—')+'</dl>')
+  return '<div class="receipt-card '+receipt.state+'"><div class="row"><b>'+venueLabel[venue]+
+    ' <small>'+$('zone').textContent+'</small></b><span>'+receipt.label+'</span></div>'+details+'</div>'
+}
+
+function showReceipts(id,entries) {
+  const node=$(id)
+  const html=entries.map(([venue,view])=>receiptCard(venue,view)).join('')
+  if (node.innerHTML!==html) node.innerHTML=html
+}
 const journalNewsStatus={COVERED:'기본 출처 정상',BACKUP:'대체 출처 확인',PARTIAL:'일부 출처 정상',
   NO_COVERAGE:'연속 수집 중단',UNKNOWN:'시세 수집 실패로 미확인'}
 
@@ -1188,7 +1225,8 @@ function backfillNote(view) {
 function forecastTiming(view) {
   const f=view.forecasts
   if (!f) return ''
-  if (f.status!=='VERIFIED') return '<p>예측 기록 검산 실패 · 소요 시간 미제공</p>'
+  if (f.status!=='VERIFIED' || forecastReceipt(view).state==='invalid')
+    return '<p>예측 기록 검산 실패 · 소요 시간 미제공</p>'
   const timing=f.forecast_timing
   if (!timing) return ''
   const {latest,tightest}=timing
@@ -1213,9 +1251,17 @@ function pollSummary(view) {
     (r?' · 기존 봉 재확인 '+count(r.duplicates)+'회':'')+'</p>'+runs+recoveryNote(view)+backfillNote(view)+forecastTiming(view)+'</div>'
 }
 
+function receiptSummary(view) {
+  if (!view.forecasts || view.status!=='CURRENT') return ''
+  const receipt=forecastReceipt(view)
+  return '<p class="receipt-summary">'+time(view.close_ms)+' '+$('zone').textContent+' 마감 · '+receipt.label+
+    '<br>원장 수집 '+receipt.collected+' · AI 기록 '+(receipt.stamp||'—')+'</p>'
+}
+
 function reportPolls(observations) {
   const rows=Object.entries(observations).map(([venue,v])=>
     '<article><b>'+venueLabel[venue]+' · '+logStatus[v.status]+'</b>'+
+    receiptSummary(v)+
     (v.checked?'<p>직접 관측 '+count(v.observations)+'개 · 복구 봉 '+count(v.backfilled)+'개</p>'+coverageRuns(v,true):'')+pollSummary(v)+'</article>')
   return rows.length?'<div id="report-polls"><h3>모의 원장 · 수집 장애와 예측 기록</h3><div>'+rows.join('')+
     '</div><p>'+pollMethod+'</p></div>':''
@@ -1943,6 +1989,7 @@ function paperLedger() {
     warning?'위험 확인 · '+warning:'모의 원장 검산 완료 · 실제 주문 차단'
   $('paper-message').textContent=message
   $('paper-message').classList.toggle('warning',!current || !!warning)
+  showReceipts('paper-receipt',[[selectedBook,view]])
   $('paper-news').innerHTML=view?journalNews(view):''
   $('paper-polls').hidden=!view?.checked
   $('paper-poll-detail').innerHTML=view?.checked?coverageRuns(view)+pollSummary(view)+'<p>'+pollMethod+'</p>':''
@@ -2022,6 +2069,7 @@ function observationHistory() {
   const key=JSON.stringify([zone,entries])
   if (observationKey===key) return
   observationKey=key
+  showReceipts('home-receipts',entries)
   const warnings=entries.filter(([,v])=>v.status==='CURRENT' && ledgerAlert(v.ledger))
   $('paper-alert').textContent=warnings.map(([v,d])=>venueLabel[v]+' · '+ledgerAlert(d.ledger)).join(' / ')
   $('paper-alert').hidden=!warnings.length
