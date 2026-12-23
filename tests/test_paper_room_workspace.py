@@ -1063,6 +1063,7 @@ class WorkspaceTests(unittest.TestCase):
                 reason="HTTP_RATE_LIMITED",source="CHART",remaining_seconds=1))
 
     def test_first_audit_defers_chart_and_repeated_incident_never_extends_pause(self):
+        self.now += timedelta(seconds=15)  # The scheduled receipt window has elapsed.
         self.app.public = self.app.compare_okx = True
         self.app.observers = {"bybit":Mock()}
         self.app.observations = {}
@@ -1088,6 +1089,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.app.report()["market_waits"],{})
 
     def test_delayed_local_audit_cannot_stall_public_chart(self):
+        self.now += timedelta(seconds=15)
         self.app.public = True
         self.app.observers = {"bybit":Mock()}
         self.app.next_attempt["bybit"] = 0
@@ -1098,6 +1100,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("market",self.app.report()["pending"])
 
     def test_new_close_gives_the_local_audit_one_bounded_head_start(self):
+        self.now += timedelta(seconds=15)
         self.app.public = True
         self.app.observers = {"bybit":Mock()}
         self.app.next_attempt["bybit"] = 0
@@ -1111,6 +1114,50 @@ class WorkspaceTests(unittest.TestCase):
             self.assertNotIn("market",self.app.report()["pending"])
             tick.return_value=315
             self.assertIn("market",self.app.report()["pending"])
+
+    def test_early_poll_waits_only_for_the_matching_public_observer(self):
+        self.app.public = self.app.compare_okx = True
+        self.app.observers = {"bybit":Mock()}
+        self.app.next_attempt["bybit"] = 0
+        self.now = NOW-timedelta(seconds=7.5)
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            for _ in range(12):
+                report = self.app.report()
+                self.assertEqual(report["pending"],["news","reference"])
+                self.assertEqual(report["market_waits"],{"bybit":dict(
+                    reason="POLL_SCHEDULE",source="SCHEDULE",remaining_seconds=20)})
+            self.assertEqual(worker.call_count,2)
+            self.assertFalse(report["failed"] or report["chart_incidents"])
+            tick.return_value = 119.49
+            self.now -= timedelta(seconds=1)
+            self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],1)
+            tick.return_value = 119.5
+            report = self.app.report()
+            self.assertEqual(report["pending"],["bybit","news","reference"])
+            self.assertEqual(report["market_waits"],{})
+            tick.return_value = 124.5
+            self.assertIn("market",self.app.report()["pending"])
+            self.assertEqual(worker.call_count,4)
+
+    def test_last_second_audit_does_not_prevent_next_scheduled_read_or_cancel_quota(self):
+        self.app.public = True
+        self.app.observers = {"bybit":Mock(),"okx":Mock()}
+        self.app.next_attempt.update(bybit=0,okx=0)
+        self.now = NOW-timedelta(seconds=11)
+        with patch("agents.analysis_app.monotonic",return_value=50) as tick, \
+                patch("agents.analysis_app.Thread"):
+            self.app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),self.app.clock,50)
+            self.assertEqual(self.app.report()["pending"],["bybit","news","okx"])
+            self.app.pending.clear()
+            self.now += timedelta(seconds=1)
+            tick.return_value = 51
+            self.assertEqual(self.app.report()["market_waits"],{"bybit":dict(
+                reason="MARKET_RATE_LIMITED",source="CHART",remaining_seconds=299)})
+            self.now += timedelta(seconds=22)
+            tick.return_value = 73
+            self.assertEqual(self.app.report()["pending"],["bybit"])
+            self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],277)
 
     def test_optional_renderer_is_local_and_integrity_checked(self):
         with tempfile.TemporaryDirectory() as folder:

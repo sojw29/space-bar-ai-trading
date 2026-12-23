@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader, RawIOBase
 import json
 import logging
-from math import isfinite
+from math import ceil, isfinite
 import os
 import re
 import sqlite3
@@ -42,11 +42,14 @@ from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_checks import verify_risk
 from agents.paper_room_news import MAX_AGE, collect_news
 from agents.paper_room_news_health import NewsHistory, source_states
-from agents.paper_room_observer import check_market_status
+from agents.paper_room_observer import POLL_OFFSET, check_market_status
 from agents.paper_room_timing import slot_ms
 from agents.paper_room_venues import compare_rule_inputs
 
 CHART_VENUES = {"market":"bybit", "reference":"okx"}
+# The collector starts at +15s. Allow time for the market and RSS receipt
+# to be committed before spending the first local audit of a new close.
+AUDIT_OFFSET = POLL_OFFSET + 7
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
 ASSETS = {
@@ -304,6 +307,7 @@ class Research:
         self.market_waits = MarketWaits()
         self.chart_incidents = {}
         self.audit_slot = None
+        self.audit_after = 0
         self.audit_until = 0
         self.review_rows = None
 
@@ -571,22 +575,38 @@ class Research:
     def report(self):
         with self.lock:
             now = self.clock()
-            active = self.latest is not None and self.latest["close_ms"] == slot_ms(now)
-            reference_current = self.reference is not None and self.reference["close_ms"] == slot_ms(now)
+            slot = slot_ms(now)
+            active = self.latest is not None and self.latest["close_ms"] == slot
+            reference_current = self.reference is not None and self.reference["close_ms"] == slot
             jobs = [(venue, 30) for venue in self.observers]
+            paired = set()
             if self.public:
                 jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
+                paired = self.observers.keys() & ({"bybit","okx"} if self.compare_okx else {"bybit"})
             tick = monotonic()
-            if self.audit_slot != slot_ms(now):
-                self.audit_slot = slot_ms(now)
-                self.audit_until = tick + 5
+            age = now.timestamp() - slot/1000
+            if self.audit_slot != slot:
+                self.audit_slot = slot
+                self.audit_after = tick + max(0, AUDIT_OFFSET - age)
+                self.audit_until = self.audit_after + 5
+            waits = self.market_waits.report(tick)
             for key, interval in jobs:
                 if key == "market" and active:
                     continue
                 if key == "reference" and (not self.compare_okx or reference_current):
                     continue
                 venue = CHART_VENUES.get(key)
-                if venue and self.market_waits.active(venue, tick):
+                if key in paired:
+                    if tick < self.audit_after:
+                        continue
+                    # Only shorten a local read interval near the next close.
+                    # Never move a public request or a rate limit forward.
+                    interval = min(interval, INTERVAL_MS/1000 - age + AUDIT_OFFSET)
+                if venue in waits:
+                    continue
+                if venue in paired and tick < self.audit_after:
+                    waits[venue] = dict(reason="POLL_SCHEDULE", source="SCHEDULE",
+                                        remaining_seconds=ceil(self.audit_after-tick))
                     continue
                 if key not in self.pending and tick >= self.next_attempt[key]:
                     # Once per close, allow an in-flight audit to supply the
@@ -610,7 +630,7 @@ class Research:
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
-                        market_waits=self.market_waits.report(tick),
+                        market_waits=waits,
                         chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),

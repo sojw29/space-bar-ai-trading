@@ -223,11 +223,27 @@ requests to that chart for the lifetime of this process.
 An enabled local observer can also report a rate limit. After verifying
 its journal of poll attempts, the preview respects the remaining part of
 the same five-minute wait from the last failed poll. Re-reading the
-incident does not restart the timer. Once per five-minute close, the
-scheduler allows an in-flight audit of the matching venue up to five
-seconds from the first page poll before admitting a separate chart read.
-An HTTP request already in flight can still finish. The web app cannot
-change the observer schedule or create missing receipts.
+incident does not restart the timer. An HTTP request already in flight
+can still finish. The web app cannot change the observer schedule or
+create missing receipts.
+
+For each enabled public chart with a matching observer, the first
+22 seconds after a five-minute close are reserved for the collector.
+It normally starts at +15 seconds. The extra seven seconds allow time
+for the price and news receipt to reach the local ledger. During this
+window, the page shows **모의 원장 대기** and schedules a refresh.
+The previous close keeps its timestamp and a delayed label. A cold
+start still labels historical data. Unpaired charts, offline ledgers
+and the independent news feed keep their existing schedules.
+
+The first report request for the close fixes the remaining delay using
+a monotonic clock. Repeated refreshes cannot extend it. A local audit
+started just before the close can run again at +22 seconds even if
+less than 30 seconds have elapsed. Public request intervals are never
+shortened. At +22 seconds, or the first page poll if later, the scheduler
+allows an in-flight audit up to five more seconds before admitting a
+separate chart read. A missing or slow receipt can still require that
+read. A verified rate limit takes priority over the scheduled wait.
 
 When the audit has at least 200 continuous candles, the chart can use
 the latest 200–220 rows from the same venue. The latest close must be
@@ -261,8 +277,12 @@ establish that a venue has recovered.
 The page notice and frozen report identify the venue, reason and approximate
 remaining wait. `market_waits` in the API and JSON export is keyed by
 venue and contains only active waits at the server's `asof` time.
-Each entry includes `source` (chart or audited observer), a fixed reason
+Each entry includes `source` (chart, audited observer or schedule), a fixed reason
 code and `remaining_seconds` rounded up, or null for a suspended request.
+The additional `SCHEDULE` source with reason `POLL_SCHEDULE` marks the
+normal wait for the collector. It does not count as a failed attempt.
+The countdown changes on the live page. An open report and its JSON
+retain the estimate at the time of issue.
 Raw response messages, headers and URLs are excluded.
 
 ### Rejected chart reads and recovery
