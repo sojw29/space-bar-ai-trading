@@ -298,6 +298,10 @@ class ObservationLogTests(unittest.TestCase):
             fetch.assert_not_called()
         report = app.report()
         self.assertEqual(report["failed"],[])
+        for view in report["observations"].values():
+            self.assertEqual(view["chart_check"],dict(bars=200, direct=2, backfilled=163, warmup=35,
+                                                      source="LEDGER", status="MATCHED", differences=0))
+        self.assertNotIn("_price_window",json.dumps(report))
         coverage = report["observations"]["bybit"]["chart_coverage"]
         self.assertEqual(coverage["bars"],144)
         self.assertEqual(coverage["recovered_close_ms"],
@@ -616,6 +620,42 @@ class ObservationLogTests(unittest.TestCase):
             app.update("market")
             fetch.assert_called_once_with("BTCUSDT","bybit")
         self.assertNotIn("observed_utc",app.latest)
+        audited = app.report()["observations"]["bybit"]
+        self.assertEqual(audited["chart_reuse_blocker"],"MISSING_MARKET_CLOCK")
+        self.assertEqual(audited["chart_check"],dict(bars=200, direct=2, backfilled=164, warmup=34,
+                                                    source="PUBLIC", status="MATCHED", differences=0))
+
+    def test_chart_check_covers_old_candles_and_isolates_reference_revisions(self):
+        other = observation(self.root,"okx")
+        for venue in ("bybit","okx"):
+            observation(self.root,venue,164)
+        now = NOW+timedelta(minutes=820)
+        app = Research(history(2016), public=True, compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        raw = market(164)
+        with patch("agents.analysis_app.fetch_public",side_effect=[raw,okx(raw["result"]["list"][1:])]):
+            app.update("market")
+            app.update("reference")
+        for venue in ("bybit","okx"):
+            app.update(venue)
+        first = app.reference["bars"][0]
+        first["high"] += 1
+        first["volume"] += 1
+        app.reference["bars"][48]["low"] -= 1
+        views = app.report()["observations"]
+        self.assertEqual(views["bybit"]["chart_check"]["status"],"MATCHED")
+        self.assertEqual(views["okx"]["chart_check"],dict(bars=200, direct=2, backfilled=163, warmup=35,
+                         source="PUBLIC", status="DIFFERENT", differences=2, fields=["high","volume"],
+                         first_close_ms=first["timestamp_ms"]+300000))
+        app.reference["close_ms"] -= 300000
+        self.assertNotIn("chart_check",app.report()["observations"]["okx"])
+        app.clock = lambda:now+timedelta(minutes=5)
+        expired = app.report()["observations"]
+        for view in expired.values():
+            self.assertNotIn("chart_check",view)
+            self.assertNotIn("_price_window",view)
 
     def test_chart_review_requires_a_verified_current_bybit_ballot_and_its_exact_window(self):
         seed = workspace_seed()
@@ -631,6 +671,10 @@ class ObservationLogTests(unittest.TestCase):
         with patch("agents.analysis_app.fetch_public",return_value=market()):
             app.update("market")
         primary = app.latest
+        short = app.report()["observations"]["bybit"]
+        self.assertEqual(short["chart_reuse_blocker"],"SHORT_HISTORY")
+        self.assertEqual(short["chart_check"],dict(bars=55, direct=1, backfilled=0, warmup=54,
+                                                 source="PUBLIC", status="MATCHED", differences=0))
         with patch("agents.analysis_observers.summarize",side_effect=AssertionError("replay")):
             report = app.report()
         self.assertEqual(report["observations"]["bybit"]["chart_review"],"MATCHED")

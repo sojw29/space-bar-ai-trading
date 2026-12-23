@@ -798,6 +798,55 @@ def check_journal_refresh(page, app):
     expect(home).not_to_contain_text("Bybit 예측")
 
 
+def check_price_comparison(page, app):
+    """Only the comparison changes while the chart and issued report stay fixed."""
+    response = deepcopy(app.report())
+    response["source"] = "BYBIT"
+    peer = response["observations"]["okx"]
+    peer["chart_reuse_blocker"] = "SHORT_HISTORY"
+    check = dict(bars=55, direct=1, backfilled=0, warmup=54, source="PUBLIC",
+                 status="DIFFERENT", differences=2, fields=["high","volume"],
+                 first_close_ms=peer["close_ms"]-54*300000)
+    peer["chart_check"] = check
+    evidence = page.locator("#price-checks")
+    sheet = page.locator("#report-price-checks")
+    refresh = page.locator("#refresh")
+    with patch.object(app,"report",return_value=response):
+        refresh.click()
+        expect(page.locator("#notice")).to_contain_text("OKX 시세 불일치")
+        page.locator("#quality summary").tap()
+        expect(evidence).to_be_visible()
+        expect(evidence).to_contain_text("55봉 중 2개 불일치")
+        expect(evidence).to_contain_text("16:30 KST 마감 · 고가, 거래량")
+        expect(evidence).to_contain_text("별도 조회 · 직접 관측 1개 · 복구 0개 · 초기 자료 54개")
+        expect(evidence).to_contain_text("최소 200봉 필요")
+        page.locator("#zone").click()
+        expect(evidence).to_contain_text("07:30 UTC")
+        page.locator("#zone").click()
+        page.locator("#quality summary").tap()
+        page.locator("#export").click()
+        expect(sheet).to_contain_text("16:30 KST")
+        peer["chart_check"] = dict(check,fields=["bad"])
+        refresh.click()
+        expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
+        expect(sheet).to_contain_text("55봉 중 2개 불일치")
+        page.locator("#reissue").click()
+        expect(sheet).to_be_hidden()
+        peer["chart_check"] = dict(bars=55, direct=1, backfilled=0, warmup=54,
+                                   source="PUBLIC", status="MATCHED", differences=0)
+        refresh.click()
+        expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
+        page.locator("#reissue").click()
+        expect(sheet).to_contain_text("55봉 일치")
+        page.locator('nav [href="#home"]').click()
+        expect(evidence).to_contain_text("55봉 일치")
+        peer["status"] = "DELAYED"
+        refresh.click()
+        expect(evidence).to_have_text("")
+    refresh.click()
+    expect(refresh).to_be_enabled()
+
+
 def check_received_chart(page, app):
     """A malformed chart must never replace the previous report or price."""
     original = app.report()
@@ -1784,6 +1833,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
             check_idle_clock(page)
+            check_price_comparison(page,app)
             check_journal_refresh(page,app)
             check_received_chart(page,app)
             check_csv_interruption(page,app)

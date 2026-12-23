@@ -259,12 +259,62 @@ function continuityText(record) {
 }
 
 let qualityKey
-function quality() {
+const priceFields={timestamp_ms:'시각',open:'시가',high:'고가',low:'저가',close:'종가',volume:'거래량'}
+function validPriceCheck(key,view,now) {
+  const c=view.chart_check, end=view.close_ms
+  if (!c || view.status!=='CURRENT' || !currentBar(now) || data.source!=='BYBIT' ||
+      end!==data.market.close_ms || !Number.isSafeInteger(end)) return false
+  const chart=key==='bybit'?data.market:visibleComparison(now)
+  if (key==='okx' && chart.status!=='PAIRED') return false
+  const {bars,direct,backfilled,warmup,differences,first_close_ms:first,fields}=c
+  if (c.source!==(chart.observed_utc?'LEDGER':'PUBLIC') ||
+      ![bars,direct,backfilled,warmup,differences,view.observations,view.backfilled].every(n=>Number.isInteger(n) && n>=0) ||
+      bars!==Math.min(200,54+view.observations+view.backfilled) ||
+      warmup!==Math.max(0,bars-view.observations-view.backfilled) ||
+      direct<1 || direct>view.observations || backfilled>view.backfilled || direct+backfilled+warmup!==bars) return false
+  if (c.status==='MATCHED') return differences===0 && first===undefined && fields===undefined
+  return c.status==='DIFFERENT' && differences>0 && differences<=bars &&
+    Number.isSafeInteger(first) && first%freshnessMs===0 && first>end-bars*freshnessMs &&
+    first<=end-(differences-1)*freshnessMs && Array.isArray(fields) && fields.length>0 &&
+    new Set(fields).size===fields.length && fields.every(f=>typeof f==='string' && Object.hasOwn(priceFields,f))
+}
+
+function priceEvidence(view) {
+  return JSON.stringify([view?.chart_check,view?.chart_reuse_blocker])
+}
+
+function showPriceChecks(id,views) {
+  const box=$(id), rows=[]
+  for (const [key,label] of Object.entries(venueLabel)) {
+    const view=views[key], c=view?.chart_check
+    if (!c) continue
+    const row=document.createElement('div'), title=document.createElement('b')
+    const line=text=>{
+      const span=document.createElement('span')
+      span.textContent=text
+      row.append(span)
+    }
+    row.classList.toggle('different',c.differences>0)
+    title.textContent=label+' · 모의 원장과 '+c.bars+'봉 '+(c.differences?'중 '+c.differences+'개 불일치':'일치')
+    row.append(title)
+    if (c.differences) line('첫 차이 · '+time(c.first_close_ms)+' '+$('zone').textContent+' 마감 · '+c.fields.map(f=>priceFields[f]).join(', '))
+    line((c.source==='LEDGER'?'원장 시세 재사용':'별도 조회')+' · 직접 관측 '+c.direct+'개 · 복구 '+c.backfilled+'개'+
+         (c.warmup?' · 초기 자료 '+c.warmup+'개':''))
+    if (view.chart_reuse_blocker==='MISSING_MARKET_CLOCK') line('거래소 응답 시각이 없어 원장 시세 재사용 불가')
+    if (view.chart_reuse_blocker==='SHORT_HISTORY') line('원장 시세 재사용에 최소 200봉 필요')
+    rows.push(row)
+  }
+  box.hidden=!rows.length
+  box.replaceChildren(...rows)
+}
+
+function quality(views) {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity)].join('/')
+  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity),...Object.values(views).map(priceEvidence)].join('/')
   if (qualityKey===key) return
   qualityKey=key
+  showPriceChecks('price-checks',views)
   const continuity=$('chart-continuity')
   continuity.hidden=!data.chart_continuity
   continuity.textContent=continuityText(data.chart_continuity)
@@ -1380,6 +1430,10 @@ function visibleObservations(now=viewTime()) {
     else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+freshnessMs)) status='DELAYED'
     result[key]={...entry,status}
     if (status!=='CURRENT') delete result[key].chart_review
+    if (!validPriceCheck(key,result[key],now)) {
+      delete result[key].chart_check
+      delete result[key].chart_reuse_blocker
+    }
     if (key!=='bybit' || !validChartCoverage(result[key])) {
       delete result[key].chart_gaps
       delete result[key].chart_coverage
@@ -2445,7 +2499,12 @@ function health() {
   if (data?.chart_continuity?.status==='NO_OVERLAP') alerts.push(continuityText(data.chart_continuity))
   if (data?.status==='HISTORY') alerts.push(continuityText(data.chart_continuity)||'CSV에 기록된 과거 시점의 분석입니다.')
   else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
+  const views=data?visibleObservations():{}
   if (data && !lost && !checking) {
+    for (const [key,view] of Object.entries(views)) {
+      const check=view.chart_check
+      if (check?.differences) alerts.push(venueLabel[key]+' 시세 불일치 · 모의 원장과 '+check.differences+'개 봉의 값이 다릅니다.')
+    }
     alerts.push(...marketWaitMessages(data,elapsedMs(),current))
     for (const issue of chartIncidents(data.chart_incidents)) {
       if (!issue.recovered && !data.market_waits?.[issue.venue]) alerts.push(issue.alert)
@@ -2457,7 +2516,7 @@ function health() {
   if (data && page==='home') {
     updateModelWindow($('ballot-window'))
     ballotClock(current)
-    quality()
+    quality(views)
     observationHistory()
   }
   if (data && page==='meeting') updateModelWindow(document.querySelector('#model-review .model-window'))
@@ -2737,7 +2796,7 @@ function ledgerKey(view) {
   if (!view) return null
   if (!ledgerKeys.has(view)) {
     // The top-level status ages independently. Retain nested verification states.
-    const {status,chart_review,chart_coverage,...evidence}=view
+    const {status,chart_review,chart_coverage,chart_check,chart_reuse_blocker,...evidence}=view
     ledgerKeys.set(view,JSON.stringify(evidence,(key,value)=>key==='checked'?undefined:value))
   }
   return ledgerKeys.get(view)
@@ -2762,6 +2821,7 @@ function reportChanges(now) {
     const issued=frozen.observations[venue]
     if (observed[venue]?.status!==issued?.status || observed[venue]?.chart_review!==issued?.chart_review ||
         JSON.stringify(observed[venue]?.chart_coverage)!==JSON.stringify(issued?.chart_coverage) ||
+        priceEvidence(observed[venue])!==priceEvidence(issued) ||
         ledgerKey(data.observations?.[venue])!==ledgerKey(issued))
       changed.push(label+' 모의 원장')
   }
@@ -2852,7 +2912,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'변동성 한도 초과':'변동성 한도 이내')+'</p>'+
-    '<p id="report-continuity" hidden></p><p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
+    '<p id="report-continuity" hidden></p><div id="report-price-checks" class="price-checks" hidden></div><p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<div id="report-rules"><h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
@@ -2877,6 +2937,7 @@ function showReport() {
   appendModelRecord($('report-models'),market,frozen.observations.bybit)
   $('report-continuity').hidden=!frozen.chart_continuity
   $('report-continuity').textContent=continuityText(frozen.chart_continuity)
+  showPriceChecks('report-price-checks',frozen.observations)
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')

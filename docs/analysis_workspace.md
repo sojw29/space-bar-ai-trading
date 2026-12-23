@@ -2225,6 +2225,27 @@ It covers lazy loading, six votes and the reviewed conclusion, label
 bounds, camera changes, a lost and restored graphics context, stale
 market data, recovery, and a browser without WebGL 2.
 
+### Checking each venue's chart against its own paper ledger
+
+**시세 검증** and the issued report show a separate comparison for
+each current venue. The server checks the common suffix of up to 200
+completed candles for exact timestamp, open, high, low, close and
+volume equality. OKX requires a current aligned comparison. An expired
+or failed observation cannot establish agreement. The response exposes
+the counts of direct observations, reconstructed bars and warm-up bars
+in `observations[venue].chart_check`. A difference counts once per bar.
+Only the first affected ledger close and field names accompany the
+count. The raw ledger window stays private.
+
+**별도 조회** means a separate public request to the same venue.
+**원장 시세 재사용** uses the ledger itself and cannot independently
+corroborate those prices. Short histories and legacy Bybit receipts
+without a market clock can be compared but cannot supply the chart.
+A missing check is inconclusive. A match can include reconstructed
+candles, so it does not certify uninterrupted collection, journal
+agreement or trading performance. The display never changes the
+forecast, the simulated book or the chart's admission checks.
+
 ### Comparing the chart with the paper forecast journal
 
 When the public Bybit chart and its local forecast journal are both
