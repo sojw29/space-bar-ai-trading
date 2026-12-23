@@ -267,7 +267,10 @@ class FeedFailureTests(TestCase):
         self.assertEqual(report["backfilled"],1)
         self.assertEqual(health["failure_runs"],report["readiness"]["failure_runs"])
         last = health["failure_runs"]["latest"]
-        self.assertEqual((last["failures"],last["recovery"],last["elapsed_ms"]),(2,"LATER_SLOT",300000))
+        # The rate limit arrived ten seconds after the first timeout.
+        # The next request must wait a full bar from this second failure.
+        self.assertEqual(self.waits,[305,10,300])
+        self.assertEqual((last["failures"],last["recovery"],last["elapsed_ms"]),(2,"LATER_SLOT",310000))
         self.assertEqual((last["first_code"],last["last_code"]),("MARKET_TIMEOUT","MARKET_RATE_LIMITED"))
         self.assertFalse(report["readiness"]["unattended_approved"])
 

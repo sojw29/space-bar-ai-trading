@@ -2145,8 +2145,8 @@ function marketWaitMessages(waits,elapsed=0) {
         (seconds>0?'약 '+count(seconds)+'초 후 확인':'관측 결과 확인 중'))
       continue
     }
-    const source=wait.source==='OBSERVER'?'관측기 요청 제한':
-      wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':'요청 제한'
+    const source=wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':
+      wait.source==='OBSERVER'?'관측기 요청 제한':'요청 제한'
     const duration=remaining===null?'자동 요청 중지':seconds>0?
       '약 '+count(seconds)+'초 후 요청 가능':'대기 종료 여부 확인 중'
     messages.push(label+' 차트 · '+source+' · '+duration)

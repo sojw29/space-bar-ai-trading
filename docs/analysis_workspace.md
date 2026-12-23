@@ -231,7 +231,13 @@ requests to that chart for the lifetime of this process.
 An enabled local observer can also report a rate limit. After verifying
 its journal of poll attempts, the preview respects the remaining part of
 the same five-minute wait from the last failed poll. Re-reading the
-incident does not restart the timer. An HTTP request already in flight
+incident does not restart the timer. A verified HTTP 429 or 503
+`retry_after_seconds` hint also sets a minimum from that receipt.
+The chart applies only the remaining delay for its own venue. It reports
+a 503 as a temporary outage and suspends requests for a null delay.
+The observer and chart use the same date and delay parser. See
+[paper observation timing](paper_room.md) for journal compatibility.
+An HTTP request already in flight
 can still finish. The web app cannot change the observer schedule or
 create missing receipts.
 

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from email.utils import format_datetime
 from pathlib import Path
 import tempfile
 import unittest
@@ -104,6 +105,58 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("private", encode(records))
         self.assertEqual(self.waits, [10])
         self.assertEqual(calls.call_count, 3)
+
+    def test_limit_wait_is_from_response_not_dispatch_and_survives_consumer_pause(self):
+        for exc in (ValueError("MARKET_RATE_LIMITED"), HTTPError("private",429,"private",{},None)):
+            self.time = NOW
+            self.waits.clear()
+            def collect(path,provider,clock):
+                if self.time == NOW:
+                    self.time += timedelta(seconds=8,microseconds=123456)
+                    raise exc
+                return {"poll_utc":clock().isoformat()}
+            stream = monitor(self.path,provider="bybit",polls=2,collect=collect,
+                             clock=lambda:self.time,sleep=self.sleep,retry_once=True)
+            failure = next(stream)
+            self.assertNotIn("retry_after_seconds",failure)
+            self.time += timedelta(seconds=50)
+            self.assertEqual(next(stream)["poll_utc"],
+                             (NOW+timedelta(seconds=308,microseconds=123456)).isoformat())
+            self.assertEqual(self.waits,[250])
+
+    def test_server_delay_bounds_retry_and_next_regular_slot(self):
+        for status,header,waits in (
+            (503,"35",[35]),
+            (503,format_datetime(NOW+timedelta(seconds=35),usegmt=True),[35]),
+            (503,"3",[10]), (503,"invalid",[10]), (503,"290",[305]),
+            (503,"595",[605]), (429,"720",[720]), (429,"42",[305]),
+        ):
+            with self.subTest(status=status,header=header):
+                self.time = NOW
+                self.waits.clear()
+                exc = HTTPError("private",status,"private",{"Retry-After":header},None)
+                def fetch(path,provider,clock):
+                    if self.time==NOW:
+                        raise exc
+                    return {"poll_utc":clock().isoformat()}
+                rows = self.run_polls(fetch,count=1 if waits[0]<290 else 2)
+                self.assertEqual(self.waits,waits)
+                self.assertEqual(len(rows),2)
+                self.assertNotIn("private",encode(rows))
+                self.assertEqual(rows[-1]["poll_utc"],(NOW+timedelta(seconds=sum(waits))).isoformat())
+
+    def test_excessive_server_delay_stops_before_sleep_or_second_request(self):
+        for value in ("9"*13,"999999999999","90000"):
+            exc = HTTPError("private",503,"private",{"Retry-After":value},None)
+            fetch = Mock(side_effect=exc)
+            stream = monitor(self.path,provider="okx",polls=2,collect=fetch,
+                             clock=lambda:self.time,sleep=self.sleep,retry_once=True)
+            row = next(stream)
+            self.assertNotIn("private",encode(row))
+            with self.assertRaisesRegex(RuntimeError,"POLL_RETRY_DEFERRED"):
+                next(stream)
+            fetch.assert_called_once()
+            self.assertEqual(self.waits,[])
 
     def test_do_not_retry_conflicting_data_refusals_or_unknown_failures(self):
         for error in (ValueError("REVISED_CLOSED_CANDLE"), ValueError("INVALID_MARKET_IDENTITY"),

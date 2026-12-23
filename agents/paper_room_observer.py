@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import json
+from math import inf
 import os
 import stat
 from pathlib import Path
@@ -17,6 +18,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS, validate
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars
 from agents.paper_room import LOOKBACK, POLICY, replay
 from agents.paper_room_checks import verify_risk
+from agents.paper_room_http import http_wait, poll_wait
 from agents.paper_room_news import collect_news, fetch_rss
 from agents.paper_room_outbox import pending
 from agents.paper_room_timing import MissedPollSlot, PollClock, slot_ms, wait_for_slot
@@ -243,9 +245,11 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
     """Poll now and then 15 seconds after each UTC five-minute boundary."""
     if type(polls) is not int or not 1 <= polls <= 289:
         raise ValueError("INVALID_POLL_COUNT")
-    previous = None
+    previous = cooldown = None
     for _ in range(polls):
-        started = clock() if previous is None else wait_for_slot(previous,POLL_OFFSET,clock,sleep)
+        started = clock() if previous is None else wait_for_slot(
+            previous,POLL_OFFSET,clock,sleep,cooldown=cooldown)
+        cooldown = None
         admitted = started
         for attempt in range(2 if retry_once else 1):
             dispatch = PollClock(clock, admitted)
@@ -260,21 +264,30 @@ def monitor(path, *, provider, polls, collect=observe, clock=utc_now, sleep=time
             except (OSError, HTTPException, ValueError) as exc:
                 code = failure_code(exc)
                 failed_at = previous = clock()
-                yield {"error": code, "poll_utc": failed_at.isoformat(),
-                       "orders_enabled": False, "strategy_approved": False}
-                if attempt or not retry_once or code not in TRANSIENT:
+                failure = {"error": code, "poll_utc": failed_at.isoformat(),
+                           "orders_enabled": False, "strategy_approved": False}
+                delay = poll_wait(code, failure)
+                if isinstance(exc,HTTPError):
+                    hint = http_wait(exc,lambda:failed_at)
+                    if hint > delay:
+                        delay = hint
+                        failure["retry_after_seconds"] = None if hint == inf else hint
+                cooldown = (failed_at,delay) if delay else None
+                yield failure
+                if attempt or not retry_once or code not in TRANSIENT or delay >= INTERVAL_MS//1000:
                     break
                 # The consumer may pause while persisting the failure. Never
                 # initiate the retry in a new bar or after a clock regression.
                 before = clock()
-                due = before + timedelta(seconds=RETRY_DELAY)
+                due = max(before + timedelta(seconds=RETRY_DELAY),failed_at + timedelta(seconds=delay))
                 if not started <= failed_at <= before or slot_ms(due) != slot_ms(started):
                     break
-                sleep(RETRY_DELAY)
+                sleep((due-before).total_seconds())
                 admitted = clock()
                 if admitted < due or slot_ms(admitted) != slot_ms(started):
                     break
             else:
+                cooldown = None
                 previous = datetime.fromisoformat(poll["poll_utc"])
                 yield poll
                 break

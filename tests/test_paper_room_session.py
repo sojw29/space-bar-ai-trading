@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from agents import paper_room_session as session
 from agents.paper_room_audit import audit
@@ -153,6 +154,23 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.review()["unsuccessful"],1)
         self.assertEqual(self.review()["consecutive_checks"],1)
         self.assertEqual(audit(self.book,poll_log=self.polls)["backfilled"],1)
+
+    def test_supervised_restart_respects_http_deadline_across_skipped_slot(self):
+        self.cycles()
+        outage = HTTPError("private",429,"private",{"Retry-After":"610"},None)
+        failed, = self.cycles(collect=Mock(side_effect=outage),retry_once=True)
+        self.assertEqual((failed["poll_failures"],failed["new_forecast"]),(1,False))
+        self.assertNotIn("private",self.polls.read_text())
+        report = session.snapshot(self.book,poll_log=self.polls,clock=self.now.timestamp)
+        self.assertEqual(report["readiness"]["recovery_capacity"]["backfill_bars"],2)
+        recovered, = self.cycles(**self.pins(failed))
+        self.assertEqual(self.requests,[NOW.replace(minute=15,second=25)])
+        self.assertEqual((recovered["status"],recovered["missing_slots"]),("VERIFIED",1))
+        result = audit(self.book,poll_log=self.polls)
+        self.assertEqual((result["backfilled"],result["observations"]),(2,2))
+        health = result["poll_health"]
+        self.assertEqual((health["attempts"],health["uninterrupted_bars"]),(3,1))
+        self.assertEqual(health["failure_runs"]["latest"]["elapsed_ms"],610000)
 
     def test_bad_market_number_is_logged_and_supervised_without_stopping_the_cycle(self):
         self.cycles()

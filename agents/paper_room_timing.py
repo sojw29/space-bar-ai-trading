@@ -41,17 +41,38 @@ class PollClock:
         return now
 
 
-def wait_for_slot(previous, offset_seconds, clock, sleep, *, not_before=None):
+def cooldown_deadline(cooldown, now):
+    """Return the retry time or suspend waits beyond the observation day."""
+    stamp, delay = cooldown
+    if delay - (now-stamp).total_seconds() > 86400:
+        return None
+    return stamp + timedelta(seconds=delay)
+
+
+def wait_for_slot(previous, offset_seconds, clock, sleep, *, not_before=None, cooldown=None):
     """Wait for the earliest still available slot after the last attempt."""
     earliest = slot_ms(previous)+INTERVAL_MS
     now = clock()
     if now.tzinfo is None or now < previous or (not_before is not None and now < not_before):
         raise RuntimeError("CLOCK_ROLLBACK")
+    retry_at = None
+    if cooldown:
+        stamp, _ = cooldown
+        # A failed slot may still need its supervision check. Only a later
+        # slot can initiate another market read. Never hold a writer lock
+        # on an unbounded server delay beyond a full observation day.
+        if max(earliest,slot_ms(now)) > slot_ms(stamp):
+            retry_at = cooldown_deadline(cooldown,now)
+            if retry_at is None:
+                raise RuntimeError("POLL_RETRY_DEFERRED")
+            earliest = max(earliest,slot_ms(retry_at))
     # A suspended process can wake in a later slot before its target offset.
     # Allow one realignment, never a burst of reads for elapsed slots.
     for attempt in range(3):
         target = max(earliest,slot_ms(now))
         due = _EPOCH+timedelta(milliseconds=target,seconds=offset_seconds)
+        if retry_at:
+            due = max(due,retry_at)
         if now >= due:
             return now
         if attempt == 2:

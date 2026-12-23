@@ -1126,12 +1126,13 @@ function showRecoveryCapacity(data){
   if (![slot,gap,bars,attempts,normal,retry].every(valid) || slot%300000 ||
       (rows!==null && !valid(rows)) || retry>normal || normal>Math.min(bars,attempts)) throw Error();
   const limits = [];
+  if (data.retry_deferred) limits.push('거래소 요청 대기 중');
   if (!normal) limits.push('수집 공간 부족');
   else if (!retry) limits.push('재시도 공간 부족');
   if (rows===0) limits.push('점검 로그 가득 참');
   title.classList.toggle('warning',limits.length>0);
   title.textContent = ['복구 후 남는 수집 한도',...limits].join(' · ');
-  $('recovery-slot').textContent = '다음 수집 구간 '+utc(slot)+' 기준 · 누락 봉 '+fmt(gap,0)+'개 복구 필요';
+  $('recovery-slot').textContent = data.retry_deferred ? '자동 수집 보류 · 저장 공간만 표시합니다' : '다음 수집 구간 '+utc(slot)+' 기준 · 누락 봉 '+fmt(gap,0)+'개 복구 필요';
   metrics('recovery-counts',[
     ['남은 봉 저장 공간',fmt(bars,0)+'개'],['남은 수집 로그',fmt(attempts,0)+'줄'],
     ['재시도 끔',fmt(normal,0)+'회'],['재시도 1회 허용',fmt(retry,0)+'회'],

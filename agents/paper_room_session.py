@@ -17,6 +17,7 @@ from agents.paper_room_checkpoint import (
 )
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_forward_votes import RECORD_OFFSET, record
+from agents.paper_room_http import pending_cooldown
 from agents.paper_room_monitor import snapshot
 from agents.paper_room_observer import POLL_OFFSET, encode, file_identity, observe, utc_now, writer_lock
 from agents.paper_room_outbox import restore_locked
@@ -121,7 +122,7 @@ def _cycle(inputs, log, session, provider, previous, receipts, clock, sleep, col
         if receipts and receipts["supervision"][0]>=MAX_BARS*4:
             raise ValueError("SESSION_CAPACITY_REACHED")
         last = index.last_checked or clock()-timedelta(seconds=PERIOD)
-        now = wait_for_slot(last,POLL_OFFSET,clock,sleep)
+        now = wait_for_slot(last,POLL_OFFSET,clock,sleep,cooldown=pending_cooldown(report["poll_health"]))
         target = datetime.fromtimestamp(slot_ms(now)//1000,timezone.utc)
         market_ok()
         votes_ok()

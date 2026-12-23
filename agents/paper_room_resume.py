@@ -13,6 +13,7 @@ from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room_audit import audit
 from agents.paper_room_backfill import missing_prefix
 from agents.paper_room_checkpoint import SessionPrefix, encode_reference_checkpoint, parse_reference_checkpoint
+from agents.paper_room_http import pending_cooldown
 from agents.paper_room_observer import POLL_OFFSET, encode, file_identity, monitor, observe, utc_now, writer_lock
 from agents.paper_room_outbox import acknowledge, append_synced, connect, prefix_digest, restore_locked, stage, verify_staged
 from agents.paper_room_storage import recovery_capacity
@@ -106,7 +107,8 @@ def resume(database, poll_log, *, provider, polls, retry_once=False, bridge_gap=
             raise RuntimeError("SESSION_HISTORY_CHANGED")
         # Avoid a duplicate after restarting during a completed poll's slot.
         # A late restart can still capture the currently eligible candle.
-        due = wait_for_slot(last,POLL_OFFSET,clock,sleep,not_before=session.now)
+        due = wait_for_slot(last,POLL_OFFSET,clock,sleep,not_before=session.now,
+                            cooldown=pending_cooldown(health))
 
         def stage_poll(db,item):
             stage(db,expected[1][2],digest,(encode(item)+"\n").encode("utf-8"))
