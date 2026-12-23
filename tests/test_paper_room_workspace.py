@@ -968,7 +968,10 @@ class WorkspaceTests(unittest.TestCase):
                 patch("agents.analysis_app.Thread"):
             self.assertEqual(self.app.report()["pending"],["bybit","news","reference"])
             self.app.update("bybit")
-            self.assertEqual(self.app.report()["market_waits"]["bybit"],
+            report = self.app.report()
+            self.assertEqual(report["observations"]["bybit"]["status"],"FAILED")
+            self.assertNotIn("coverage",report["observations"]["bybit"])
+            self.assertEqual(report["market_waits"]["bybit"],
                              dict(source="OBSERVER",reason="MARKET_RATE_LIMITED",remaining_seconds=270))
             tick.return_value=279
             self.app.update("bybit")

@@ -1749,6 +1749,7 @@ function recentCloses(bars) {
 }
 
 function coverageRuns(d,compact=false) {
+  if (!d.coverage) return ''
   const current=d.status==='CURRENT'
   const reasons={BACKFILL:'복구 후 집계 재시작',MARKET_FAILURE:'시세 수집 실패',NO_USABLE_FEED:'유효 뉴스 없음'}
   const duration=(s,short=false)=>{

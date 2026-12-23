@@ -574,11 +574,12 @@ def observation_status(view, now, *, primary=None):
     result = dict(view, status=status)
     # Freeze both deficits at the audited poll. Browser time and journal
     # verification time cannot extend a streak or change a day verdict.
-    result["coverage"] = {
-        name: dict(run, remaining_bars=max(0, view["required_bars"] - run["bars"]),
-                   remaining_seconds=max(0, COVERAGE_SECONDS - run["elapsed_seconds"]))
-        for name, run in view["coverage"].items()
-    }
+    if "coverage" in view:
+        result["coverage"] = {
+            name: dict(run, remaining_bars=max(0, view["required_bars"] - run["bars"]),
+                       remaining_seconds=max(0, COVERAGE_SECONDS - run["elapsed_seconds"]))
+            for name, run in view["coverage"].items()
+        }
     result.pop("_chart", None)
     result.pop("_daily_rows", None)
     key = result.pop("_meeting_key", None)
