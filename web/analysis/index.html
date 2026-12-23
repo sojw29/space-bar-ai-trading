@@ -62,7 +62,7 @@
         </div>
         <div id="candle" hidden>
           <div class="row">
-            <b id="candle-time"></b>
+            <span>시작 <b id="candle-time" tabindex="-1"></b></span>
             <div role="group" aria-label="선택한 봉 이동">
               <button id="earlier" aria-label="이전 5분봉">‹</button>
               <button id="later" aria-label="다음 5분봉">›</button>
@@ -71,6 +71,7 @@
           </div>
           <div id="candle-values" role="status" aria-atomic="true"></div>
           <div id="candle-ballot" role="status" aria-atomic="true" hidden></div>
+          <div id="candle-links" role="group" aria-label="채점 제외 근거" hidden></div>
         </div>
         <div id="stats" class="stats"></div>
         <details id="studies">

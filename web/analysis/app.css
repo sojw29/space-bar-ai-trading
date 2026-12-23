@@ -101,6 +101,13 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .candle-scores>*{background:#fff;border-radius:5px;padding:4px 0}
 .candle-scores strong{background:#dce7ff;color:#193f9b}
 #candle-ballot p{border-top:1px solid #d0dcf4;padding-top:7px;word-break:keep-all}
+#candle-links{display:grid;gap:5px;margin-top:10px;font-size:12px;color:#425472;line-height:1.55;word-break:keep-all;overflow-wrap:anywhere}
+#candle-links b{font-size:13px;color:#814600}
+#candle-links>div,#candle-links button{display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;width:100%;height:auto;min-height:42px;border-radius:8px;padding:7px 10px;font-size:12px}
+#candle-links button{color:#2146a4;background:white;border:1px solid #d5e0f7}
+#candle-links button:enabled:hover{color:#173889;background:#f7faff;border-color:#91aff5}
+#candle-links button:after{content:"";width:6px;height:6px;transform:rotate(45deg);border:solid currentColor;border-width:1.5px 1.5px 0 0}
+#candle-links span:first-child{font-weight:700;margin-right:auto}
 #tip{line-height:1.45}
 #chart-coverage>div{display:flex;gap:6px;flex-wrap:wrap}
 #jump-proposal{color:#2446ae;background:#eaf0ff;border-radius:9px;font-weight:650;padding:4px 11px;min-height:38px}
