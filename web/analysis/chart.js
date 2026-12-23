@@ -512,8 +512,10 @@ function outcomeDetails(close) {
   const clock=relativeClock(close)
   const title=document.createElement('b'), prices=document.createElement('p')
   title.textContent='30분 가격 변화 · '+label+' '+(w.move_pct>0?'+':'')+number(w.move_pct,4)+'%'
-  prices.textContent='시가 '+clock(w.start_ms)+'\u00a0'+number(w.start_open)+' → '+
-    clock(w.end_ms)+'\u00a0'+number(w.end_open)+'\u00a0USDT'
+  const from=document.createElement('span'), to=document.createElement('span')
+  from.textContent='시가 '+clock(w.start_ms)+' '+number(w.start_open)
+  to.textContent='→ '+clock(w.end_ms)+' '+number(w.end_open)+' USDT'
+  prices.append(from,' ',to)
   const table=document.createElement('table')
   const head=table.createTHead().insertRow()
   for (const text of ['분석가',label+' 예측 확률','브라이어 점수']) {

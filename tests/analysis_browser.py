@@ -431,6 +431,8 @@ def check_chart_outcome(page, app, original):
         expect(page.locator("#candle-values")).to_contain_text("20:20 마감")
         expect(outcome).to_contain_text("시가 20:25")
         expect(outcome).to_contain_text("20:55")
+        expect(outcome.locator("p span")).to_have_text(
+            [f"시가 20:25 {start:,.2f}",f"→ 20:55 {stop:,.2f} USDT"])
         expect(outcome).to_contain_text("결과 확인 21:00")
         expect(outcome).to_contain_text(f"{100*move:+.4f}%" if move else "0.0000%")
         for name,vote in ballot["votes"].items():
