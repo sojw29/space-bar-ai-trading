@@ -29,3 +29,9 @@ the research screen and remains blocked for unattended paper operation.
 the Korean desktop and mobile workspace, local model review, five-minute
 chart, public headlines and two cost scenarios. Its separate server
 defaults to offline CSV research and loopback access.
+
+To reuse the desktop collector's BTC file offline, run
+`python -m agents.analysis_app --desktop-history data/history/BTC_5m.csv`
+and open http://127.0.0.1:3000/. The workspace checks the entire file
+and analyzes the latest 10,000 bars or all available bars if fewer.
+It needs at least 2,016 completed five-minute bars.

@@ -21,6 +21,7 @@ from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
+from agents.analysis_history import read_desktop_history
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests
 from agents.analysis_observers import ObservationLog, observation_status
@@ -786,7 +787,10 @@ def handler(research, accounts=None, *, three_dir=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--history", type=Path, required=True, help="BTCUSDT 5m CSV, at least 2016 bars")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--history", type=Path, help="BTCUSDT 5m V244 CSV with timestamp_ms, at least 2016 bars")
+    inputs.add_argument("--desktop-history", type=Path,
+                        help="Offline BTC_5m.csv with epoch seconds. Validate all rows and use up to the latest 10000 bars")
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--compare-okx", action="store_true",
                         help="Compare public BTC-USDT-SWAP closes without using them for decisions")
@@ -808,6 +812,8 @@ def main():
     args = parser.parse_args()
     if args.cloud_preview and not os.environ.get("CODEX_PREVIEW_HOST"):
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
+    if args.desktop_history and args.public:
+        parser.error("--desktop-history is offline only. Use --history with verified Bybit data for --public")
     if args.compare_okx and not args.public:
         parser.error("--compare-okx requires --public")
     if args.training_btc and not args.public:
@@ -823,10 +829,16 @@ def main():
         if observer:
             observers[venue] = observer + (journal or [])
     training = read_history(args.training_btc) if args.training_btc else None
-    app = Research(read_history(args.history), public=args.public, compare_okx=args.compare_okx,
+    if args.desktop_history:
+        history, total = read_desktop_history(args.desktop_history, now=utc_now())
+    else:
+        history = read_history(args.history)
+    app = Research(history, public=args.public, compare_okx=args.compare_okx,
                    training=training, daily=args.daily_review,
                    observers=observers,
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
+    if args.desktop_history:
+        app.quality["desktop"] = dict(input_bars=total, excluded_bars=total-len(history), timestamp_unit="seconds")
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")

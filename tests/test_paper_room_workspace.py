@@ -1,5 +1,6 @@
 from copy import copy
-from datetime import timedelta
+import csv
+from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from urllib.error import HTTPError, URLError
 from ssl import SSLError
@@ -14,6 +15,9 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from agents.analysis_history import read_desktop_history
+from agents.historical_ohlcv_quality_v244 import MAX_BARS, read_history
+from agents.paper_room import replay
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_folds import chronological_screen
@@ -41,6 +45,104 @@ def workspace_seed():
     rows = seed_data()
     rows[-218:] = completed_bars("BTCUSDT",lambda _:market(),now=NOW,strict=True)[:-1]
     return rows
+
+
+class DesktopHistoryTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name)/"BTC_5m.csv"
+        self.rows = history(TRAIN_BARS)
+
+    def write(self, rows, *, column="timestamp"):
+        with self.file.open("w",newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow([column,"open","high","low","close","volume"])
+            for row in rows:
+                writer.writerow([row["timestamp_ms"]//1000]+[row[key] for key in ("open","high","low","close","volume")])
+
+    def test_seconds_exactly_match_the_analysis_contract_without_a_file_rewrite(self):
+        self.write(self.rows)
+        before = self.file.read_bytes()
+        bars, total = read_desktop_history(self.file,now=NOW)
+        self.assertEqual(total,TRAIN_BARS)
+        self.assertEqual(bars,self.rows)
+        self.assertEqual(self.file.read_bytes(),before)
+        with self.assertRaisesRegex(ValueError,"INVALID_CSV_SCHEMA"):
+            read_history(self.file)
+
+    def test_entire_large_export_is_checked_including_prefix_and_window_boundary(self):
+        rows = history(MAX_BARS+3)
+        self.write(rows)
+        bars,total = read_desktop_history(self.file,now=NOW)
+        self.assertEqual(total,MAX_BARS+3)
+        self.assertEqual(bars,rows[-MAX_BARS:])
+        for idx,change,reason in [(0,{"volume":-1},"INVALID_CANDLE_VALUE"),
+                                  (MAX_BARS,{"timestamp_ms":rows[MAX_BARS-1]["timestamp_ms"]},"NONCONTIGUOUS"),
+                                  (-1,{"high":float("nan")},"NONFINITE")]:
+            with self.subTest(idx=idx):
+                invalid = rows.copy()
+                invalid[idx] = dict(invalid[idx],**change)
+                self.write(invalid)
+                with self.assertRaisesRegex(ValueError,reason):
+                    read_desktop_history(self.file,now=NOW)
+
+    def test_bad_headers_mixed_units_incomplete_and_unclosed_inputs_do_not_pass(self):
+        self.write(self.rows)
+        raw = self.file.read_text()
+        stamp = str(self.rows[-1]["timestamp_ms"]//1000)
+        for content,reason in [(raw.replace("timestamp","timestamp_ms"),"INVALID_DESKTOP_CSV_SCHEMA"),
+                               (raw.replace("volume","open"),"INVALID_DESKTOP_CSV_SCHEMA"),
+                               (raw.replace(stamp,stamp+"000"),"EXPECTED_EPOCH_SECONDS"),
+                               (raw.replace(stamp,stamp+".5"),"EXPECTED_EPOCH_SECONDS"),
+                               (raw+"1,2,3\n","INVALID_CSV_ROW"),
+                               (raw.rstrip()+",1\n","INVALID_CSV_ROW"),
+                               (raw.rstrip().rsplit("\n",1)[0],"INVALID_HISTORY_LENGTH")]:
+            self.file.write_text(content)
+            with self.assertRaisesRegex(ValueError,reason):
+                read_desktop_history(self.file,now=NOW)
+        self.file.write_text(raw)
+        now = datetime.fromtimestamp(int(stamp)+299,timezone.utc)
+        with self.assertRaisesRegex(ValueError,"UNFINISHED_CANDLE"):
+            read_desktop_history(self.file,now=now)
+        for name in ["ETH_5m.csv","BTC_1m.csv","SOL_15m.csv"]:
+            with self.assertRaisesRegex(ValueError,"EXPECTED_BTC_5M"):
+                read_desktop_history(self.file.with_name(name),now=NOW)
+        with patch("agents.analysis_history.MAX_ROWS",TRAIN_BARS-1):
+            with self.assertRaisesRegex(ValueError,"HISTORY_ROW_LIMIT"):
+                read_desktop_history(self.file,now=NOW)
+        with patch("agents.analysis_history.file_identity",side_effect=[(1,2,3,4),(1,2,3,5)]):
+            with self.assertRaisesRegex(ValueError,"DESKTOP_HISTORY_CHANGED"):
+                read_desktop_history(self.file,now=NOW)
+
+    def test_desktop_mode_never_falls_back_to_public_or_combines_history_inputs(self):
+        from agents.analysis_app import main
+        for args in [["--public"],["--history","other.csv"],["--compare-okx"],["--training-btc","other.csv"]]:
+            with patch("sys.argv",["app","--desktop-history",str(self.file),*args]), \
+                    patch("sys.stderr"), patch("agents.analysis_app.WorkspaceServer") as server:
+                with self.assertRaises(SystemExit) as exc:
+                    main()
+                self.assertEqual(exc.exception.code,2)
+                server.assert_not_called()
+
+    def test_workspace_desktop_mode_reconciles_both_cost_scenarios(self):
+        from agents.analysis_app import main
+        self.write(self.rows)
+        with patch("sys.argv",["app","--desktop-history",str(self.file)]), \
+                patch("agents.analysis_app.WorkspaceServer") as server, \
+                patch("agents.analysis_app.handler") as serve, \
+                patch("agents.analysis_app.fetch_public",side_effect=AssertionError("offline")):
+            main()
+            self.assertEqual(server.call_args.args[0],("127.0.0.1",3000))
+            app = serve.call_args.args[0]
+            report = app.report()
+        self.assertEqual(report["history"]["desktop"],dict(input_bars=TRAIN_BARS,excluded_bars=0,timestamp_unit="seconds"))
+        self.assertEqual(report["status"],"HISTORY")
+        self.assertFalse(report["orders_enabled"] or report["validated_edge"])
+        self.assertNotIn(str(self.file),json.dumps(report))
+        self.assertEqual(report["market"],market_view(self.rows))
+        self.assertEqual([t["summary"] for t in app.trials],
+                         [replay(self.rows,stress=cost)["summary"] for cost in (False,True)])
 
 
 class DrawdownTests(unittest.TestCase):
