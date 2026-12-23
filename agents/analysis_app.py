@@ -109,6 +109,38 @@ def overlap_with(rows, history):
     return len(common), bool(common) and all(history[row["timestamp_ms"]] == row for row in common)
 
 
+def restore_history(view, now, history, archive, chart):
+    """Bridge only a disjoint daily window using a reconciled Bybit ledger."""
+    previous = next(reversed(history))
+    if (previous >= chart[0]["timestamp_ms"] or not view or "_daily_rows" not in view
+            or observation_status(view, now)["status"] not in ("CURRENT", "DELAYED")):
+        return history, None
+    source, rows, direct = view["_daily_rows"]
+    if (source != PROVIDERS["bybit"] or rows[-1]["timestamp_ms"] > chart[-1]["timestamp_ms"]
+            or view["close_ms"] != rows[-1]["timestamp_ms"] + INTERVAL_MS):
+        return history, None
+    # Replay has already checked continuity. Check both intersections in
+    # full, including the current signal, before using any earlier prices.
+    validate_candles(rows, now=now, min_bars=LOOKBACK)
+    common, matched = overlap_with(rows, history)
+    if not matched or not overlap_with(rows, {r["timestamp_ms"]:r for r in chart})[1]:
+        return history, None
+    if any(archive.get(r["timestamp_ms"], r) != r for r in rows):
+        return history, None
+    restored = dict(history)
+    indirect = 0
+    for index, row in enumerate(rows):
+        if previous < row["timestamp_ms"] < chart[-1]["timestamp_ms"]:
+            restored[row["timestamp_ms"]] = dict(row)
+            indirect += index not in direct
+    # The chart's signal never enters the historical inputs to its own fit.
+    through = next(reversed(restored))
+    if through < chart[0]["timestamp_ms"]:
+        return history, None
+    return restored, dict(previous_ms=previous, through_ms=through,
+                          bars=len(restored)-len(history), indirect=indirect, history_overlap=common)
+
+
 def advance_training(rows, advisory, history):
     """Stage a bounded, contiguous history. Publish only with the verified Bybit slot."""
     cutoff = advisory.tail[-1]["timestamp_ms"]
@@ -285,7 +317,7 @@ class Research:
             return None
         return rows, received
 
-    def read_market(self, provider="bybit", *, before=None):
+    def read_market(self, provider="bybit", *, before=None, book=None):
         before = before or self.clock()
         cached = self.observed_window(provider, before)
         if cached:
@@ -309,9 +341,11 @@ class Research:
             # Never evaluate the Bybit training panel on the reference feed.
             return view, None
         fit, history = self.advisory, self.training
-        staged = None
+        staged = recovery = None
         if self.daily:
             try:
+                if self.public:
+                    history, recovery = restore_history(book, before, history, self.history, bars)
                 staged = advance_training(bars, fit, history)
             except (ValueError, ArithmeticError, RuntimeError):
                 # Do not publish partial training state or use an expired fit.
@@ -321,6 +355,11 @@ class Research:
         else:
             view["models"], view["model_check"] = model_review(
                 bars, view["meeting"], staged[0] if staged else fit, history)
+        if recovery:
+            if view["models"] is None:
+                staged = None
+            else:
+                view["model_check"]["recovery"] = recovery
         if self.daily:
             view["model_check"]["daily"] = True
         view["quality"] = len(bars)
@@ -409,7 +448,8 @@ class Research:
         try:
             if key in self.observers:
                 chart_enabled = self.public and (key=="bybit" or self.compare_okx)
-                view = self.observers[key].read(self.clock, with_chart=chart_enabled)
+                view = self.observers[key].read(self.clock, with_chart=chart_enabled,
+                    with_training=chart_enabled and self.daily and key=="bybit")
                 with self.lock:
                     if chart_enabled:
                         self.market_waits.observed(key, view, monotonic())
@@ -422,12 +462,19 @@ class Research:
                 with self.lock:
                     if self.market_waits.active(CHART_VENUES[key], monotonic()):
                         return
+                    book = self.observations.get("bybit") if key=="market" and self.daily else None
                 started = self.clock()
-                result, staged = self.read_market(CHART_VENUES[key],before=started)
+                result, staged = self.read_market(CHART_VENUES[key],before=started,book=book)
             else:
                 result = self.read_news()
             with self.lock:
                 if key in ("market","reference"):
+                    if ("recovery" in result["model_check"] and
+                            book is not self.observations.get("bybit")):
+                        # The audit changed during inference. Keep the rule
+                        # chart, discard the proposed refit and recovered rows.
+                        result["models"] = staged = None
+                        result["model_check"] = dict(status="UNVERIFIED", daily=True, used_for_book=False)
                     self.publish_market(key, result)
                     venue = CHART_VENUES[key]
                     issue = self.chart_incidents.get(venue)

@@ -1004,10 +1004,40 @@ Add `--daily-review` to `--public --training-btc ...` to retain a
 rolling window in memory. This is optional and never writes to the
 seed, journal or backtest. Only checked, overlapping Bybit windows
 can extend it. The count displayed is the number of candles shared
-with the previous accumulated window, including observations after
-the last fit. A disjoint or revised window cannot extend the series.
-The app fetches no additional history. A restart discards the series,
-and a long absence can require restarting with a fresh verified seed.
+with the accumulated window, including observations after the last fit.
+The app fetches no additional history. A restart discards in-memory
+state. If the seed and chart have separated, an enabled Bybit observer
+can restore continuity. Otherwise the model review needs a fresh seed.
+
+### Daily review after a restart
+
+Recovery only runs for `--daily-review` when the last retained candle
+precedes the entire current chart input. The reconciled Bybit book must
+overlap the retained series and the chart. Every common OHLCV field
+must match on both sides and throughout any shared backtest history.
+The book can end before the latest chart close if it still provides
+that overlap. A pending poll failure, clock rollback, unavailable book
+or invalid configured forecast journal prevents recovery. Prior books
+without an exchange clock can supply historical inputs only. The public
+chart still needs its own clock check in that case.
+
+The server stages only the missing history through the candle before
+the current signal at the latest. The original daily schedule and model
+validation then run on the continuous series. The latest signal is never
+part of its own fit. A failed review, a replaced audit during recovery
+or a missed publication deadline leaves the previous fit intact. No
+observer, training file, saved vote or simulated trade is rewritten.
+
+On the recovering close, **Bybit 원장으로 누적 자료 …봉 복구** appears
+on the home page, in the meeting and in reports and saved analyses.
+`market.model_check.recovery` includes the prior last open
+(`previous_ms`), last restored open (`through_ms`), appended five-minute
+bars (`bars`), how many lacked a direct receipt (`indirect`) and how
+many overlapping retained candles were checked (`history_overlap`).
+The existing `model_check.overlap` counts the chart input shared with
+this restored series. This can exceed the 200 displayed candles. Shared
+prices do not establish independent confirmation. Recovered bars never
+increase direct coverage or retroactively issue forecasts.
 
 As in the supervised journal, signals 1 through 288 use the initial
 fit. Beginning at signal 289, train on the prior 2,016 closed bars
