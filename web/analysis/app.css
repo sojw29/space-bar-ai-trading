@@ -3,6 +3,16 @@
 [hidden]{display:none!important}
 body,h1,h2,h3,p{margin:0}
 body{letter-spacing:-.015em}
+@media screen{
+  :root{
+    --safe-top:env(safe-area-inset-top,0px);
+    --safe-right:env(safe-area-inset-right,0px);
+    --safe-bottom:env(safe-area-inset-bottom,0px);
+    --safe-left:env(safe-area-inset-left,0px);
+  }
+  body{padding:0 var(--safe-right) var(--safe-bottom) var(--safe-left)}
+  header{padding-top:var(--safe-top)}
+}
 a,button{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none;color:inherit;font:inherit;cursor:pointer}
 button{border:0;background:transparent;padding:0;min-height:34px}
 button:hover,a:hover{color:var(--blue)}
@@ -19,9 +29,10 @@ nav a{height:100%;font-size:15px;font-weight:600;color:#617086;position:relative
 nav a[aria-current]{color:var(--blue)}
 nav a[aria-current]:after{content:"";position:absolute;bottom:-1px;left:0;right:0;background:var(--blue);height:3px;border-radius:5px}
 .tools{margin-left:auto;gap:15px;color:#53637b}
-#zone{font-size:12px;font-weight:700}
+#zone{min-width:26px;font-size:12px;font-weight:700}
 #install{width:32px}
 #export,dialog button{background:var(--blue);padding:0 16px;height:39px;border-radius:9px;font-weight:600;color:white;font-size:13px;gap:9px}
+#export{white-space:nowrap}
 #export:hover,dialog button:hover{background:#234cd7}
 #export:disabled{opacity:.55}
 .row{justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -545,7 +556,7 @@ footer{justify-content:center;flex-wrap:wrap;gap:8px;color:var(--muted);font-siz
 footer span:before{content:"·";margin-right:8px}
 dialog{width:min(410px,90%);color:inherit}
 dialog p{margin:15px 0}
-#guide{max-height:90dvh;overscroll-behavior:contain}
+#guide{overscroll-behavior:contain}
 .install-brand,.install-actions{display:flex;align-items:center;gap:12px}
 .install-brand small{font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--blue)}
 #install-status{background:#eff4ff;color:#224d9d;border-radius:10px;padding:11px 14px;font-weight:600}
@@ -599,7 +610,14 @@ dialog::backdrop{background:#16233a69}
   .legend b{display:none}section{padding:13px}#summary .stats{grid-template-columns:1fr 1fr}
 }
 #profile{width:30px}
-#sandbox{width:min(475px,96vw);max-height:88dvh;overflow:auto}
+#sandbox{width:min(475px,96vw);overflow:auto}
+@media screen{
+  dialog:modal{
+    inset:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    max-width:calc(100vw - var(--safe-left) - var(--safe-right) - 12px);
+    max-height:min(88dvh,calc(100dvh - var(--safe-top) - var(--safe-bottom) - 16px));
+  }
+}
 #sandbox h3{margin:20px 0 10px;font-size:16px}
 #sandbox p{margin:9px 0}
 #sandbox code,#sandbox input{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;background:#f4f6fc;overflow-wrap:anywhere;user-select:all;font-size:16px;margin:8px 0}
@@ -760,3 +778,19 @@ dialog::backdrop{background:#16233a69}
   .room-info{font-size:12px}
 }
 @media(max-width:375px){nav a{font-size:12px}.desk-label{font-size:9px;padding:2px 4px;gap:2px}}
+@media screen and (min-width:851px) and (max-width:1030px) and (max-height:540px){
+  .brand{font-size:17px;gap:6px}
+  .tools{gap:4px}
+  #export{padding:0 10px}
+  #export i{display:none}
+}
+@media screen and (max-width:850px){
+  nav a{min-width:44px}
+  .brand,.tools :is(button,#export),#refresh,.legend button,#ranges button{min-height:44px}
+  .tools button,#zone,#refresh,.legend button{min-width:44px}
+  .bar{padding-top:8px}
+  nav{margin-top:2px}
+}
+@media screen and (max-width:370px){
+  .tools button,#zone{min-width:38px}
+}

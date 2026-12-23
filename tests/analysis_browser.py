@@ -11,6 +11,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from playwright.sync_api import expect, sync_playwright
+from analysis_viewport_browser import resize
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
@@ -138,6 +139,27 @@ def check_desktop_history(browser, mobile):
             thread.join(3)
 
 
+def safe_insets(page, values=None):
+    page.evaluate("""v=>['top','right','bottom','left'].forEach((k,i)=>{
+        const style=document.documentElement.style
+        if (v) style.setProperty('--safe-'+k,v[i]+'px')
+        else style.removeProperty('--safe-'+k)
+    })""",values)
+
+
+def check_modal_rotation(page, dialog):
+    original = page.viewport_size
+    safe_insets(page,[0,44,34,44])
+    resize(page,{"width":667,"height":320})
+    assert dialog.evaluate("""el=>{
+        const b=el.getBoundingClientRect()
+        return b.width>0 && b.height>0 && b.top>=0 && b.bottom<=innerHeight-34 &&
+            b.left>=44 && b.right<=innerWidth-44 && el.scrollWidth<=el.clientWidth
+    }""")
+    safe_insets(page)
+    resize(page,original)
+
+
 def check_installation(browser, app, mobile):
     """A fresh origin enforces a synthetic owner cookie on the manifest."""
     requests = []
@@ -185,6 +207,7 @@ def check_installation(browser, app, mobile):
                 assert manifest["display"]=="standalone" and manifest["start_url"]=="/"
             page.locator("#install").tap()
             guide = page.locator("#guide")
+            check_modal_rotation(page,guide)
             assert guide.evaluate("el=>el.scrollWidth<=el.clientWidth")
             assert "소유자 로그인" in guide.inner_text()
             button = page.locator("#install-app")
@@ -257,6 +280,7 @@ def check_archive_lock(browser, app, mobile):
             profile.tap()
             expect(page.locator("#account-body")).to_contain_text("계정 생성 7일 후")
             expect(page.locator("#account-body")).to_contain_text("5분마다")
+            check_modal_rotation(page,page.locator("#sandbox"))
             assert page.locator("#sandbox").evaluate("d=>d.scrollWidth<=d.clientWidth")
             page.get_by_text("체험 계정 생성",exact=True).tap()
             code = page.locator("#new-code").inner_text()
@@ -527,7 +551,7 @@ def check_chart_recovery(page, app, clock):
 
 
 def check_home_ballots(page):
-    page.set_viewport_size({"width":320,"height":740})
+    resize(page,{"width":320,"height":740})
     shortcut=page.locator("#jump-ballots")
     expect(shortcut).to_have_text("규칙 상승 · AI 관망")
     shortcut.tap()
@@ -560,8 +584,41 @@ def check_home_ballots(page):
     pulse.locator("summary").press("Enter")
 
 
+def check_rotation(page):
+    """Keep the chosen candle and controls usable around simulated display cutouts."""
+    original = page.viewport_size
+    candle = page.locator("#candle")
+    values = candle.inner_text()
+    for width,height,insets in (
+        (390,844,[54,0,34,0]), (851,390,[0,59,21,59]),
+        (812,375,[0,0,21,44]), (320,740,[0,0,0,0]),
+    ):
+        safe_insets(page,insets)
+        resize(page,{"width":width,"height":height})
+        expect(candle).to_be_visible()
+        assert candle.inner_text()==values
+        assert page.evaluate("""([top,right,bottom,left])=>{
+            const bounds=e=>e.getBoundingClientRect()
+            const controls=[...document.querySelectorAll('.bar a,.tools button,#refresh,#ranges button,.legend button')]
+            const canvas=document.querySelector('#chart')
+            const ratio=Math.min(devicePixelRatio,2)
+            return controls.filter(e=>!e.hidden).every(e=>{
+                const b=bounds(e)
+                return b.left>=left && b.right<=innerWidth-right && b.top+scrollY>=top &&
+                    b.width>=24 && (innerWidth>850 || b.height>=44) &&
+                    e.scrollWidth<=e.clientWidth && e.scrollHeight<=e.clientHeight+1
+            }) && bounds(document.querySelector('main')).left>=left &&
+                bounds(document.querySelector('main')).right<=innerWidth-right &&
+                parseFloat(getComputedStyle(document.body).paddingBottom)>=bottom &&
+                canvas.width===Math.floor(canvas.clientWidth*ratio) &&
+                canvas.height===Math.floor(canvas.clientHeight*ratio)
+        }""",insets),width
+    safe_insets(page)
+    resize(page,original)
+
+
 def check_touch_chart(page):
-    page.set_viewport_size({"width":320,"height":740})
+    resize(page,{"width":320,"height":740})
     chart = page.locator("#chart")
     card = page.locator("#candle")
     stamp = page.locator("#candle-time")
@@ -583,6 +640,7 @@ def check_touch_chart(page):
     assert "2,000.00 BTC" in card.inner_text()
     assert "RSI 14" in card.inner_text() and "100.00" in card.inner_text()
     assert "ATR 14" in card.inner_text() and "0.12 USDT" in card.inner_text()
+    check_rotation(page)
     page.locator("#dismiss").tap()
     expect(card).to_be_hidden()
     chart.tap(position={"x":55,"y":80})
@@ -674,7 +732,7 @@ def check_report_layout(page, report):
         assert diff[field]==impact["double_cost"][field]-impact["base"][field]
     size = page.viewport_size
     for width in (320,390,540,541,1024):
-        page.set_viewport_size({"width":width,"height":820})
+        resize(page,{"width":width,"height":820})
         assert page.locator("#report-trials, #report-trials :is(th,td), #report-ballots :is(th,td), .report-chart, .trend-range, "
                             "#report-journal-news, #report-journal-news .journal-news, "
                             "#report-risk, #report-risk article, #report-venues, #report-polls, "
@@ -682,7 +740,7 @@ def check_report_layout(page, report):
                             "#report-venues :is(th,td,.recount), #report-delayed, "
                             "#report-delayed :is(article,th,td,.delay-breakdown)").evaluate_all(
             "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)"),width
-    page.set_viewport_size(size)
+    resize(page,size)
 
 
 def check_rejected_exit(page, app):
@@ -920,7 +978,7 @@ def check_resolved_forecast(page, app, paths):
     expect(page.locator("#report-forward .report-windows")).to_contain_text("채점한 2구간")
     page.locator('nav [href="#home"]').click()
     page.locator('#observation-panel a[href="#paper"]').click()
-    page.set_viewport_size({"width":320,"height":740})
+    resize(page,{"width":320,"height":740})
     select = windows.locator("#window-select")
     expect(select.locator("option")).to_have_count(3)
     expect(times.first).to_contain_text("12:35 → 13:05")
@@ -1050,7 +1108,7 @@ def run_workspace(observers,mobile_webkit):
             expect(streaks.last).to_contain_text("남은 조건 · 봉 288개 · 24시간")
             # Long source warnings can wrap below the summary on narrow tablets.
             screen = page.viewport_size
-            page.set_viewport_size({"width":621,"height":850})
+            resize(page,{"width":621,"height":850})
             assert page.locator("#observation-log").evaluate("""log=>{
                 const label=log.querySelector('#observation-label')
                 const original=label.textContent
@@ -1062,7 +1120,7 @@ def run_workspace(observers,mobile_webkit):
                 label.textContent=original
                 return fits
             }""")
-            page.set_viewport_size(screen)
+            resize(page,screen)
             feeds = page.locator("#venue-logs .journal-news")
             expect(feeds).to_have_count(2)
             expect(feeds.first).to_contain_text("시세 수집 실패로 미확인")
@@ -1182,7 +1240,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#refresh").click()
             expect(status).to_contain_text("성과 판단 보류")
             for width in (320,390,768,851,1024,1440):
-                page.set_viewport_size({"width":width,"height":850})
+                resize(page,{"width":width,"height":850})
                 assert page.evaluate("document.body.scrollWidth<=innerWidth")
                 assert page.locator("#paper-ledger section").evaluate_all(
                     "cards=>cards.every(c=>c.scrollWidth<=c.clientWidth)")
@@ -1291,7 +1349,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#articles .story").count()==3
             check_news_report(page)
             for width in (320,390,768,851,1024,1440):
-                page.set_viewport_size({"width":width,"height":850})
+                resize(page,{"width":width,"height":850})
                 for key in ("meeting","news","test","home"):
                     page.locator(f'nav [href="#{key}"]').click()
                     page.locator("#"+key).wait_for()
@@ -1583,7 +1641,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#reissue").is_disabled()
             page.context.set_offline(False)
             page.get_by_text("수집 지연",exact=True).wait_for()
-            page.set_viewport_size({"width":320,"height":720})
+            resize(page,{"width":320,"height":720})
             page.locator('nav [href="#home"]').click()
             page.locator('#observation-panel a[href="#paper"]').tap()
             page.locator("#paper-trades li").wait_for()

@@ -1435,10 +1435,20 @@ accounts. No market or payment credentials are needed.
 
 Use a virtual environment with the Playwright system dependencies.
 Optionally set `CHROMIUM_PATH` or `WEBKIT_PATH` to the matching executable.
-Both runs exercise six viewport widths, touch selection at the chart
+Both runs exercise six main viewport widths, touch selection at the chart
 boundaries, keyboard input, the frozen report download, an outage and
 reconnection. Mobile WebKit uses a touch viewport and device scale
-factor of two. Test on physical Android and iOS hardware with owner
+factor of two. After resizing, the dashboard and WebGL tests allow two
+animation frames for layout and canvas repaint. They check the requested
+width against the viewport and check both the root and body for horizontal
+overflow. WebKit can return the preceding body width on the first read
+after rotation.
+
+The header, page margins and modal dialogs use the browser's safe area
+insets in screen mode. Rotation tests simulate a top cutout, symmetric
+and one-sided landscape cutouts and a bottom gesture area. They verify
+the selected candle, canvas resolution, touch targets, installation guide
+and account dialog. Test on physical Android and iOS hardware with owner
 sign-in before claiming PWA support there.
 
 ## Release gates
