@@ -1047,6 +1047,22 @@ function recoveryNote(view) {
     '첫 실패 '+stamp(r.first_failure_utc)+' · '+pollReason(r.first_code)+last+'<br>'+detail+'</p>'
 }
 
+function backfillNote(view) {
+  const summary=view.backfill_summary
+  if (!summary?.ranges) return ''
+  const {latest,longest}=summary
+  const combined=latest.first_close_ms===longest.first_close_ms
+  const interval=(label,row)=>{
+    const start=time(row.first_close_ms)
+    const end=row.bars>1?' ~ '+time(row.last_close_ms):''
+    return '<p><b>'+label+' · '+count(row.bars)+'개 봉</b><br>마감 '+start+end+
+      '<br>복구 확인 '+time(row.received_utc,true,true)+'</p>'
+  }
+  return '<div class="backfill-summary"><b>직접 관측 공백 · '+count(summary.ranges)+'개 구간</b>'+
+    '<p>복구 봉 중 요청 실패 기록 있음 '+count(summary.with_failure)+'개 · 기록 없음 '+count(summary.without_failure)+'개</p>'+
+    (combined?interval('최근 · 최장',latest):interval('최근',latest)+interval('최장',longest))+'</div>'
+}
+
 function forecastTiming(view) {
   const f=view.forecasts
   if (!f) return ''
@@ -1072,7 +1088,7 @@ function pollSummary(view) {
     count(r.later_slot)+'건'+(view.incident?.recovery==='PENDING'?' · 대기 1건':'')+'</p>':''
   return '<div class="poll-summary"><b>수집 기록 · '+$('zone').textContent+'</b>'+
     '<p>마지막 요청 '+time(view.last_poll,true,true)+'<br>요청 '+count(view.attempts)+'회 · 실패 '+count(view.failures)+'회'+
-    (r?' · 기존 봉 재확인 '+count(r.duplicates)+'회':'')+'</p>'+runs+recoveryNote(view)+forecastTiming(view)+'</div>'
+    (r?' · 기존 봉 재확인 '+count(r.duplicates)+'회':'')+'</p>'+runs+recoveryNote(view)+backfillNote(view)+forecastTiming(view)+'</div>'
 }
 
 function reportPolls(observations) {
@@ -1083,7 +1099,7 @@ function reportPolls(observations) {
     '</div><p>'+pollMethod+'</p></div>':''
 }
 
-const pollMethod='연속 실패는 한 건의 장애로 묶습니다. 기존 봉 재확인은 직접 관측 수를 늘리지 않습니다. 예측 시간은 검산된 기록만 집계하며 기록 기한은 봉 마감 5분 뒤입니다.'
+const pollMethod='연속 실패는 한 건의 장애로 묶습니다. 기존 봉 재확인은 직접 관측 수를 늘리지 않습니다. 공백은 나중에 복구한 봉만 집계하며, 각 봉의 마감 후 5분간 요청 실패 기록을 확인합니다. 예측 시간은 검산된 기록만 집계하며 기록 기한은 봉 마감 5분 뒤입니다.'
 
 const paperReason={
   CONFIRMED_LONG:'규칙 상승 합의', HOLD:'보유 유지', LONG_ONLY:'하락 의견 · 공매도 미지원',

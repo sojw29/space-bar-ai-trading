@@ -2,6 +2,7 @@
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import groupby
 import logging
 from math import isclose
 
@@ -40,6 +41,41 @@ def _recent_closes(result):
     start = max(LOOKBACK - 1, len(history) - 24)
     return [dict(close_ms=history[i]["timestamp_ms"] + INTERVAL_MS, direct=i in receipts)
             for i in range(start, len(history))]
+
+
+def _backfill_summary(result):
+    """Match missing direct closes to failed poll slots, without inferring a cause."""
+    history, _, receipts = result["_evidence"]
+    # Audit orders receipts by candle and polls by time. Consume both once.
+    # Failure retries in a single slot still describe just one missing close.
+    slots = (slot_ms(when) for when, ok in result["_poll_timeline"] if not ok)
+    failures = (slot for slot, _ in groupby(slots))
+    failed = next(failures, None)
+    ranges = bars = with_failure = 0
+    latest = longest = previous = None
+    for index, (received, _) in receipts.items():
+        if previous is not None and index > previous + 1:
+            first = history[previous + 1]["timestamp_ms"] + INTERVAL_MS
+            last = history[index - 1]["timestamp_ms"] + INTERVAL_MS
+            size = index - previous - 1
+            hits = 0
+            while failed is not None and failed <= last:
+                if failed >= first:
+                    hits += 1
+                failed = next(failures, None)
+            ranges += 1
+            bars += size
+            with_failure += hits
+            latest = dict(first_close_ms=first, last_close_ms=last, bars=size,
+                          with_failure=hits, without_failure=size-hits,
+                          received_utc=received.astimezone(timezone.utc).isoformat())
+            if longest is None or size >= longest["bars"]:
+                longest = latest
+        previous = index
+    if bars != result["backfilled"] or not 0 <= with_failure <= bars:
+        raise ValueError("BACKFILL_COUNT_MISMATCH")
+    return dict(ranges=ranges, with_failure=with_failure, without_failure=bars-with_failure,
+                latest=latest, longest=longest)
 
 
 def _attempt_timing(receipts, index, open_ms):
@@ -542,6 +578,7 @@ class ObservationLog:
                         market_run=coverage["market"]["bars"], news_run=coverage["news"]["bars"],
                         required_bars=coverage["required_bars"],
                         recent_closes=_recent_closes(result),
+                        backfill_summary=_backfill_summary(result),
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         news_evidence=_news_evidence(result),
