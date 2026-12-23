@@ -312,6 +312,38 @@ def check_archive_lock(browser, app, mobile):
             assert not body.inner_html()
             page.context.set_offline(False)
             page.locator("#close-account").tap()
+            # A second client sharing the cookie can commit changes without
+            # a BroadcastChannel message. Neither export may use a stale view.
+            def other(action, **fields):
+                response = context.request.post(url+"api/sandbox",
+                    headers={"Origin":url.rstrip("/")},data=dict(action=action,**fields))
+                assert response.ok
+                return response.json()
+
+            downloads = []
+            page.on("download",lambda item:downloads.append(item))
+            for label in ("저장한 회의록 JSON","전체 회의록 JSON"):
+                profile.tap()
+                saved.tap()
+                current = other("view")
+                stamp = current["history"][0]["close_ms"]
+                account = current["id"]
+                other("remove_record",account=account,close_ms=stamp,
+                      record_key=current["record_keys"][str(stamp)])
+                # Replacing exactly the same contents must not revive a deleted save.
+                other("save",account=account,close_ms=stamp,
+                      snapshot_id=current["record_snapshots"][str(stamp)])
+                page.get_by_text(label,exact=True).tap()
+                expect(status).to_contain_text("잠갔습니다")
+                assert not body.inner_html() and not downloads
+                page.locator("#close-account").tap()
+            profile.tap()
+            saved.wait_for()
+            other("approve_test",account=account,version=current["version"])
+            page.clock.fast_forward(31000)
+            expect(status).to_contain_text("잠갔습니다")
+            assert not body.inner_html()
+            page.locator("#close-account").tap()
             # The remaining session lifetime is shorter than the next check.
             now[0] += 8*3600-10
             profile.tap()
@@ -1792,7 +1824,8 @@ def run_workspace(observers,mobile_webkit):
             assert "규칙 방향 제안 없음" in saved_text
             assert saved["rule_inputs"]["close_5_ago"]==app.latest["bars"][-6]["close"]
             assert saved["orders_enabled"] is False and code not in json.dumps(saved)
-            assert not set(saved).intersection({"news","account","history","receipts","bars","observations"})
+            assert not set(saved).intersection({"news","account","history","receipts","bars","observations",
+                                                "archive_revision"})
             page.get_by_text("거절 테스트",exact=True).click()
             page.get_by_text("거절 처리했습니다.",exact=True).wait_for()
             page.get_by_text("승인 테스트",exact=True).click()

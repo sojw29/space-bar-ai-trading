@@ -1656,12 +1656,27 @@ profile to ask the server for current state.
   after 30 seconds if more time remains. A normal authenticated operation
   also rechecks the session. The check uses the existing same-origin
   sandbox POST with action `check_session` and the displayed account ID.
-  It reads the session and creation timestamps using a read-only SQLite
-  connection. It sends no documents, login codes, renewal or Set-Cookie.
+  A read-only SQLite transaction reads the session and creation timestamps,
+  test plan version and ordered saved-record keys for this owner. It returns
+  a revision digest alongside the time limits. The check sends no documents,
+  record keys, login codes, renewal or Set-Cookie. A signed-out view also
+  leaves cookies alone so a delayed response cannot clear a newer login.
   The browser fails closed on errors including a five-second check timeout.
+- The open archive locks if the revision changes, including after another
+  tab deletes and re-saves identical evidence at the same close. An unchanged
+  repeat save keeps its revision. The plan version also tracks test receipt
+  changes. The revision is a freshness check only. Access still requires
+  a valid cookie and matching account.
+- Both archive JSON controls start a new check after the click, even if a
+  periodic check is in flight. Closing the dialog or losing connectivity
+  cancels the pending export. The browser exports only the previously
+  displayed evidence after confirmation. Revision data stays outside the
+  files. This check does not affect the separate market report download.
 - Other tabs supporting BroadcastChannel receive a reset signal without
   identifiers on login, signup, logout, account deletion or record removal.
-  Rotation on another device is detected on the next server check.
+  Rotation on another device and changes missed by a suspended tab are
+  detected on the next server check. A change after the server's check
+  can still race the browser writing the file.
   Suspension, throttled timers and requests in flight can delay detection.
   Client cleanup cannot undo a server transaction or revoke a downloaded
   file. Reopen after an interruption to verify an operation before retrying.
