@@ -6,6 +6,7 @@ from threading import Thread
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
+from analysis_viewport_browser import resize
 
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
@@ -48,9 +49,7 @@ def run():
             assert all(u.startswith(base) for u in resources)
             assert len([u for u in resources if "/three/" in u])==2
             for width in (320,390,768,851,1440):
-                page.set_viewport_size({"width":width,"height":900})
-                page.evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(1))))")
-                assert page.evaluate("document.body.scrollWidth<=innerWidth"),width
+                resize(page,{"width":width,"height":900})
                 assert page.locator(".desk-label").evaluate_all("""nodes=>{
                   const boxes=nodes.map(n=>n.getBoundingClientRect())
                   const frame=document.querySelector('#floor').getBoundingClientRect()
