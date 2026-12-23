@@ -521,7 +521,33 @@ whole slots. The collector never sends a burst of requests to make up
 for them. It realigns once if it wakes before a later slot's offset
 and stops on a second such suspension or an early clock reading.
 
-Use `--retry-once` to allow a single extra attempt after ten seconds for a
+After a Bybit or OKX rate limit or HTTP 429, the next scheduled read
+waits at least 300 seconds from the failure receipt. For example, a
+limit received at 12:00:17.250 UTC postpones the 12:05:15 request until
+12:05:17.250. A later HTTP 429 or 503 `Retry-After` deadline also applies.
+Both HTTP dates and delay seconds are supported. If a deadline crosses
+slots, the next eligible slot still starts at the usual 15-second offset
+or the deadline, whichever is later. Skipped slots consume backfill
+capacity. They do not generate poll attempts, forecasts or supervision
+receipts. A successful retry cannot erase a prior failure.
+
+A verified resume or supervised session recovers the delay from the
+latest pending failure, including a restored outbox record. Only an
+additional HTTP wait uses the optional `retry_after_seconds` field.
+It is a positive integer (greater than 300 for HTTP 429) or null for a
+numeric hint exceeding twelve significant digits. No raw headers are
+recorded. Readers reject new attempts before an explicit deadline.
+Legacy failure rows remain readable. Older readers with a strict
+four-field failure schema cannot read the extended rows. Upgrade readers
+and writers together. A fresh standalone observer has no prior poll log.
+
+A remaining delay longer than the 24-hour observation horizon stops
+the writer with `POLL_RETRY_DEFERRED` before the next request. Resume
+a finite delay when it is within that horizon. A null delay suspends
+this log indefinitely. The monitor can still audit the data and show
+storage limits. Do not edit the receipt to shorten the delay.
+
+Use `--retry-once` to allow a single extra attempt after at least ten seconds for a
 late candle, temporary source failure, timeout, connection failure or HTTP
 408/500/502/503/504 response. The retry can only start inside the original
 five-minute interval, with the same provider. It cannot bypass an identity

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
 from agents.paper_room_audit import audit
@@ -319,6 +320,34 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(resumed["prior_attempts"],2)
         self.assertTrue(self.log.read_bytes().startswith(prior))
         self.assertEqual(len(self.log.read_bytes().splitlines()),3)
+
+    def test_repaired_outbox_restores_remaining_http_wait_before_collection(self):
+        exc = HTTPError("private",503,"private",{"Retry-After":"720","X-Other":"private"},None)
+        with patch("agents.paper_room_resume.append_synced",side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_session(collect=Mock(side_effect=exc),retry_once=True)
+        self.now += timedelta(seconds=320)
+        result = self.run_session()
+        self.assertGreater(result["restored_bytes"],0)
+        self.assertEqual(self.waits,[305,400])
+        self.assertEqual(self.now,NOW.replace(minute=17,second=15))
+        self.assertNotIn(b"private",self.log.read_bytes())
+        report = audit(self.book,poll_log=self.log)
+        self.assertEqual(report["backfilled"],2)
+        self.assertEqual(report["poll_health"]["failure_runs"]["latest"]["elapsed_ms"],720000)
+
+    def test_unbounded_limit_survives_restart_and_keeps_book_readable(self):
+        exc = HTTPError("private",429,"private",{"Retry-After":"9"*20},None)
+        self.run_session(collect=Mock(side_effect=exc))
+        raw = self.log.read_bytes()
+        self.assertIsNone(json.loads(raw.splitlines()[-1])["retry_after_seconds"])
+        self.now += timedelta(minutes=6)
+        with self.assertRaisesRegex(RuntimeError,"POLL_RETRY_DEFERRED"):
+            self.run_session(collect=Mock(side_effect=AssertionError()))
+        self.assertEqual(self.waits,[305])
+        self.assertEqual(self.log.read_bytes(),raw)
+        report = snapshot(self.book,poll_log=self.log,clock=self.now.timestamp)
+        self.assertTrue(report["readiness"]["recovery_capacity"]["retry_deferred"])
 
     def test_incomplete_failure_receipt_cannot_masquerade_as_a_healthy_book(self):
         with patch("agents.paper_room_resume.append_synced",side_effect=OSError("disk full")):

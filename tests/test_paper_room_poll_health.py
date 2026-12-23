@@ -41,6 +41,24 @@ class PollHealthTests(unittest.TestCase):
     def health(self):
         return audit(self.db,poll_log=self.log)["poll_health"]
 
+    def test_only_normalized_http_hints_are_replayable(self):
+        row = dict(failure(NOW),error="HTTP_RATE_LIMITED")
+        for delay in (True,0,-1,300,301.0,"301",10**12):
+            with self.subTest(delay=delay),self.assertRaisesRegex(ValueError,"INVALID_FAILURE_RECORD"):
+                self.write(self.first,dict(row,retry_after_seconds=delay))
+                self.health()
+        for code in ("NETWORK_TIMEOUT","MARKET_RATE_LIMITED","unknown"):
+            self.write(self.first,dict(row,error=code,retry_after_seconds=399))
+            with self.assertRaisesRegex(ValueError,"INVALID_FAILURE_RECORD"):
+                self.health()
+        for seconds in (360,None):
+            self.write(self.first,dict(row,retry_after_seconds=seconds),
+                       failure(NOW+timedelta(seconds=360,microseconds=-1)))
+            with self.assertRaisesRegex(ValueError,"POLL_BEFORE_RETRY_DEADLINE"):
+                self.health()
+        self.write(self.first,dict(row,retry_after_seconds=360),failure(NOW+timedelta(seconds=360)))
+        self.assertNotIn("retry_after_seconds",self.health()["failure_runs"]["latest"])
+
     def test_failure_immediately_invalidates_fresh_decision_and_clock_is_checked(self):
         self.write(self.first,failure(NOW+timedelta(seconds=1)))
         with self.assertRaisesRegex(ValueError,"CLOCK_ROLLBACK"):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room_news_health import source_states
+from agents.paper_room_http import poll_wait
 from agents.paper_room_observer import FAILURE_CODES, encode
 from agents.paper_room_outbox import MAX_LINE
 from agents.paper_room_timing import slot_ms
@@ -55,7 +56,7 @@ class _FailureRuns:
         self.start = self.latest = None
         self.same = self.later = 0
 
-    def failure(self, now, code):
+    def failure(self, now, code, poll):
         if self.start is None:
             self.start = now
             self.latest = {"first_failure_utc":_utc(now), "first_code":code, "failures":0,
@@ -63,6 +64,9 @@ class _FailureRuns:
                            "elapsed_ms":None, "inserted":None}
         self.latest["failures"] += 1
         self.latest["last_code"] = code
+        self.latest.pop("retry_after_seconds",None)
+        if "retry_after_seconds" in poll:
+            self.latest["retry_after_seconds"] = poll["retry_after_seconds"]
 
     def success(self, now, inserted):
         if self.start is None:
@@ -93,6 +97,7 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None, gap_slots=None
     market_break = news_break = None
     streak_bars = news_bars = 0
     last_code = None
+    explicit_wait = 0
     codes = {}
     runs = _FailureRuns()
     states = None
@@ -100,12 +105,15 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None, gap_slots=None
         now = datetime.fromisoformat(poll["poll_utc"])
         if now.tzinfo is None or (previous and now < previous):
             raise ValueError("INVALID_POLL_CLOCK")
+        if explicit_wait and (now-previous).total_seconds() < explicit_wait:
+            raise ValueError("POLL_BEFORE_RETRY_DEADLINE")
+        explicit_wait = 0
         previous = now
         attempts += 1
         if timeline is not None:
             timeline.append((now, "error" not in poll))
         if "error" in poll:
-            if (set(poll) != {"poll_utc", "error", "orders_enabled", "strategy_approved"}
+            if (set(poll)-{"retry_after_seconds"} != {"poll_utc", "error", "orders_enabled", "strategy_approved"}
                     or not isinstance(poll["error"], str) or not poll["error"]
                     or poll["orders_enabled"] is not False or poll["strategy_approved"] is not False):
                 raise ValueError("INVALID_FAILURE_RECORD")
@@ -113,13 +121,15 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None, gap_slots=None
             last_failure = now
             # Earlier observers recorded Python exception class names only.
             last_code = poll["error"] if poll["error"] in FAILURE_CODES else "UNCLASSIFIED"
+            if "retry_after_seconds" in poll:
+                explicit_wait = poll_wait(last_code,poll)
             # The caller preselects only missing receipts. Retries in a direct
             # slot, including the eventual recovery slot, belong to neither gap.
             if gap_slots and (gap := gap_slots.get(slot_ms(now))) is not None:
                 gap["failures"] += 1
                 gap.update(last_failure_utc=_utc(now), last_code=last_code)
             codes[last_code] = codes.get(last_code, 0) + 1
-            runs.failure(now,last_code)
+            runs.failure(now,last_code,poll)
             states = streak_start = news_start = None
             streak_bars = news_bars = 0
             market_break = news_break = {"poll_utc":_utc(now),"reason":"MARKET_FAILURE"}

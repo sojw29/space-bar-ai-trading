@@ -1713,6 +1713,25 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(report["market_waits"]["bybit"]["source"],"OBSERVER")
         self.assertEqual(report["market_waits"]["bybit"]["reason"],"MARKET_RATE_LIMITED")
 
+    def test_chart_applies_remaining_observer_http_delay_without_restarting_it(self):
+        prior = self.paths[1].read_bytes()
+        for code,delay,reason in (("TEMPORARY_HTTP_FAILURE",90,"HTTP_UNAVAILABLE"),
+                                  ("HTTP_RATE_LIMITED",720,"HTTP_RATE_LIMITED"),
+                                  ("HTTP_RATE_LIMITED",None,"HTTP_RATE_LIMITED")):
+            self.paths[1].write_bytes(prior)
+            append(self.paths,dict(failure(NOW,code),retry_after_seconds=delay))
+            now = NOW+timedelta(seconds=25)
+            app = Research(history(2016),public=True,observers=dict(bybit=self.paths),clock=lambda:now)
+            with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                    patch("agents.analysis_app.Thread"),patch("agents.analysis_app.fetch_public") as fetch:
+                app.update("bybit")
+                tick.return_value = 105
+                app.update("bybit")
+                app.update("market")
+                self.assertEqual(app.report()["market_waits"]["bybit"],dict(
+                    source="OBSERVER",reason=reason,remaining_seconds=delay-30 if delay else None))
+                fetch.assert_not_called()
+
     def test_web_refresh_stops_after_two_races_and_keeps_last_accepted_prefix(self):
         now = NOW+timedelta(seconds=5)
         app = Research(history(2016), observers=dict(bybit=self.paths), clock=lambda:now)
