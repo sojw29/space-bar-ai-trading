@@ -385,6 +385,7 @@ class ObservationLogTests(unittest.TestCase):
         first = reader.read(lambda:NOW)["forecasts"]
         stamp = int(NOW.timestamp()//300)*300000
         self.assertEqual(first["next_available_ms"],stamp+8*300000)
+        self.assertEqual(first["window_comparison"],dict(changed=0,reversals=0,recent=[]))
         for step in range(1,9):
             observation(self.root,"bybit",step)
             now = NOW+timedelta(minutes=step*5)
@@ -392,6 +393,7 @@ class ObservationLogTests(unittest.TestCase):
             if step==7:
                 early = reader.read(lambda:now)["forecasts"]
                 self.assertEqual((early["pending"],early["matured"],early["last"]),(2,0,None))
+                self.assertFalse(early["window_comparison"]["recent"])
                 self.assertTrue(all(a["brier"] is None for a in early["agents"].values()))
                 self.assertEqual(early["uncertainty"]["status"],"AWAITING_OUTCOME")
                 self.assertTrue(all(a["class_errors"] is None and a["loss_interval"] is None
@@ -428,6 +430,40 @@ class ObservationLogTests(unittest.TestCase):
         for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights","features"):
             self.assertNotIn(token,json.dumps(result))
 
+    def test_training_and_forward_labels_can_reverse_without_changing_the_scored_target(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        anchor = int(NOW.timestamp()//300)*300000
+        # The last comparison open falls below the delayed starting price.
+        for step in range(1,9):
+            raw = market(step)
+            for row in raw["result"]["list"]:
+                if int(row[0]) == anchor+7*300000:
+                    row[1:5] = [99.,99.1,98.9,99.]
+            with patch(__name__+".market",return_value=raw):
+                observation(self.root,"bybit",step)
+        now = NOW+timedelta(minutes=40)
+        scores = reader.read(lambda:now)["forecasts"]
+        comparison = scores["window_comparison"]
+        self.assertEqual((comparison["changed"],comparison["reversals"]),(1,1))
+        row, = comparison["recent"]
+        self.assertEqual(row["close_ms"],anchor)
+        self.assertEqual(row["recorded_utc"],NOW.isoformat())
+        self.assertEqual(row["observed_utc"],now.isoformat())
+        self.assertEqual(row["decisions"],scores["last"]["decisions"])
+        for key,offset,a,b,target in (("training",0,99.99,100.59,"LONG"),("scored",1,100.09,99.,"SHORT")):
+            window = row[key]
+            self.assertEqual(window["start_ms"],anchor+offset*300000)
+            self.assertEqual(window["end_ms"],anchor+(offset+6)*300000)
+            self.assertAlmostEqual(window["start_open"],a)
+            self.assertAlmostEqual(window["end_open"],b)
+            self.assertAlmostEqual(window["move_pct"],100*(b/a-1))
+            self.assertEqual(window["target"],target)
+        self.assertEqual(scores["class_counts"],dict(LONG=0,WAIT=0,SHORT=1))
+        self.assertEqual(scores["last"]["move_pct"],row["scored"]["move_pct"])
+        for agent in scores["agents"].values():
+            self.assertEqual(agent["class_errors"]["SHORT"]["observed_frequency"],1)
+
     def test_forward_grid_keeps_gaps_and_missing_records_out_of_scores(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
@@ -457,6 +493,7 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(first,dict(close_ms=close,reason="INTERRUPTED",recorded_utc=NOW.isoformat(),
                                     recovered_closes_ms=[close+i*300000 for i in (1,3,4,5,6)]))
         self.assertEqual((scores["matured"],scores["last"]),(0,None))
+        self.assertEqual(scores["window_comparison"]["recent"],[])
         self.assertEqual(scores["recorded"],view["delayed"]["recorded"])
         self.assertGreater(view["delayed"]["market_gaps"],scores["gap"])
         self.assertTrue(all(a["frequency_brier"] is None for a in scores["agents"].values()))
@@ -472,6 +509,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(partial["uncertainty"]["elapsed_windows"],3)
         self.assertEqual(partial["matured"],1)
         self.assertEqual(partial["exclusions"],excluded)
+        only, = partial["window_comparison"]["recent"]
+        self.assertEqual(only["close_ms"],close+14*300000)
         for agent in partial["agents"].values():
             self.assertEqual(agent["scored"],1)
             self.assertIsNone(agent["loss_interval"])
@@ -516,7 +555,8 @@ class ObservationLogTests(unittest.TestCase):
             record(*self.paths,journal,model,clock=lambda:now)
         valid = reader.read(lambda:now)
         pin = reader.prefix["votes"]
-        for key in ("class_counts","gain_uncertainty","gap","missing","pending","awaiting_record","elapsed_windows"):
+        for key in ("class_counts","gain_uncertainty","gap","missing","pending","awaiting_record",
+                    "elapsed_windows","last_outcome","start_ms","target","move_pct","decisions","observed_utc"):
             def corrupt(*args,**kwargs):
                 result = summarize(*args,**kwargs)
                 if key=="class_counts":
@@ -525,6 +565,10 @@ class ObservationLogTests(unittest.TestCase):
                     result[key]["bounds"]["ORBIT"]["observed"] += .1
                 elif key=="elapsed_windows":
                     result["gain_uncertainty"][key] += 1
+                elif key=="last_outcome":
+                    result[key] = None
+                elif key in result["last_outcome"]:
+                    result["last_outcome"][key] = None
                 else:
                     result[key] += 1
                 return result

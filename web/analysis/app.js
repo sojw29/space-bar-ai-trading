@@ -417,7 +417,7 @@ function modelReview(market) {
   return '<section id="model-review">'+header+
     '<p>다항 로지스틱 회귀 모델 3개가 독립적으로 판단합니다. '+modelTarget+'</p>'+
     '<p class="model-window"></p>'+
-    '<small>검산 시각은 서버가 결과를 확인한 때입니다. 시작 시가에 체결할 수 있었다는 뜻은 아닙니다.</small>'+
+    '<small>검산 시각은 서버가 결과를 확인한 때입니다. 시작 시가에 체결할 수 있었다는 뜻은 아닙니다. 모의 원장에서는 이 구간을 5분 늦춰 채점합니다.</small>'+
     '<p class="model-alignment">'+modelAlignment(market)+'</p>'+
     warning+'<div class="model-cards">'+cards+'</div>'+
     '<details><summary>모델 입력값 계산 방법</summary><p>'+inputGuide+'</p></details>'+
@@ -1545,6 +1545,64 @@ function exclusionEvidence(f) {
     '<p>최근 제외 '+count(cards.length)+'구간 · '+tz+'</p><ul>'+cards.join('')+'</ul></details>'+waiting
 }
 
+const windowChoices=new Map()
+function windowSummary(f) {
+  const w=f.window_comparison
+  return '채점한 '+count(f.matured)+'구간 중 분류가 달라진 구간 '+count(w.changed)+'개 · 그중 상승·하락 반전 '+count(w.reversals)+'개'
+}
+
+function windowPrice(window) {
+  const start=time(window.start_ms),end=time(window.end_ms)
+  const until=start.slice(0,10)===end.slice(0,10)?end.slice(11):end
+  const change=window.move_pct
+  return '<span>'+start+' → '+until+'</span><span>'+number(window.start_open)+' → '+number(window.end_open)+
+    ' USDT</span><strong>'+outcomeLabel[window.target]+' '+(change>0?'+':'')+number(change,4)+'%</strong>'
+}
+
+function forwardWindows(f) {
+  const rows=f.window_comparison.recent
+  const select=$('window-select'),body=$('window-detail')
+  const zone=$('zone').textContent,venue=selectedBook
+  const options=rows.map(row=>new Option(time(row.close_ms)+' · '+outcomeLabel[row.training.target]+' → '+
+    outcomeLabel[row.scored.target],String(row.close_ms)))
+  select.replaceChildren(new Option('가장 최근 채점',''),...options)
+  const show=()=>{
+    const stamp=windowChoices.get(venue)
+    const row=stamp?rows.find(item=>item.close_ms===stamp):rows[0]
+    if (!row) {
+      if (select.value!==String(stamp)) select.add(new Option(time(stamp)+' · 목록에서 제외',String(stamp)))
+      select.value=String(stamp)
+      body.textContent='선택한 구간이 최근 목록을 벗어났습니다. 다른 구간을 선택하세요.'
+      return
+    }
+    select.value=stamp?String(stamp):''
+    const votes=Object.entries(row.decisions).map(([name,v])=>name+' '+decision[v]).join(' · ')
+    body.innerHTML='<p>판단 봉 마감 '+time(row.close_ms)+' '+zone+' <span class="issue-time">예측 기록 '+time(row.recorded_utc,true,true).slice(11)+
+      '</span></p><div class="window-pair"><div><b>학습 기준 · 참고용</b>'+windowPrice(row.training)+
+      '</div><div><b>원장 기준 · 채점에 사용</b>'+windowPrice(row.scored)+'</div></div>'+
+      '<p>'+votes+'<br>결과 관측 '+time(row.observed_utc,true,true)+' '+zone+'</p>'
+  }
+  select.onchange=()=>{
+    windowChoices.set(venue,Number(select.value))
+    show()
+  }
+  show()
+}
+
+function windowPanel(f) {
+  if (!f.window_comparison?.recent.length) {
+    const last=f.last
+    if (!last) return '<p class="forward-result">아직 채점이 끝난 구간이 없습니다.</p>'
+    return '<p class="forward-result">최근 채점 · '+outcomeLabel[last.target]+' '+signed(last.move_pct)+
+      '<br>비교 시가 '+time(last.start_ms)+' ~ '+time(last.end_ms)+' '+$('zone').textContent+'</p>'
+  }
+  return '<div id="forward-windows"><div class="row"><h3>비교 시점에 따른 실제 변동</h3>'+
+    '<label>최근 '+count(f.window_comparison.recent.length)+'개 · 판단 봉 마감 '+$('zone').textContent+' <select id="window-select"></select></label></div>'+
+    '<p>학습 기준의 첫 시가는 예측을 기록할 때 이미 지났을 수 있습니다. 원장은 두 시가를 5분씩 늦춰 채점합니다.</p>'+
+    '<p class="window-summary">'+windowSummary(f)+'</p>'+
+    '<div id="window-detail" aria-live="polite"></div></div>'
+}
+
 function reportForwardErrors(observations) {
   const sections=[]
   for (const [venue,view] of Object.entries(observations)) {
@@ -1553,13 +1611,15 @@ function reportForwardErrors(observations) {
     const rows=Object.entries(f.agents).map(([name,a])=>'<p>'+name+' · '+count(a.scored)+'구간 채점 · '+
       (a.scored?'오차 차이 '+classDifference(a)+' · '+intervalNote(f,a):'채점 자료 없음')+'</p>')
     const d=f.exclusions
+    const windows=f.window_comparison?.recent.length?'<p class="report-windows">'+windowSummary(f)+'</p>':''
     const excluded=d?.total?'<p class="report-exclusions">채점 제외 '+count(d.total)+'구간 · '+exclusionSummary(d)+
       '<br>최근 제외 판단 봉 마감 '+time(d.recent[0].close_ms)+' '+$('zone').textContent+' · '+exclusionLabels[d.recent[0].reason]+'</p>':''
     sections.push('<div><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+
-      ' 검산 · 결과 확인 '+count(f.matured)+'구간</b>'+excluded+rows.join('')+'</div>')
+      ' 검산 · 결과 확인 '+count(f.matured)+'구간</b>'+windows+excluded+rows.join('')+'</div>')
   }
   if (!sections.length) return ''
   return '<div id="report-forward"><h3>모의 원장 · 예측 사후 검증</h3>'+sections.join('')+
+    '<p>원장 채점은 예측 기록 이후의 시가를 쓰기 위해 학습 기준보다 5분 늦게 시작하고 끝납니다. 분류 변화는 실제 가격 변동을 두 구간에서 비교한 결과입니다.</p>'+
     '<p>모델 오차에서 학습 기준 오차를 뺀 값입니다. 범위는 예측 당시의 평균 기대 오차 차이에 대한 탐색용 추정치입니다. 수익성 판단에 사용하지 않습니다.</p></div>'
 }
 
@@ -1586,15 +1646,9 @@ function forwardScores(f,current) {
       '<p>상승 '+count(up)+' · 하락 '+count(down)+' · 관망 '+count(f.recorded-up-down)+'</p>'+
       (waits.length?'<p>'+waits.join(' · ')+'</p>':'')+'</article>'
   }).join('')
-  const last=f.last
-  const result=last?'<p class="forward-result"><b>최근 채점 · '+outcomeLabel[last.target]+' '+signed(last.move_pct)+'</b>'+
-    '<span>'+time(last.recorded_utc)+' '+tz+' 예측 기록 · '+
-    Object.entries(last.decisions).map(([name,v])=>name+' '+decision[v]).join(' · ')+'</span>'+
-    '<span>비교 시가 '+time(last.start_ms)+' ~ '+time(last.end_ms)+' · 결과 관측 '+time(last.observed_utc)+' '+tz+'</span></p>':
-    '<p class="forward-result">아직 채점이 끝난 구간이 없습니다.</p>'
   body.innerHTML='<p>예측 기록 '+count(f.recorded)+'회 · 채점 완료 '+count(f.matured)+'구간 · 결과 대기 '+count(f.pending)+'구간</p>'+
     '<p>채점 구간의 실제 움직임 · 상승 '+count(tally.LONG)+' · 중립 '+count(tally.WAIT)+' · 하락 '+count(tally.SHORT)+'</p>'+
-    '<div class="score-cards">'+cards+'</div>'+result+
+    '<div class="score-cards">'+cards+'</div>'+windowPanel(f)+
     '<div id="forward-review"><div class="row"><h3>기록된 예측 · 분류별 오차</h3>'+
     '<div class="switch" id="forward-agent" role="group" aria-label="사후 검증 모델">'+
     Object.keys(f.agents).map(name=>'<button type="button" value="'+name+'">'+name+'</button>').join('')+
@@ -1606,6 +1660,7 @@ function forwardScores(f,current) {
     exclusionEvidence(f)+
     '<p>투표 횟수는 전체 기록 기준입니다. 첫 예측부터 '+f.stride+'개 봉마다 채점합니다. 판단 봉 마감 5분 뒤와 35분 뒤의 시가를 비교해 변동이 <span class="band">±'+number(f.label_band_pct,2)+'%</span> 이내면 중립으로 봅니다. 관측이 끊긴 구간은 채점에서 제외합니다.</p>'+
     '<p>브라이어 점수는 예측 확률의 오차를 나타내며 낮을수록 좋습니다. 각 모델의 확률과 당시 학습 기간의 빈도를 같은 구간에서 채점합니다. 대시(—)는 채점할 자료가 없다는 뜻입니다. 이 수치로 매매 수익성을 판단할 수 없습니다.</p>'
+  if ($('window-select')) forwardWindows(f)
   const detail=$('forward-exclusions'), venue=selectedBook
   if (detail) detail.ontoggle=()=>{
     if (!detail.isConnected) return

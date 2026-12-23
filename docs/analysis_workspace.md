@@ -760,6 +760,30 @@ figures. An older verified snapshot carries its audit timestamp.
   shows its recorded votes and underlying price move before transaction
   costs. A score difference alone cannot establish profitability.
 
+**비교 시점에 따른 실제 변동** compares the two observed price moves
+for the same signal. A model trained on the next open uses the 30
+minutes from the signal close. A journal vote can arrive after that
+opening price, so its probability loss uses the 30 minutes starting
+five minutes later. For a 12:00 UTC close the training convention uses
+12:00 and 12:30, the scored convention uses 12:05 and 12:35, and the
+outcome is available only after the 12:35 bar closes. Neither pair
+represents actual fills.
+
+- Select a signal by close time from the latest 12 fully observed,
+  scored windows. The two labels in the menu are realized market
+  classes in training and scoring order. The analyst decisions appear
+  separately. The selection is local to the venue. An expired selection
+  stays marked as unavailable until another is chosen.
+- In `forecasts.window_comparison`, `changed` counts different classes
+  across all mature windows. The subset `reversals` counts only switches
+  between rising and falling. They measure sensitivity to price timing
+  and say nothing about prediction accuracy. Each item of `recent`
+  includes both pairs of opens and the original decisions. The newest
+  scored pair must reconcile with the journal's last outcome.
+- The frozen report retains the counts and its JSON includes the same
+  bounded evidence. Changing the displayed example cannot affect the
+  model, scores, sample selection or paper ledger.
+
 In **채점 제외 근거**, the denominator includes only scoring windows
 whose final comparison bar has closed in the audited history. Each
 excluded window gets one reason, in the following order.
