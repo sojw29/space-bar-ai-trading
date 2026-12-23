@@ -674,6 +674,28 @@ def check_touch_chart(page):
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
 
 
+def check_meeting_review(container, scope):
+    data = scope["meeting_review"]
+    n = sum(data["stops"].values())
+    expect(container).to_contain_text(f'{scope["windows"]:,}건 중 방향 제안 {scope["windows"]-n:,}건')
+    for i,side in enumerate(("LONG","SHORT")):
+        panel = container.locator(".proposal-pair>div").nth(i)
+        item = data["proposals"][side]
+        rows = []
+        for reason in ("CONFIRMED","ZERO_SUPPORT","ONE_SUPPORT","DISAGREEMENT","INCOMPLETE_EVIDENCE"):
+            values = [item["reviews"][reason][k] for k in ("LONG","WAIT","SHORT")]
+            if sum(values):
+                rows.append(values+[sum(values)])
+        if not rows:
+            expect(panel).to_contain_text("검토할 제안이 없습니다")
+            continue
+        expect(panel).to_contain_text(f'합의 불가 {item["excluded"]:,}건')
+        actual = panel.locator("tbody tr").evaluate_all("""rows=>rows.map(row=>
+            [...row.querySelectorAll('td')].map(c=>Number(c.textContent.replaceAll(',',''))))""")
+        assert actual==rows
+        assert panel.locator("th,td,caption").evaluate_all("cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)")
+
+
 def check_ballot_table(container, name, agent, *, compact=False):
     table = container.locator(".ballot-results").filter(has_text=name)
     result = agent["vote_outcomes"]
@@ -1391,6 +1413,7 @@ def run_workspace(observers,mobile_webkit):
                         assert cards.first.locator("tbody tr").last.locator("td").all_inner_texts()==["—","—"]
                         assert page.locator("#evaluation article").count()==3
                         assert "결과 확인 304개" in page.locator("#evaluation-body").inner_text()
+                        check_meeting_review(page.locator("#fit-review"),app.evaluation)
                         select = page.locator("#fit-select")
                         assert select.locator("option").count()==3
                         fit_buttons = page.locator("#fit-map button")
@@ -1399,6 +1422,7 @@ def run_workspace(observers,mobile_webkit):
                         assert page.locator("#fit-cards dl").count()==0
                         fit_buttons.nth(1).click()
                         assert select.evaluate("el=>el.selectedIndex")==2
+                        check_meeting_review(page.locator("#fit-review"),app.evaluation["periods"][1])
                         assert fit_buttons.nth(1).get_attribute("aria-pressed")=="true"
                         orbit = page.locator("#fit-cards article").nth(1)
                         assert orbit.locator(".fit-direction").first.locator("dd").all_text_contents()==[
@@ -1557,6 +1581,7 @@ def run_workspace(observers,mobile_webkit):
             assert "합의 불가" not in page.locator("#report-models").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
+            check_meeting_review(page.locator("#report-review"),app.evaluation)
             for name,agent in report["evaluation"]["agents"].items():
                 check_ballot_table(page.locator("#report-ballots"),name,agent,compact=True)
             assert "결과 확인 304개" in page.locator("#report-evaluation").inner_text()

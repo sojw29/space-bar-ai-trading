@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from agents.analysis_accounts import snapshot, snapshot_id
 from agents.analysis_app import Research
-from agents.analysis_evaluation import _ballot, _vote_outcomes, evaluate
+from agents.analysis_evaluation import _ballot, _record_review, _review_summary, _vote_outcomes, evaluate
 from agents.paper_room_advisors import CLASSES, TRAIN_BARS, label, train
 from agents.paper_room_delayed import historical
 from agents.paper_room_vote_bounds import joint_vote_limits
@@ -20,6 +20,75 @@ else:
 
 
 class ForecastEvaluationTests(unittest.TestCase):
+    def test_review_counts_match_verified_replay_by_decision_time(self):
+        rows = history(TRAIN_BARS+288+24)
+        result = evaluate(rows,now=NOW)
+        original = historical(rows)
+        self.assertNotIn("meetings",original)
+        replay = historical(rows,include_meetings=True)
+        meetings = replay.pop("meetings")
+        self.assertEqual(original,replay)
+        self.assertNotIn("peer_reviews",json.dumps(result))
+        for scope in [result,*result["periods"]]:
+            tally = scope["meeting_review"]
+            expected = Counter()
+            for i,(stamp,rule,discussion) in enumerate(meetings,TRAIN_BARS):
+                if not scope["first_close_ms"] <= stamp+300000 <= scope["last_close_ms"]:
+                    continue
+                side = rule["verdict"]
+                if side=="WAIT":
+                    expected[rule["review"]] += 1
+                    continue
+                reason = discussion["reason"]
+                if reason=="NO_CONFIRMATION":
+                    reason = "ONE_SUPPORT" if any(v["decision"]==side for v in discussion["votes"]) else "ZERO_SUPPORT"
+                expected[side,reason,label(rows,i+1)] += 1
+                period = result["periods"][(i-TRAIN_BARS)//288]
+                expected[side,"excluded"] += side in period["excluded_consensus"]
+            self.assertEqual(tally["stops"],{k:expected[k] for k in tally["stops"]})
+            n = sum(tally["stops"].values())
+            for side,item in tally["proposals"].items():
+                self.assertEqual(item["excluded"],expected[side,"excluded"])
+                for reason,row in item["reviews"].items():
+                    self.assertEqual(row,{k:expected[side,reason,k] for k in CLASSES})
+                    n += sum(row.values())
+            self.assertEqual(n,scope["windows"])
+
+    def test_review_preserves_veto_precedence_and_separates_bound_from_reason(self):
+        counts = Counter()
+        agents = ("ATLAS","ORBIT","ECHO","PULSE","QUANT","APEX")
+        def record(votes,reason,excluded=False):
+            rule = dict(verdict="LONG",review="CONSENSUS",analysis=dict(
+                commander=dict(risk_veto=False,decision="LONG",long_votes=3,short_votes=0),
+                agents=[dict(agent=name,decision="LONG" if i<3 else "WAIT") for i,name in enumerate(agents)]))
+            discussion = dict(reason=reason,decision="LONG" if reason=="CONFIRMED" else "WAIT",
+                              votes=[dict(decision=v) for v in votes])
+            _record_review(counts,rule,discussion,["LONG"] if excluded else [],"SHORT")
+        record(["WAIT"]*3,"NO_CONFIRMATION",True)
+        record(["LONG","WAIT","WAIT"],"NO_CONFIRMATION",True)
+        record(["LONG","LONG","WAIT"],"CONFIRMED")
+        record(["LONG","LONG","SHORT"],"DISAGREEMENT")
+        record(["LONG","SHORT","WAIT"],"INCOMPLETE_EVIDENCE",True)
+        item = _review_summary(counts,{"SHORT":5})["proposals"]["LONG"]
+        self.assertEqual(item["excluded"],3)
+        self.assertEqual([row["SHORT"] for row in item["reviews"].values()],[1]*5)
+        with self.assertRaisesRegex(ValueError,"FORECAST_PROPOSAL_OUTCOME_MISMATCH"):
+            _review_summary(counts,{"LONG":5})
+        with self.assertRaisesRegex(ValueError,"FORECAST_SUPPORT_BOUND_MISMATCH"):
+            record(["LONG","LONG","WAIT"],"CONFIRMED",True)
+
+    def test_meeting_evidence_cannot_be_shifted_or_dropped(self):
+        rows = history(TRAIN_BARS+15)
+        report = historical(rows,include_meetings=True)
+        with patch("agents.analysis_evaluation.historical",return_value=report):
+            meetings = report["meetings"]
+            meetings[0],meetings[1] = meetings[1],meetings[0]
+            with self.assertRaisesRegex(ValueError,"FORECAST_MEETING_MISMATCH"):
+                evaluate(rows,now=NOW)
+            meetings.pop()
+            with self.assertRaisesRegex(ValueError,"INVALID_MEETING_COUNT"):
+                evaluate(rows,now=NOW)
+
     def test_pooled_losses_match_direct_scoring_despite_uneven_grids(self):
         rows = history(TRAIN_BARS+24)
         with patch("socket.socket",side_effect=AssertionError("network")):
@@ -177,7 +246,7 @@ class ForecastEvaluationTests(unittest.TestCase):
 
     def test_score_equivalence_alone_cannot_hide_conflicting_class_means(self):
         rows = history(TRAIN_BARS+15)
-        run = historical(rows)
+        run = historical(rows, include_meetings=True)
         profile = run["timing_sensitivity"]["grids"][3]["agents"]["ORBIT"]["forecast_profile"]
         for field in ("mean_reference","mean_probabilities","observed_frequencies"):
             with self.subTest(field=field), patch("agents.analysis_evaluation.historical",return_value=run), \
@@ -222,7 +291,7 @@ class ForecastEvaluationTests(unittest.TestCase):
 
     def test_conflicting_original_replay_cannot_be_displayed(self):
         rows = history(TRAIN_BARS+15)
-        report = historical(rows)
+        report = historical(rows, include_meetings=True)
         with patch("agents.analysis_evaluation.historical",return_value=report):
             grid = report["timing_sensitivity"]["grids"][0]
             grid["class_counts"]["WAIT"] += 1

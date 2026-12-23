@@ -435,6 +435,15 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #meeting .stats{margin-top:15px}
 #meeting .row h2{margin:0}
 #evaluation-body{margin-top:12px}
+.proposal-review{break-inside:avoid;margin:16px 0;border-block:1px solid var(--border);padding:14px 0}
+.proposal-review h3{font-size:16px;margin:0}
+.proposal-review p{margin:5px 0 0}
+.proposal-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px;margin:12px 0}
+.proposal-pair>div{padding:12px;border:1px solid var(--border);border-radius:10px;font-size:14px}
+.proposal-pair .ballot-results caption{padding-top:0}
+.proposal-pair .ballot-results :is(th,td){padding:8px 3px}
+.proposal-pair p b{color:#244db1}
+@media(max-width:540px){.proposal-pair>div{padding:9px}.proposal-pair .ballot-results :is(th,td){font-size:12px;padding:7px 1px}}
 .fit-filter{margin:15px 0 8px;border-top:1px solid var(--border);padding-top:14px;font-weight:600}
 #fit-select{font:inherit;font-size:14px;color:#254ab6;background:#eff4ff;border:1px solid #dce5fc;border-radius:9px;padding:0 10px;min-height:40px}
 #fit-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:7px;margin:9px 0}
@@ -727,6 +736,10 @@ dialog::backdrop{background:#16233a69}
   #sheet #report-ballots :is(caption,th,td){padding:3px 6px;font-size:11px}
   #sheet #report-ballots p{font-size:11px;line-height:1.4;margin:5px 0}
   #sheet #report-ballots .ballot-shortfall{padding:4px 6px}
+  #sheet #report-review{padding:6px 0;margin:8px 0}
+  #sheet #report-review .proposal-pair{grid-template-columns:repeat(2,minmax(0,1fr));margin:5px 0}
+  #sheet #report-review .proposal-pair>div{padding:5px}
+  #sheet #report-review :is(p,caption,th,td){font-size:11px;line-height:1.4;margin:3px 0;padding:2px}
   #sheet #report-trials :is(th,td){padding:4px 8px;font-size:11px}
   #sheet #report-trials p{font-size:11px;line-height:1.4;margin:4px 0}
   #sheet .impact-note{margin:6px 0;padding:5px 10px}

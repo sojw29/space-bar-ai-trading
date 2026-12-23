@@ -7,7 +7,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, HISTORY, TRAIN_BARS, label
 from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_delayed import historical
-from agents.paper_room_minutes import verify_prediction
+from agents.paper_room_minutes import verify_prediction, verify_rule_meeting
 from agents.paper_room_scoring import PairedScores
 from agents.paper_room_vote_bounds import joint_vote_limits
 
@@ -140,6 +140,48 @@ def _vote_outcomes(agent, counts):
     return dict(rows=rows, shortfalls=shortfalls)
 
 
+_RULE_STOPS = ("NO_CONSENSUS", "VOLATILITY_VETO", "VOLUME_UNCONFIRMED")
+_REVIEWS = ("CONFIRMED", "ZERO_SUPPORT", "ONE_SUPPORT", "DISAGREEMENT", "INCOMPLETE_EVIDENCE")
+
+
+def _record_review(counts, meeting, discussion, excluded, outcome):
+    """Partition by the rule result first, then the verified panel reason."""
+    verify_rule_meeting(meeting)
+    side = meeting["verdict"]
+    if side == "WAIT":
+        counts[meeting["review"], outcome] += 1
+        return
+    reason = discussion["reason"]
+    support = sum(v["decision"] == side for v in discussion["votes"])
+    if side in excluded:
+        if support >= 2:
+            raise ValueError("FORECAST_SUPPORT_BOUND_MISMATCH")
+        counts[side, "excluded"] += 1
+    if reason == "NO_CONFIRMATION" and support < 2:
+        reason = "ONE_SUPPORT" if support else "ZERO_SUPPORT"
+    if reason not in _REVIEWS or (reason == "CONFIRMED") != (discussion["decision"] == side):
+        raise ValueError("FORECAST_REVIEW_MISMATCH")
+    counts[side, reason, outcome] += 1
+
+
+def _review_summary(counts, outcomes):
+    totals = Counter()
+    stops = {}
+    for key in _RULE_STOPS:
+        row = {k: counts[key, k] for k in CLASSES}
+        stops[key] = sum(row.values())
+        totals.update(row)
+    proposals = {}
+    for side in ("LONG", "SHORT"):
+        reviews = {reason: {k: counts[side, reason, k] for k in CLASSES} for reason in _REVIEWS}
+        for row in reviews.values():
+            totals.update(row)
+        proposals[side] = dict(reviews=reviews, excluded=counts[side, "excluded"])
+    if totals != Counter(outcomes):
+        raise ValueError("FORECAST_PROPOSAL_OUTCOME_MISMATCH")
+    return dict(stops=stops, proposals=proposals)
+
+
 def _fit_diagnostics(rows, count, run, pooled):
     """Recheck ballots by training period against the frozen seven-grid replay."""
     # DailyModels reuses the replay's cached fits. Do not touch live models
@@ -150,6 +192,9 @@ def _fit_diagnostics(rows, count, run, pooled):
     rows = tuple(MappingProxyType(row) for row in rows)
     periods = []
     combined_ballots = {name: Counter() for name in FEATURES}
+    combined_reviews = Counter()
+    if len(run["meetings"]) != len(rows) - TRAIN_BARS:
+        raise ValueError("INVALID_MEETING_COUNT")
     for offset in range(0, count, DAY_BARS):
         start = TRAIN_BARS + offset
         stop = min(start + DAY_BARS, TRAIN_BARS + count)
@@ -168,6 +213,7 @@ def _fit_diagnostics(rows, count, run, pooled):
             for name in FEATURES
         }
         outcomes = Counter()
+        reviews = Counter()
         scores = PairedScores(daily.references)
         reasons = {name: Counter() for name in FEATURES}
         ballots = {name: Counter() for name in FEATURES}
@@ -180,7 +226,12 @@ def _fit_diagnostics(rows, count, run, pooled):
                 _record_directions(directions[model.name], vote)
                 reasons[model.name][vote["reason"]] += 1
                 votes.append(vote)
+            stamp, meeting, discussion = run["meetings"][i-TRAIN_BARS]
+            if (stamp != rows[i]["timestamp_ms"] or discussion["votes"] != votes
+                    or discussion["training_sha256"] != panel.training_sha256):
+                raise ValueError("FORECAST_MEETING_MISMATCH")
             outcome = label(rows, i+1)
+            _record_review(reviews, meeting, discussion, limits["excluded_consensus"], outcome)
             outcomes[outcome] += 1
             for vote in votes:
                 kind, shortfall = _ballot(vote)
@@ -200,10 +251,12 @@ def _fit_diagnostics(rows, count, run, pooled):
             combined_ballots[name].update(ballots[name])
             if score["directional"] != sum(d["votes"] for d in directions[name].values()):
                 raise ValueError("FORECAST_DIRECTION_MISMATCH")
+        combined_reviews.update(reviews)
         periods.append(dict(first_close_ms=rows[start]["timestamp_ms"]+INTERVAL_MS,
                             last_close_ms=rows[stop-1]["timestamp_ms"]+INTERVAL_MS,
                             trained_through_ms=cutoff, windows=stop-start, agents=agents,
                             outcomes={k: outcomes[k] for k in CLASSES},
+                            meeting_review=_review_summary(reviews, outcomes),
                             excluded_consensus=limits["excluded_consensus"]))
 
     grids = run["timing_sensitivity"]["grids"]
@@ -216,7 +269,7 @@ def _fit_diagnostics(rows, count, run, pooled):
             if value != total[key] and (value is None or total[key] is None or
                     not isclose(value, total[key], rel_tol=0, abs_tol=1e-12)):
                 raise ValueError("FORECAST_SCORE_MISMATCH")
-    return periods, combined_ballots
+    return periods, combined_ballots, combined_reviews
 
 
 def evaluate(rows, *, now):
@@ -224,7 +277,7 @@ def evaluate(rows, *, now):
     # observation at every offset, including the last one.
     pending = EXIT_OFFSET + 1
     validate_candles(rows, now=now, min_bars=TRAIN_BARS + pending + EXIT_OFFSET)
-    run = historical(rows)
+    run = historical(rows, include_meetings=True)
     timing = run["timing_sensitivity"]
     groups = timing["grids"]
     count = len(rows) - TRAIN_BARS - pending
@@ -243,14 +296,15 @@ def evaluate(rows, *, now):
                      for name in FEATURES})
         for g in groups
     ]
-    periods, ballots = _fit_diagnostics(rows, count, run, pooled)
+    periods, ballots, reviews = _fit_diagnostics(rows, count, run, pooled)
     for name, total in pooled.items():
         total["class_errors"] = _pooled_errors(periods, groups, name, total)
         total["vote_outcomes"] = _vote_outcomes(total, ballots[name])
+    outcomes = {k: sum(g["class_counts"][k] for g in groups) for k in CLASSES}
     return dict(input_sha256=run["input_sha256"], bars=len(rows), daily_fits=run["daily_fits"],
                 first_close_ms=rows[TRAIN_BARS]["timestamp_ms"] + INTERVAL_MS,
                 last_close_ms=rows[-pending-1]["timestamp_ms"] + INTERVAL_MS,
                 windows=count, pending=pending, agents=pooled, offsets=offsets,
                 periods=periods,
-                outcomes={k: sum(g["class_counts"][k] for g in groups) for k in CLASSES},
+                outcomes=outcomes, meeting_review=_review_summary(reviews, outcomes),
                 historical_only=True, validated_edge=False, used_for_book=False, orders_enabled=False)
