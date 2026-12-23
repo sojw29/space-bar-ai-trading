@@ -300,6 +300,10 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(coverage["bars"],144)
         self.assertEqual(coverage["recovered_close_ms"],
                          [b["timestamp_ms"]+300000 for b in expected["bars"][-144:-1]])
+        gaps = report["observations"]["bybit"]["chart_gaps"]
+        self.assertEqual([r["close_ms"] for r in gaps],coverage["recovered_close_ms"])
+        self.assertTrue(all(r["received_utc"]==now.isoformat() and r["failures"]==0 for r in gaps))
+        self.assertNotIn("chart_gaps",report["observations"]["okx"])
         self.assertNotIn("chart_coverage",report["observations"]["okx"])
         self.assertNotIn("_receipt_window",json.dumps(report))
         self.assertNotIn("_chart",json.dumps(report))
@@ -974,6 +978,16 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(last["recovered_closes_ms"],[last["close_ms"]])
         self.assertEqual(previous["recovered_closes_ms"],last["recovered_closes_ms"])
         self.assertEqual(scores["uncertainty"]["elapsed_windows"],2)
+        raw = reader.read(lambda:now,with_chart=True)
+        rows = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True)["_evidence"][0]
+        primary = dict(close_ms=raw["close_ms"],bars=rows,models=None)
+        gap, = observation_status(raw,now,primary=primary)["chart_gaps"]
+        self.assertEqual(gap["excluded_signals_ms"],[previous["close_ms"],last["close_ms"]])
+        # Prices still match when only a training input predating this chart is missing.
+        short = dict(primary,bars=rows[1:])
+        gap, = observation_status(raw,now,primary=short)["chart_gaps"]
+        self.assertNotIn("excluded_signals_ms",gap)
+        self.assertNotIn("excluded_signals_ms",raw["_receipt_window"][1][0])
 
     def test_score_history_is_bounded_without_truncating_the_exclusion_counts(self):
         journal,seed = journal_fixture(self.root,self.paths)
@@ -1079,6 +1093,37 @@ class ObservationLogTests(unittest.TestCase):
         append(self.paths,failure(NOW))
         for run in self.read()["coverage"].values():
             self.assertEqual((run["remaining_bars"],run["remaining_seconds"]),(289,86400))
+
+    def test_chart_gap_receipts_use_only_failures_in_each_recovered_slot(self):
+        def at(step):
+            return NOW+timedelta(minutes=step*5)
+        append(self.paths,failure(NOW))
+        append(self.paths,failure(at(1),"NETWORK_TIMEOUT"))
+        last = at(2)-timedelta(seconds=11)
+        append(self.paths,failure(last))
+        append(self.paths,failure(at(3),"private provider detail"))
+        append(self.paths,failure(at(4)-timedelta(seconds=10)))
+        observation(self.root,"bybit",4)
+        observation(self.root,"bybit",6)
+        raw = self.reader.read(lambda:at(6),with_chart=True)
+        bars = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True)["_evidence"][0]
+        chart = dict(close_ms=raw["close_ms"],bars=bars)
+        report = observation_status(raw,at(6),primary=chart)
+        base = chart["close_ms"]-6*300000
+        gaps = report["chart_gaps"]
+        self.assertEqual([g["close_ms"] for g in gaps],report["chart_coverage"]["recovered_close_ms"])
+        self.assertEqual(gaps[0],dict(close_ms=base+300000,failures=2,last_code="MARKET_RATE_LIMITED",
+                                      last_failure_utc=last.isoformat(),received_utc=at(4).isoformat()))
+        self.assertEqual(gaps[1],dict(close_ms=base+600000,failures=0,last_code=None,
+                                      last_failure_utc=None,received_utc=at(4).isoformat()))
+        self.assertEqual(gaps[2]["last_code"],"UNCLASSIFIED")
+        self.assertEqual(gaps[3]["received_utc"],at(6).isoformat())
+        self.assertEqual(sum(r["failures"] for r in gaps),3)
+        self.assertNotIn("private provider detail",json.dumps(report))
+        self.assertNotIn("chart_gaps",observation_status(raw,at(7),primary=chart))
+        self.assertNotIn("chart_gaps",observation_status(raw,at(6),primary=dict(chart,bars=bars[:-1])))
+        self.assertNotIn("_receipt_window",report)
+        self.assertNotIn("_chart_gaps",report)
 
     def test_chart_coverage_skips_warmup_and_requires_an_exact_current_window(self):
         observation(self.root,"bybit",2)

@@ -408,6 +408,10 @@ def check_journal_refresh(page, app):
     response["source"] = "BYBIT"
     covered = dict(bars=3,recovered_close_ms=[end-300000])
     bybit["chart_coverage"] = covered
+    bybit["failures"] = 2
+    gap = dict(close_ms=end-300000,received_utc=(NOW-timedelta(seconds=2)).isoformat(),
+               last_failure_utc=(NOW-timedelta(minutes=5)).isoformat(),last_code="MARKET_RATE_LIMITED",failures=2)
+    bybit["chart_gaps"] = [gap]
     latest = forecasts["forecast_timing"]["latest"]
     signal = latest["signal_ms"]
     home = page.locator("#ballot-window")
@@ -455,10 +459,14 @@ def check_journal_refresh(page, app):
         source = page.locator("#candle-values .bar-source")
         ballot = page.locator("#candle-ballot")
         expect(source).to_have_text("20:55 마감 · 사후 복구")
-        expect(ballot).to_have_text("사후 복구한 봉에는 AI 투표가 없습니다.")
+        expect(ballot).to_contain_text("사후 복구한 봉에는 AI 투표가 없습니다.")
+        expect(ballot).to_contain_text("요청 실패 2회 · 마지막 실패 20:55:10 (요청 제한)")
+        expect(ballot).to_contain_text("가격 복구 확인 2025-01-01 21:00:08 · 마감 후 308.0초")
+        expect(ballot.locator(".candle-scores")).to_have_count(0)
         page.locator("#later").tap()
         expect(source).to_have_text("21:00 마감 · 직접 관측")
         expect(ballot).to_contain_text("21:00:10 기록")
+        expect(ballot).not_to_contain_text("가격 복구 확인")
         jump = page.locator("#jump-proposal")
         jump.tap()
         expect(source).to_have_text("20:50 마감 · 직접 관측")
@@ -479,6 +487,16 @@ def check_journal_refresh(page, app):
         expect(source).to_have_text("20:50 마감 · 직접 관측")
         expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
         page.locator("#dismiss").tap()
+        # A retry at the next close is unrelated. Drop only the optional detail.
+        original_time = gap["last_failure_utc"]
+        gap["last_failure_utc"] = (NOW-timedelta(seconds=10)).isoformat()
+        refresh.click()
+        expect(refresh).to_be_enabled()
+        page.locator("#jump-recovered").tap()
+        expect(ballot).to_have_text("사후 복구한 봉에는 AI 투표가 없습니다.")
+        expect(jump).to_be_visible()
+        page.locator("#dismiss").tap()
+        gap["last_failure_utc"] = original_time
         atlas = older["votes"]["ATLAS"]
         original = atlas["probabilities"]
         # Below 50% even though the displayed score rounds up to 50.0%.
@@ -535,6 +553,9 @@ def check_journal_refresh(page, app):
         expect(receipt).to_contain_text("차트와 기록 불일치")
         trend = page.locator(".report-chart .trend-coverage")
         expect(trend).to_have_text("종가 73개 · 직접 관측 2개 · 복구 1개 · 대조 전 70개")
+        recovery = page.locator(".report-chart .trend-gap")
+        expect(recovery).to_contain_text("최근 복구 봉 · 2025-01-01 20:55 마감")
+        expect(recovery).to_contain_text("마감 후 308.0초")
         del bybit["chart_coverage"]
         bybit["chart_review"] = "MATCHED"
         refresh.click()
@@ -544,6 +565,7 @@ def check_journal_refresh(page, app):
         expect(trend).to_be_visible()
         page.locator("#reissue").click()
         expect(trend).to_have_count(0)
+        expect(recovery).to_have_count(0)
         expect(sheet).to_contain_text(matched)
         expect(receipt).to_contain_text("차트와 기록 일치")
         expect(sheet).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구")
@@ -569,6 +591,7 @@ def check_journal_refresh(page, app):
         assert "chart_review" not in frozen["observations"]["bybit"]
         assert "chart_coverage" not in frozen["observations"]["bybit"]
         assert "chart_ballots" not in frozen["observations"]["bybit"]
+        assert "chart_gaps" not in frozen["observations"]["bybit"]
         page.locator('nav [href="#home"]').click()
     refresh.click()
     expect(home).not_to_contain_text("Bybit 예측")

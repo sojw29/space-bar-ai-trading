@@ -298,21 +298,91 @@ export function validBallots(view,market) {
   })
 }
 
+// A recovered close must have arrived with the very next direct close.
+// Failures on that direct close are never evidence for the preceding gap.
+export function validGaps(view) {
+  const {chart_gaps:list,chart_coverage:coverage,close_ms:end,forecasts:f,delayed}=view
+  const closes=coverage?.recovered_close_ms
+  if (!Array.isArray(list) || !list.length || list.length>144 || !Array.isArray(closes) ||
+      list.length!==closes.length || !Number.isSafeInteger(view.failures)) return false
+  let direct=end, received, attempts=0
+  for (let i=list.length-1;i>=0;i--) {
+    const g=list[i], t=g?.close_ms
+    if (!Number.isSafeInteger(t) || t!==closes[i] || t%interval || t>=end ||
+        !Number.isSafeInteger(g.failures) || g.failures<0) return false
+    if (closes[i+1]!==t+interval) {
+      direct=t+interval
+      received=g.received_utc
+    }
+    const arrival=Date.parse(g.received_utc)
+    if (typeof g.received_utc!=='string' || received!==g.received_utc ||
+        !(direct<=arrival && arrival<direct+interval && arrival<=Date.parse(view.checked))) return false
+    attempts+=g.failures
+    if (g.failures) {
+      const last=Date.parse(g.last_failure_utc)
+      if (typeof g.last_code!=='string' || !/^[A-Z_]{1,48}$/.test(g.last_code) ||
+          typeof g.last_failure_utc!=='string' || !(t<=last && last<t+interval)) return false
+    } else if (g.last_code!==null || g.last_failure_utc!==null) return false
+    if (Object.hasOwn(g,'excluded_signals_ms')) {
+      // Reconstruct the anchored seven-bar grid, including both endpoints.
+      const first=delayed?.first_signal_ms+interval
+      if (!view.chart_ballots || delayed?.status!=='VERIFIED' || f?.status!=='VERIFIED' ||
+          f.stride!==7 || !Number.isSafeInteger(first) || first%interval || first>end) return false
+      const expected=[]
+      for (let signal=t-8*interval; signal<=t; signal+=interval) {
+        if (signal>=first && signal+8*interval<=end && (signal-first)%(7*interval)===0) expected.push(signal)
+      }
+      if (!sameList(g.excluded_signals_ms,expected) || !(expected.length<=f.exclusions?.total)) return false
+    }
+  }
+  return attempts<=view.failures
+}
+
+export function pollReason(code) {
+  if (code.endsWith('RATE_LIMITED')) return '요청 제한'
+  if (code.includes('TIMEOUT')) return '시간 초과'
+  if (code.startsWith('STALE_')) return '최신 봉 확인 실패'
+  if (code.endsWith('WINDOW_EXPIRED')) return '수집 시간 초과'
+  if (code==='NETWORK_ERROR' || code==='CONNECTION_FAILED') return '통신 오류'
+  if (code==='MARKET_SERVER_ERROR' || code==='TEMPORARY_HTTP_FAILURE') return '서버 오류'
+  if (code==='REVISED_CLOSED_CANDLE') return '확정봉 변경'
+  return code==='UNCLASSIFIED'?'원인 미분류':'수집 오류'
+}
+
+export function gapLines(g,format) {
+  const lines=[g.failures?'요청 실패 '+number(g.failures,0)+'회 · 마지막 실패 '+format(g.last_failure_utc,true,true).slice(11)+
+    ' ('+pollReason(g.last_code)+')':'해당 봉의 요청 실패 기록 없음']
+  lines.push('가격 복구 확인 '+format(g.received_utc,true,true)+' · 마감 후 '+
+    number((Date.parse(g.received_utc)-g.close_ms)/1000,1)+'초')
+  const excluded=g.excluded_signals_ms
+  if (excluded) {
+    const day=format(g.close_ms).slice(0,10)
+    const clocks=excluded.map(t=>{
+      const stamp=format(t)
+      return stamp.startsWith(day)?stamp.slice(11):stamp.slice(5)
+    })
+    lines.push(clocks.length?'채점 제외 '+clocks.length+'구간 · 판단 봉 마감 '+clocks.join(' / '):
+      '현재까지 이 봉을 포함한 채점 제외 구간 없음')
+  }
+  return lines
+}
+
 export function coverageText(coverage, end, size) {
   const n=Math.min(size,coverage.bars)
   const gaps=coverage.recovered_close_ms.filter(t=>t>end-n*interval).length
   return '직접 관측 '+(n-gaps)+'개 · 복구 '+gaps+'개'+(n<size?' · 대조 전 '+(size-n)+'개':'')
 }
 
-let coverageKey, firstCovered=0, recovered=[], proposals=[], ballots, conflict=false
+let coverageKey, firstCovered=0, recovered=[], gapDetails, proposals=[], ballots, conflict=false
 export function updateCoverage(view, end, repaint=true) {
   if (!rows.length || rows.at(-1).timestamp_ms+interval!==end) return
   const coverage=view?.chart_coverage, records=view?.chart_ballots
-  const key=JSON.stringify([coverage,records,view?.chart_review,end,length])
+  const key=JSON.stringify([coverage,view?.chart_gaps,records,view?.chart_review,end,length])
   if (key===coverageKey) return
   coverageKey=key
   firstCovered=length-Math.min(length,coverage?.bars||0)
   recovered=(coverage?.recovered_close_ms||[]).map(t=>length-1-(end-t)/interval).filter(i=>i>=0)
+  gapDetails=new Map((view?.chart_gaps||[]).map(g=>[g.close_ms,g]))
   conflict=view?.chart_review==='DIFFERENT'
   ballots=records && new Map(records.map(r=>[r.close_ms,r]))
   proposals=[]
@@ -383,6 +453,15 @@ function ballotDetails(review, close) {
       scores.append(cell)
     }
     items.push(scores)
+  }
+  const gap=gapDetails?.get(close)
+  details.classList.toggle('gap',!!gap)
+  if (gap) {
+    for (const text of gapLines(gap,displayTime)) {
+      const line=document.createElement('span')
+      line.textContent=text
+      items.push(line)
+    }
   }
   if (scored) {
     const guide=document.createElement('p')

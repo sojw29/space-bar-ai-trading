@@ -20,6 +20,22 @@ from agents.paper_room_outbox import require_complete
 from agents.paper_room_review import review_window
 
 CHART_BARS = 48
+ANALYSIS_CHART_BARS = 144
+
+
+def _chart_gap_slots(history, receipts):
+    """Associate each recovered close with its first later direct receipt."""
+    start = max(LOOKBACK-1, len(history)-ANALYSIS_CHART_BARS)
+    slots = {}
+    # The completeness check guarantees the last bar has a direct receipt.
+    for i in range(len(history)-1, start-1, -1):
+        if i in receipts:
+            received = receipts[i][0].isoformat()
+        else:
+            close = history[i]["timestamp_ms"] + INTERVAL_MS
+            slots[close] = dict(close_ms=close, received_utc=received, failures=0,
+                                last_failure_utc=None, last_code=None)
+    return slots
 
 
 @contextmanager
@@ -144,7 +160,12 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
 
     if poll_log is not None:
         timeline = [] if with_evidence else None
-        result["poll_health"] = reconcile_polls(poll_log, digests, prefix=prefix, timeline=timeline)
+        slots = (_chart_gap_slots(history, receipts)
+                 if with_evidence and with_chart and source == PROVIDERS["bybit"] else None)
+        result["poll_health"] = reconcile_polls(poll_log, digests, prefix=prefix, timeline=timeline,
+                                                gap_slots=slots)
+        if slots is not None:
+            result["_chart_gaps"] = list(reversed(slots.values()))
         if with_evidence:
             result["_poll_timeline"] = timeline
     if with_evidence:
