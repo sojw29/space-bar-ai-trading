@@ -605,11 +605,15 @@ def check_journal_refresh(page, app):
         expect(ballot).to_contain_text("ECHO · 관망")
         expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
         expect(ballot).to_contain_text("10%p")
-        page.locator("#dismiss").tap()
         with page.expect_response("**/api/analysis") as check:
-            refresh.click()
+            refresh.tap()
         unchanged = check.value.json()["observations"]["bybit"]
         assert unchanged["chart_ballots_unchanged"] and "chart_ballots" not in unchanged
+        expect(refresh).to_be_enabled()
+        expect(ballot).to_be_visible()
+        expect(source).to_have_text("20:50 마감 · 직접 관측")
+        expect(ballot).to_contain_text("분석가 의견 충돌")
+        page.locator("#dismiss").tap()
         page.locator("#jump-recovered").tap()
         page.locator("#earlier").tap()
         expect(source).to_have_text("20:50 마감 · 직접 관측")
@@ -660,8 +664,17 @@ def check_journal_refresh(page, app):
             okx=dict(source="CHART",reason="HTTP_UNAVAILABLE",remaining_seconds=None))
         refresh.click()
         reused = "원장 시세 표시 · 거래소 직접 조회 대기"
-        expect(page.locator("#notice")).to_contain_text("Bybit 차트 · 요청 제한 · "+reused)
-        expect(page.locator("#notice")).to_contain_text("OKX 차트 · 거래소 일시 중단 · "+reused)
+        notice = page.locator("#notice")
+        expect(notice.locator("strong")).to_have_text(["Bybit 차트 · 요청 제한","OKX 차트 · 거래소 일시 중단"])
+        expect(notice.locator(".wait-action")).to_have_text([reused,reused])
+        expect(notice.locator(".wait-time").last).to_have_text("자동 요청 중지")
+        # A countdown tick must leave the other venue and the receipt evidence intact.
+        first = notice.locator(".wait-time").first
+        initial = first.inner_text()
+        title = notice.locator("strong").first.element_handle()
+        peer = notice.locator(".wait-time").last.element_handle()
+        expect(first).not_to_have_text(initial)
+        assert title.evaluate("el=>el.isConnected") and peer.evaluate("el=>el.isConnected")
         expect(page.locator("#health")).to_have_text("확정봉 확인")
         page.locator('nav [href="#meeting"]').click()
         expect(meeting).to_contain_text(matched)
@@ -688,8 +701,8 @@ def check_journal_refresh(page, app):
         page.locator("#export").click()
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         waits = page.locator("#report-waits")
-        expect(waits).to_contain_text(reused+" · 약 715초 후 요청 가능")
-        expect(waits).to_contain_text(reused+" · 자동 요청 중지")
+        expect(waits.locator(".wait-time")).to_have_text(["약 715초 후 요청 가능","자동 요청 중지"])
+        expect(waits.locator(".wait-action")).to_have_text([reused,reused])
         response["market_waits"] = {}
         receipt = page.locator("#report-polls article").filter(has_text="Bybit").locator(".receipt-summary")
         expect(receipt).to_contain_text("차트와 기록 불일치")

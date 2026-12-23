@@ -53,8 +53,11 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   against the immediately preceding close. Tick labels identify bar opens.
   The header shows the last close. Tap a candle for the open time,
   OHLC and BTC volume below the chart. The arrows move one bar at a
-  time within the visible range. Tap outside, use the close control or
-  change the range to dismiss the selection. A new last bar clears it.
+  time within the visible range. The refresh button and background
+  updates keep a pinned candle for the same close and range. A later
+  journal response can add that candle's vote without another tap.
+  Tap elsewhere, use the close control or change the range to dismiss
+  the selection. A new last bar clears it.
   Mouse hover and keyboard arrows keep the floating readout. Escape
   dismisses it. The clock switches between KST and UTC.
 * While a page is open the server coalesces market requests and skips
@@ -289,6 +292,12 @@ timer, prove the endpoint is available, or grant a second request.
 The report retains the wait and price source at issue time. At a new
 close the earlier receipt no longer qualifies. This path changes no
 observer records, missing votes, forward scores or coverage streaks.
+
+Each venue has a separate line for its request state, estimated wait and
+local price source. Only the live timer counts down. When it reaches zero,
+the display waits for confirmation from the server. A timer tick alone
+does not refresh the chart, issue a request or change the report. The
+report shows the original wait at the server observation time.
 
 When a current ledger cannot fill a missing chart during a request
 pause, the wait can include `local_blocker`. `SHORT_HISTORY` means the

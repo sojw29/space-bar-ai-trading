@@ -54,6 +54,11 @@ h2 i svg{width:21px;height:21px}
 #refresh svg{width:16px}
 p{line-height:1.75;word-break:keep-all;overflow-wrap:anywhere}
 .notice{margin-bottom:16px;background:#fff6dc;color:#8c5400;border:1px solid #efd9a6;padding:11px 15px;border-radius:10px}
+.notice-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;column-gap:12px;line-height:1.6;break-inside:avoid}
+.notice-row+.notice-row{border-top:1px solid #e7d7b6;margin-top:7px;padding-top:7px}
+.wait-time{font-size:.95em;font-weight:600}
+.wait-action{flex-basis:100%}
+#report-waits .notice-row+.notice-row{border-color:var(--border)}
 .grid{display:grid;grid-template-columns:minmax(0,1.96fr) minmax(350px,1fr);gap:20px}
 section,dialog,#loading{border:1px solid var(--border);background:white;border-radius:17px;box-shadow:0 2px 4px #1f385204;padding:24px;min-width:0}
 #pages>div:not(.grid){display:grid;gap:18px}

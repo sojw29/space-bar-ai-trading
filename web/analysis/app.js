@@ -2133,22 +2133,25 @@ function chartIncidents(incidents) {
   return records
 }
 
+function waitDuration(wait,elapsed) {
+  if (wait.remaining_seconds===null) return '자동 요청 중지'
+  const seconds=wait.remaining_seconds-Math.floor(elapsed/1000)
+  const scheduled=wait.source==='SCHEDULE'
+  if (seconds>0) return '약 '+count(seconds)+(scheduled?'초 후 확인':'초 후 요청 가능')
+  return scheduled?'관측 결과 확인 중':'대기 종료 여부 확인 중'
+}
+
 function marketWaitMessages(report,elapsed=0,current=report.status==='CURRENT') {
   const messages=[]
   for (const [venue,label] of Object.entries(venueLabel)) {
     const wait=report.market_waits?.[venue]
     if (!wait) continue
-    const remaining=wait.remaining_seconds
-    const seconds=remaining-Math.floor(elapsed/1000)
     if (wait.source==='SCHEDULE') {
-      messages.push(label+' 차트 · 모의 원장 대기 · '+
-        (seconds>0?'약 '+count(seconds)+'초 후 확인':'관측 결과 확인 중'))
+      messages.push({venue,wait,title:label+' 차트 · 모의 원장 대기'})
       continue
     }
     const source=wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':
       wait.source==='OBSERVER'?'관측기 요청 제한':'요청 제한'
-    const duration=remaining===null?'자동 요청 중지':seconds>0?
-      '약 '+count(seconds)+'초 후 요청 가능':'대기 종료 여부 확인 중'
     const chart=venue==='bybit'?report.market:report.comparison
     const reused=current && chart?.observed_utc && chart.close_ms===report.market.close_ms &&
       (venue==='bybit' || chart.status==='PAIRED')
@@ -2159,9 +2162,37 @@ function marketWaitMessages(report,elapsed=0,current=report.status==='CURRENT') 
       if (wait.local_blocker==='MISSING_MARKET_CLOCK') action='원장에 거래소 응답 시각이 없어 차트에 사용할 수 없습니다'
       if (wait.local_blocker==='SHORT_HISTORY') action='원장에 차트 검증용 봉 200개가 필요합니다'
     }
-    messages.push([label+' 차트',source,action,duration].filter(Boolean).join(' · '))
+    messages.push({venue,wait,title:label+' 차트 · '+source,action})
   }
   return messages
+}
+
+function showNotices(id,messages) {
+  const panel=$(id), live=id==='notice'
+  panel.hidden=!messages.length
+  panel.replaceChildren(...messages.map(message=>{
+    const row=document.createElement('span')
+    row.className='notice-row'
+    if (typeof message==='string') {
+      row.textContent=message
+      return row
+    }
+    const {venue,wait,title,action}=message
+    const heading=document.createElement('strong')
+    heading.textContent=(live?'':'조회 당시 ')+title
+    const timer=document.createElement('span')
+    timer.className='wait-time'
+    timer.textContent=waitDuration(wait,live?elapsedMs():0)
+    if (live && wait.remaining_seconds>0) timer.dataset.venue=venue
+    row.append(heading,timer)
+    if (action) {
+      const detail=document.createElement('span')
+      detail.className='wait-action'
+      detail.textContent=action
+      row.append(detail)
+    }
+    return row
+  }))
 }
 
 // Responses, navigation and connectivity changes always run health(). Between
@@ -2169,7 +2200,6 @@ function marketWaitMessages(report,elapsed=0,current=report.status==='CURRENT') 
 // different closes, and an article is still eligible at exactly 24 hours.
 let previousTick, nextChange
 function nextClockChange(now) {
-  if (Object.values(data.market_waits||{}).some(wait=>wait.remaining_seconds>0)) return now
   let next=Infinity
   function consider(at) {
     if (at>now && at<next) next=at
@@ -2194,7 +2224,14 @@ function clockTick() {
   if (!data || document.hidden) return
   const now=viewTime()
   if (now<previousTick || now>=nextChange) health()
-  else previousTick=now
+  else {
+    previousTick=now
+    // Countdown changes do not invalidate chart evidence, news or a frozen report.
+    for (const timer of $('notice').querySelectorAll('.wait-time[data-venue]')) {
+      const text=waitDuration(data.market_waits[timer.dataset.venue],elapsedMs())
+      if (timer.textContent!==text) timer.textContent=text
+    }
+  }
 }
 
 function setStatusText(id,text) {
@@ -2208,8 +2245,7 @@ function health() {
     nextChange=nextClockChange(previousTick)
   }
   if (data && page==='paper') {
-    $('notice').hidden=!chartFault
-    if (chartFault) $('notice').textContent=faultTitle+' · '+chartFault+' 이전 검산 기록을 표시합니다.'
+    showNotices('notice',chartFault?[faultTitle+' · '+chartFault+' 이전 검산 기록을 표시합니다.']:[])
     paperLedger()
     return
   }
@@ -2223,7 +2259,7 @@ function health() {
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data && !lost && !checking) {
-    alerts.push(...marketWaitMessages(data,performance.now()-received,current))
+    alerts.push(...marketWaitMessages(data,elapsedMs(),current))
     for (const issue of chartIncidents(data.chart_incidents)) {
       if (!issue.recovered && !data.market_waits?.[issue.venue]) alerts.push(issue.alert)
     }
@@ -2239,8 +2275,7 @@ function health() {
   }
   if (data && page==='meeting') updateModelWindow(document.querySelector('#model-review .model-window'))
   if (data && (page==='home' || page==='news')) news()
-  $('notice').hidden=!alerts.length
-  $('notice').textContent=alerts.join(' ')
+  showNotices('notice',alerts)
   $('reissue').disabled=!data || lost || checking
   if (page==='report' && frozen) reportState()
   if (page==='office' && office) office.availability(!checking && !lost && (current || data?.status==='HISTORY'))
@@ -2653,9 +2688,7 @@ function showReport() {
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')
-  const waits=marketWaitMessages(frozen)
-  $('report-waits').hidden=!waits.length
-  $('report-waits').textContent=waits.length?'조회 당시 '+waits.join(' / '):''
+  showNotices('report-waits',marketWaitMessages(frozen))
   const feed=frozen.news
   const check=frozen.news_health
   $('report-news').textContent='뉴스 · '+newsState(check,feed)+
