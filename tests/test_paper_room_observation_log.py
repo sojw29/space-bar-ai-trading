@@ -478,8 +478,23 @@ class ObservationLogTests(unittest.TestCase):
 
     def test_legacy_clock_and_short_books_still_fetch_public_data(self):
         app = Research(history(2016),public=True,observers=dict(bybit=self.paths),clock=lambda:NOW)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        def check_blocked(reason):
+            with patch("agents.analysis_app.monotonic",return_value=10), \
+                    patch("agents.analysis_app.fetch_public") as fetch:
+                app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),app.clock,10)
+                app.update("market")
+                report = app.report()
+                self.assertEqual(report["market_waits"]["bybit"]["local_blocker"],reason)
+                self.assertNotIn("_chart_blocker",json.dumps(report))
+                self.assertEqual(report["status"],"HISTORY")
+                fetch.assert_not_called()
+            app.market_waits.deadlines.clear()
+
         app.update("bybit")
         self.assertIsNone(app.observed_window("bybit",NOW))
+        check_blocked("SHORT_HISTORY")
         # Reproduce the old receipt format without changing any real session.
         from agents import paper_room_observer
         original = paper_room_observer._append
@@ -490,6 +505,7 @@ class ObservationLogTests(unittest.TestCase):
         app.clock = lambda:NOW+timedelta(minutes=825)
         app.update("bybit")
         self.assertEqual(app.failed,set())
+        check_blocked("MISSING_MARKET_CLOCK")
         with patch("agents.analysis_app.fetch_public",return_value=market(165)) as fetch:
             app.update("market")
             fetch.assert_called_once_with("BTCUSDT","bybit")

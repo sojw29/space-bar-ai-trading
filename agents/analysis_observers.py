@@ -771,6 +771,13 @@ class ObservationLog:
                 view.update(delayed=delayed, forecasts=forecasts)
             if "_chart" in result:
                 view["_chart"] = result["_chart"]
+            elif with_chart:
+                # The audit accepts old receipts for replay, but only a
+                # complete Bybit window with a market clock can supply prices.
+                if result["bars"] < 200:
+                    view["_chart_blocker"] = "SHORT_HISTORY"
+                elif self.source == PROVIDERS["bybit"]:
+                    view["_chart_blocker"] = "MISSING_MARKET_CLOCK"
             if with_chart and self.source == PROVIDERS["bybit"]:
                 # A short ledger can already explain part of the chart, even
                 # before it has enough bars to supply prices. Exclude warm-up.
@@ -810,6 +817,7 @@ def observation_status(view, now, *, primary=None):
             for name, run in view["coverage"].items()
         }
     result.pop("_chart", None)
+    result.pop("_chart_blocker", None)
     result.pop("_daily_rows", None)
     window = result.pop("_receipt_window", None)
     ballot_window = result.pop("_ballot_window", None)

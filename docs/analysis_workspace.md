@@ -290,6 +290,13 @@ The report retains the wait and price source at issue time. At a new
 close the earlier receipt no longer qualifies. This path changes no
 observer records, missing votes, forward scores or coverage streaks.
 
+When a current ledger cannot fill a missing chart during a request
+pause, the wait can include `local_blocker`. `SHORT_HISTORY` means the
+ledger has fewer than 200 candles including warm-up. A longer Bybit
+ledger with no exchange clock on the latest receipt reports
+`MISSING_MARKET_CLOCK`. Its original observation time remains valid for
+the paper audit. The server never infers the exchange clock from it.
+
 New Bybit observers record the response clock in the immutable receipt
 and reject a clock more than 60 seconds ahead. The audit checks the clock
 against the close and observation time. Older Bybit receipts remain valid

@@ -2152,7 +2152,13 @@ function marketWaitMessages(report,elapsed=0,current=report.status==='CURRENT') 
     const chart=venue==='bybit'?report.market:report.comparison
     const reused=current && chart?.observed_utc && chart.close_ms===report.market.close_ms &&
       (venue==='bybit' || chart.status==='PAIRED')
-    const action=reused?'원장 시세 표시 · 거래소 직접 조회 대기':''
+    const book=report.observations?.[venue]
+    let action=''
+    if (reused) action='원장 시세 표시 · 거래소 직접 조회 대기'
+    else if (book?.status==='CURRENT' && Date.parse(report.asof)+elapsed<book.close_ms+freshnessMs) {
+      if (wait.local_blocker==='MISSING_MARKET_CLOCK') action='원장에 거래소 응답 시각이 없어 차트에 사용할 수 없습니다'
+      if (wait.local_blocker==='SHORT_HISTORY') action='원장에 차트 검증용 봉 200개가 필요합니다'
+    }
     messages.push([label+' 차트',source,action,duration].filter(Boolean).join(' · '))
   }
   return messages
@@ -2519,7 +2525,7 @@ function reportChanges(now) {
   if (desktopWindow(data.history)!==desktopWindow(frozen.history)) changed.push('CSV 분석 범위')
   const chartKey=view=>JSON.stringify([view.chart_incidents,Object.keys(venueLabel).map(venue=>{
     const wait=view.market_waits?.[venue]
-    return wait && [wait.source,wait.reason,wait.remaining_seconds===null]
+    return wait && [wait.source,wait.reason,wait.remaining_seconds===null,wait.local_blocker]
   })])
   if (chartKey(data)!==chartKey(frozen)) changed.push('차트 수집 상태')
   if (JSON.stringify(visibleComparison(now))!==JSON.stringify(frozen.comparison)) changed.push('거래소 비교')

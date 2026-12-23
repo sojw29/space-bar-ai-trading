@@ -668,7 +668,12 @@ class Research:
                     observations[venue] = {"status":"PENDING"}
                 else:
                     primary = self.latest if self.public and venue == "bybit" else None
-                    observations[venue] = observation_status(self.observations[venue], now, primary=primary)
+                    audit = self.observations[venue]
+                    observations[venue] = observation_status(audit, now, primary=primary)
+                    if (venue in waits and waits[venue]["source"]!="SCHEDULE" and
+                            not (active if venue=="bybit" else reference_current) and
+                            observations[venue]["status"]=="CURRENT" and "_chart_blocker" in audit):
+                        waits[venue]["local_blocker"] = audit["_chart_blocker"]
             news, news_health = self.news_view(now)
             # Never accelerate a request for a missing primary or comparison chart.
             refresh = None
