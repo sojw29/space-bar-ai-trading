@@ -84,6 +84,12 @@ function meetingIssue(market,asof) {
         r.indirect<0 || r.indirect>r.bars || r.history_overlap<1 || r.history_overlap>2304 ||
         check.overlap!==(r.through_ms-first)/300000+1)
       return '일별 학습 자료의 복구 구간을 확인할 수 없습니다.'
+    if (r.chart_checked_utc!==undefined) {
+      const firstCheck=Date.parse(r.chart_checked_utc)
+      if (typeof r.chart_checked_utc!=='string' || !(end<=firstCheck && firstCheck<=checked) ||
+          r.through_ms!==end-600000 || (market.observed_utc && Date.parse(market.observed_utc)>firstCheck))
+        return '시세 확인과 AI 재검토의 순서를 확인할 수 없습니다.'
+    }
   }
   if (!matchingInputs(market.bars,models)) return '회의의 모델 입력값이 확정봉과 일치하지 않습니다.'
   return ''

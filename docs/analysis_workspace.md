@@ -1039,6 +1039,24 @@ this restored series. This can exceed the 200 displayed candles. Shared
 prices do not establish independent confirmation. Recovered bars never
 increase direct coverage or retroactively issue forecasts.
 
+The public chart can finish before the local audit. If its daily fit
+has expired or lacks overlap, the server retains the original validated
+chart inputs privately for this close. A successful current Bybit audit
+can trigger one local review after both reads finish, in either order.
+This works even if the audit outlasts the five-second chart wait. It
+does not fetch more candles, change a wait deadline or count another poll.
+All original input rows are compared, including those before the 200
+displayed candles. The rules and prices remain visible during inference.
+
+**AI 재검토 중** marks this attempt on the home page. On success,
+`market.model_check.recovery.chart_checked_utc` preserves the initial
+chart check. The model's `target.checked_utc` and `market.checked` give
+the later publication time. The browser checks both times against the
+same close. Previously issued reports keep their original evidence.
+An expired close, clock reversal, replaced audit or chart, or invalid
+model output discards the attempt. A repeated read of the same audit
+cannot restart it.
+
 As in the supervised journal, signals 1 through 288 use the initial
 fit. Beginning at signal 289, train on the prior 2,016 closed bars
 ending at signal 288. Repeat every 288 bars. Keep at most 2,304 bars.

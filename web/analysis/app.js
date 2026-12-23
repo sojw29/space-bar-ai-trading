@@ -188,9 +188,10 @@ function quality() {
   label.textContent=paired ? 'OKX 대비 '+bp(pair.difference_bps)+(conflict?' · 판단 차이':'') :
     status==='HISTORY'?'과거 CSV':comparisonStatus[pair.status]
   const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
+  const chartTime=market.model_check?.recovery?.chart_checked_utc || market.checked
   $('primary-check').textContent=status==='HISTORY' ?
     'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인'+stamp :
-    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(market.checked,false)+receiptLine(market,'\n')
+    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(chartTime,false)+receiptLine(market,'\n')
   $('comparison').hidden=!paired
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
     paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
@@ -293,8 +294,9 @@ function modelWindow(market,view) {
   const r=market.model_check.recovery
   const recovery=r?'\nBybit 원장으로 누적 자료 '+count(r.bars)+'봉 복구 · 직접 관측 외 '+count(r.indirect)+'봉'+
     '\n기존 자료 '+count(r.history_overlap)+'봉 · 차트 '+count(market.model_check.overlap)+'봉 대조':''
+  const review=r?.chart_checked_utc?'시세 확인 '+time(r.chart_checked_utc,true,true).slice(11)+' → AI 재검토 ':'서버 검산 '
   return '분류 기준 시가 · '+start+' → '+until+' '+$('zone').textContent+
-    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag+journalLine(market,view)+recovery
+    '\n'+review+time(checked,true,true).slice(11)+' · '+lag+journalLine(market,view)+recovery
 }
 const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
 
@@ -452,11 +454,12 @@ function ballotClock(current) {
   const {market}=data
   const status=chartFault?faultTitle:checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉':data.status==='HISTORY'?'과거 CSV':'갱신 지연'
   const clock=$('ballot-clock')
-  const label=status+' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
+  const retry=current && data.pending.includes('review')
+  const label=status+' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'+(retry?' · AI 재검토 중':'')
   if (clock.textContent!==label) clock.textContent=label
   clock.classList.toggle('historical',!current)
   const prompt=current?'규칙 '+decision[market.meeting.verdict]+' · AI '+
-    (market.models?decision[market.models.decision]:'미제공'):'이전 판단 보기'
+    (market.models?decision[market.models.decision]:retry?'재검토 중':'미제공'):'이전 판단 보기'
   const jump=$('jump-ballots').firstElementChild
   if (jump.textContent!==prompt) jump.textContent=prompt
 }

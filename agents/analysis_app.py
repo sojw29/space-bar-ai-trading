@@ -300,6 +300,7 @@ class Research:
         self.chart_incidents = {}
         self.audit_slot = None
         self.audit_until = 0
+        self.review_rows = None
 
     def observed_window(self, provider, now):
         # Only the local, reconciled ledger can supply this private field.
@@ -362,12 +363,21 @@ class Research:
                 view["model_check"]["recovery"] = recovery
         if self.daily:
             view["model_check"]["daily"] = True
+        if (self.daily and self.public and "bybit" in self.observers
+                and view["model_check"]["status"] in ("EXPIRED", "UNMATCHED_HISTORY")
+                and next(reversed(history)) < bars[0]["timestamp_ms"]
+                and (not book or "_daily_rows" not in book or book["close_ms"] != view["close_ms"])):
+            # Keep the full input until a late audit arrives. The displayed
+            # 200 bars alone cannot validate the entire original overlap.
+            view["_review_rows"] = bars
         view["quality"] = len(bars)
         view["technical"] = indicators_from_bars("BTCUSDT", bars)
         return view, staged
 
-    def publish_market(self, key, result):
+    def publish_market(self, key, result, *, earliest=None):
         now = self.clock()
+        if earliest is not None and now < earliest:
+            raise ValueError("MARKET_CLOCK_ROLLBACK")
         if result["close_ms"] != slot_ms(now):
             raise ValueError("MARKET_WINDOW_EXPIRED")
         if "observed_utc" in result and now < datetime.fromisoformat(result["observed_utc"]):
@@ -388,9 +398,50 @@ class Research:
                 result["model_check"]["target"] = dict(
                     start_ms=signal+INTERVAL_MS, end_ms=signal+EXIT_OFFSET*INTERVAL_MS,
                     label_band_pct=100*LABEL_BAND, checked_utc=result["checked"])
+            self.review_rows = result.pop("_review_rows", None)
             self.latest = result
         else:
             self.reference = result
+
+    def claim_review(self):
+        """Called under the report lock after either half of a late pair finishes."""
+        if (self.review_rows is None or self.pending.intersection(("market","bybit","review"))
+                or "market" in self.failed):
+            return None
+        book = self.observations.get("bybit")
+        if not book or "_daily_rows" not in book or book["close_ms"] != self.latest["close_ms"]:
+            return None
+        now = self.clock()
+        if (now < datetime.fromisoformat(self.latest["checked"])
+                or observation_status(book, now)["status"] != "CURRENT"):
+            return None
+        rows, self.review_rows = self.review_rows, None
+        self.pending.add("review")
+        return self.latest, rows, book, now, self.advisory, self.training
+
+    def retry_review(self, prior, rows, book, started, fit, history):
+        """One local attempt. Reject stale work without changing chart health."""
+        try:
+            restored, recovery = restore_history(book, started, history, self.history, rows)
+            if not recovery:
+                return
+            staged = advance_training(rows, fit, restored)
+            models, check = model_review(rows, prior["meeting"], staged[0], restored)
+            if models is None:
+                return
+            recovery["chart_checked_utc"] = prior["checked"]
+            result = dict(prior, models=models, model_check=dict(check, daily=True, recovery=recovery))
+            with self.lock:
+                if (self.latest is not prior or book is not self.observations.get("bybit")
+                        or self.training is not history or self.advisory is not fit):
+                    return
+                self.publish_market("market", result, earliest=started)
+                self.advisory, self.training = staged
+        except Exception as exc:
+            logging.warning("Late daily review unavailable (%s)", type(exc).__name__)
+        finally:
+            with self.lock:
+                self.pending.discard("review")
 
     def comparison(self, active, reference_current):
         if not self.compare_okx:
@@ -508,6 +559,9 @@ class Research:
         finally:
             with self.lock:
                 self.pending.discard(key)
+                retry = self.claim_review() if key in ("bybit","market") else None
+            if retry:
+                self.retry_review(*retry)
 
     def report(self):
         with self.lock:
