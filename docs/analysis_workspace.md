@@ -664,6 +664,26 @@ frozen report. No timers run the audit in the absence of page requests.
 Neither a wake-up nor an audit guarantees a recorded vote. Exchange
 request limits and the forecast deadline are independent of this check.
 
+A vote can commit while the web observer is replaying the previous
+journal. On its first pass the observer can retry the vote review once
+if the journal exactly matched its previously verified head before the
+review and then gained one vote for the current, successfully polled
+candle. This applies both to a changed read and to a record appearing
+after the original clock sample. The tip query only admits a retry.
+A fresh clock and the original verified prefix are used to replay all
+votes and recompute the scores and comparison. The exact new head,
+journal identity, training file and enclosing ledger and poll watches
+must still agree. The workspace never writes a vote.
+
+A first read without a verified prefix, a static error, a replacement
+file or a second change cannot trigger another vote replay. A failed
+review hides the forecast comparison and keeps the previous vote
+checkpoint. Clock rollback rejects the observation. A second full
+audit after a poll append has no further vote retry. The standalone
+audit retains its single-read behavior. Local warnings identify the
+venue and a bounded reason such as `VOTE_INPUT_CHANGED` or
+`VOTE_MISMATCH` without forwarding private exception messages.
+
 **차트와 기록 일치** means that the Bybit chart and the journal agree
 on the 55-bar input and recorded discussion. Analysts can still disagree
 with each other. **AI 기록 확인** confirms a journal entry without

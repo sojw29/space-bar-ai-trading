@@ -1,5 +1,6 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
 from collections import Counter, deque
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import groupby
@@ -7,6 +8,7 @@ import json
 import logging
 from math import isclose
 from pathlib import Path
+import sqlite3
 
 from agents.analysis_evaluation import class_errors
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
@@ -672,6 +674,22 @@ def _journal_view(report, ledger, journal, training, now, prior_head, *, with_ch
     return view, scores, key, window, (review["recorded"], review["head_sha256"])
 
 
+def _vote_tip(path):
+    """Read a single committed tip for scheduling only. This never verifies a vote."""
+    uri = Path(path).resolve().as_uri()+"?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+        return db.execute("SELECT n,digest,(SELECT max(stamp) FROM votes) FROM vote_head WHERE id=1").fetchone()
+
+
+def _review_failure(exc):
+    # Keep arbitrary payloads, exception messages and local paths out of the log.
+    if isinstance(exc, ValueError) and exc.args in (
+            ("VOTE_INPUT_CHANGED",), ("INVALID_VOTE_RECORD",), ("VOTE_MISMATCH",),
+            ("VOTE_HISTORY_CHANGED",), ("VOTE_HISTORY_SHORTENED",), ("INCOMPLETE_VOTE_JOURNAL",)):
+        return exc.args[0]
+    return type(exc).__name__
+
+
 class ObservationLog:
     """Remember the last accepted observation and poll history for this process."""
 
@@ -706,7 +724,7 @@ class ObservationLog:
             return now
 
         try:
-            return self._read_once(monotone_clock, with_chart, with_training)
+            return self._read_once(monotone_clock, with_chart, with_training, retry_vote=True)
         except ValueError as exc:
             if str(exc) not in ("POLL_LEDGER_MISMATCH", "INCOMPLETE_POLL_LEDGER",
                                 "INCOMPLETE_OR_OVERSIZED_POLL", "SESSION_INPUT_CHANGED"):
@@ -717,7 +735,44 @@ class ObservationLog:
                 raise
         return self._read_once(monotone_clock, with_chart, with_training)
 
-    def _read_once(self, clock, with_chart, with_training):
+    def _review(self, report, ledger, checked, prior, clock, with_chart, retry_vote):
+        # The enclosing ledger and poll watches stay active through both reads.
+        # Only the web monitor can retry, against a previously verified head.
+        stamp = report["_evidence"][0][-1]["timestamp_ms"]
+        args = report, ledger, self.journal, self.training
+        eligible = (retry_vote and prior and report["poll_health"]["market_status"] == "OK"
+                    and stamp + INTERVAL_MS == slot_ms(checked) and prior[0] < report["observations"])
+        if eligible:
+            journal = file_identity(Path(self.journal))
+            training = file_identity(Path(self.training))
+            before = _vote_tip(self.journal)
+            eligible = before and before[:2] == prior and before[2] < stamp
+        try:
+            return _journal_view(*args, checked, prior, with_chart=with_chart)
+        except ValueError as exc:
+            # A write can invalidate an in-flight read or commit before the
+            # vote snapshot with an issue time later than the initial clock.
+            if not eligible or exc.args not in (("VOTE_INPUT_CHANGED",), ("INVALID_VOTE_RECORD",)):
+                raise
+            updated = file_identity(Path(self.journal))
+            if updated[:2] != journal[:2] or file_identity(Path(self.training)) != training:
+                raise
+            candidate = _vote_tip(self.journal)
+            if not candidate or candidate[0] != prior[0]+1 or candidate[2] != stamp:
+                raise
+
+        # Rebuild every vote, score and meeting with fresh local state. Keep
+        # the old pin until the exact new head and both inputs pass all checks.
+        now = clock()
+        if slot_ms(now) != stamp + INTERVAL_MS:
+            raise ValueError("VOTE_INPUT_CHANGED")
+        result = _journal_view(*args, now, prior, with_chart=with_chart)
+        if (result[-1] != candidate[:2] or file_identity(Path(self.journal)) != updated
+                or file_identity(Path(self.training)) != training):
+            raise ValueError("VOTE_INPUT_CHANGED")
+        return result
+
+    def _read_once(self, clock, with_chart, with_training, *, retry_vote=False):
         # One in-flight audit per venue, outside the web application's report lock.
         started = clock()
         prefix = SessionPrefix(self.prefix)
@@ -735,12 +790,13 @@ class ObservationLog:
             delayed = meeting_key = ballot_window = None
             if self.journal is not None:
                 try:
-                    delayed, forecasts, meeting_key, ballot_window, prefix.vote_head = _journal_view(
-                        result, ledger, self.journal, self.training, checked, prefix.vote_head,
-                        with_chart=with_chart)
+                    delayed, forecasts, meeting_key, ballot_window, prefix.vote_head = self._review(
+                        result, ledger, checked, prefix.vote_head, clock, with_chart, retry_vote)
                 except Exception as exc:
+                    if isinstance(exc, ValueError) and exc.args == ("OBSERVER_CLOCK_ROLLBACK",):
+                        raise
                     # A missing or invalid journal cannot replace the pinned head.
-                    logging.warning("Paper forecast review unavailable (%s)", type(exc).__name__)
+                    logging.warning("Paper forecast review unavailable (%s, %s)", self.source, _review_failure(exc))
                     delayed = {"status":"UNVERIFIED"}
                     forecasts = {"status":"UNVERIFIED"}
                 finished = clock()
