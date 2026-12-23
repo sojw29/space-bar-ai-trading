@@ -774,6 +774,47 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(len(report["chart_ballots"]),2)
         self.assertEqual(len(current["chart_ballots"]),3)
 
+    def test_journal_refresh_rechecks_the_same_market_after_forecast_commit(self):
+        journal,seed = journal_fixture(self.root,self.paths,rows=workspace_seed())
+        model = DailyModels.from_history(read_history(seed))
+        observation(self.root,"bybit",1)
+        close = NOW + timedelta(minutes=5,seconds=-10)
+        now = close + timedelta(seconds=54)
+        app = Research(history(2016),public=True,daily=True,training=read_history(seed),
+                       observers=dict(bybit=(*self.paths,journal,seed)),clock=lambda:now)
+        app.next_attempt["news"] = float("inf")
+        with patch("agents.analysis_app.fetch_public",return_value=market(1)) as fetch, \
+                patch("agents.analysis_app.monotonic",return_value=54) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            app.update("market")
+            self.assertEqual(app.report()["pending"],["bybit"])
+            app.update("bybit")
+            frozen = app.report()
+            old = frozen["observations"]["bybit"]
+            self.assertEqual(old["delayed"]["awaiting_record"],1)
+            self.assertNotIn("chart_review",old)
+            self.assertEqual(frozen["journal_refresh_ms"],14000)
+            now = close + timedelta(seconds=61)
+            tick.return_value = 61
+            record(*self.paths,journal,model,clock=lambda:now)
+            stored = journal.read_bytes()
+            self.assertEqual(app.report()["journal_refresh_ms"],7000)
+            now = close + timedelta(seconds=68)
+            tick.return_value = 68
+            self.assertEqual(app.report()["pending"],["bybit"])
+            app.update("bybit")
+            refreshed = app.report()
+            new = refreshed["observations"]["bybit"]
+            self.assertIsNone(refreshed["journal_refresh_ms"])
+            self.assertEqual(new["chart_review"],"MATCHED")
+            self.assertEqual(new["delayed"]["awaiting_record"],0)
+            self.assertEqual(new["chart_check"],old["chart_check"])
+            self.assertIs(refreshed["market"],frozen["market"])
+            self.assertNotIn("chart_review",old)
+            self.assertEqual(journal.read_bytes(),stored)
+            fetch.assert_called_once_with("BTCUSDT","bybit")
+            self.assertEqual(worker.call_count,2)
+
     def test_forecast_clock_counts_only_recorded_votes_even_after_a_new_direct_close(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)

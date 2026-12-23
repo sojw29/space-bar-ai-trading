@@ -54,9 +54,11 @@ LOCAL_RECOVERY_REASONS = {"TIMEOUT", "DNS", "TLS", "NETWORK", "SERVER", "RATE_LI
 # The collector starts at +15s. Allow time for the market and RSS receipt
 # to be committed before spending the first local audit of a new close.
 AUDIT_OFFSET = POLL_OFFSET + 7
-# Allow time for the scheduled forecast to commit. This is a browser wakeup,
-# never a recording deadline or permission to bypass a local audit interval.
-JOURNAL_CHECK_OFFSET = RECORD_OFFSET + 8
+# A verified, waiting journal can bring one local audit forward per close.
+# Leave time for the scheduled write. Public retry deadlines are independent.
+AUDIT_INTERVAL = 30
+JOURNAL_SETTLE = 8
+JOURNAL_CHECK_OFFSET = RECORD_OFFSET + JOURNAL_SETTLE
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
 ASSETS = {
@@ -316,6 +318,7 @@ class Research:
         self.chart_incidents = {}
         self.late_receipts = {}
         self.audit_slot = None
+        self.journal_at = 0
         self.audit_after = 0
         self.audit_until = None
         self.review_rows = None
@@ -545,7 +548,18 @@ class Research:
                     with_training=chart_enabled and self.daily and key=="bybit")
                 with self.lock:
                     if chart_enabled:
-                        self.market_waits.observed(key, view, monotonic())
+                        tick = monotonic()
+                        self.market_waits.observed(key, view, tick)
+                        # An intervening reload must not postpone the scheduled
+                        # vote check by a full interval. Only a successful local
+                        # replay can shorten its own finite deadline.
+                        if (tick < self.journal_at and isfinite(self.next_attempt[key])
+                                and not (view["incident"] and view["incident"]["recovery"] == "PENDING")
+                                and self._awaiting_vote(view)
+                                and view.get("close_ms") == self.audit_slot
+                                and slot_ms(datetime.fromisoformat(view["checked"])) == self.audit_slot):
+                            due = max(self.journal_at, tick + JOURNAL_SETTLE)
+                            self.next_attempt[key] = min(self.next_attempt[key], due)
                     self.observations[key] = view
                     self.failed.discard(key)
                 return
@@ -617,25 +631,35 @@ class Research:
             if retry:
                 self.retry_review(*retry)
 
+    @staticmethod
+    def _awaiting_vote(view):
+        # The delayed book covers every bar. The seven-bar scoring
+        # grid may show zero even while this particular vote is missing.
+        book = view.get("delayed") or {}
+        return (book.get("status") == "VERIFIED" and book.get("awaiting_record") == 1
+                and (view.get("forecasts") or {}).get("status") == "VERIFIED")
+
     def journal_refresh_ms(self, observations, age, tick):
-        """Coalesce both venues into one earlier poll while the chart is current."""
-        if self.pending or age >= JOURNAL_CHECK_OFFSET:
+        """Coalesce the two local checks and allow a bounded follow-up for a late write."""
+        if self.pending or age >= JOURNAL_CHECK_OFFSET + AUDIT_INTERVAL:
             return None
         waits = []
         for venue, view in observations.items():
-            # The delayed book covers every bar. The scoring grid only checks
-            # every seventh bar and can show zero while this vote is pending.
-            book = view.get("delayed") or {}
-            if (view["status"] == "CURRENT" and book.get("status") == "VERIFIED"
-                    and book.get("awaiting_record") == 1
-                    and (view.get("forecasts") or {}).get("status") == "VERIFIED"):
-                remaining = self.next_attempt[venue] - tick
-                if isfinite(remaining):
-                    waits.append(remaining)
+            if view["status"] != "CURRENT" or not self._awaiting_vote(view):
+                continue
+            if age >= JOURNAL_CHECK_OFFSET:
+                # Only a replay that actually checked the recording window
+                # can request the follow-up. Keep its normal audit deadline.
+                checked = datetime.fromisoformat(view["checked"])
+                if checked.timestamp() < view["close_ms"]//1000 + RECORD_OFFSET:
+                    continue
+            remaining = self.next_attempt[venue] - tick
+            if isfinite(remaining):
+                waits.append(remaining)
         if not waits:
             return None
         delay = max(JOURNAL_CHECK_OFFSET-age, max(waits))
-        return ceil(delay*1000) if delay < 60 else None
+        return ceil(delay*1000) if 0 < delay < 60 else None
 
     def report(self):
         with self.lock:
@@ -643,7 +667,7 @@ class Research:
             slot = slot_ms(now)
             active = self.latest is not None and self.latest["close_ms"] == slot
             reference_current = self.reference is not None and self.reference["close_ms"] == slot
-            jobs = [(venue, 30) for venue in self.observers]
+            jobs = [(venue, AUDIT_INTERVAL) for venue in self.observers]
             paired = set()
             if self.public:
                 jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
@@ -655,6 +679,7 @@ class Research:
             if self.audit_slot != slot:
                 self.audit_slot = slot
                 self.audit_after = tick + max(0, AUDIT_OFFSET - age)
+                self.journal_at = tick + max(0, JOURNAL_CHECK_OFFSET - age)
                 self.audit_until = None
             # A suspended tab may skip the scheduled poll entirely. Start the
             # shared grace period on the first eligible report for this close.

@@ -1367,6 +1367,74 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.app.report()["journal_refresh_ms"],22000)
             worker.assert_not_called()
 
+    def test_journal_check_after_manual_poll_keeps_the_recording_window(self):
+        view = self.waiting_journal()
+        self.app.observers["bybit"].read.return_value = view
+        self.app.next_attempt.update(bybit=0,market=300,reference=310)
+        self.now += timedelta(seconds=24)  # Reload 54 seconds after the close.
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker, \
+                patch("agents.analysis_app.fetch_public") as fetch:
+            self.app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),self.app.clock,100)
+            self.assertEqual(self.app.report()["pending"],["bybit"])
+            view["checked"] = self.now.isoformat()
+            self.app.update("bybit")
+            self.assertEqual(self.app.report()["journal_refresh_ms"],14000)
+            self.assertEqual(self.app.next_attempt,dict(bybit=114,market=300,reference=310,news=400))
+            self.now += timedelta(seconds=13,microseconds=999999)
+            tick.return_value = 113.999999
+            self.assertFalse(self.app.report()["pending"])
+            self.now += timedelta(microseconds=1)
+            tick.return_value = 114
+            for _ in range(10):
+                report = self.app.report()
+                self.assertEqual(report["pending"],["bybit"])
+                self.assertIsNone(report["journal_refresh_ms"])
+                self.assertEqual(report["market_waits"]["bybit"]["remaining_seconds"],286)
+            self.assertEqual(worker.call_count,2)
+            self.assertEqual(self.app.next_attempt["bybit"],144)
+            view["delayed"]["awaiting_record"] = 0
+            view["checked"] = self.now.isoformat()
+            self.app.update("bybit")
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            fetch.assert_not_called()
+
+    def test_journal_late_vote_uses_one_normal_retry_then_stops_waking_browser(self):
+        view = self.waiting_journal()
+        self.app.next_attempt["bybit"] = 0
+        self.app.observers["bybit"].read.return_value = view
+        self.now += timedelta(seconds=37)
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            for elapsed,delay in ((0,8000),(8,30000),(38,None)):
+                self.now = NOW+timedelta(seconds=57+elapsed)
+                tick.return_value = 100+elapsed
+                self.assertEqual(self.app.report()["pending"],["bybit"])
+                view["checked"] = self.now.isoformat()
+                self.app.update("bybit")
+                for _ in range(3):
+                    self.assertEqual(self.app.report()["journal_refresh_ms"],delay)
+            self.assertEqual(worker.call_count,3)
+            self.assertEqual(self.app.next_attempt["bybit"],168)
+
+    def test_journal_alignment_requires_a_current_verified_waiting_audit(self):
+        view = self.waiting_journal()
+        self.now += timedelta(seconds=24)
+        self.app.observers["bybit"].read.return_value = view
+        with patch("agents.analysis_app.monotonic",return_value=100), patch("agents.analysis_app.Thread"):
+            self.app.report()
+            for changes in (dict(delayed=None),dict(forecasts=dict(status="UNVERIFIED")),
+                            dict(delayed=dict(status="VERIFIED",awaiting_record=0)),
+                            dict(close_ms=view["close_ms"]-300000),
+                            dict(incident=dict(recovery="PENDING",last_code="NETWORK_TIMEOUT"))):
+                with patch.dict(view,changes):
+                    self.app.next_attempt["bybit"] = 130
+                    self.app.update("bybit")
+                    self.assertEqual(self.app.next_attempt["bybit"],130)
+            self.app.next_attempt["bybit"] = float("inf")
+            self.app.update("bybit")
+            self.assertEqual(self.app.next_attempt["bybit"],float("inf"))
+
     def test_journal_refresh_skips_unverified_settled_stale_and_busy_views(self):
         view = self.waiting_journal()
         with patch("agents.analysis_app.monotonic",return_value=100), \
