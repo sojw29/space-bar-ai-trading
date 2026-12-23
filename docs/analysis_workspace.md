@@ -72,8 +72,9 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   the workspace can mark the bar current. Elapsed wall time also counts
   toward the five-minute expiry and ten-second client deadline on devices
   where the browser clock pauses during sleep. These browser checks cannot
-  establish the accuracy of the server or device clock. Reload the page after
-  reconnecting if the local service restarted with different history.
+  establish the accuracy of the server or device clock. If the local service
+  intentionally switches to a different dataset, verify its source and use
+  a fresh browser session to start a separate comparison.
 * The one-second clock skips display work until the next bar, ledger,
   news freshness or headline expiry boundary. Headline age includes the
   exact 24-hour mark. Active retry countdowns still update every second.
@@ -88,7 +89,7 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   be reconciled by this display. For evidence of continuous collection,
   use the existing supervised paper journal.
 
-### Comparing live charts across a CSV interruption
+### Comparing live charts across a CSV interruption or reload
 
 An open tab remembers only the last accepted live chart's close and 200
 bars for overlap checking. A server can briefly return historical CSV data
@@ -106,9 +107,30 @@ the number of common bars on return. `NO_OVERLAP` warns when the windows
 are at least 200 bars apart, including after a long absence without CSV.
 This is a local comparison of two windows, not proof of uninterrupted
 collection. The result stays with the returning close across refreshes.
-A new close starts a new comparison. Reloading the document or closing the
-tab clears the reference. No chart history is written to browser storage
-or sent back to the server.
+A new close starts a new comparison.
+
+For same-tab reloads and PWA recovery, the workspace replaces a single
+`sessionStorage` entry named `space-bar.bybit.BTCUSDT.5m.v1`. It contains
+only the last response time, live close and 200 SHA-256 digests of
+[opening time, open, high, low, close, volume]. A stored digest cannot
+supply a price or restore a meeting. No bars, articles, account data or
+reports go into this entry. It is never sent to the server. The service
+worker and localStorage do not participate.
+
+The first live response is checked against the saved digests after the
+normal market and meeting checks. A CSV can advance only the response
+clock. Older or conflicting data leaves the reference unchanged. On a
+reload with no valid response yet, the analysis stays hidden. Results
+based on a restored reference include `restored: true` in
+`chart_continuity`. A new close reuses only hashes for bars already
+compared in memory. Interrupted requests cannot advance the checkpoint.
+
+Malformed records trigger a warning and a new baseline. If storage is
+unavailable or full, the open page continues in-memory checks and warns
+that they cannot carry over. Browser session restore or duplicating a
+tab may copy the record. Clearing site data can remove it. This local
+comparison cannot authenticate a feed or detect someone controlling
+the browser. Keep using the paper journal for independent evidence.
 
 ### Analyst evidence
 

@@ -946,6 +946,72 @@ def check_csv_interruption(page, app):
     page.locator("#zone").click()
 
 
+def check_chart_reload(original, app):
+    """An independent tab must verify the first live response after reload."""
+    page = original.context.browser.new_page(viewport=original.viewport_size, has_touch=True,
+                                             is_mobile=original.viewport_size["width"]<500)
+    page.set_default_timeout(10000)
+    key = "space-bar.bybit.BTCUSDT.5m.v1"
+    live = app.report()
+    end = live["market"]["close_ms"]
+    revised = deepcopy(live)
+    revised["market"]["bars"][0]["volume"] += 1
+    archive = dict(live,market=app.archive,status="HISTORY",observations={},
+                   comparison={"status":"PRIMARY_UNAVAILABLE"})
+    def load(response):
+        with patch.object(app,"report",return_value=response):
+            with page.expect_response("**/api/analysis"):
+                page.reload()
+            expect(page.locator("#refresh")).to_be_enabled()
+    def saved():
+        return page.evaluate("key=>JSON.parse(sessionStorage.getItem(key))",key)
+    try:
+        page.goto(original.url)
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
+        expect(page.locator("#chart-continuity")).to_be_empty()
+        load(revised)
+        expect(page.locator("#notice")).to_contain_text("확정봉의 값이 변경")
+        expect(page.locator("#pages")).to_be_hidden()
+        prior = saved()
+        assert set(prior)=={"asof_ms","close_ms","hashes"} and prior["close_ms"]==end
+        assert len(prior["hashes"])==200 and all(len(d)==64 for d in prior["hashes"])
+        assert page.evaluate("key=>localStorage.getItem(key)",key) is None
+        load(dict(archive,asof=(NOW-timedelta(seconds=1)).isoformat()))
+        expect(page.locator("#notice")).to_contain_text("마감 시각과 조회 시각")
+        assert saved()==prior
+        load(archive)
+        expect(page.locator("#chart-continuity")).to_contain_text("별도 CSV")
+        load(dict(archive,status="DELAYED"))
+        expect(page.locator("#notice")).to_contain_text("이전보다 오래된 차트")
+        assert saved()==prior
+        load(live)
+        expect(page.locator("#chart-continuity")).to_contain_text("공통 봉 200개 일치")
+        expect(page.locator("#chart-continuity")).to_contain_text("다시 열기 전")
+        page.locator("#export").click()
+        with page.expect_download() as result:
+            page.locator("#json").click()
+        report = json.loads(result.value.path().read_bytes())
+        assert report["chart_continuity"]==dict(status="MATCHED",previous_close_ms=end,
+                                               overlap_bars=200,restored=True)
+        assert prior["hashes"][0] not in json.dumps(report)
+        page.locator('nav [href="#home"]').click()
+        page.evaluate("key=>sessionStorage.setItem(key,'{}')",key)
+        load(live)
+        expect(page.locator("#notice")).to_contain_text("비교 기록을 읽을 수 없어")
+        assert saved()==prior
+        page.add_init_script("""Object.defineProperty(window,'sessionStorage',{
+          get(){throw new DOMException('blocked','SecurityError')}
+        })""")
+        load(live)
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
+        expect(page.locator("#notice")).to_contain_text("현재 화면에서만")
+        with patch.object(app,"report",return_value=revised):
+            page.locator("#refresh").click()
+            expect(page.locator("#notice")).to_contain_text("확정봉의 값이 변경")
+    finally:
+        page.close()
+
+
 def check_chart_recovery(page, app, clock):
     """Keep the meeting and its incident frozen until explicitly reissued."""
     previous = app.latest
@@ -1721,6 +1787,7 @@ def run_workspace(observers,mobile_webkit):
             check_journal_refresh(page,app)
             check_received_chart(page,app)
             check_csv_interruption(page,app)
+            check_chart_reload(page,app)
             check_home_ballots(page)
             check_touch_chart(page)
             page.locator("#studies summary").tap()

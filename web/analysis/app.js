@@ -166,31 +166,94 @@ function desktopWindow(history) {
   return '데스크톱 CSV · '+count(file.input_bars)+'개 봉 검증 · '+selected
 }
 
-// Session evidence is local to this tab. Do not pin a second report,
-// account data or the CSV as the reference for a live comparison.
-let lastLive
-function acceptChart(next) {
+// Keep only comparison data across navigations. Never render from storage.
+const checkpointKey='space-bar.bybit.BTCUSDT.5m.v1'
+const memoryOnly='탭 저장소를 사용할 수 없어 현재 화면에서만 시세를 대조합니다.'
+let storageNotice=''
+function readCheckpoint() {
+  let raw
+  try { raw=sessionStorage.getItem(checkpointKey) }
+  catch { storageNotice=memoryOnly; return null }
+  if (raw===null) return null
+  try {
+    if (raw.length>=14000) throw Error()
+    const {asof_ms,close_ms,hashes}=JSON.parse(raw)
+    if (Number.isSafeInteger(close_ms) && close_ms>60000000 && close_ms%300000===0 &&
+        Number.isSafeInteger(asof_ms) && asof_ms>=close_ms && Number.isFinite(+new Date(asof_ms+9*3600000)) &&
+        Array.isArray(hashes) && hashes.length===200 &&
+        hashes.every(h=>typeof h==='string' && /^[0-9a-f]{64}$/.test(h)))
+      return {asof_ms,close_ms,hashes}
+  } catch { /* A truncated entry cannot establish a match. */ }
+  storageNotice='이전 시세 비교 기록을 읽을 수 없어 새 기준으로 시작합니다.'
+  return null
+}
+
+async function digestHex(bytes) {
+  const hash=await crypto.subtle.digest('SHA-256',bytes)
+  return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
+}
+
+let lastLive, restored=readCheckpoint()
+async function chartHashes(next) {
+  if (next.status==='HISTORY') return null
+  // chartIssue already compared every shared bar with the in-memory
+  // chart. Reuse those hashes, never hashes read from session storage.
+  const shared=lastLive?lastLive.hashes.slice(chartShift(next.market,lastLive)):[]
+  const encoder=new TextEncoder()
+  const fresh=await Promise.all(next.market.bars.slice(shared.length).map(
+    ({timestamp_ms,open,high,low,close,volume})=>
+      digestHex(encoder.encode(JSON.stringify([timestamp_ms,open,high,low,close,volume])))))
+  return shared.concat(fresh)
+}
+
+function reloadIssue(next,hashes) {
+  if (!restored) return ''
+  if (Date.parse(next.asof)<restored.asof_ms) return '마감 시각과 조회 시각을 확인할 수 없습니다.'
+  if (next.status==='HISTORY') return ''
+  const shift=chartShift(next.market,restored)
+  if (shift<0) return '이전보다 오래된 차트입니다.'
+  if (restored.hashes.slice(shift).some((h,i)=>h!==hashes[i]))
+    return '이미 확인한 확정봉의 값이 변경됐습니다.'
+  return ''
+}
+
+function acceptChart(next,hashes) {
   let evidence=null
-  if (lastLive) {
-    const previous_close_ms=lastLive.close_ms
+  const prior=restored||lastLive
+  if (prior) {
+    const previous_close_ms=prior.close_ms
     if (next.status==='HISTORY') evidence={status:'CSV_FALLBACK',previous_close_ms}
     else {
-      const shift=chartShift(next.market,lastLive)
-      const overlap_bars=Math.max(0,lastLive.bars.length-shift)
-      if (data.status==='HISTORY' || !overlap_bars) {
+      const shift=chartShift(next.market,prior)
+      const overlap_bars=Math.max(0,prior.hashes.length-shift)
+      if (restored || data.status==='HISTORY' || !overlap_bars) {
         evidence={status:overlap_bars?'MATCHED':'NO_OVERLAP',previous_close_ms,overlap_bars}
       } else if (!shift) evidence=data.chart_continuity
     }
+    if (restored) evidence.restored=true
   }
-  if (next.status!=='HISTORY') lastLive={close_ms:next.market.close_ms,bars:next.market.bars}
+  if (next.status!=='HISTORY') {
+    lastLive={close_ms:next.market.close_ms,bars:next.market.bars,hashes}
+    restored=null
+  }
+  const reference=restored||lastLive
+  if (reference && storageNotice!==memoryOnly) {
+    const checkpoint={asof_ms:Date.parse(next.asof),close_ms:reference.close_ms,hashes:reference.hashes}
+    try { sessionStorage.setItem(checkpointKey,JSON.stringify(checkpoint)) }
+    catch {
+      storageNotice=memoryOnly
+      try { sessionStorage.removeItem(checkpointKey) } catch { /* Storage blocked. */ }
+    }
+  }
   next.chart_continuity=evidence
 }
 
 function continuityText(record) {
   if (!record) return ''
   const stamp=time(record.previous_close_ms)+' '+$('zone').textContent
-  if (record.status==='CSV_FALLBACK') return '이 탭에서 마지막으로 확인한 Bybit 봉은 '+stamp+' 마감입니다. 현재 차트는 별도 CSV 자료입니다.'
-  const before='이 탭의 이전 Bybit 차트('+stamp+' 마감)와 '
+  const source=record.restored?'이 화면을 다시 열기 전 확인한':'이 탭의 이전'
+  if (record.status==='CSV_FALLBACK') return source+' Bybit 봉은 '+stamp+' 마감입니다. 현재 차트는 별도 CSV 자료입니다.'
+  const before=source+' Bybit 차트('+stamp+' 마감)와 '
   return before+(record.status==='MATCHED'?'공통 봉 '+record.overlap_bars+'개 일치 · 시가·고가·저가·종가·거래량 대조':
     '공통 봉이 없어 두 차트의 연속성을 확인할 수 없습니다.')
 }
@@ -2378,6 +2441,7 @@ function health() {
   if (chartFault) alerts.push(chartFault+' 새 응답을 반영하지 않았습니다.')
   else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
+  if (storageNotice) alerts.push(storageNotice)
   if (data?.chart_continuity?.status==='NO_OVERLAP') alerts.push(continuityText(data.chart_continuity))
   if (data?.status==='HISTORY') alerts.push(continuityText(data.chart_continuity)||'CSV에 기록된 과거 시점의 분석입니다.')
   else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
@@ -2518,12 +2582,14 @@ async function refresh() {
       const trials=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
       if (!trials.ok) throw Error()
       const bytes=await trials.arrayBuffer()
-      const hash=await crypto.subtle.digest('SHA-256',bytes)
-      const hex=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
+      const hex=await digestHex(bytes)
       if (!next.trials_path.endsWith(hex)) throw Error()
       next.trials=JSON.parse(new TextDecoder().decode(bytes))
       next.cost_impact=costImpact(next.trials)
     }
+    const hashes=await chartHashes(next)
+    issue=reloadIssue(next,hashes)
+    if (issue) throw Error()
     // A restore may start a new fetch before the previous body or hash resolves.
     if (request!==controller) return
     controller.signal.throwIfAborted()
@@ -2539,7 +2605,7 @@ async function refresh() {
       next.office!==data?.office || next.trials_path!==data?.trials_path ||
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
-    acceptChart(next)
+    acceptChart(next,hashes)
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -2844,7 +2910,14 @@ document.addEventListener('visibilitychange',()=>{
   else refresh()
 })
 window.addEventListener('pagehide',()=>interrupt(false))
-window.addEventListener('pageshow',event=>{if (event.persisted) refresh()})
+window.addEventListener('pageshow',event=>{
+  if (!event.persisted) return
+  // Another document in this tab may have seen a later live window.
+  const saved=readCheckpoint()
+  if (saved && (!data || saved.asof_ms>Date.parse(data.asof)) &&
+      saved.close_ms>=(lastLive?.close_ms||0)) restored=saved
+  refresh()
+})
 window.addEventListener('online',refresh)
 window.addEventListener('offline',()=>{
   interrupt(true)
