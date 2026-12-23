@@ -1464,6 +1464,32 @@ These filters have no effect on the brief, report, model or strategy.
 
 ## Preview server capacity
 
+### Response sizes and freshness
+
+The private server supports gzip on GET and HEAD for shared text assets,
+the verified Three.js modules, the fixed backtest JSON and the current
+analysis JSON. It reads the allowlisted files and prepares both static
+representations together when the handler is created. Restart the app
+after changing those files. The backtest URL still hashes the original
+JSON. The browser decodes the body before verifying the digest.
+
+Every analysis request still checks the current market slot, updates
+the observation status and computes the snapshot ID. Only then does
+the server compress that response, outside the research lock. Polls
+never reuse a previous response body. The report is shared across
+sessions and must remain free of account or session data. Sandbox
+requests and errors bypass compression. PNG files use identity.
+
+The default is identity when the client sends no encoding preference.
+Explicit gzip or a wildcard can enable compression. An explicit gzip
+refusal overrides a wildcard. If all supported encodings are excluded,
+a known resource returns 406. Negotiated responses include
+`Vary: Accept-Encoding` and retain `Cache-Control: no-store`. The
+length describes the selected representation, including on HEAD, which
+has no body. A gateway may negotiate its own representation separately.
+
+### Connections and deadlines
+
 The private app requests a 32-connection listen backlog and accepts at
 most 16 active HTTP connections per process. On saturation the accept
 loop waits briefly for a free worker while connections stay in the OS
