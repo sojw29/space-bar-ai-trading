@@ -43,7 +43,7 @@ def watch_inputs(database, poll_log=None, *, changed="SESSION_INPUT_CHANGED"):
 
 
 def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_evidence=False, prefix=None,
-          news_window=None, with_levels=False):
+          news_window=None, with_levels=False, with_chart=False):
     uri = Path(path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri,uri=True)) as db:
         db.execute("BEGIN")
@@ -100,6 +100,13 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
                     or not INTERVAL_MS <= observed.timestamp()*1000-stamp < 2*INTERVAL_MS):
                 raise ValueError("INVALID_OBSERVATION_TIME")
             close = datetime.fromtimestamp((stamp + INTERVAL_MS)/1000, timezone.utc)
+            # Old Bybit receipts did not retain the exchange clock. They
+            # remain valid for replay but cannot replace a fresh chart read.
+            if "market_time_ms" in row:
+                server_ms = row["market_time_ms"]
+                if (source != PROVIDERS["bybit"] or type(server_ms) is not int
+                        or not stamp + INTERVAL_MS <= server_ms <= observed.timestamp()*1000 + 60000):
+                    raise ValueError("INVALID_MARKET_CLOCK")
             headlines.append(row["news"], close, observed)
             if news_window is not None and stored[-1][0]-stamp < 86_400_000:
                 news_window[stamp] = headlines.comparison_sample()
@@ -144,6 +151,11 @@ def audit(path, *, with_monitor=False, advisory=None, poll_log=None, with_eviden
         # Local-only input for the separate forecast journal. Never serialize
         # the full history or trace in the monitor response.
         result["_evidence"] = (history, rebuilt["timeline"], receipts)
+    if (with_chart and poll_log is not None and len(history) >= 200
+            and (source == PROVIDERS["okx"] or "market_time_ms" in row)):
+        # The final immutable observation ends at the ledger tip. Older
+        # candles may be warm-up or backfill. Never infer extra receipts.
+        result["_chart"] = (source, history[-220:], result["latest_utc"])
     if with_monitor:
         # Use this same read transaction's verified values. Never re-open the
         # database between reconciliation and selecting the displayed decision.

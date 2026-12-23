@@ -76,6 +76,69 @@ class ObservationLogTests(unittest.TestCase):
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
 
+    def test_current_audits_replace_public_reads_without_changing_the_chart_or_votes(self):
+        if __package__:
+            from .test_paper_room_workspace import workspace_seed
+        else:
+            from test_paper_room_workspace import workspace_seed
+        other = observation(self.root,"okx")
+        for venue in ("bybit","okx"):
+            observation(self.root,venue,164)
+        now = NOW+timedelta(minutes=820)
+        app = Research(history(2016),training=workspace_seed(),public=True,compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        raw = market(164)
+        with patch("agents.analysis_app.fetch_public",side_effect=[raw,okx(raw["result"]["list"][1:])]):
+            expected,_ = app.read_market()
+            reference,_ = app.read_market("okx")
+        app.publish_market("market",expected)
+        app.publish_market("reference",reference)
+        self.assertEqual(expected["model_check"]["status"],"VERIFIED")
+        with patch("agents.analysis_app.fetch_public") as fetch:
+            for key in ("bybit","okx","market","reference"):
+                app.update(key)
+            fetch.assert_not_called()
+        report = app.report()
+        self.assertEqual(report["failed"],[])
+        self.assertNotIn("_chart",json.dumps(report))
+        self.assertNotIn("market_time_ms",json.dumps(report))
+        self.assertEqual(report["comparison"]["observed_utc"],now.isoformat())
+        for actual,direct in ((app.latest,expected),(app.reference,reference)):
+            self.assertEqual(actual["observed_utc"],now.isoformat())
+            for key in direct:
+                self.assertEqual(actual[key],direct[key],key)
+        self.assertIsNone(app.observed_window("bybit",now-timedelta(seconds=1)))
+        self.assertIsNone(app.observed_window("okx",now+timedelta(minutes=5)))
+        append(self.paths,failure(now,"NETWORK_TIMEOUT"))
+        app.update("bybit")
+        self.assertIsNone(app.observed_window("bybit",now))
+        self.assertIsNotNone(app.observed_window("okx",now))
+        other[1].write_bytes(b"partial")
+        with self.assertLogs(level="WARNING"):
+            app.update("okx")
+        self.assertIsNone(app.observed_window("okx",now))
+
+    def test_legacy_clock_and_short_books_still_fetch_public_data(self):
+        app = Research(history(2016),public=True,observers=dict(bybit=self.paths),clock=lambda:NOW)
+        app.update("bybit")
+        self.assertIsNone(app.observed_window("bybit",NOW))
+        # Reproduce the old receipt format without changing any real session.
+        from agents import paper_room_observer
+        original = paper_room_observer._append
+        def legacy(db,source,bars,news,observed,market_time_ms):
+            return original(db,source,bars,news,observed,None)
+        with patch.object(paper_room_observer,"_append",side_effect=legacy):
+            observation(self.root,"bybit",165)
+        app.clock = lambda:NOW+timedelta(minutes=825)
+        app.update("bybit")
+        self.assertEqual(app.failed,set())
+        with patch("agents.analysis_app.fetch_public",return_value=market(165)) as fetch:
+            app.update("market")
+            fetch.assert_called_once_with("BTCUSDT","bybit")
+        self.assertNotIn("observed_utc",app.latest)
+
     def test_chart_review_requires_a_verified_current_bybit_ballot_and_its_exact_window(self):
         if __package__:
             from .test_paper_room_workspace import workspace_seed

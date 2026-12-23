@@ -121,6 +121,10 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(len(self.sql("SELECT stamp FROM observations")),1)
 
     def test_feed_identity_freshness_and_clock(self):
+        ahead = market()
+        ahead["time"] += 60001
+        with self.assertRaisesRegex(ValueError,"INVALID_MARKET_CLOCK"):
+            self.poll(raw=ahead)
         invalid = market()
         invalid["result"]["symbol"] = "ETHUSDT"
         with self.assertRaisesRegex(ValueError,"IDENTITY"):
@@ -141,6 +145,19 @@ class ObserverTests(unittest.TestCase):
         self.sql("UPDATE room_config SET value='{}'")
         with self.assertRaisesRegex(ValueError,"CONFIGURATION_CHANGED"):
             self.poll(1)
+
+    def test_audit_checks_bybit_clock_even_with_a_rebuilt_observation_digest(self):
+        from hashlib import sha256
+        from agents.paper_room_observer import encode
+        snapshot = self.poll()["snapshot"]
+        self.assertEqual(snapshot["market_time_ms"],market()["time"])
+        for invalid in (END-1,True,market()["time"]+60001):
+            payload = encode(dict(snapshot,market_time_ms=invalid))
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("UPDATE observations SET value=?, digest=?",
+                           (payload,sha256(payload.encode()).hexdigest()))
+            with self.assertRaisesRegex(ValueError,"INVALID_MARKET_CLOCK"):
+                audit(self.path)
 
     def test_corrupted_observation_cannot_be_returned_on_retry(self):
         self.poll()

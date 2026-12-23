@@ -30,7 +30,7 @@ def encode(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def _append(db, source, bars, news, observed):
+def _append(db, source, bars, news, observed, market_time_ms):
     """Commit the immutable input, simulated result and observation as one unit."""
     db.execute("BEGIN IMMEDIATE")
     if pending(db):
@@ -96,6 +96,8 @@ def _append(db, source, bars, news, observed):
         "orders_enabled": False, "live_trading_approved": False, "paper_only": True,
         "strategy_approved": False, "model_inference_performed": False,
     }
+    if market_time_ms is not None:
+        snapshot["market_time_ms"] = market_time_ms
     db.executemany("INSERT INTO bars VALUES (?,?)", additions)
     payload = encode(snapshot)
     db.execute("INSERT INTO observations VALUES (?,?,?)",
@@ -159,7 +161,8 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
     if isinstance(clock,PollClock):
         clock = clock.read
     try:
-        bars = completed_bars("BTCUSDT",lambda symbol:_market_response(symbol,provider,market_fetch),
+        raw = _market_response("BTCUSDT",provider,market_fetch)
+        bars = completed_bars("BTCUSDT",lambda _:raw,
                               provider=provider,now=cutoff,strict=True)
     except OverflowError:
         # A JSON integer can exceed the range of the candle's float fields.
@@ -174,6 +177,9 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
             raise ValueError("MARKET_WINDOW_EXPIRED")
 
     market_window()
+    market_time_ms = raw["time"] if provider == "bybit" else None
+    if market_time_ms is not None and market_time_ms > before.timestamp()*1000 + 60000:
+        raise ValueError("INVALID_MARKET_CLOCK")
     if history_prefix is not None:
         bars = history_prefix(bars,provider,market_window)+bars
         validate_candles(bars,now=cutoff,min_bars=LOOKBACK)
@@ -188,7 +194,7 @@ def observe(path, *, provider, market_fetch=None, news_fetch=fetch_rss, clock=ut
     news = collect_news(fetch=news_fetch, clock=news_time, before_fetch=news_time)
     observed = news_time()
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
-        snapshot, inserted = _append(db, PROVIDERS[provider], bars, news, observed)
+        snapshot, inserted = _append(db, PROVIDERS[provider], bars, news, observed, market_time_ms)
         item = {"inserted": inserted, "snapshot": snapshot,
                 "poll_utc": observed.isoformat(), "news_status": news["sources"]}
         if stage_poll is not None:
