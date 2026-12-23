@@ -955,6 +955,56 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(extra),23)
         self.assertEqual(self.news_update(lambda source:rss(source,count=0))["news"]["topic_articles"],[])
 
+    def test_news_receipts_distinguish_publication_repetition_and_revision(self):
+        first = self.news_update(rss)["news"]
+        original = first["articles"][0]
+        self.assertEqual(original["change"],"NEW")
+        self.now += timedelta(minutes=5)
+        second = self.news_update(rss)["news"]
+        self.assertEqual(second["articles"][0]["change"],"REPEATED")
+        self.assertEqual(second["articles"][0]["title_since_utc"],NOW.isoformat())
+        self.now += timedelta(minutes=5)
+        def revised(source):
+            if source=="coindesk":
+                return rss(source,published=NOW+timedelta(minutes=8))
+            return rss(source,title="BTC exchange hack")
+        updated = self.news_update(revised)["news"]
+        same, changed = updated["articles"]
+        self.assertEqual(same["source"],"coindesk")
+        self.assertEqual(same["change"],"REPEATED")
+        self.assertEqual(same["title_since_utc"],NOW.isoformat())
+        self.assertEqual(changed["change"],"REVISED")
+        self.assertEqual(changed["first_seen_utc"],NOW.isoformat())
+        self.assertEqual(changed["title_since_utc"],self.now.isoformat())
+        self.assertEqual(changed["observed_at_utc"],self.now.isoformat())
+        self.assertEqual(changed["published_claim_utc"],NOW.isoformat())
+        self.assertEqual(changed["categories"],["EXCHANGE_SECURITY"])
+        self.assertEqual(original["change"],"NEW")
+        self.assertNotIn("Bitcoin ETF filing",json.dumps(changed))
+        self.now += timedelta(minutes=5)
+        repeat = self.news_update(revised)["news"]["articles"][1]
+        self.assertEqual(repeat["title_since_utc"],changed["title_since_utc"])
+        self.assertEqual(repeat["change"],"REPEATED")
+
+    def test_news_sightings_reset_only_missing_titles_and_never_rewrite_retained_feed(self):
+        self.news_update(rss)
+        self.now += timedelta(minutes=5)
+        partial = self.news_update(partial_feed)["news"]
+        self.assertEqual([a["change"] for a in partial["articles"]],["REPEATED","NEW"])
+        self.now += timedelta(minutes=5)
+        current = self.news_update(rss)["news"]
+        self.assertEqual([a["change"] for a in current["articles"]],["REPEATED","NEW"])
+        self.now += timedelta(minutes=5)
+        self.assertEqual(self.news_update(lambda source:b"broken")["news"],current)
+        self.now += timedelta(minutes=5)
+        restored = self.news_update(rss)["news"]
+        self.assertTrue(all(a["first_seen_utc"]==self.now.isoformat() for a in restored["articles"]))
+        self.now -= timedelta(minutes=1)
+        with self.assertLogs(level="WARNING"):
+            self.assertIsNone(self.news_update(rss)["news"])
+        self.now += timedelta(minutes=6)
+        self.assertEqual(self.news_update(rss)["news"]["articles"][0]["change"],"NEW")
+
     def test_news_outage_preserves_last_verified_headlines_until_expiry(self):
         self.assertEqual(self.app.report()["news_health"]["status"],"DISABLED")
         first = self.news_update(lambda source:rss(source,published=NOW-timedelta(hours=23)))
