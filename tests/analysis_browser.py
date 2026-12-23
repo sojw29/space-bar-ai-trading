@@ -27,6 +27,41 @@ from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure, journal_fixture
 
 
+def check_desktop_history(browser, mobile):
+    """A change outside the replay window changes context, not the frozen report."""
+    app = Research(history(10000),clock=lambda:NOW)
+    app.quality["desktop"] = dict(input_bars=10000,excluded_bars=0,timestamp_unit="seconds")
+    with WorkspaceServer(("127.0.0.1",0),handler(app)) as server:
+        thread = Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        page = browser.new_page(has_touch=True,is_mobile=mobile,viewport={"width":320,"height":700})
+        try:
+            page.set_default_timeout(12000)
+            page.goto(f"http://127.0.0.1:{server.server_port}/")
+            page.locator("#quality summary").click()
+            whole = "데스크톱 CSV · 10,000개 봉 검증 · 전체 분석"
+            tail = "데스크톱 CSV · 105,120개 봉 검증 · 최근 10,000개 분석 · 앞쪽 95,120개 제외"
+            expect(page.locator("#primary-check")).to_contain_text(whole)
+            page.locator("#export").click()
+            report = page.locator("#report-trials")
+            expect(report).to_contain_text(whole)
+            with app.lock:
+                app.quality = dict(app.quality,desktop=dict(input_bars=105120,excluded_bars=95120,timestamp_unit="seconds"))
+            page.locator("#refresh").evaluate("button=>button.click()")
+            expect(page.locator("#report-state-title")).to_contain_text("CSV 분석 범위")
+            expect(report).to_contain_text(whole)
+            page.locator("#reissue").click()
+            expect(report).to_contain_text(tail)
+            assert report.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            page.locator('nav [href="#test"]').click()
+            expect(page.locator("#trial")).to_contain_text(tail)
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+        finally:
+            page.close()
+            server.shutdown()
+            thread.join(3)
+
+
 def check_installation(browser, app, mobile):
     """A fresh origin enforces a synthetic owner cookie on the manifest."""
     requests = []
@@ -1633,6 +1668,7 @@ def run_workspace(observers,mobile_webkit):
             assert not errors, errors
             check_archive_lock(browser,app,mobile_webkit)
             check_installation(browser,app,mobile_webkit)
+            check_desktop_history(browser,mobile_webkit)
             check_resolved_forecast(page,app,observers["okx"])
             assert not errors,errors
             browser.close()

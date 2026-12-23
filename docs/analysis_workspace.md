@@ -9,6 +9,34 @@ format does not authenticate the market, venue or source.
 python -m agents.analysis_app --history /path/to/btcusdt.csv --port 3000
 ```
 
+For offline analysis of the desktop collector's existing BTC export, use
+the separate seconds input. The file stays on the server. No upload,
+conversion step or new download is needed.
+
+```sh
+python -m agents.analysis_app --desktop-history data/history/BTC_5m.csv --port 3000
+```
+
+- Supply the six columns `timestamp,open,high,low,close,volume` in that
+  order, with ten-digit UTC open times in seconds. Use a regular file
+  without symlinks or hard links. The original launcher uses this format.
+  The desktop collector reads Binance USDT futures. The name and CSV
+  cannot authenticate the source. Verify the instrument before use.
+- Every row must pass five-minute continuity, closure, OHLC and volume
+  checks. A gap in the older portion also stops startup. The importer
+  accepts 2,016 to 600,000 rows and files up to 200,000,000 bytes.
+- The existing analysis limit is 10,000 bars. A larger desktop file uses
+  its newest 10,000 bars for the chart and both backtest cost scenarios.
+  With a full 365-day export, the app checks 105,120 bars and excludes the
+  first 95,120 from the replay. The chart quality panel, backtest and
+  frozen report show this scope. In JSON, `history.bars` is the analyzed
+  count. `history.desktop` gives `input_bars`, `excluded_bars` and
+  `timestamp_unit`. Stored analysis windows use milliseconds.
+- The desktop option cannot be combined with `--history` or `--public`.
+  Keep the original millisecond V244 format for `--history`, optional
+  evaluation files, model training and journal checks. The desktop option
+  does not change the existing V244 limits or silently retry a rejected file.
+
 Open http://127.0.0.1:3000/ locally. Add `--public` only to read Bybit public
 candles and the existing RSS allowlist. Use a Bybit CSV with this option.
 A secure context (localhost or HTTPS) is needed for Web Crypto, installation

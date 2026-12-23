@@ -158,11 +158,19 @@ function receiptLine(view, separator=' · ') {
   return separator+'모의 원장 시세 재사용 · 관측 '+time(view.observed_utc,true,true).slice(11)
 }
 
+function desktopWindow(history) {
+  const file=history?.desktop
+  if (!file) return ''
+  const selected=file.excluded_bars?
+    '최근 '+count(history.bars)+'개 분석 · 앞쪽 '+count(file.excluded_bars)+'개 제외':'전체 분석'
+  return '데스크톱 CSV · '+count(file.input_bars)+'개 봉 검증 · '+selected
+}
+
 let qualityKey
 function quality() {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents)].join('/')
+  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents)].join('/')
   if (qualityKey===key) return
   qualityKey=key
   const records=chartIncidents(data.chart_incidents)
@@ -190,7 +198,7 @@ function quality() {
   const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
   const chartTime=market.model_check?.recovery?.chart_checked_utc || market.checked
   $('primary-check').textContent=status==='HISTORY' ?
-    'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인'+stamp :
+    (desktopWindow(history)||'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인')+stamp :
     'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(chartTime,false)+receiptLine(market,'\n')
   $('comparison').hidden=!paired
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
@@ -848,6 +856,7 @@ function backtest() {
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
   const trial = data.trials[stress], s=trial.summary, costs=trial.costs
   $('trial').innerHTML='<p>BTC / USDT · 과거 CSV '+number(data.history.bars,0)+'개 봉 · 첫 판단 봉 '+time(trial.first)+' ~ 마지막 봉 '+time(trial.last)+'</p>'+
+    (data.history.desktop?'<p>'+desktopWindow(data.history)+'</p>':'')+
     curve(trial.equity,trial)+stats([['초기 자산 (USDT)',number(trial.initial)],['마지막 평가 자산',number(s.marked_equity)],
     ['비용 차감 수익률',signed(s.return_pct)],['최대 낙폭',number(s.max_drawdown_pct)+'%'],
     ['총 수수료',number(s.total_fees)],['슬리피지 비용',number(trial.checks.settlement.slippage)],
@@ -2005,7 +2014,7 @@ async function refresh() {
     chartFault=''
     checking=false
     lost=false
-    const changed=next.snapshot_id!==data?.snapshot_id || next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
+    const changed=next.snapshot_id!==data?.snapshot_id || next.history?.desktop?.input_bars!==data?.history?.desktop?.input_bars || next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
       next.pending.join()!==data?.pending.join() || next.status!==data?.status
     data=next
     if (data.sandbox && !accountModule) {
@@ -2136,6 +2145,7 @@ function reportChanges(now) {
   const changed=[]
   const status=data.status==='CURRENT' && !currentBar(now)?'DELAYED':data.status
   if (status!==frozen.status || data.snapshot_id!==frozen.snapshot_id) changed.push('시세·분석')
+  if (desktopWindow(data.history)!==desktopWindow(frozen.history)) changed.push('CSV 분석 범위')
   const chartKey=view=>JSON.stringify([view.chart_incidents,Object.keys(venueLabel).map(venue=>{
     const wait=view.market_waits?.[venue]
     return wait && [wait.source,wait.reason,wait.remaining_seconds===null]
@@ -2186,11 +2196,12 @@ function reportTrend(prices,closeMs) {
       extreme('최저 종가',low)+extreme('최고 종가',high))+'</div></figure>'
 }
 
-function reportTrials(trials) {
+function reportTrials(trials,history) {
   const base=trials[0]
   const row=(label,format)=>'<tr><th scope="row">'+label+'</th>'+
     trials.map(t=>'<td>'+format(t)+'</td>').join('')+'</tr>'
   return '<div id="report-trials"><h3>과거 전략 검증 · CSV</h3>'+
+    (history.desktop?'<p>'+desktopWindow(history)+'</p>':'')+
     '<p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+
     ' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
     '<table aria-label="과거 전략 비용 비교"><thead><tr><th scope="col">지표</th>'+
@@ -2254,7 +2265,7 @@ function showReport() {
     reportDelayed(frozen.observations)+
     reportConsensus(frozen.observations)+
     reportForwardErrors(frozen.observations)+
-    reportTrials(trials)+
+    reportTrials(trials,frozen.history)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     '<div id="report-assumptions">'+
