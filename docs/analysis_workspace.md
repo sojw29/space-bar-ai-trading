@@ -272,6 +272,31 @@ previously published prices and recomputes the indicators and meeting.
 An unavailable local window leaves public reads subject to all existing
 wait deadlines. A validation conflict rejects the update.
 
+### Chart recovery during an exchange wait
+
+If a direct chart request is on hold, a later **current** receipt from
+the same venue can still restore the chart. The normal audit schedule
+and chart refresh interval apply. During the wait the server admits a
+chart job only with a reusable verified window. The job cannot fall back
+to HTTP, even if the wait ends before it runs. A missing receipt, a
+pending failure or a replaced audit during calculation prevents that
+local update. Training and publication still require the usual checks.
+
+The notice **원장 시세 표시 · 거래소 직접 조회 대기** can appear with
+**확정봉 확인**. The chart has a verified close, while the exchange
+request timer is still running. A recovered chart does not clear the
+timer, prove the endpoint is available, or grant a second request.
+The report retains the wait and price source at issue time. At a new
+close the earlier receipt no longer qualifies. This path changes no
+observer records, missing votes, forward scores or coverage streaks.
+
+When a current ledger cannot fill a missing chart during a request
+pause, the wait can include `local_blocker`. `SHORT_HISTORY` means the
+ledger has fewer than 200 candles including warm-up. A longer Bybit
+ledger with no exchange clock on the latest receipt reports
+`MISSING_MARKET_CLOCK`. Its original observation time remains valid for
+the paper audit. The server never infers the exchange clock from it.
+
 New Bybit observers record the response clock in the immutable receipt
 and reject a clock more than 60 seconds ahead. The audit checks the clock
 against the close and observation time. Older Bybit receipts remain valid
