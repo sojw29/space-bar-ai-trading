@@ -483,10 +483,12 @@ class AccountTests(unittest.TestCase):
                     (self.store.origin,"application/json",'{"action":"pay"}',400),
                     (self.store.origin,"application/json",'{"action":"create"}',200)]:
                     with closing(HTTPConnection(*server.server_address,timeout=5)) as client:
-                        client.request("POST","/api/sandbox",body,{"Origin":origin,"Content-Type":mime})
+                        client.request("POST","/api/sandbox",body,{"Origin":origin,"Content-Type":mime,
+                                                                 "Accept-Encoding":"gzip, br"})
                         res=client.getresponse()
                         self.assertEqual(res.status,status)
                         self.assertEqual(res.getheader("Cache-Control"),"no-store")
+                        self.assertIsNone(res.getheader("Content-Encoding"))
                         if status==200:
                             self.assertIn("Secure",res.getheader("Set-Cookie"))
                             self.assertFalse(json.loads(res.read())["charged"])

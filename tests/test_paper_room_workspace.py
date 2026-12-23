@@ -1,4 +1,6 @@
 from copy import copy
+from contextlib import closing
+from gzip import decompress
 import csv
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
@@ -16,6 +18,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agents.analysis_history import read_desktop_history
+from agents.analysis_app import _response_encoding
 from agents.historical_ohlcv_quality_v244 import MAX_BARS, read_history
 from agents.paper_room import replay
 from agents.analysis_market_waits import MarketWaits
@@ -1200,6 +1203,66 @@ class WorkspaceTests(unittest.TestCase):
                 for _ in range(server.worker_limit+1):
                     with self.assertRaises(ConnectionAbortedError):
                         server.get_request()
+
+    def test_encoding_negotiation_respects_explicit_preferences_and_refusals(self):
+        for values, expected in [
+                ([], "identity"), ([""], "identity"), (["br"], "identity"),
+                (["br, GZip; Q=0.7"], "gzip"), (["gzip;q=0.50, identity;q=0.8"], "identity"),
+                (["identity;q=0", "gzip;q=0.001"], "gzip"), (["*"], "gzip"),
+                (["gzip;q=0, *;q=1"], "identity"), (["gzip;q=0","gzip"], "identity"),
+                (["*;q=0, gzip"], "gzip"), (["*;q=0"], None),
+                (["gzip;q=0, identity;q=0"], None), (["br, identity;q=0"], None),
+                (["gzip;q=1.001, *"], "identity"), (["gzip;q=0.0001"], "identity"),
+                (["gzip;q=nan"], "identity"), (["gzip2"], "identity")]:
+            with self.subTest(values=values):
+                self.assertEqual(_response_encoding(values),expected)
+
+    def test_compressed_get_head_and_live_refresh_preserve_decoded_bytes(self):
+        with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+
+            def request(path, encodings, method="GET", expected=200):
+                with closing(HTTPConnection(*server.server_address,timeout=5)) as client:
+                    client.putrequest(method,path,skip_accept_encoding=True)
+                    for line in encodings:
+                        client.putheader("Accept-Encoding",line)
+                    client.endheaders()
+                    response = client.getresponse()
+                    data = response.read()
+                    self.assertEqual(response.status,expected)
+                    self.assertEqual(response.getheader("Cache-Control"),"no-store")
+                    self.assertEqual(response.getheader("Cross-Origin-Resource-Policy"),"same-origin")
+                    self.assertEqual(response.getheader("Vary"),"Accept-Encoding" if expected!=404 else None)
+                    length = int(response.getheader("Content-Length"))
+                    self.assertEqual(len(data),0 if method=="HEAD" else length)
+                    return data,response.getheader("Content-Encoding"),length
+
+            try:
+                for path in [*ASSETS,self.app.trial_path,"/api/analysis"]:
+                    with self.subTest(path=path):
+                        raw,encoding,size = request(path,[])
+                        self.assertIsNone(encoding)
+                        body,coding,n = request(path,["br, gzip"])
+                        if path.endswith(".png"):
+                            self.assertEqual((body,coding),(raw,None))
+                            continue
+                        self.assertEqual(coding,"gzip")
+                        self.assertEqual(decompress(body),raw)
+                        if size>1024:
+                            self.assertLess(n,size)
+                        self.assertEqual(request(path,["gzip"],"HEAD"),(b"","gzip",n))
+                self.assertEqual(request("/app.js",["gzip","gzip;q=0"])[1],None)
+                self.assertEqual(request("/api/analysis",["*;q=0"],expected=406),(b"",None,0))
+                self.assertEqual(request("/unknown",["gzip"],expected=404),(b"",None,0))
+                self.now += timedelta(seconds=2)
+                latest = json.loads(decompress(request("/api/analysis",["gzip"])[0]))
+                self.assertEqual(latest["asof"],self.now.isoformat())
+                self.assertFalse(latest["orders_enabled"])
+                self.assertEqual(latest["trials_path"],self.app.trial_path)
+            finally:
+                server.shutdown()
+                thread.join(3)
 
     def test_http_allowlist_and_security_headers(self):
         with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:

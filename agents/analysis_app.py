@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from gzip import compress
 from hashlib import sha256
 from http.cookies import CookieError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,6 +12,7 @@ import json
 import logging
 from math import isfinite
 import os
+import re
 import sqlite3
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
@@ -690,8 +692,41 @@ class _RequestInput(RawIOBase):
             self.connection.settimeout(idle)
 
 
+def _response_encoding(values, *, allow_gzip=True):
+    """Negotiate shared GET responses. Never infer gzip from a missing header."""
+    weights = {}
+    for line in values:
+        for entry in line.lower().split(","):
+            coding, sep, params = entry.partition(";")
+            coding = coding.strip()
+            if coding not in ("gzip", "identity", "*"):
+                continue
+            weight = 1.
+            if sep:
+                match = re.fullmatch(r"q\s*=\s*(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", params.strip())
+                weight = float(match[1]) if match else 0.
+            # An explicit refusal wins even across repeated field lines.
+            weights[coding] = min(weight, weights.get(coding, 1.))
+    gzip = weights.get("gzip", weights.get("*", 0.)) if allow_gzip else 0.
+    plain = weights.get("identity")
+    if gzip and (plain is None or gzip >= plain):
+        return "gzip"
+    if plain == 0 or (plain is None and weights.get("*") == 0):
+        return None
+    return "identity"
+
+
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
+    # Freeze both representations together. Only immutable, allowlisted
+    # resources belong here. Every analysis poll still builds a fresh report.
+    files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
+    files.update(three)
+    if getattr(research, "trial_path", None):
+        files[research.trial_path] = research.trial_bytes, "application/json"
+    encoded = {path:compress(raw, compresslevel=5, mtime=0)
+               for path,(raw,mime) in files.items() if not mime.startswith("image/")}
+
     class Workspace(BaseHTTPRequestHandler):
         timeout = 5
         read_budget = 8
@@ -709,8 +744,12 @@ def handler(research, accounts=None, *, three_dir=None):
             self.input_stream.remaining()
             return True
 
-        def reply(self, code, content=b"", mime="text/plain", cookie=None):
+        def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None):
             self.send_response(code)
+            if encoding or code == 406:
+                self.send_header("Vary", "Accept-Encoding")
+            if encoding == "gzip":
+                self.send_header("Content-Encoding", "gzip")
             if cookie:
                 self.send_header("Set-Cookie",cookie)
             self.send_header("Content-Type", mime if mime.startswith("image/") else mime+"; charset=utf-8")
@@ -726,21 +765,26 @@ def handler(research, accounts=None, *, three_dir=None):
                 self.wfile.write(content)
 
         def do_GET(self):
-            if self.path in three:
-                return self.reply(200, *three[self.path])
-            if self.path in ASSETS:
-                name, mime = ASSETS[self.path]
-                return self.reply(200, (ROOT / name).read_bytes(), mime)
-            if self.path == research.trial_path:
-                return self.reply(200, research.trial_bytes, "application/json")
-            if self.path == "/api/analysis":
+            if self.path not in files and self.path != "/api/analysis":
+                return self.reply(404)
+            encoding = _response_encoding(self.headers.get_all("Accept-Encoding", []),
+                                          allow_gzip=self.path in encoded or self.path == "/api/analysis")
+            if not encoding:
+                return self.reply(406)
+            if self.path in files:
+                content, mime = files[self.path]
+                if encoding == "gzip":
+                    content = encoded[self.path]
+            else:
                 report = research.report()
                 report["sandbox"] = accounts is not None
                 report["office"] = bool(three)
                 report["snapshot_id"] = snapshot_id(snapshot(report))
-                data = json.dumps(report, allow_nan=False, separators=(",", ":"))
-                return self.reply(200, data.encode(), "application/json")
-            self.reply(404)
+                mime = "application/json"
+                content = json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
+                if encoding == "gzip":
+                    content = compress(content, compresslevel=1, mtime=0)
+            return self.reply(200, content, mime, encoding=encoding)
 
         do_HEAD = do_GET
 
