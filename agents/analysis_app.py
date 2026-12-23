@@ -659,7 +659,8 @@ class Research:
                         continue
                     self.pending.add(key)
                     self.next_attempt[key] = tick + interval
-                    Thread(target=self.update, args=(key,), kwargs={"local_only":local_only}, daemon=True).start()
+                    options = {"local_only":True} if local_only else {}
+                    Thread(target=self.update, args=(key,), kwargs=options, daemon=True).start()
             observations = {}
             for venue in self.observers:
                 if venue in self.failed:
