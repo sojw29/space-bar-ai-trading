@@ -153,9 +153,9 @@ function pairEvidence(pair) {
   return '<div class="pair-evidence">'+detail+'<p>'+notes.join(' ')+'</p></div>'
 }
 
-function receiptLine(view) {
+function receiptLine(view, separator=' · ') {
   if (!view.observed_utc) return ''
-  return ' · 모의 원장 시세 재사용 · 관측 '+time(view.observed_utc,true,true).slice(11)
+  return separator+'모의 원장 시세 재사용 · 관측 '+time(view.observed_utc,true,true).slice(11)
 }
 
 let qualityKey
@@ -190,7 +190,7 @@ function quality() {
   const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
   $('primary-check').textContent=status==='HISTORY' ?
     'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인'+stamp :
-    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(market.checked,false)+receiptLine(market)
+    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(market.checked,false)+receiptLine(market,'\n')
   $('comparison').hidden=!paired
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
     paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
@@ -206,8 +206,8 @@ function quality() {
   $('pair-review').textContent='규칙 판단 · Bybit '+decision[pair.primary_verdict]+' / OKX '+decision[pair.reference_verdict]
   $('pair-votes').innerHTML=pairEvidence(pair)
   $('pair-volume').textContent=pairVolume(pair,market)
-  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+receiptLine(pair)+
-    ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'
+  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+
+    ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'+receiptLine(pair,'\n')
 }
 
 function analyst(vote, detail='') {

@@ -112,6 +112,7 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #quality .stats{padding:12px 0;margin:10px 0;border-bottom:1px solid var(--border)}
 #quality .stats b{font-size:14px}
 #pair-review{font-weight:600;color:#253c66}
+#primary-check,#pair-method{white-space:pre-line;text-wrap:pretty}
 #pair-method,#comparison-note{font-size:12px}
 #pair-volume,#report-venues>p{word-break:normal;overflow-wrap:normal;text-wrap:pretty}
 .pair-evidence{margin:10px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
