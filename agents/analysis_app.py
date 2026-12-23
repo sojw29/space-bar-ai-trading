@@ -554,10 +554,10 @@ class Research:
                         # vote check by a full interval. Only a successful local
                         # replay can shorten its own finite deadline.
                         if (tick < self.journal_at and isfinite(self.next_attempt[key])
-                                and view["close_ms"] == self.audit_slot
-                                and slot_ms(datetime.fromisoformat(view["checked"])) == self.audit_slot
                                 and not (view["incident"] and view["incident"]["recovery"] == "PENDING")
-                                and self._awaiting_vote(view)):
+                                and self._awaiting_vote(view)
+                                and view.get("close_ms") == self.audit_slot
+                                and slot_ms(datetime.fromisoformat(view["checked"])) == self.audit_slot):
                             due = max(self.journal_at, tick + JOURNAL_SETTLE)
                             self.next_attempt[key] = min(self.next_attempt[key], due)
                     self.observations[key] = view
