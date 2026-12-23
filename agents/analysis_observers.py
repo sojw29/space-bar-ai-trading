@@ -242,6 +242,22 @@ def _delayed_run(run):
                 failures=run["failures"])
 
 
+def _closed_cost_change(base, stress):
+    """Compare aggregate closed results. Cumulative costs also include open entries."""
+    if not base["closed"] or not stress["closed"]:
+        return None
+    def settled(run):
+        parts = run["closed_parts"]
+        gross = sum(parts[k] for k in ("signal_move","entry_wait","exit_wait","retry_move"))
+        costs = sum(parts[k] for k in ("fees","spread","slippage"))
+        if not isclose(gross-costs,run["realized"],rel_tol=1e-12,abs_tol=1e-8):
+            raise ValueError("CLOSED_COST_MISMATCH")
+        return dict(gross=gross,costs=costs,realized=run["realized"])
+
+    before, after = settled(base), settled(stress)
+    return {key:after[key]-before[key] for key in before}
+
+
 def _delayed_pair(pair):
     """Keep the original signed comparisons and partition only settled control trades."""
     rules = _delayed_run(pair["rules"])
@@ -591,9 +607,11 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
         "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
         "minimum_closed_trades", "screen", "paper_only", "orders_enabled", "used_for_book",
         "validated_edge")}
+    scenarios = {cost:_delayed_pair(result["scenarios"][cost]) for cost in ("base","double_cost")}
     view.update(status="VERIFIED", recorded=review["recorded"], checked=now.isoformat(),
-                scenarios={cost:_delayed_pair(result["scenarios"][cost])
-                           for cost in ("base","double_cost")})
+                scenarios=scenarios,
+                closed_cost_change={name:_closed_cost_change(scenarios["base"][name],scenarios["double_cost"][name])
+                                    for name in ("rules","reviewed")})
     return view, scores, key, (review["recorded"], review["head_sha256"])
 
 

@@ -874,6 +874,33 @@ performance warnings. An unverified journal contributes no comparison figures.
   instead. These group results are descriptive, not returns achieved by the
   reviewed book. Missing forecasts excluded before entry are counted separately.
 
+### Comparing costs on closed trades
+
+**비용에 따른 실현 손익** compares the two cost settings for the same
+venue and book. Changing the detail selector leaves this comparison
+intact. The paper view and frozen report show each setting's realized
+P&L, closed count and number of trades with gaps. A label marks a
+profit-to-loss or loss-to-profit change only if both displayed amounts
+are nonzero. A book with no closes in either setting has no card.
+
+The API and report JSON store the signed differences in USDT under
+`delayed.closed_cost_change.rules` and `delayed.closed_cost_change.reviewed`.
+Each is null if either setting has no closed trades. Otherwise each field
+is double-cost minus base, calculated before display rounding.
+
+- `gross` includes price movement between signal closes, entry and exit
+  waits, and exit retries for completed round trips.
+- `costs` includes both legs' fees, spread and slippage. A positive value
+  means higher expenses. The cumulative costs in the detailed cards may
+  also include an open entry and must not be substituted here.
+- `realized` is the difference in realized P&L. Each result is checked
+  against gross less expenses before publishing the comparison.
+
+The two simulations can have different quantities, timing and trade counts.
+Even equal counts cannot establish identical trades. A change in realized
+P&L can reflect both the price path of the positions and the cost changes.
+The comparison does not change the trading rules or the sample threshold.
+
 ### Price provenance in the delayed comparison
 
 The table partitions each book's **closed** trades by observation history.
