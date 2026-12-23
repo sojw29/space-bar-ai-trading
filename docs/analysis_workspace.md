@@ -120,12 +120,37 @@ so a midnight crossing is visible. The minimum and maximum refer to
 closing prices. A repeated extreme shows its first occurrence. A flat
 series has one value and a centered line.
 
-On phones and in print, the historical comparison places the base and
-doubled cost assumptions side by side. Realized and unrealized P&L
-already account for trading costs. All three amounts are in USDT.
-The last two rows count closed trades and rejected fills separately.
-Print styles keep the comparison and its heading together when they fit
-on a page.
+**거래 비용 영향** compares the two full CSV replays side by side. The
+cost switch above the equity curve and the drawdown filter below it
+do not restrict the comparison. The report repeats the same figures
+alongside returns, drawdown, realized and unrealized P&L, closed trades
+and rejections. All amounts are in USDT. Print styles keep the table
+and its heading together when they fit on a page.
+
+The browser derives `cost_impact` in the report JSON from the verified
+trial data. This leaves the original replay, digest and archive identity
+unchanged. For `base` and `double_cost`:
+
+- `net` is final marked equity less initial equity, including any open
+  position at the final close. Fees, spread and slippage are already
+  deducted. Their sum is `total`. Rejections contribute neither a fill
+  nor a charge. Each entry and exit counts separately in `fills`.
+- `gross` adds those costs back to net P&L for the fills in that run.
+  This keeps its position sizes and timing fixed. A fresh simulation
+  with zero costs could follow a different path.
+- `change` subtracts the base figure from the doubled-cost figure.
+  The change in net P&L equals the change in gross P&L less the change
+  in total costs. The calculation uses unrounded values.
+- `fill_comparison` compares only completed fills in order. `NO_FILLS`
+  means both lists are empty. `DIFFERENT_FILLS` means the count, timing
+  or side differs. Otherwise `DIFFERENT_QUANTITY` identifies a size
+  change and `SAME` means the times, sides and sizes match. Costs can
+  affect later sizing, exits and risk limits, so the difference in net
+  P&L can include more than the difference in charges.
+- For equal fill counts, `fill_differences` counts changes in `time`,
+  `side` and `quantity` at matching ordinal positions. An execution can
+  differ on several fields. The comparison does not pair signals by
+  identity. If counts differ, this field is null.
 
 ### Checking for changes while reading a report
 

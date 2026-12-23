@@ -847,10 +847,70 @@ function foldReview(base,compact=false) {
     '보유 대비는 같은 비용 조건에서 두 수익률의 차이입니다. 비용으로 이익이 사라진 건수는 비용 전 이익이 청산 후 0 이하가 된 거래만 셉니다.</p>'
 }
 
+// Use the verified replay payload once per digest. The gross figure keeps
+// each replay's actual quantities, fills and final mark, including open risk.
+function costImpact(trials) {
+  const summarize=({initial,summary,checks})=>{
+    const {fees,spread,slippage,total}=checks.settlement
+    const net=summary.marked_equity-initial
+    return {gross:net+total,fees,spread,slippage,total,net,fills:checks.buys+checks.sells}
+  }
+  const [base,doubled]=trials.map(summarize)
+  const [a,b]=trials.map(t=>t.executions.filter(e=>e.status==='FILLED'))
+  // Compare execution order only for equal lengths. A changed timestamp
+  // does not establish that two fills came from the same signal.
+  const differences=a.length===b.length?{time:0,side:0,quantity:0}:null
+  if (differences) a.forEach((e,i)=>{
+    if (e.timestamp_ms!==b[i].timestamp_ms) differences.time++
+    if (e.fill.side!==b[i].fill.side) differences.side++
+    if (e.fill.quantity!==b[i].fill.quantity) differences.quantity++
+  })
+  const path=!differences || differences.time || differences.side?'DIFFERENT_FILLS':
+    !a.length?'NO_FILLS':differences.quantity?'DIFFERENT_QUANTITY':'SAME'
+  const change={gross:doubled.gross-base.gross,total:doubled.total-base.total,net:doubled.net-base.net}
+  return {base,double_cost:doubled,change,fill_comparison:path,fill_differences:differences}
+}
+
+function impactTable(trials,impact,report=false) {
+  const label=report?'과거 전략 비용 비교':'전체 기간 거래 비용 비교'
+  const {change,fill_differences:diff}=impact
+  const description=!diff?'체결 건수가 달라 순번별 비교를 생략합니다.':
+    impact.fill_comparison==='NO_FILLS'?'두 조건 모두 체결이 없습니다.':
+    impact.fill_comparison==='SAME'?'체결 시각·방향·수량이 같습니다.':
+    '체결 순번별 차이 · 시각 '+count(diff.time)+'건 · 방향 '+count(diff.side)+'건 · 수량 '+count(diff.quantity)+'건'
+  const parts=[impact.base,impact.double_cost]
+  const amount=value=>money(Math.abs(value)<.00005?0:value)
+  const row=(name,format)=>'<tr><th scope="row">'+name+'</th>'+
+    parts.map((p,i)=>'<td>'+format(p,trials[i])+'</td>').join('')+'</tr>'
+  return '<div class="impact-note"><b>비용 2배 적용 시 순손익 변화 '+amount(change.net)+' USDT</b>'+
+    '<p>기본 대비 비용 전 손익 변화 '+amount(change.gross)+' · 총비용 변화 '+amount(change.total)+'</p>'+
+    '<p>'+description+'</p></div>'+
+    '<table aria-label="'+label+'"><thead><tr><th scope="col">지표</th>'+
+    '<th scope="col">기본 비용</th><th scope="col">비용 2배</th></tr></thead><tbody>'+
+    row('순손익',p=>amount(p.net))+
+    row('비용 전 손익',p=>amount(p.gross))+
+    row('총비용',p=>number(p.total,4))+
+    row('수수료',p=>number(p.fees,4))+
+    row('스프레드',p=>number(p.spread,4))+
+    row('슬리피지',p=>number(p.slippage,4))+
+    row('체결',p=>count(p.fills)+'건')+
+    (report?row('순수익률',(_,t)=>signed(t.summary.return_pct))+
+      row('최대 낙폭',(_,t)=>number(t.summary.max_drawdown_pct)+'%')+
+      row('실현 손익',(_,t)=>money(t.checks.settlement.realized))+
+      row('미실현 손익',(_,t)=>money(t.checks.settlement.unrealized))+
+      row('청산',(_,t)=>count(t.summary.closed_trades)+'건')+
+      row('체결 거절',(_,t)=>count(t.summary.rejections)+'건'):'')+
+    '</tbody></table><p>전체 기간 · USDT 기준입니다. 순손익은 마지막 평가 자산에서 초기 자산을 뺀 값입니다. '+
+    '비용 전 손익은 각 조건의 체결과 미청산 평가액을 유지하고 순손익에 총비용을 더해 계산합니다.</p>'
+}
+
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
   const base = data.trials[0], r = base.summary
-  if (page==='test') $('folds').innerHTML=foldReview(base)
+  if (page==='test') {
+    $('cost-impact').innerHTML='<h2>거래 비용 영향</h2>'+impactTable(data.trials,data.cost_impact)
+    $('folds').innerHTML=foldReview(base)
+  }
   $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
     time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
@@ -2011,7 +2071,10 @@ async function refresh() {
     issue=chartIssue(next,data)
     if (issue) throw Error()
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
-    if (data?.trials_path===next.trials_path) next.trials=data.trials
+    if (data?.trials_path===next.trials_path) {
+      next.trials=data.trials
+      next.cost_impact=data.cost_impact
+    }
     else {
       const trials=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
       if (!trials.ok) throw Error()
@@ -2020,6 +2083,7 @@ async function refresh() {
       const hex=Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')
       if (!next.trials_path.endsWith(hex)) throw Error()
       next.trials=JSON.parse(new TextDecoder().decode(bytes))
+      next.cost_impact=costImpact(next.trials)
     }
     // A restore may start a new fetch before the previous body or hash resolves.
     if (request!==controller) return
@@ -2212,24 +2276,13 @@ function reportTrend(prices,closeMs) {
       extreme('최저 종가',low)+extreme('최고 종가',high))+'</div></figure>'
 }
 
-function reportTrials(trials,history) {
+function reportTrials(trials,history,impact) {
   const base=trials[0]
-  const row=(label,format)=>'<tr><th scope="row">'+label+'</th>'+
-    trials.map(t=>'<td>'+format(t)+'</td>').join('')+'</tr>'
   return '<div id="report-trials"><h3>과거 전략 검증 · CSV</h3>'+
     (history.desktop?'<p>'+desktopWindow(history)+'</p>':'')+
     '<p>판단 봉 시작 시각 '+time(base.first)+' ~ '+time(base.last)+' '+$('zone').textContent+
     ' · 초기 '+number(base.initial,0)+' USDT · '+base.checks.checked_bars+'회 대조</p>'+
-    '<table aria-label="과거 전략 비용 비교"><thead><tr><th scope="col">지표</th>'+
-    '<th scope="col">기본 비용</th><th scope="col">비용 2배</th></tr></thead><tbody>'+
-    row('순수익률',t=>signed(t.summary.return_pct))+
-    row('최대 낙폭',t=>number(t.summary.max_drawdown_pct)+'%')+
-    row('실현 손익',t=>money(t.checks.settlement.realized))+
-    row('미실현 손익',t=>money(t.checks.settlement.unrealized))+
-    row('총비용',t=>number(t.checks.settlement.total,4))+
-    row('청산',t=>count(t.summary.closed_trades)+'건')+
-    row('체결 거절',t=>count(t.summary.rejections)+'건')+
-    '</tbody></table><p>손익과 비용은 USDT 기준입니다. 비용은 손익에 반영했습니다.</p></div>'
+    impactTable(trials,impact,true)+'</div>'
 }
 
 function showReport() {
@@ -2243,7 +2296,7 @@ function showReport() {
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       chart_incidents:data.chart_incidents||{},
       close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
-      evaluation:data.evaluation, trial_digest:data.trials_path.split('/').at(-1),
+      evaluation:data.evaluation, cost_impact:data.cost_impact, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
   }
   reportState()
@@ -2281,7 +2334,7 @@ function showReport() {
     reportDelayed(frozen.observations)+
     reportConsensus(frozen.observations)+
     reportForwardErrors(frozen.observations)+
-    reportTrials(trials,frozen.history)+
+    reportTrials(trials,frozen.history,frozen.cost_impact)+
     '<div id="report-drawdown"><b>최대 낙폭 구간 · 마감 시각 '+$('zone').textContent+'</b>'+windows+'</div>'+
     '<div id="report-folds">'+foldReview(base,true)+'</div>'+
     '<div id="report-assumptions">'+

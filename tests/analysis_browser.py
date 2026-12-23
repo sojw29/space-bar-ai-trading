@@ -27,6 +27,54 @@ from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure, journal_fixture
 
 
+def check_cost_impact(browser, mobile):
+    """Real replays with no fills, a single open entry, then resized exposure."""
+    for length, expected, label in (
+        (300,"NO_FILLS","두 조건 모두 체결이 없습니다"),
+        (303,"SAME","체결 시각·방향·수량이 같습니다"),
+        (352,"DIFFERENT_QUANTITY","시각 0건 · 방향 0건 · 수량 1건"),
+    ):
+        # Pad the fixture with complete 350-bar price/volume cycles to
+        # retain its tail and meet the web workspace's training minimum.
+        bars = history(1750+length)
+        for bar in bars if length==300 else bars[:1950]:
+            bar["volume"] = 800
+        app = Research(bars,clock=lambda:NOW)
+        with WorkspaceServer(("127.0.0.1",0),handler(app)) as server:
+            thread = Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            page = browser.new_page(has_touch=True,is_mobile=mobile,viewport={"width":320,"height":720})
+            try:
+                page.set_default_timeout(12000)
+                page.goto(f"http://127.0.0.1:{server.server_port}/#test")
+                panel = page.locator("#cost-impact")
+                expect(panel).to_contain_text(label)
+                assert panel.locator("th,td,.impact-note").evaluate_all(
+                    "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)")
+                page.locator("#export").click()
+                expect(page.locator("#report-trials")).to_contain_text(label)
+                with page.expect_download() as download:
+                    page.locator("#json").click()
+                report = json.loads(download.value.path().read_bytes())
+                impact = report["cost_impact"]
+                assert impact["fill_comparison"]==expected
+                for key,trial in zip(("base","double_cost"),report["trials"]):
+                    summary = trial["summary"]
+                    assert bool(summary["open_quantity"])==(length!=300)
+                    gross = 0
+                    for event in trial["executions"]:
+                        if event["status"]=="FILLED":
+                            fill = event["fill"]
+                            gross += (1 if fill["side"]=="SELL" else -1)*fill["quantity"]*fill["reference_price"]
+                    gross += summary["open_quantity"]*bars[-1]["close"]
+                    assert abs(impact[key]["gross"]-gross)<1e-8
+                    assert abs(impact[key]["net"]-(gross-impact[key]["total"]))<1e-8
+            finally:
+                page.close()
+                server.shutdown()
+                thread.join(3)
+
+
 def check_desktop_history(browser, mobile):
     """A change outside the replay window changes context, not the frozen report."""
     app = Research(history(10000),clock=lambda:NOW)
@@ -568,14 +616,44 @@ def check_report_layout(page, report):
     table = page.get_by_role("table",name="과거 전략 비용 비교")
     assert table.get_by_role("columnheader").all_text_contents()==["지표","기본 비용","비용 2배"]
     assert table.get_by_role("rowheader").all_text_contents()==[
-        "순수익률","최대 낙폭","실현 손익","미실현 손익","총비용","청산","체결 거절"]
+        "순손익","비용 전 손익","총비용","수수료","스프레드","슬리피지","체결",
+        "순수익률","최대 낙폭","실현 손익","미실현 손익","청산","체결 거절"]
+    impact = report["cost_impact"]
+    paths = []
     for i,trial in enumerate(report["trials"]):
         s,amounts = trial["summary"],trial["checks"]["settlement"]
+        fills = [e for e in trial["executions"] if e["status"]=="FILLED"]
+        paths.append([(e["timestamp_ms"],e["fill"]["side"],e["fill"]["quantity"]) for e in fills])
+        part = impact[("base","double_cost")[i]]
+        assert part["fills"]==len(fills)
+        for k,field in (("fees","fee"),("spread","spread_cost"),("slippage","slippage_cost")):
+            assert abs(part[k]-sum(e["fill"][field] for e in fills))<1e-8
+        assert abs(part["net"]-amounts["realized"]-amounts["unrealized"])<1e-8
+        assert abs(part["gross"]-part["net"]-part["fees"]-part["spread"]-part["slippage"])<1e-8
         cells = table.locator(f"tbody td:nth-child({i+2})").all_text_contents()
+        assert cells[:2]==[("+" if part[k]>0 else "")+f'{part[k]:,.4f}' for k in ("net","gross")]
+        assert cells[2:6]==[f'{amounts[k]:,.4f}' for k in ("total","fees","spread","slippage")]
+        assert cells[6]==f'{len(fills):,}건'
+        cells = cells[7:]
         assert cells[:2]==[("+" if s["return_pct"]>0 else "")+f'{s["return_pct"]:,.2f}%',
                            f'{s["max_drawdown_pct"]:,.2f}%']
         assert cells[2:4]==[("+" if amounts[k]>0 else "")+f'{amounts[k]:,.4f}' for k in ("realized","unrealized")]
-        assert cells[4:]==[f'{amounts["total"]:,.4f}',f'{s["closed_trades"]:,}건',f'{s["rejections"]:,}건']
+        assert cells[4:]==[f'{s["closed_trades"]:,}건',f'{s["rejections"]:,}건']
+    expected = None
+    if len(paths[0])==len(paths[1]):
+        expected = {k:sum(a[i]!=b[i] for a,b in zip(*paths))
+                    for i,k in enumerate(("time","side","quantity"))}
+    assert impact["fill_differences"]==expected
+    if [e[:2] for e in paths[0]]!=[e[:2] for e in paths[1]]:
+        assert impact["fill_comparison"]=="DIFFERENT_FILLS"
+    elif paths[0]!=paths[1]:
+        assert impact["fill_comparison"]=="DIFFERENT_QUANTITY"
+    else:
+        assert impact["fill_comparison"]==("SAME" if paths[0] else "NO_FILLS")
+    diff = impact["change"]
+    assert abs(diff["net"]-diff["gross"]+diff["total"])<1e-8
+    for field in ("net","gross","total"):
+        assert diff[field]==impact["double_cost"][field]-impact["base"][field]
     size = page.viewport_size
     for width in (320,390,540,541,1024):
         page.set_viewport_size({"width":width,"height":820})
@@ -1315,6 +1393,9 @@ def run_workspace(observers,mobile_webkit):
                 assert row.locator("td").all_inner_texts()==[
                     f'{f[k]["summary"]["return_pct"]:+.4f}%' for k in ("base","double_cost")]
             page.locator("#review-dip").click()
+            impact_panel = page.locator("#cost-impact")
+            expect(impact_panel).to_contain_text("비용 2배 적용 시 순손익 변화")
+            expected_table = impact_panel.inner_text()
             for i,trial in enumerate(trials):
                 if i:
                     page.locator("#costs button").last.click()
@@ -1326,6 +1407,7 @@ def run_workspace(observers,mobile_webkit):
                 assert f'{window["costs"]["total"]:,.4f}' in review.inner_text()
                 assert page.locator("#trial .dip-band").count()==1
                 assert page.locator("#dip-only").is_checked()
+                assert impact_panel.inner_text()==expected_table
                 subset=[e for e in trial["executions"]
                         if window["peak_close_ms"]<=e["timestamp_ms"]<window["trough_close_ms"]]
                 assert page.locator("#fills tbody tr").count()==len(subset)
@@ -1350,6 +1432,7 @@ def run_workspace(observers,mobile_webkit):
                 page.locator("#json").click()
             report = json.loads(download.value.path().read_bytes())
             assert report["orders_enabled"] is False and len(report["trials"])==2
+            assert page.locator("#report-trials .impact-note").text_content()==impact_panel.locator(".impact-note").text_content()
             assert [t["drawdown"] for t in report["trials"]]==[t["drawdown"] for t in trials]
             assert page.locator("#report-drawdown p").count()==2
             assert "종료까지 미회복" in page.locator("#report-drawdown").inner_text()
@@ -1710,6 +1793,7 @@ def run_workspace(observers,mobile_webkit):
             assert not errors, errors
             check_archive_lock(browser,app,mobile_webkit)
             check_installation(browser,app,mobile_webkit)
+            check_cost_impact(browser,mobile_webkit)
             check_desktop_history(browser,mobile_webkit)
             check_resolved_forecast(page,app,observers["okx"])
             assert not errors,errors

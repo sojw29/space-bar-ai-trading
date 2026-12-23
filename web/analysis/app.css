@@ -639,14 +639,18 @@ dialog::backdrop{background:#16233a69}
 .trend-times,.trend-range{font-size:12px;color:#53637b}
 .trend-range{margin-top:10px;padding:10px 12px;gap:6px;background:var(--wash);border-radius:8px}
 .trend-range b{color:var(--ink)}
-#report-trials table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-#report-trials th{position:static;word-break:keep-all;color:#405677}
-#report-trials tbody th{background:transparent;font-weight:500}
-#report-trials tbody tr:first-child{background:#f1f5ff;color:#2547a2;font-weight:700}
-#report-trials :is(th,td){padding:10px 12px}
+.impact-note{margin:12px 0;padding:12px 14px;background:var(--wash);border-left:3px solid #769aef;border-radius:5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.impact-note b{font-size:15px}
+.impact-note p,#cost-impact>p{margin-top:6px;line-height:1.65}
+#cost-impact>p{margin-top:12px}
+:is(#cost-impact,#report-trials) table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+:is(#cost-impact,#report-trials) th{position:static;word-break:keep-all;color:#405677}
+:is(#cost-impact,#report-trials) tbody th{background:transparent;font-weight:500}
+:is(#cost-impact,#report-trials) tbody tr:first-child{background:#f1f5ff;color:#2547a2;font-weight:700}
+:is(#cost-impact,#report-trials) :is(th,td){padding:10px 12px}
 @media screen and (max-width:540px){
-  #report-trials :is(th,td){padding:9px 3px;font-size:12px}
-  #report-trials thead th:first-child{width:29%}
+  :is(#cost-impact,#report-trials) :is(th,td){padding:9px 3px;font-size:12px}
+  :is(#cost-impact,#report-trials) thead th:first-child{width:29%}
   .trend-range{flex-direction:column;align-items:flex-start}
   .report-chart figcaption{gap:5px}
   .report-chart .sparkline{height:90px}
@@ -691,7 +695,10 @@ dialog::backdrop{background:#16233a69}
   #sheet .report-chart{margin:10px 0}
   #sheet .report-chart .sparkline{height:90px;margin:8px 0 4px}
   .trend-range{margin-top:6px;padding:6px 8px}
-  #report-trials :is(th,td){padding:6px 8px;font-size:12px}
+  #sheet #report-trials :is(th,td){padding:4px 8px;font-size:11px}
+  #sheet #report-trials p{font-size:11px;line-height:1.4;margin:4px 0}
+  #sheet .impact-note{margin:6px 0;padding:5px 10px}
+  #sheet .impact-note b{font-size:12px}
   body:has(#report:not([hidden])) :is(header,.title,footer,.report-tools,#report-state,.notice,dialog){display:none}
   .wrap,#report,#sheet{width:100%;max-width:none}
   #sheet{padding:0;border:none;box-shadow:none}
