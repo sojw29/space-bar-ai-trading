@@ -1350,6 +1350,7 @@ function news(force=false) {
 
 const logStatus={CURRENT:'최근 봉 확인',FAILED:'수집 실패',DELAYED:'갱신 지연',UNVERIFIED:'검증 실패',PENDING:'검증 중',OFFLINE:'연결 끊김'}
 const venueLabel={bybit:'Bybit',okx:'OKX'}
+const refreshLabels={market:'Bybit 차트',reference:'OKX 차트',news:'뉴스',bybit:'Bybit 원장',okx:'OKX 원장'}
 
 function receiptCard(venue,view) {
   if (!view?.forecasts) return ''
@@ -2501,6 +2502,9 @@ function health() {
   else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   const views=data?visibleObservations():{}
   if (data && !lost && !checking) {
+    const deferred=Object.keys(refreshLabels).filter(key=>Array.isArray(data.refresh_deferred) && data.refresh_deferred.includes(key))
+    if (deferred.length) alerts.push('서버 갱신 지연 · '+deferred.map(key=>refreshLabels[key]).join(', ')+
+      ' · 자동으로 다시 시도합니다.')
     for (const [key,view] of Object.entries(views)) {
       const check=view.chart_check
       if (check?.differences) alerts.push(venueLabel[key]+' 시세 불일치 · 모의 원장과 '+check.differences+'개 봉의 값이 다릅니다.')
@@ -2689,6 +2693,10 @@ async function refresh() {
     const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
     let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
+      const retry=data.refresh_retry_ms
+      if (Array.isArray(data.refresh_deferred) && data.refresh_deferred.length &&
+          Number.isSafeInteger(retry) && retry>0 && retry<=15000)
+        delay=Math.min(delay,Math.max(2500,retry))
       // Keep the usual in-flight poll and bar-expiry deadlines. An earlier
       // journal check only shortens an idle wait for a current chart.
       const journal=data.journal_refresh_ms

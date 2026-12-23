@@ -1971,6 +1971,23 @@ computation and sending the response. A production service still needs
 an authenticated gateway, end-to-end deadlines, per-user rate limits
 and deployment-specific load testing. Keep the preview private.
 
+### When a background refresh cannot start
+
+If the server cannot create or start a background worker, the report
+lists that job under `refresh_deferred` instead of leaving it pending.
+The server waits 15 seconds per affected job before allowing another
+start. An open page can use `refresh_retry_ms` to check again. Other
+jobs keep their own deadlines. Only a successful start consumes a
+scheduled attempt or an early local chart recovery. Exchange cooldowns
+still apply. No request runs solely because a deadline elapsed.
+
+The page names the affected charts, news or ledgers. News is marked
+delayed if the initial worker could not start. An unavailable ledger
+audit hides the previous receipt until a new audit succeeds. A local
+start failure does not create a market incident or change the last
+verified chart. This handles worker startup failures only. A blocked
+running worker and an unavailable HTTP server require separate recovery.
+
 ### Private HTTP diagnostics
 
 The workspace access log records a timestamp, a known method (or
