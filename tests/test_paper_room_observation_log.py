@@ -8,7 +8,7 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import Research
+from agents.analysis_app import Research, restore_history
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
@@ -19,11 +19,13 @@ from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
 if __package__:
+    from .test_paper_room_workspace import workspace_seed
     from .test_paper_room_daily import seed_data
     from .test_paper_room_advisors import history
     from .test_paper_room_observer import NOW, market, rss
     from .test_paper_room_seed import okx
 else:
+    from test_paper_room_workspace import workspace_seed
     from test_paper_room_daily import seed_data
     from test_paper_room_advisors import history
     from test_paper_room_observer import NOW, market, rss
@@ -76,11 +78,103 @@ class ObservationLogTests(unittest.TestCase):
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
 
+    def restart(self, step=288):
+        observation(self.root,"bybit",145)
+        observation(self.root,"bybit",step)
+        now = NOW+timedelta(minutes=5*step)
+        app = Research(history(2016),training=workspace_seed(),daily=True,public=True,
+                       observers=dict(bybit=self.paths),clock=lambda:now)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        app.update("bybit")
+        return app
+
+    def test_restart_recreates_the_journal_fit_and_never_trains_on_the_signal(self):
+        app = self.restart()
+        prior = [p.read_bytes() for p in self.paths]
+        with patch("agents.analysis_app.fetch_public") as fetch:
+            app.update("market")
+            fetch.assert_not_called()
+        self.assertFalse(app.failed)
+        check = app.latest["model_check"]
+        self.assertEqual(check["status"],"VERIFIED")
+        seed = workspace_seed()
+        rows = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True)["_evidence"][0]
+        journal = DailyModels.from_history(seed).bind(rows)
+        self.assertEqual(app.advisory.panel,journal.active)
+        self.assertEqual(list(app.training.values()),(seed+rows[54:])[-2017:])
+        self.assertEqual(check["trained_through_ms"],rows[-2]["timestamp_ms"])
+        self.assertEqual(app.latest["quality"],220)
+        self.assertEqual(check["overlap"],app.latest["quality"]-1)
+        self.assertEqual(check["recovery"],dict(previous_ms=seed[-1]["timestamp_ms"],
+            through_ms=rows[-2]["timestamp_ms"],bars=288,indirect=286,history_overlap=54))
+        self.assertNotIn("_daily_rows",json.dumps(app.report()))
+        self.assertEqual(prior,[p.read_bytes() for p in self.paths])
+        # The next direct chart continues the rolling state without reimport.
+        app.clock = lambda:NOW+timedelta(minutes=5*289)
+        with patch("agents.analysis_app.fetch_public",return_value=market(289)):
+            app.update("market")
+        self.assertEqual(app.latest["model_check"]["status"],"VERIFIED")
+        self.assertNotIn("recovery",app.latest["model_check"])
+
+    def test_prior_book_bridges_direct_chart_only_when_both_ends_match(self):
+        app = self.restart(219)
+        before = app.clock()
+        app.clock = lambda:before+timedelta(minutes=5)
+        book = app.observations["bybit"]
+        seed, fit = app.training,app.advisory
+        with patch("agents.analysis_app.fetch_public",return_value=market(220)):
+            app.update("market")
+        check = app.latest["model_check"]
+        self.assertEqual(check["status"],"VERIFIED")
+        self.assertEqual(check["recovery"]["bars"],220)
+        self.assertIs(app.advisory,fit)
+        self.assertNotIn("observed_utc",app.latest)
+        chart = app.latest["bars"]
+        source,rows,direct = book["_daily_rows"]
+        def refused(view, training=seed, archive=app.history, now=None):
+            result, details = restore_history(view,now or app.clock(),training,archive,chart)
+            self.assertIs(result,training)
+            self.assertIsNone(details)
+        refused(dict(book,_daily_rows=("OKX",rows,direct)))
+        refused(dict(book,incident=dict(recovery="PENDING")))
+        refused(book,now=before-timedelta(seconds=1))
+        refused(book,training=app.training)
+        refused(book,archive={rows[56]["timestamp_ms"]:dict(rows[56],volume=0)})
+        for index in (0,-1):
+            revised = list(rows)
+            revised[index] = dict(rows[index],volume=0)
+            refused(dict(book,_daily_rows=(source,revised,direct)))
+        refused(dict(book,_daily_rows=(source,rows[54:],direct)))
+        with self.assertRaises(ValueError):
+            restore_history(dict(book,_daily_rows=(source,rows[:70]+rows[71:],direct)),
+                            app.clock(),seed,app.history,chart)
+
+    def test_recovery_is_atomic_on_failed_inference_or_replaced_audit(self):
+        app = self.restart()
+        initial = app.training
+        fit = app.advisory
+        with patch("agents.analysis_app.isolated",side_effect=RuntimeError):
+            app.update("market")
+        self.assertEqual(app.latest["model_check"]["status"],"UNVERIFIED")
+        self.assertIsNone(app.latest["models"])
+        self.assertIs(app.training,initial)
+        self.assertIs(app.advisory,fit)
+        real = app.read_market
+        def invalidate(*args,**kwargs):
+            view, staged = real(*args,**kwargs)
+            self.assertIn("recovery",view["model_check"])
+            app.observations.pop("bybit")
+            return view, staged
+        with patch.object(app,"read_market",side_effect=invalidate):
+            app.update("market")
+        self.assertFalse(app.failed)
+        self.assertEqual(app.latest["model_check"]["status"],"UNVERIFIED")
+        self.assertIsNone(app.latest["models"])
+        self.assertIs(app.training,initial)
+        self.assertIs(app.advisory,fit)
+
     def test_current_audits_replace_public_reads_without_changing_the_chart_or_votes(self):
-        if __package__:
-            from .test_paper_room_workspace import workspace_seed
-        else:
-            from test_paper_room_workspace import workspace_seed
         other = observation(self.root,"okx")
         for venue in ("bybit","okx"):
             observation(self.root,venue,164)
@@ -140,10 +234,6 @@ class ObservationLogTests(unittest.TestCase):
         self.assertNotIn("observed_utc",app.latest)
 
     def test_chart_review_requires_a_verified_current_bybit_ballot_and_its_exact_window(self):
-        if __package__:
-            from .test_paper_room_workspace import workspace_seed
-        else:
-            from test_paper_room_workspace import workspace_seed
         seed = workspace_seed()
         journal, training = journal_fixture(self.root, self.paths, rows=seed)
         app = Research(history(2016), public=True, training=read_history(training), daily=True,

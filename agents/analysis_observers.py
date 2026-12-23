@@ -497,7 +497,7 @@ class ObservationLog:
         self.prefix = {}
         self.checked = None
 
-    def read(self, clock, *, with_chart=False):
+    def read(self, clock, *, with_chart=False, with_training=False):
         # One in-flight audit per venue, outside the web application's report lock.
         started = clock()
         prefix = SessionPrefix(self.prefix)
@@ -549,6 +549,12 @@ class ObservationLog:
                 view.update(delayed=delayed, forecasts=forecasts)
             if "_chart" in result:
                 view["_chart"] = result["_chart"]
+            if (with_training and self.source == PROVIDERS["bybit"]
+                    and (delayed is None or forecasts["status"] == "VERIFIED")):
+                # Keep the reconciled candles private. Forecasts and the paper
+                # book are never model inputs, including during a restart.
+                rows, _, receipts = result["_evidence"]
+                view["_daily_rows"] = (self.source, rows, dict.fromkeys(receipts))
             if meeting_key:
                 view["_meeting_key"] = meeting_key
             unchanged()
@@ -566,6 +572,7 @@ def observation_status(view, now, *, primary=None):
         status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     result = dict(view, status=status)
     result.pop("_chart", None)
+    result.pop("_daily_rows", None)
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
     if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"

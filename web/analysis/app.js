@@ -290,8 +290,11 @@ function modelWindow(market,view) {
   const checked=Date.parse(target.checked_utc)
   const seconds=Math.floor((checked-target.start_ms)/1000)
   const lag=seconds?'시작 '+seconds+'초 후':'시작과 같은 초'
+  const r=market.model_check.recovery
+  const recovery=r?'\nBybit 원장으로 누적 자료 '+count(r.bars)+'봉 복구 · 직접 관측 외 '+count(r.indirect)+'봉'+
+    '\n기존 자료 '+count(r.history_overlap)+'봉 · 차트 '+count(market.model_check.overlap)+'봉 대조':''
   return '분류 기준 시가 · '+start+' → '+until+' '+$('zone').textContent+
-    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag+journalLine(market,view)
+    '\n서버 검산 '+time(checked,true,true).slice(11)+' · '+lag+journalLine(market,view)+recovery
 }
 const inputGuide='가격 변화율은 ±3%로 제한합니다. 거래량은 직전 20봉 평균의 최대 4배까지 반영하고 시가 대비 변화율에 이 배수를 곱합니다. 가격 위치는 직전 20봉 저점이 −1, 고점이 +1이며 ±2로 제한합니다.'
 
