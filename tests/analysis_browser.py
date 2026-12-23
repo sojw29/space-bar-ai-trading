@@ -1,6 +1,7 @@
 """Offline Chromium and mobile WebKit regression. See docs/analysis_workspace.md."""
 import argparse
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -22,7 +23,7 @@ from agents.paper_room_daily import DailyModels
 from agents.paper_room_forward_votes import record
 from agents.historical_ohlcv_quality_v244 import read_history
 from test_paper_room_workspace import workspace_seed
-from test_paper_room_advisors import history
+from test_paper_room_advisors import forced_panel, history
 from test_paper_room_observer import NOW, market, rss
 from test_paper_room_seed import okx
 from test_paper_room_observation_log import observation, append, failure, journal_fixture
@@ -438,7 +439,9 @@ def check_received_chart(page, app):
     sheet = page.locator("#sheet").inner_text()
     for field,reason in (("rule","판단 봉"),("model","분류 구간"),("check","검산 시각"),
                          ("fit","학습 기준"),("input","모델 입력값"),("recovery","복구 구간"),
-                         ("late","재검토의 순서")):
+                         ("late","재검토의 순서"),("tally","규칙 투표 집계"),("scope","모의 분석 전용"),
+                         ("probability","모델 확률과 투표 사유"),("peer","동료 검토"),
+                         ("margin","판단 기준과 확률 근거"),("verdict","회의 결론")):
         bad = deepcopy(original)
         view = bad["market"]
         if field=="rule":
@@ -458,14 +461,31 @@ def check_received_chart(page, app):
                 previous_ms=end-222*300000,through_ms=end-300000,bars=221,indirect=2,history_overlap=54))
         elif field=="input":
             view["models"]["votes"][0]["features"] = [1.,1.,1.]
-        else:
+        elif field=="fit":
             view["models"]["votes"][1]["trained_through_ms"] += 300000
+        elif field=="tally":
+            view["meeting"]["analysis"]["commander"]["long_votes"] += 1
+        elif field=="scope":
+            view["meeting"]["analysis"]["orders_enabled"] = True
+        elif field=="probability":
+            view["models"]["votes"][0]["probabilities"]["LONG"] = 1.1
+        elif field=="peer":
+            view["models"]["peer_reviews"][0]["support"] = ["ATLAS"]
+        elif field=="margin":
+            view["model_check"]["diagnostics"]["ORBIT"]["LONG"]["margin_shortfall_pp"] += 1
+        elif field=="verdict":
+            view["models"].update(decision="LONG",reason="CONFIRMED")
         with patch.object(app,"report",return_value=bad):
             page.locator("#refresh").click()
             expect(page.locator("#notice")).to_contain_text(reason)
             expect(page.locator("#refresh")).to_be_enabled()
             expect(page.locator("#reissue")).to_be_disabled()
             assert page.locator("#sheet").inner_text()==sheet
+    with page.expect_download() as saved:
+        page.locator("#json").click()
+    unchanged = json.loads(saved.value.path().read_bytes())["market"]
+    for key in ("meeting","models","model_check"):
+        assert unchanged[key]==json.loads(json.dumps(original["market"][key])),key
     for field,value,reason in (("timestamp_ms",0,"5분봉 시각"),("volume",-1,"거래량"),
                                ("close",0,"가격"),("high",1,"가격"),("volume",777,"확정봉의 값이 변경")):
         bad = deepcopy(original)
@@ -1831,10 +1851,15 @@ def run_workspace(observers,mobile_webkit):
             assert "288봉마다 갱신" in page.locator("#model-review").inner_text()
             assert "86개 대조" in page.locator("#model-review").inner_text()
             clock[0] += timedelta(minutes=5)
-            limits = {"excluded_consensus":["LONG","SHORT"]}
-            with patch("agents.analysis_app.joint_vote_limits",return_value=limits), \
+            # Exercise real diagnostics and bounds for a neutral-only fixture.
+            panel = app.advisory.panel
+            neutral = tuple(replace(model,weights=fixture.weights) for model,fixture in
+                            zip(panel.models,forced_panel(2,2,2).models,strict=True))
+            advisory = replace(app.advisory,panel=replace(panel,models=neutral))
+            with patch.object(app,"advisory",advisory), \
                     patch("agents.analysis_app.fetch_public",return_value=market(289)):
                 app.update("market")
+            assert app.latest["model_check"]["limits"]["excluded_consensus"]==["LONG","SHORT"]
             page.locator("#refresh").click()
             page.locator(".fit-warning").wait_for()
             assert "상승·하락 합의 불가" in page.locator("#rounds").inner_text()

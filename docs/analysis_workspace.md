@@ -336,6 +336,30 @@ server's MA 20 and MA 50 to eight decimal places. These are consistency
 checks on the received data. They cannot independently establish that
 the exchange supplied accurate data.
 
+The browser also checks the meeting attached to the chart before using
+it in the dashboard, 3D room, minutes or a new report.
+
+- The six V26 seats must be present in order with paper-only flags.
+  The browser recomputes the volume ratio and volatility from the bars
+  and recounts the directional votes. It checks the risk veto, the
+  separate volume confirmation for a long proposal and the final rule
+  verdict. Within 1e-12 of the volatility threshold the server's veto
+  resolves floating-point ambiguity. The server still verifies each
+  rule's individual signal against the original input window.
+- For a verified model meeting, the three probabilities per available
+  ballot must be finite, within [0,1] and sum to one within 1e-12.
+  The browser checks the vote and abstention reason using the unrounded
+  probabilities, including the original LONG, SHORT, WAIT tie order.
+  A missing feature and insufficient training are separate reasons.
+  Neither ballot can support a confirmation.
+- The closest rival, probability and lead shortfalls, reported bounds
+  and directions excluded by those bounds must agree. The browser rebuilds
+  each support and opposition list and checks the decision in priority
+  order. A risk veto precedes incomplete evidence and disagreement.
+  Confirmation needs at least two votes for a directional rule verdict.
+  The browser has no fitted weights. The server verifies the inference
+  and calculates the bounds. The room does not use them to send orders.
+
 On **차트 검증 실패**, the browser discards the response before publishing
 any of it. The last accepted chart stays visible with a warning, or the
 first load stays pending. Account saves and report reissue are disabled.
