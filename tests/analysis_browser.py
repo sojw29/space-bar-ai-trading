@@ -1915,6 +1915,21 @@ def run_workspace(observers,mobile_webkit):
             check_chart_recovery(page,app,clock)
             # Keep the prior verified chart and publish only safe waiting metadata.
             clock[0] += timedelta(minutes=5)
+            scheduled=app.report()
+            scheduled["market_waits"]={"bybit":dict(
+                reason="POLL_SCHEDULE",source="SCHEDULE",remaining_seconds=2)}
+            notice=page.locator("#notice")
+            with patch.object(app,"report",return_value=scheduled):
+                page.locator("#refresh").click()
+                expect(notice).to_contain_text("Bybit 차트 · 모의 원장 대기")
+                assert "요청 제한" not in notice.inner_text()
+                page.locator("#export").click()
+                expect(page.locator("#report-waits")).to_contain_text("약 2초 후 확인")
+            # The scheduled refresh must happen before the ordinary delayed
+            # chart retry. The open report keeps its original wait estimate.
+            expect(notice).not_to_contain_text("모의 원장 대기",timeout=8000)
+            expect(page.locator("#report-waits")).to_contain_text("약 2초 후 확인")
+            page.locator('nav [href="#home"]').click()
             with patch("agents.analysis_app.fetch_public",return_value={"retCode":10006,"retMsg":"private-message"}):
                 app.update("market")
             blocked = HTTPError("private-url",503,"private-message",{"Retry-After":"620"},None)

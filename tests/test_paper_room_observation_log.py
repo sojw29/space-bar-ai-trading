@@ -311,6 +311,50 @@ class ObservationLogTests(unittest.TestCase):
             app.update("okx")
         self.assertIsNone(app.observed_window("okx",now))
 
+    def test_close_schedule_reads_new_receipts_before_any_exchange_request(self):
+        other = observation(self.root,"okx")
+        now = NOW + timedelta(minutes=820, seconds=-8)
+        app = Research(history(2016),training=workspace_seed(),public=True,compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        app.next_attempt["news"] = float("inf")
+        with patch("agents.analysis_app.monotonic",return_value=10) as tick, \
+                patch("agents.analysis_app.Thread"), patch("agents.analysis_app.fetch_public") as fetch:
+            waiting = app.report()
+            self.assertFalse(waiting["pending"])
+            self.assertEqual(set(waiting["market_waits"]),{"bybit","okx"})
+            for venue in ("bybit","okx"):
+                observation(self.root,venue,164)
+            now += timedelta(seconds=20)
+            tick.return_value = 30
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            for venue in ("bybit","okx"):
+                app.update(venue)
+            self.assertEqual(app.report()["pending"],["market","reference"])
+            app.update("market")
+            app.update("reference")
+            current = app.report()
+            self.assertEqual(current["status"],"CURRENT")
+            self.assertEqual(current["comparison"]["status"],"PAIRED")
+            self.assertEqual(current["market"]["observed_utc"],current["comparison"]["observed_utc"])
+            self.assertFalse(current["market_waits"] or current["failed"])
+            # A quota receipt in the next slot must take precedence over
+            # the schedule and leave the prior chart at its original close.
+            now += timedelta(seconds=280)
+            tick.return_value = 310
+            self.assertEqual(app.report()["market_waits"]["bybit"]["source"],"SCHEDULE")
+            append(self.paths,failure(now+timedelta(seconds=14)))
+            now += timedelta(seconds=20)
+            tick.return_value = 330
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            app.update("bybit")
+            limited = app.report()
+            self.assertEqual(limited["market_waits"]["bybit"],dict(
+                source="OBSERVER",reason="MARKET_RATE_LIMITED",remaining_seconds=294))
+            self.assertEqual(limited["status"],"DELAYED")
+            self.assertIs(limited["market"],current["market"])
+            self.assertNotIn("market",limited["pending"])
+            fetch.assert_not_called()
+
     def test_legacy_clock_and_short_books_still_fetch_public_data(self):
         app = Research(history(2016),public=True,observers=dict(bybit=self.paths),clock=lambda:NOW)
         app.update("bybit")

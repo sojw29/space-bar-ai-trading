@@ -2037,10 +2037,15 @@ function marketWaitMessages(waits,elapsed=0) {
   for (const [venue,label] of Object.entries(venueLabel)) {
     const wait=waits?.[venue]
     if (!wait) continue
-    const source=wait.source==='OBSERVER'?'관측기 요청 제한':
-      wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':'요청 제한'
     const remaining=wait.remaining_seconds
     const seconds=remaining-Math.floor(elapsed/1000)
+    if (wait.source==='SCHEDULE') {
+      messages.push(label+' 차트 · 모의 원장 대기 · '+
+        (seconds>0?'약 '+count(seconds)+'초 후 확인':'관측 결과 확인 중'))
+      continue
+    }
+    const source=wait.source==='OBSERVER'?'관측기 요청 제한':
+      wait.reason==='HTTP_UNAVAILABLE'?'거래소 일시 중단':'요청 제한'
     const duration=remaining===null?'자동 요청 중지':seconds>0?
       '약 '+count(seconds)+'초 후 요청 가능':'대기 종료 여부 확인 중'
     messages.push(label+' 차트 · '+source+' · '+duration)
@@ -2227,7 +2232,14 @@ async function refresh() {
     request=null
     $('refresh').disabled=false
     const remaining = data && currentBar() ? data.market.close_ms+300000-Date.parse(data.asof) : 0
-    timer=setTimeout(refresh, lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000)
+    let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
+    if (!lost) {
+      for (const wait of Object.values(data.market_waits||{})) {
+        if (wait.source==='SCHEDULE' && Number.isInteger(wait.remaining_seconds) && wait.remaining_seconds>0)
+          delay=Math.min(delay,wait.remaining_seconds*1000)
+      }
+    }
+    timer=setTimeout(refresh,delay)
   }
 }
 function choose(id, callback) {
