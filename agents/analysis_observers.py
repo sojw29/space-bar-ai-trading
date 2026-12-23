@@ -17,6 +17,7 @@ from agents.paper_room_daily import DailyModels
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
 from agents.paper_room_observer import encode
+from agents.paper_room_poll_health import COVERAGE_SECONDS
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_timing import slot_ms
 
@@ -571,6 +572,14 @@ def observation_status(view, now, *, primary=None):
     else:
         status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     result = dict(view, status=status)
+    # Freeze both deficits at the audited poll. Browser time and journal
+    # verification time cannot extend a streak or change a day verdict.
+    if "coverage" in view:
+        result["coverage"] = {
+            name: dict(run, remaining_bars=max(0, view["required_bars"] - run["bars"]),
+                       remaining_seconds=max(0, COVERAGE_SECONDS - run["elapsed_seconds"]))
+            for name, run in view["coverage"].items()
+        }
     result.pop("_chart", None)
     result.pop("_daily_rows", None)
     key = result.pop("_meeting_key", None)
