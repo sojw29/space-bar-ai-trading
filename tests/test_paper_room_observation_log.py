@@ -1364,6 +1364,144 @@ class ObservationLogTests(unittest.TestCase):
             self.assertEqual(reader.prefix["votes"],pin)
         self.assertEqual(reader.read(lambda:now)["forecasts"],valid["forecasts"])
 
+    def pending_journal(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        reader = ObservationLog("bybit",*self.paths,journal,seed)
+        reader.read(lambda:NOW)
+        observation(self.root,"bybit",1)
+        return reader,journal,seed,DailyModels.from_history(read_history(seed))
+
+    def test_concurrent_vote_during_scoring_replays_only_the_verified_append(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5,seconds=48)
+        def race(*args,**kwargs):
+            nonlocal now
+            result = summarize(*args,**kwargs)
+            if result["recorded"]==1:
+                now += timedelta(seconds=4)
+                record(*self.paths,journal,model,clock=lambda:now)
+            return result
+        with patch("agents.analysis_observers.summarize",side_effect=race) as check, \
+                patch("socket.socket",side_effect=AssertionError("network")):
+            refreshed = reader.read(lambda:now,with_chart=True,retry_poll_append=True)
+        self.assertEqual(check.call_count,2)
+        self.assertEqual(refreshed["delayed"]["recorded"],2)
+        self.assertEqual(refreshed["forecasts"]["latest_record_utc"],now.isoformat())
+        self.assertEqual(reader.prefix["votes"][0],2)
+        self.assertEqual(refreshed,reader.read(lambda:now,with_chart=True))
+
+    def test_concurrent_vote_committed_before_snapshot_gets_a_fresh_clock(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5)
+        def race(*args,**kwargs):
+            nonlocal now
+            if check.call_count==1:
+                now += timedelta(seconds=1)
+                record(*self.paths,journal,model,clock=lambda:now)
+            return summarize(*args,**kwargs)
+        with patch("agents.analysis_observers.summarize",side_effect=race) as check:
+            view = reader.read(lambda:now,retry_poll_append=True)
+        self.assertEqual(check.call_count,2)
+        self.assertEqual(view["forecasts"]["checked"],now.isoformat())
+        self.assertEqual(view["delayed"]["awaiting_record"],0)
+
+    def test_concurrent_vote_training_change_or_replacement_cannot_advance_pin(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5)
+        pin = reader.prefix["votes"]
+        before = journal.read_bytes()
+        for changed in ("training","replacement","static","single_read"):
+            journal.write_bytes(before)
+            def race(*args,**kwargs):
+                result = summarize(*args,**kwargs)
+                if changed=="static":
+                    raise ValueError("VOTE_INPUT_CHANGED")
+                record(*self.paths,journal,model,clock=lambda:now)
+                if changed in ("training","replacement"):
+                    dest = seed if changed=="training" else journal
+                    other = self.root/"replacement"
+                    other.write_bytes(dest.read_bytes())
+                    other.replace(dest)
+                return result
+            with self.subTest(changed=changed), patch("agents.analysis_observers.summarize",side_effect=race) as check, \
+                    self.assertLogs(level="WARNING"):
+                view = reader.read(lambda:now,retry_poll_append=changed!="single_read")
+                self.assertEqual(check.call_count,1)
+                self.assertEqual(view["forecasts"],{"status":"UNVERIFIED"})
+                self.assertEqual(reader.prefix["votes"],pin)
+
+    def test_concurrent_vote_replay_rejects_corruption_without_a_third_attempt(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5)
+        pin = reader.prefix["votes"]
+        def corrupt(*args,**kwargs):
+            result = summarize(*args,**kwargs)
+            if check.call_count==1:
+                record(*self.paths,journal,model,clock=lambda:now)
+                with closing(sqlite3.connect(journal)) as db,db:
+                    db.execute("UPDATE votes SET payload='private' WHERE stamp=(SELECT min(stamp) FROM votes)")
+            return result
+        with patch("agents.analysis_observers.summarize",side_effect=corrupt) as check, \
+                self.assertLogs(level="WARNING") as logs:
+            view = reader.read(lambda:now,retry_poll_append=True)
+        self.assertEqual(check.call_count,2)
+        self.assertEqual(view["delayed"],{"status":"UNVERIFIED"})
+        self.assertEqual(reader.prefix["votes"],pin)
+        self.assertEqual(view["observations"],2)
+        self.assertIn("VOTE_MISMATCH",str(logs.output))
+        self.assertNotIn("private",str(logs.output))
+        self.assertNotIn(str(self.root),str(logs.output))
+
+    def test_concurrent_vote_preserves_the_last_checkpoint_on_clock_rollback(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5)
+        before = reader.prefix.copy(),reader.checked
+        def race(*args,**kwargs):
+            result = summarize(*args,**kwargs)
+            record(*self.paths,journal,model,clock=lambda:now)
+            return result
+        times = iter([now,now,now-timedelta(microseconds=1),now])
+        with patch("agents.analysis_observers.summarize",side_effect=race) as check, \
+                self.assertRaisesRegex(ValueError,"OBSERVER_CLOCK_ROLLBACK"):
+            reader.read(lambda:next(times),retry_poll_append=True)
+        self.assertEqual(check.call_count,1)
+        self.assertEqual((reader.prefix,reader.checked),before)
+
+    def test_concurrent_vote_future_record_or_changed_second_read_stays_unverified(self):
+        from agents.analysis_observers import summarize
+        reader,journal,seed,model = self.pending_journal()
+        now = NOW+timedelta(minutes=5)
+        first = journal.read_bytes()
+        pin = reader.prefix["votes"]
+        for kind in ("future","second_write","expired","unanchored"):
+            journal.write_bytes(first)
+            clock = [now]
+            def race(*args,**kwargs):
+                result = summarize(*args,**kwargs)
+                if check.call_count==1:
+                    issued = now+timedelta(seconds=1) if kind=="future" else now
+                    record(*self.paths,journal,model,clock=lambda:issued)
+                    if kind=="expired":
+                        clock[0] += timedelta(minutes=5)
+                elif kind=="second_write":
+                    with closing(sqlite3.connect(journal)) as db,db:
+                        db.execute("UPDATE vote_head SET digest='edited'")
+                return result
+            current = ObservationLog("bybit",*self.paths,journal,seed)
+            if kind!="unanchored":
+                current.prefix = reader.prefix.copy()
+            with self.subTest(kind=kind), patch("agents.analysis_observers.summarize",side_effect=race) as check, \
+                    self.assertLogs(level="WARNING"):
+                view = current.read(lambda:clock[0],retry_poll_append=True)
+                self.assertEqual(check.call_count,1 if kind in ("expired","unanchored") else 2)
+                self.assertEqual(view["forecasts"],{"status":"UNVERIFIED"})
+                self.assertEqual(current.prefix.get("votes"),None if kind=="unanchored" else pin)
+
     def test_vote_rollback_and_missing_training_hide_only_the_comparison(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
