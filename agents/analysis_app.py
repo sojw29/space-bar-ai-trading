@@ -27,7 +27,7 @@ from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests
-from agents.analysis_observers import ObservationLog, observation_status
+from agents.analysis_observers import ObservationLog, ballot_version, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars, fetch_public, indicators_from_bars
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
@@ -783,6 +783,26 @@ def _response_encoding(values, *, allow_gzip=True):
     return "identity"
 
 
+def _analysis_response(report, requested):
+    """Apply the conditional ballot transport to a fresh, public report."""
+    observations = report["observations"]
+    book = observations.get("bybit", {})
+    version = None
+    if book.get("chart_ballots") or "chart_ballot_version" in book:
+        public = dict(book)
+        version = public.pop("chart_ballot_version", None)
+        if not public.get("chart_ballots"):
+            version = None
+        elif not isinstance(version, str) or not re.fullmatch("[a-f0-9]{64}", version):
+            # Standalone report providers may not have a verified publication.
+            version = ballot_version(book["close_ms"], book["chart_ballots"])
+        if version and requested == [version]:
+            del public["chart_ballots"]
+            public["chart_ballots_unchanged"] = True
+        report = dict(report, observations=dict(observations, bybit=public))
+    return json.dumps(report, allow_nan=False, separators=(",", ":")).encode(), version
+
+
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
     # Freeze both representations together. Only immutable, allowlisted
@@ -878,19 +898,8 @@ def handler(research, accounts=None, *, three_dir=None):
             else:
                 report = dict(research.report(), sandbox=accounts is not None, office=bool(three))
                 report["snapshot_id"] = snapshot_id(snapshot(report))
-                # Only the verified list can be reused. Always send current health,
-                # coverage and journal timing, even for an unchanged price snapshot.
-                observations = report["observations"]
-                book = observations.get("bybit", {})
-                if book.get("chart_ballots"):
-                    key = [book["close_ms"], book["chart_ballots"]]
-                    version = sha256(json.dumps(key,allow_nan=False,separators=(",",":")).encode()).hexdigest()
-                    if self.headers.get_all("X-Chart-Ballots") == [version]:
-                        brief = dict(book, chart_ballots_unchanged=True)
-                        del brief["chart_ballots"]
-                        report["observations"] = dict(observations, bybit=brief)
+                content, version = _analysis_response(report, self.headers.get_all("X-Chart-Ballots"))
                 mime = "application/json"
-                content = json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
                 if encoding == "gzip":
                     content = compress(content, compresslevel=1, mtime=0)
             return self.reply(200, content, mime, encoding=encoding, ballots=version)

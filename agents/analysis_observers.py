@@ -3,6 +3,7 @@ from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import groupby
+import json
 import logging
 from math import isclose
 from pathlib import Path
@@ -605,6 +606,12 @@ def _meeting_key(history, discussion):
     return sha256(encode([history[-LOOKBACK:], discussion]).encode()).hexdigest()
 
 
+def ballot_version(close_ms, ballots):
+    """Preserve the exact v1 wire digest, including unrounded scores and order."""
+    raw = json.dumps([close_ms, ballots], allow_nan=False, separators=(",", ":")).encode()
+    return sha256(raw).hexdigest()
+
+
 def _ballot_window(evidence, records):
     """Keep the original rolling inputs private, including the oldest vote's seed."""
     history, steps, _ = evidence
@@ -648,7 +655,10 @@ def _journal_view(report, ledger, journal, training, now, prior_head, *, with_ch
         window = None
         if with_chart and report["source"] == PROVIDERS["bybit"]:
             inputs, ballots = _ballot_window(evidence, records)
-            window = inputs, ballots, gap_windows
+            # Publish a single version with the immutable, verified window.
+            # A late vote or a new close always builds a new window.
+            version = ballot_version(inputs[-1]["timestamp_ms"]+INTERVAL_MS, ballots) if ballots else None
+            window = inputs, ballots, gap_windows, version
         unchanged()
     view = {key:result[key] for key in (
         "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
@@ -810,9 +820,11 @@ def observation_status(view, now, *, primary=None):
             if gaps:
                 result["chart_gaps"] = gaps
             if ballot_window and view["forecasts"]["status"] == "VERIFIED":
-                inputs, ballots, gap_windows = ballot_window
+                inputs, ballots, gap_windows, version = ballot_window
                 if inputs == primary["bars"][-len(inputs):]:
                     result["chart_ballots"] = ballots
+                    if version:
+                        result["chart_ballot_version"] = version
                     if gaps:
                         result["chart_gaps"] = [
                             dict(g, excluded_signals_ms=gap_windows[g["close_ms"]]) for g in gaps]
