@@ -5,6 +5,7 @@ from hashlib import sha256
 from itertools import groupby
 import logging
 from math import isclose
+from pathlib import Path
 
 from agents.analysis_evaluation import class_errors
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
@@ -17,7 +18,7 @@ from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
-from agents.paper_room_observer import encode
+from agents.paper_room_observer import encode, file_identity
 from agents.paper_room_poll_health import COVERAGE_SECONDS
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_signal_skill import EXCLUSIONS, SPAN
@@ -645,7 +646,38 @@ class ObservationLog:
         self.prefix = {}
         self.checked = None
 
-    def read(self, clock, *, with_chart=False, with_training=False):
+    def read(self, clock, *, with_chart=False, with_training=False, retry_poll_append=False):
+        if not retry_poll_append:
+            return self._read_once(clock, with_chart, with_training)
+
+        # A collector can append between the SQLite snapshot and log replay.
+        # Growth only permits a fresh audit. It never validates the first one.
+        database, polls = Path(self.database), Path(self.polls)
+        book = file_identity(database)
+        log = file_identity(polls)
+        last = self.checked
+
+        def monotone_clock():
+            nonlocal last
+            now = clock()
+            if last is not None and now < last:
+                raise ValueError("OBSERVER_CLOCK_ROLLBACK")
+            last = now
+            return now
+
+        try:
+            return self._read_once(monotone_clock, with_chart, with_training)
+        except ValueError as exc:
+            if str(exc) not in ("POLL_LEDGER_MISMATCH", "INCOMPLETE_POLL_LEDGER",
+                                "INCOMPLETE_OR_OVERSIZED_POLL", "SESSION_INPUT_CHANGED"):
+                raise
+            updated = file_identity(polls)
+            if (updated[:2] != log[:2] or updated[2] <= log[2]
+                    or file_identity(database)[:2] != book[:2]):
+                raise
+        return self._read_once(monotone_clock, with_chart, with_training)
+
+    def _read_once(self, clock, with_chart, with_training):
         # One in-flight audit per venue, outside the web application's report lock.
         started = clock()
         prefix = SessionPrefix(self.prefix)

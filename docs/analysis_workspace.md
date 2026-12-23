@@ -490,10 +490,21 @@ prefixes. A restart forgets that baseline. Use the full paper monitor
 with separately retained checkpoints for durable evidence, including
 the vote and supervision journals.
 
-Page requests trigger at most one audit per venue per 30 seconds.
-The web server does not wait for those audits. A concurrent file change,
-a failed audit or a future timestamp suppresses that venue's metrics
-until a successful retry. A failed market request recorded in a valid
+Page requests schedule a single background refresh per venue, normally
+every 30 seconds, with the close-time scheduling exception described
+above. The web server does not wait for that refresh. If the collector
+appends between the SQLite snapshot and poll reconciliation, a mixed
+read may fail. The web refresh can discard it and repeat the full local
+audit once if the same poll file grew and the database file identity
+is unchanged. The second pass starts from the last accepted checkpoint
+and rechecks the clock, ledger, poll history and any configured vote
+journal. This adds no exchange requests or writes. It does not renew
+the chart's five-second allowance or reset its rate-limit deadline.
+
+A failed repeat, static mismatch, detected file replacement or future
+timestamp suppresses that venue's metrics until a successful refresh.
+The underlying single-read audit still rejects concurrent changes.
+A failed market request recorded in a valid
 log is distinct from an unverified log. The last failure and the next
 success are reported independently of the live chart. With a cached
 view the check time remains visible. A close that has left the current

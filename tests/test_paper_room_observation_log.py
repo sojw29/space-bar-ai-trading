@@ -21,6 +21,7 @@ from agents.analysis_observers import (ObservationLog, observation_status, _atte
                                        _proposal_windows)
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
+from agents.paper_room_poll_health import reconcile_polls
 
 if __package__:
     from .test_paper_room_workspace import workspace_seed
@@ -1523,6 +1524,121 @@ class ObservationLogTests(unittest.TestCase):
             self.read()
         with self.assertRaisesRegex(ValueError,"SOURCE_MISMATCH"):
             ObservationLog("okx",*self.paths).read(lambda:NOW)
+
+    def test_web_refresh_replays_a_poll_appended_after_the_sqlite_snapshot(self):
+        now = NOW+timedelta(minutes=5)
+        app = Research(history(2016), observers=dict(bybit=self.paths), clock=lambda:now)
+        app.next_attempt["bybit"] = float("inf")
+        app.update("bybit")
+        reader = app.observers["bybit"]
+        prior = reader.prefix.copy()
+        def commit(*args, **kwargs):
+            # The DB read transaction has finished. Publish the new bar
+            # before reconciliation opens the JSONL stream.
+            self.assertEqual(reader.prefix,prior)
+            if reconcile.call_count==1:
+                observation(self.root,"bybit",1)
+            return reconcile_polls(*args,**kwargs)
+        with patch("agents.paper_room_audit.reconcile_polls",side_effect=commit) as reconcile, \
+                patch("agents.analysis_app.fetch_public") as public:
+            app.update("bybit")
+            report = app.report()
+            public.assert_not_called()
+        self.assertEqual(reconcile.call_count,2)
+        self.assertEqual(report["observations"]["bybit"],self.read(now))
+        self.assertEqual(reader.prefix,self.reader.prefix)
+        self.assertFalse(report["orders_enabled"])
+
+    def test_web_refresh_rechecks_a_concurrent_rate_limit_without_an_extra_market_call(self):
+        now = NOW+timedelta(seconds=15)
+        app = Research(history(2016), public=True, observers=dict(bybit=self.paths), clock=lambda:now)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        def raced(*args,**kwargs):
+            result = audit(*args,**kwargs)
+            if check.call_count==1:
+                append(self.paths,failure(now))
+            return result
+        with patch("agents.analysis_observers.audit",side_effect=raced) as check, \
+                patch("agents.analysis_app.fetch_public") as public:
+            app.update("bybit")
+            app.update("market")
+            report = app.report()
+            public.assert_not_called()
+        self.assertEqual(check.call_count,2)
+        self.assertEqual(report["observations"]["bybit"]["status"],"FAILED")
+        self.assertEqual(report["market_waits"]["bybit"]["source"],"OBSERVER")
+        self.assertEqual(report["market_waits"]["bybit"]["reason"],"MARKET_RATE_LIMITED")
+
+    def test_web_refresh_stops_after_two_races_and_keeps_last_accepted_prefix(self):
+        now = NOW+timedelta(seconds=5)
+        app = Research(history(2016), observers=dict(bybit=self.paths), clock=lambda:now)
+        app.next_attempt["bybit"] = float("inf")
+        app.update("bybit")
+        reader = app.observers["bybit"]
+        before = reader.prefix.copy(),reader.checked
+        def raced(*args,**kwargs):
+            result = audit(*args,**kwargs)
+            append(self.paths,failure(now))
+            return result
+        with patch("agents.analysis_observers.audit",side_effect=raced) as check, self.assertLogs(level="WARNING"):
+            app.update("bybit")
+        self.assertEqual(check.call_count,2)
+        self.assertEqual((reader.prefix,reader.checked),before)
+        self.assertEqual(app.report()["observations"]["bybit"],{"status":"UNVERIFIED"})
+        app.update("bybit")
+        self.assertEqual(app.report()["observations"]["bybit"]["failures"],2)
+
+    def test_web_refresh_does_not_retry_a_static_mismatch_or_replaced_log(self):
+        db,log = self.paths
+        original = log.read_bytes()
+        append(self.paths,json.loads(original))
+        with patch("agents.analysis_observers.audit",wraps=audit) as check, \
+                self.assertRaisesRegex(ValueError,"POLL_LEDGER_MISMATCH"):
+            self.reader.read(lambda:NOW,retry_poll_append=True)
+        self.assertEqual(check.call_count,1)
+        log.write_bytes(original)
+        def replace_log(*args,**kwargs):
+            result = audit(*args,**kwargs)
+            replacement = self.root/"replacement.jsonl"
+            replacement.write_bytes(original)
+            append((db,replacement),failure(NOW))
+            replacement.replace(log)
+            return result
+        with patch("agents.analysis_observers.audit",side_effect=replace_log) as check, \
+                self.assertRaisesRegex(ValueError,"SESSION_INPUT_CHANGED"):
+            self.reader.read(lambda:NOW,retry_poll_append=True)
+        self.assertEqual(check.call_count,1)
+        self.assertEqual(self.reader.prefix,{})
+
+    def test_web_refresh_rejects_a_longer_log_with_an_edited_accepted_prefix(self):
+        _,log = self.paths
+        append(self.paths,failure(NOW))
+        self.read()
+        prior = self.reader.prefix.copy()
+        def edit(*args,**kwargs):
+            result = audit(*args,**kwargs)
+            log.write_bytes(log.read_bytes().replace(b"MARKET_RATE_LIMITED",b"HTTP_RATE_LIMITED"))
+            append(self.paths,failure(NOW))
+            return result
+        with patch("agents.analysis_observers.audit",side_effect=edit) as check, \
+                self.assertRaisesRegex(ValueError,"SESSION_HISTORY_CHANGED"):
+            self.reader.read(lambda:NOW,retry_poll_append=True)
+        self.assertEqual(check.call_count,2)
+        self.assertEqual(self.reader.prefix,prior)
+
+    def test_web_refresh_rejects_clock_rollback_between_attempts(self):
+        times = iter([NOW,NOW+timedelta(seconds=2),NOW+timedelta(seconds=1)])
+        def raced(*args,**kwargs):
+            result = audit(*args,**kwargs)
+            append(self.paths,failure(NOW))
+            return result
+        with patch("agents.analysis_observers.audit",side_effect=raced) as check, \
+                self.assertRaisesRegex(ValueError,"OBSERVER_CLOCK_ROLLBACK"):
+            self.reader.read(lambda:next(times),retry_poll_append=True)
+        self.assertEqual(check.call_count,1)
+        self.assertIsNone(self.reader.checked)
+        self.assertEqual(self.reader.prefix,{})
 
     def test_reject_concurrent_appends_and_future_receipts_before_advancing_prefix(self):
         def raced(*args,**kwargs):

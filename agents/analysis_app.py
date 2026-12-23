@@ -508,7 +508,7 @@ class Research:
         try:
             if key in self.observers:
                 chart_enabled = self.public and (key=="bybit" or self.compare_okx)
-                view = self.observers[key].read(self.clock, with_chart=chart_enabled,
+                view = self.observers[key].read(self.clock, retry_poll_append=True, with_chart=chart_enabled,
                     with_training=chart_enabled and self.daily and key=="bybit")
                 with self.lock:
                     if chart_enabled:
