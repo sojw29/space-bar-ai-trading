@@ -319,6 +319,7 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 @media(max-width:1190px){#paper-ledger .stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:850px){#paper-ledger{grid-template-columns:minmax(0,1fr)}}
 #observation-log summary{cursor:pointer;font-size:15px;font-weight:600;line-height:1.8}
+#observation-log summary::after{content:"";display:block;clear:both}
 #observation-label{color:#08775f;font-size:13px;float:right}
 #observation-label.warning{color:#8c5400}
 #venue-logs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,375px),1fr));gap:12px;margin:14px 0}

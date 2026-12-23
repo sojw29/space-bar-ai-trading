@@ -882,6 +882,21 @@ def run_workspace(observers,mobile_webkit):
             expect(streaks.last.locator("progress").first).to_have_attribute("max","289")
             expect(streaks.last.locator("progress").first).to_have_attribute("value","1")
             expect(streaks.last).to_contain_text("남은 조건 · 봉 288개 · 24시간")
+            # Long source warnings can wrap below the summary on narrow tablets.
+            screen = page.viewport_size
+            page.set_viewport_size({"width":621,"height":850})
+            assert page.locator("#observation-log").evaluate("""log=>{
+                const label=log.querySelector('#observation-label')
+                const original=label.textContent
+                label.textContent='Bybit · 최근 봉 확인 · 뉴스 일부 출처 정상　OKX · 최근 봉 확인 · 뉴스 일부 출처 정상'
+                const cards=log.querySelector('#venue-logs')
+                const fits=cards.clientWidth===log.clientWidth &&
+                    cards.getBoundingClientRect().top>=label.getBoundingClientRect().bottom &&
+                    [...cards.querySelectorAll('.coverage')].every(e=>e.scrollWidth<=e.clientWidth)
+                label.textContent=original
+                return fits
+            }""")
+            page.set_viewport_size(screen)
             feeds = page.locator("#venue-logs .journal-news")
             expect(feeds).to_have_count(2)
             expect(feeds.first).to_contain_text("시세 수집 실패로 미확인")
