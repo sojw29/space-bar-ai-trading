@@ -2133,10 +2133,10 @@ function chartIncidents(incidents) {
   return records
 }
 
-function marketWaitMessages(waits,elapsed=0) {
+function marketWaitMessages(report,elapsed=0,current=report.status==='CURRENT') {
   const messages=[]
   for (const [venue,label] of Object.entries(venueLabel)) {
-    const wait=waits?.[venue]
+    const wait=report.market_waits?.[venue]
     if (!wait) continue
     const remaining=wait.remaining_seconds
     const seconds=remaining-Math.floor(elapsed/1000)
@@ -2149,7 +2149,11 @@ function marketWaitMessages(waits,elapsed=0) {
       wait.source==='OBSERVER'?'관측기 요청 제한':'요청 제한'
     const duration=remaining===null?'자동 요청 중지':seconds>0?
       '약 '+count(seconds)+'초 후 요청 가능':'대기 종료 여부 확인 중'
-    messages.push(label+' 차트 · '+source+' · '+duration)
+    const chart=venue==='bybit'?report.market:report.comparison
+    const reused=current && chart?.observed_utc && chart.close_ms===report.market.close_ms &&
+      (venue==='bybit' || chart.status==='PAIRED')
+    const action=reused?'원장 시세 표시 · 거래소 직접 조회 대기':''
+    messages.push([label+' 차트',source,action,duration].filter(Boolean).join(' · '))
   }
   return messages
 }
@@ -2213,7 +2217,7 @@ function health() {
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data && !lost && !checking) {
-    alerts.push(...marketWaitMessages(data.market_waits,performance.now()-received))
+    alerts.push(...marketWaitMessages(data,performance.now()-received,current))
     for (const issue of chartIncidents(data.chart_incidents)) {
       if (!issue.recovered && !data.market_waits?.[issue.venue]) alerts.push(issue.alert)
     }
@@ -2643,7 +2647,7 @@ function showReport() {
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')
-  const waits=marketWaitMessages(frozen.market_waits)
+  const waits=marketWaitMessages(frozen)
   $('report-waits').hidden=!waits.length
   $('report-waits').textContent=waits.length?'조회 당시 '+waits.join(' / '):''
   const feed=frozen.news

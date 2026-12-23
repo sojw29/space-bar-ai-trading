@@ -655,6 +655,14 @@ def check_journal_refresh(page, app):
         expect(home).to_contain_text("시세 확인 21:00:09 → AI 재검토 21:00:10")
         for selector in ("#primary-check","#pair-method"):
             expect(page.locator(selector)).to_contain_text("모의 원장 시세 재사용 · 관측 21:00:08")
+        response["market_waits"] = dict(
+            bybit=dict(source="CHART",reason="HTTP_RATE_LIMITED",remaining_seconds=715),
+            okx=dict(source="CHART",reason="HTTP_UNAVAILABLE",remaining_seconds=None))
+        refresh.click()
+        reused = "원장 시세 표시 · 거래소 직접 조회 대기"
+        expect(page.locator("#notice")).to_contain_text("Bybit 차트 · 요청 제한 · "+reused)
+        expect(page.locator("#notice")).to_contain_text("OKX 차트 · 거래소 일시 중단 · "+reused)
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
         page.locator('nav [href="#meeting"]').click()
         expect(meeting).to_contain_text(matched)
         expect(meeting).to_contain_text("기존 자료 54봉 · 차트 218봉 대조")
@@ -679,6 +687,10 @@ def check_journal_refresh(page, app):
         assert details.evaluate("d=>d.open && d.contains(document.activeElement)")
         page.locator("#export").click()
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
+        waits = page.locator("#report-waits")
+        expect(waits).to_contain_text(reused+" · 약 715초 후 요청 가능")
+        expect(waits).to_contain_text(reused+" · 자동 요청 중지")
+        response["market_waits"] = {}
         receipt = page.locator("#report-polls article").filter(has_text="Bybit").locator(".receipt-summary")
         expect(receipt).to_contain_text("차트와 기록 불일치")
         trend = page.locator(".report-chart .trend-coverage")
@@ -693,7 +705,9 @@ def check_journal_refresh(page, app):
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         expect(receipt).to_contain_text("차트와 기록 불일치")
         expect(trend).to_be_visible()
+        expect(waits).to_contain_text(reused)
         page.locator("#reissue").click()
+        expect(waits).to_be_hidden()
         expect(trend).to_have_count(0)
         expect(recovery).to_have_count(0)
         expect(sheet).to_contain_text(matched)

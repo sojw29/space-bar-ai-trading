@@ -10,6 +10,7 @@ import tempfile
 from threading import Event
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from agents.analysis_app import Research, restore_history, _analysis_response
 from agents.historical_ohlcv_quality_v244 import read_history
@@ -324,6 +325,84 @@ class ObservationLogTests(unittest.TestCase):
         with self.assertLogs(level="WARNING"):
             app.update("okx")
         self.assertIsNone(app.observed_window("okx",now))
+
+    def test_chart_recovers_from_late_receipts_while_public_requests_remain_blocked(self):
+        other = observation(self.root,"okx")
+        now = NOW+timedelta(minutes=820,seconds=20)
+        app = Research(history(2016),training=workspace_seed(),public=True,compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        app.next_attempt["news"] = float("inf")
+        errors = [HTTPError("private",429,"private",{"Retry-After":"720"},None),
+                  HTTPError("private",503,"private",{"Retry-After":"9"*16},None)]
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker, \
+                patch("agents.analysis_app.fetch_public",side_effect=errors) as fetch:
+            with self.assertLogs(level="WARNING"):
+                app.update("market")
+                app.update("reference")
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            for venue in ("bybit","okx"):
+                observation(self.root,venue,164)
+                app.update(venue)
+            worker.reset_mock()
+            tick.return_value = 105
+            for _ in range(5):
+                self.assertEqual(app.report()["pending"],["market","reference"])
+            self.assertEqual(worker.call_count,2)
+            for call in worker.call_args_list:
+                job = call.kwargs
+                job["target"](*job["args"],**job.get("kwargs",{}))
+            report = app.report()
+            self.assertEqual(report["status"],"CURRENT")
+            self.assertEqual(report["comparison"]["status"],"PAIRED")
+            self.assertFalse(report["pending"] or report["failed"])
+            self.assertEqual(report["market_waits"]["bybit"]["remaining_seconds"],715)
+            self.assertIsNone(report["market_waits"]["okx"]["remaining_seconds"])
+            for venue,key in (("bybit","market"),("okx","comparison")):
+                self.assertEqual(report[key]["observed_utc"],(NOW+timedelta(minutes=820)).isoformat())
+                self.assertEqual(report["chart_incidents"][venue]["status"],"RECOVERED")
+                self.assertEqual(report["chart_incidents"][venue]["attempts"],1)
+            # A new close without a receipt must not inherit a network permit.
+            now += timedelta(minutes=5)
+            tick.return_value = 405
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            tick.return_value = 411
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            for key in ("market","reference"):
+                app.update(key)
+            self.assertEqual(app.report()["status"],"DELAYED")
+            self.assertEqual(fetch.call_count,2)
+
+    def test_local_recovery_cannot_fall_back_after_timer_expiry_or_publish_replaced_evidence(self):
+        app = self.restart()
+        app.next_attempt["market"] = 0
+        app.clock = lambda:NOW+timedelta(minutes=1440,seconds=20)
+        initial = app.training
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker, patch("agents.analysis_app.fetch_public") as fetch:
+            app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),app.clock,100)
+            self.assertEqual(app.report()["pending"],["market"])
+            queued = worker.call_args.kwargs
+            view = app.observations.pop("bybit")
+            tick.return_value = 401
+            queued["target"](*queued["args"],**queued["kwargs"])
+            self.assertFalse(app.pending or app.failed or app.chart_incidents)
+            self.assertIsNone(app.latest)
+            app.observations["bybit"] = view
+            app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),app.clock,401)
+            read = app.read_market
+            def replace_audit(*args,**kwargs):
+                result = read(*args,**kwargs)
+                self.assertIsNotNone(result[0])
+                app.observations.pop("bybit")
+                return result
+            with patch.object(app,"read_market",side_effect=replace_audit):
+                app.update("market")
+            fetch.assert_not_called()
+            self.assertIs(app.training,initial)
+            self.assertIsNone(app.latest)
+            self.assertFalse(app.pending or app.failed or app.chart_incidents)
+            self.assertEqual(app.report()["market_waits"]["bybit"]["remaining_seconds"],300)
 
     def test_close_schedule_reads_new_receipts_before_any_exchange_request(self):
         other = observation(self.root,"okx")

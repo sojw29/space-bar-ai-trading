@@ -316,9 +316,12 @@ class Research:
         self.review_rows = None
 
     def observed_window(self, provider, now):
-        # Only the local, reconciled ledger can supply this private field.
         with self.lock:
-            view = self.observations.get(provider)
+            return self._observed_window_locked(provider, now)
+
+    def _observed_window_locked(self, provider, now):
+        # Only the local, reconciled ledger can supply this private field.
+        view = self.observations.get(provider)
         if not self.public or not view or "_chart" not in view:
             return None
         source, rows, received = view["_chart"]
@@ -331,9 +334,14 @@ class Research:
             return None
         return rows, received
 
-    def read_market(self, provider="bybit", *, before=None, book=None):
+    def read_market(self, provider="bybit", *, before=None, book=None, local_only=False):
         before = before or self.clock()
-        cached = self.observed_window(provider, before)
+        with self.lock:
+            cached = self._observed_window_locked(provider, before)
+            # Recheck admission here. A queued local job must never fall back
+            # to HTTP, even if the receipt vanishes or the timer expires.
+            if not cached and (local_only or self.market_waits.active(provider, monotonic())):
+                return None, None
         if cached:
             bars, received = cached
         else:
@@ -507,7 +515,7 @@ class Research:
             status = "PARTIAL" if feed["degraded"] else "OK"
         return feed, dict(check, status=status)
 
-    def update(self, key):
+    def update(self, key, *, local_only=False):
         started = None
         try:
             if key in self.observers:
@@ -523,16 +531,21 @@ class Research:
             if key == "reference" and not self.compare_okx:
                 raise ValueError("REFERENCE_DISABLED")
             if key in CHART_VENUES:
+                venue = CHART_VENUES[key]
                 with self.lock:
-                    if self.market_waits.active(CHART_VENUES[key], monotonic()):
-                        return
-                    book = self.observations.get("bybit") if key=="market" and self.daily else None
+                    local_only = local_only or self.market_waits.active(venue, monotonic())
+                    audit = self.observations.get(venue)
+                    book = audit if key=="market" and self.daily else None
                 started = self.clock()
-                result, staged = self.read_market(CHART_VENUES[key],before=started,book=book)
+                result, staged = self.read_market(venue,before=started,book=book,local_only=local_only)
+                if result is None:
+                    return
             else:
                 result = self.read_news()
             with self.lock:
                 if key in ("market","reference"):
+                    if local_only and audit is not self.observations.get(venue):
+                        return
                     if ("recovery" in result["model_check"] and
                             book is not self.observations.get("bybit")):
                         # The audit changed during inference. Keep the rule
@@ -540,7 +553,6 @@ class Research:
                         result["models"] = staged = None
                         result["model_check"] = dict(status="UNVERIFIED", daily=True, used_for_book=False)
                     self.publish_market(key, result)
-                    venue = CHART_VENUES[key]
                     issue = self.chart_incidents.get(venue)
                     if issue and issue["status"]=="OPEN":
                         self.chart_incidents[venue] = dict(issue,status="RECOVERED",
@@ -632,20 +644,22 @@ class Research:
                     # Only shorten a local read interval near the next close.
                     # Never move a public request or a rate limit forward.
                     interval = min(interval, INTERVAL_MS/1000 - age + AUDIT_OFFSET)
-                if venue in waits:
-                    continue
+                local_only = venue in waits
                 if venue in paired and tick < self.audit_after:
-                    waits[venue] = dict(reason="POLL_SCHEDULE", source="SCHEDULE",
-                                        remaining_seconds=ceil(self.audit_after-tick))
+                    if not local_only:
+                        waits[venue] = dict(reason="POLL_SCHEDULE", source="SCHEDULE",
+                                            remaining_seconds=ceil(self.audit_after-tick))
                     continue
                 if key not in self.pending and tick >= self.next_attempt[key]:
+                    if local_only and (venue not in paired or not self._observed_window_locked(venue,now)):
+                        continue
                     # Once per close, allow an in-flight audit to supply the
                     # chart or report a rate limit. Never extend this budget.
                     if venue in paired and venue in self.pending and tick < self.audit_until:
                         continue
                     self.pending.add(key)
                     self.next_attempt[key] = tick + interval
-                    Thread(target=self.update, args=(key,), daemon=True).start()
+                    Thread(target=self.update, args=(key,), kwargs={"local_only":local_only}, daemon=True).start()
             observations = {}
             for venue in self.observers:
                 if venue in self.failed:
