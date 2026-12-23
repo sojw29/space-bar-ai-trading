@@ -436,6 +436,25 @@ also listed by close time in the selected zone. Warm-up bars and retries
 do not add marks. A silent gap may be filled without a logged failure.
 The totals above the strip cover the entire log.
 
+**직접 관측 공백** groups consecutive backfilled candles between two
+direct observations across the whole audited ledger. The home log,
+selected paper ledger and frozen report show the latest and longest
+intervals by number of candles. Ties go to the most recent interval.
+The timestamps identify the first and last recovered closes and when
+the next direct observation brought those bars into the ledger. Warm-up
+history and an ongoing outage after the last receipt are excluded.
+
+In the report JSON, each verified venue's `backfill_summary` records
+`ranges`, `with_failure`, `without_failure`, `latest` and `longest`.
+The two counts partition all backfilled candles. A candle is counted
+once if any failed request was logged from its close up to, but
+excluding, the next five-minute close. This identifies timing only.
+The log cannot establish why a gap occurred. A failure followed by a
+direct observation in that slot adds no backfilled candle. Each interval
+includes its own counts, `bars`, `first_close_ms`, `last_close_ms` and
+`received_utc`. When there are no backfills, both intervals are null.
+The app does not reconstruct past gaps from an older report's strip.
+
 Each streak shows the bar count and elapsed time at the last audited
 poll. A failed market poll resets both streaks, even if a retry succeeds
 in the same slot. A backfill restarts both at the recovery observation.

@@ -917,6 +917,11 @@ class ObservationLogTests(unittest.TestCase):
         now = NOW + timedelta(minutes=130)
         view = self.read(now)
         self.assertEqual(view["backfilled"], 24)
+        summary = view["backfill_summary"]
+        self.assertEqual((summary["ranges"],summary["with_failure"],summary["without_failure"]),(1,0,24))
+        self.assertEqual(summary["latest"],summary["longest"])
+        self.assertEqual(summary["latest"]["first_close_ms"],first["close_ms"]+300000)
+        self.assertEqual(summary["latest"]["last_close_ms"],first["close_ms"]+24*300000)
         self.assertEqual(view["failures"], 0)
         self.assertIsNone(view["incident"])
         self.assertEqual([bar["close_ms"] for bar in view["recent_closes"]],
@@ -928,6 +933,43 @@ class ObservationLogTests(unittest.TestCase):
         stale = observation_status(view, now + timedelta(days=1))
         self.assertEqual(stale["status"], "DELAYED")
         self.assertEqual(stale["coverage"], view["coverage"])
+        self.assertEqual(stale["backfill_summary"], summary)
+
+    def test_backfill_ranges_count_failed_slots_once_and_ignore_direct_retries(self):
+        base = self.read()["close_ms"]
+        def at(step):
+            return NOW + timedelta(minutes=step*5)
+
+        # Failures in the previous and next directly observed slots do not
+        # describe a backfill. Two failures within slot 1 count only once.
+        for moment in (NOW, at(1)-timedelta(seconds=10), at(1), at(4)-timedelta(seconds=11),
+                       at(4)-timedelta(seconds=10)):
+            append(self.paths, failure(moment))
+        observation(self.root,"bybit",4)
+        observation(self.root,"bybit",6)
+        append(self.paths, failure(at(7)))
+        view = self.read(at(7))
+        self.assertEqual((view["status"],view["failures"],view["backfilled"]),("FAILED",6,4))
+        self.assertEqual(view["backfill_summary"],dict(
+            ranges=2, with_failure=2, without_failure=2,
+            longest=dict(first_close_ms=base+300000,last_close_ms=base+900000,bars=3,
+                         with_failure=2,without_failure=1,received_utc=at(4).isoformat()),
+            latest=dict(first_close_ms=base+1500000,last_close_ms=base+1500000,bars=1,
+                        with_failure=0,without_failure=1,received_utc=at(6).isoformat())))
+        observation(self.root,"bybit",10)
+        after = self.read(at(10))["backfill_summary"]
+        self.assertEqual(after["ranges"],3)
+        self.assertEqual(after["longest"],after["latest"])
+        self.assertEqual(after["latest"]["with_failure"],1)
+        self.assertEqual(after["longest"]["first_close_ms"],base+7*300000)
+        self.assertEqual(view["backfill_summary"]["ranges"],2)
+
+    def test_pending_failures_do_not_predict_a_backfill_or_count_warmup(self):
+        append(self.paths, failure(NOW+timedelta(minutes=15)))
+        view = self.read(NOW+timedelta(minutes=15))
+        self.assertEqual(view["backfill_summary"],dict(
+            ranges=0,with_failure=0,without_failure=0,latest=None,longest=None))
+        self.assertEqual(view["status"],"FAILED")
 
     def test_failure_groups_preserve_first_and_last_error_and_count_duplicate_recovery(self):
         self.assertEqual(self.read()["recovery"],dict(total=0,same_slot=0,later_slot=0,

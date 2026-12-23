@@ -331,6 +331,8 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #venue-logs .poll-summary{background:white}
 .poll-summary p{margin:5px 0}
 .poll-summary .incident{padding-left:10px;border-left:3px solid #7897d7}
+.poll-summary .backfill-summary{margin-top:10px;border-left:3px solid #d69737;padding-left:10px;break-inside:avoid}
+.poll-summary .backfill-summary>b{color:#804900}
 .poll-summary .forecast-clock{margin-top:10px;border-top:1px solid var(--border);padding-top:9px}
 #sheet .poll-summary .pending,.poll-summary .pending{color:#864d00;border-color:#dc9d3c}
 #report-polls article{min-width:0;overflow-wrap:anywhere}

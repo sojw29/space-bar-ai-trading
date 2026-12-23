@@ -937,6 +937,13 @@ def run_workspace(observers,mobile_webkit):
             expect(page.locator("#venue-logs .forecast-clock")).to_contain_text("기록 기한까지 최소 여유 290.000초")
             assert page.locator("#venue-logs .recovered").count()==1
             assert "복구한 봉 마감 · 20:55" in page.locator("#venue-logs").inner_text()
+            gap = page.locator("#venue-logs .backfill-summary")
+            expect(gap).to_have_count(1)
+            expect(gap).to_contain_text("직접 관측 공백 · 1개 구간")
+            expect(gap).to_contain_text("요청 실패 기록 있음 0개 · 기록 없음 1개")
+            expect(gap).to_contain_text("최근 · 최장 · 1개 봉")
+            expect(gap).to_contain_text("마감 2025-01-01 20:55")
+            expect(gap).to_contain_text("복구 확인 2025-01-01 21:00:10")
             assert "시세 0 / 289개" in page.locator("#venue-logs").inner_text()
             assert "뉴스 1 / 289개" in page.locator("#venue-logs").inner_text()
             streaks = page.locator("#venue-logs .coverage")
@@ -972,6 +979,7 @@ def run_workspace(observers,mobile_webkit):
             polls = page.locator("#paper-poll-detail")
             expect(polls).to_contain_text("장애 1건")
             expect(polls).to_contain_text("복구 대기")
+            expect(polls.locator(".backfill-summary")).to_contain_text("마감 2025-01-01 20:55")
             expect(polls.locator(".day-left")).to_have_count(0)
             expect(polls.locator(".forecast-clock")).to_have_count(0)
             journal = page.locator("#paper-news")
@@ -987,6 +995,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
             expect(polls).to_contain_text("기록된 요청 실패가 없습니다")
+            expect(polls.locator(".backfill-summary")).to_have_count(0)
             expect(polls.locator(".coverage")).to_contain_text("남은 조건 · 봉 288개 · 24시간")
             expect(polls).to_contain_text("마감 → 기록 10.000초 · 95백분위 10.000초")
             expect(polls.locator(".incident")).to_have_count(0)
@@ -1378,6 +1387,11 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["okx"]["coverage"]["news"]["remaining_bars"]==288
             expect(recorded_polls).to_contain_text("첫 실패 2025-01-01 12:00:10")
             expect(recorded_polls).to_contain_text("수집 기록 · UTC")
+            expect(recorded_polls.locator(".backfill-summary")).to_contain_text("마감 2025-01-01 11:55")
+            expect(recorded_polls.locator(".backfill-summary")).to_contain_text("복구 확인 2025-01-01 12:00:10")
+            restored = report["observations"]["bybit"]["backfill_summary"]
+            assert restored==app.observations["bybit"]["backfill_summary"]
+            assert restored["without_failure"]==1 and restored["with_failure"]==0
             expect(recorded_polls.locator(".forecast-clock")).to_contain_text("수집 → 기록 0.000초")
             assert report["observations"]["bybit"]["recovery"]==app.observations["bybit"]["recovery"]
             recorded_news = page.locator("#report-journal-news")
