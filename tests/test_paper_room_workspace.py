@@ -1447,6 +1447,43 @@ class WorkspaceTests(unittest.TestCase):
             with self.subTest(values=values):
                 self.assertEqual(_response_encoding(values),expected)
 
+    def test_ballot_reuse_requires_one_exact_version_and_leaves_report_intact(self):
+        report = self.app.report()
+        scores = dict(LONG=.2, SHORT=.1, WAIT=.7)
+        rows = [dict(close_ms=300000, votes=dict(ATLAS=dict(probabilities=scores)))]
+        book = dict(close_ms=300000, chart_ballots=rows)
+        report["observations"] = dict(bybit=book)
+        header = "X-Chart-Ballots"
+        with patch.object(self.app,"report",return_value=report), \
+                WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            def get(*versions):
+                with closing(HTTPConnection(*server.server_address,timeout=5)) as client:
+                    client.putrequest("GET","/api/analysis")
+                    for version in versions:
+                        client.putheader(header,version)
+                    client.endheaders()
+                    response = client.getresponse()
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.getheader("Cache-Control"),"no-store")
+                    self.assertIn(header,response.getheader("Vary"))
+                    return response.getheader(header),json.loads(response.read())["observations"]["bybit"]
+            try:
+                version, full = get()
+                self.assertRegex(version,r"^[a-f0-9]{64}$")
+                self.assertEqual(full,book)
+                self.assertEqual(get(version),(version,dict(close_ms=300000,chart_ballots_unchanged=True)))
+                self.assertEqual(book["chart_ballots"],rows)
+                self.assertEqual(get(version,version),(version,full))
+                scores.update(LONG=.200001,SHORT=.099999)
+                changed, fresh = get(version)
+                self.assertNotEqual(version,changed)
+                self.assertEqual(fresh,book)
+                book["close_ms"] += 300000
+                self.assertEqual(get(changed)[1],book)
+            finally:
+                server.shutdown()
+
     def test_compressed_get_head_and_live_refresh_preserve_decoded_bytes(self):
         with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
             thread = threading.Thread(target=server.serve_forever,daemon=True)

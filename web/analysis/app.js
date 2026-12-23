@@ -2317,6 +2317,7 @@ function interrupt(offline) {
   health()
 }
 
+let ballotVersion
 async function refresh() {
   if (request || document.hidden) return
   clearTimeout(timer)
@@ -2328,7 +2329,10 @@ async function refresh() {
   const started=performance.now()
   let issue=''
   try {
-    const response=await fetch('/api/analysis',{cache:'no-store',signal:controller.signal})
+    const previous=data?.observations?.bybit
+    const sent=!lost && !checking && previous?.chart_ballots && ballotVersion
+    const headers=sent?{'X-Chart-Ballots':sent}:{}
+    const response=await fetch('/api/analysis',{cache:'no-store',headers,signal:controller.signal})
     if (!response.ok) throw Error()
     const next=await response.json()
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
@@ -2337,7 +2341,15 @@ async function refresh() {
     issue=chartIssue(next,data)
     if (issue) throw Error()
     const book=next.observations?.bybit
-    if (book && !validBallots(book,next.market)) delete book.chart_ballots
+    const version=response.headers.get('X-Chart-Ballots')
+    if (book) {
+      if (book.chart_ballots_unchanged===true && sent && sent===version &&
+          previous.close_ms===book.close_ms && !Object.hasOwn(book,'chart_ballots')) {
+        book.chart_ballots=previous.chart_ballots
+      }
+      delete book.chart_ballots_unchanged
+      if (!validBallots(book,next.market)) delete book.chart_ballots
+    }
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
     if (data?.trials_path===next.trials_path) {
       next.trials=data.trials
@@ -2367,6 +2379,7 @@ async function refresh() {
     const changed=next.snapshot_id!==data?.snapshot_id || next.history?.desktop?.input_bars!==data?.history?.desktop?.input_bars ||
       next.office!==data?.office || next.trials_path!==data?.trials_path ||
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
+    ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{

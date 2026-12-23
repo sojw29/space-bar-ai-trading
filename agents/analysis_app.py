@@ -841,10 +841,12 @@ def handler(research, accounts=None, *, three_dir=None):
             # arguments or network exception messages into the access log.
             self.log_message("Request interrupted")
 
-        def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None):
+        def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None, ballots=None):
             self.send_response(code)
             if encoding or code == 406:
-                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Vary", "Accept-Encoding, X-Chart-Ballots" if ballots else "Accept-Encoding")
+            if ballots:
+                self.send_header("X-Chart-Ballots", ballots)
             if encoding == "gzip":
                 self.send_header("Content-Encoding", "gzip")
             if cookie:
@@ -868,20 +870,30 @@ def handler(research, accounts=None, *, three_dir=None):
                                           allow_gzip=self.path in encoded or self.path == "/api/analysis")
             if not encoding:
                 return self.reply(406)
+            version = None
             if self.path in files:
                 content, mime = files[self.path]
                 if encoding == "gzip":
                     content = encoded[self.path]
             else:
-                report = research.report()
-                report["sandbox"] = accounts is not None
-                report["office"] = bool(three)
+                report = dict(research.report(), sandbox=accounts is not None, office=bool(three))
                 report["snapshot_id"] = snapshot_id(snapshot(report))
+                # Only the verified list can be reused. Always send current health,
+                # coverage and journal timing, even for an unchanged price snapshot.
+                observations = report["observations"]
+                book = observations.get("bybit", {})
+                if book.get("chart_ballots"):
+                    key = [book["close_ms"], book["chart_ballots"]]
+                    version = sha256(json.dumps(key,allow_nan=False,separators=(",",":")).encode()).hexdigest()
+                    if self.headers.get_all("X-Chart-Ballots") == [version]:
+                        brief = dict(book, chart_ballots_unchanged=True)
+                        del brief["chart_ballots"]
+                        report["observations"] = dict(observations, bybit=brief)
                 mime = "application/json"
                 content = json.dumps(report, allow_nan=False, separators=(",", ":")).encode()
                 if encoding == "gzip":
                     content = compress(content, compresslevel=1, mtime=0)
-            return self.reply(200, content, mime, encoding=encoding)
+            return self.reply(200, content, mime, encoding=encoding, ballots=version)
 
         do_HEAD = do_GET
 

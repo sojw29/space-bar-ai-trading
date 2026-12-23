@@ -432,7 +432,8 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(ballot,dict(close_ms=primary["close_ms"],recorded_utc=NOW.isoformat(),
             proposal=primary["meeting"]["verdict"],review=primary["meeting"]["review"],
             decision=primary["models"]["decision"],reason=primary["models"]["reason"],
-            votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"]) for v in primary["models"]["votes"]}))
+            votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"],probabilities=v["probabilities"])
+                   for v in primary["models"]["votes"]}))
         self.assertNotIn("_ballot_window",json.dumps(report))
         self.assertNotIn("_meeting_key",json.dumps(report))
         self.assertNotIn("chart_review",report["market"])

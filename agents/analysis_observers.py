@@ -616,7 +616,8 @@ def _ballot_window(evidence, records):
                             recorded_utc=issued.isoformat(), proposal=meeting["verdict"],
                             review=meeting["review"], decision=discussion["decision"],
                             reason=discussion["reason"], votes={
-                                v["agent"]:dict(decision=v["decision"],reason=v["reason"])
+                                v["agent"]:dict(decision=v["decision"],reason=v["reason"],
+                                                probabilities=v["probabilities"])
                                 for v in discussion["votes"]}))
     return history[start-LOOKBACK+1:], ballots
 

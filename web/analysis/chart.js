@@ -6,7 +6,7 @@ const later = document.querySelector('#later')
 const jump = document.querySelector('#jump-recovered')
 const proposalButton = document.querySelector('#jump-proposal')
 const ctx = canvas.getContext('2d')
-let touch = false
+let pinned = false
 const UP = '#00aa8b', DOWN = '#ed5369'
 const average = (rows, end, n) => rows.slice(end-n, end).reduce((sum, r) => sum+r.close, 0)/n
 
@@ -89,7 +89,11 @@ function matchingVote({probabilities:p,decision,reason,features,training_samples
   if (!Number.isInteger(n) || n<0 || n>2016) return false
   if (p===null) return decision==='WAIT' &&
     reason===(features===null?'MISSING_FEATURE':'INSUFFICIENT_TRAINING')
-  if (n<500 || !p || Object.keys(p).length!==3 ||
+  return n>=500 && matchingScores(p,decision,reason)
+}
+
+function matchingScores(p,decision,reason) {
+  if (!p || Object.keys(p).length!==3 ||
       !classes.every(k=>Number.isFinite(p[k]) && p[k]>=0 && p[k]<=1) ||
       Math.abs(p.LONG+p.SHORT+p.WAIT-1)>1e-12) return false
   const [best,second]=[...classes].sort((a,b)=>p[b]-p[a])
@@ -277,12 +281,17 @@ export function validBallots(view,market) {
           ? !Object.hasOwn(ruling,row.review) : row.review!=='CONSENSUS')) return false
     const votes=traders.map(name=>row.votes?.[name])
     if (Object.keys(row.votes||{}).length!==3 || !votes.every(v=>classes.includes(v?.decision) &&
-        Object.hasOwn(voteReason,v.reason) && (v.decision!=='WAIT')===(v.reason==='DIRECTIONAL'))) return false
+        (v.probabilities===null ? v.decision==='WAIT' && noEvidence.includes(v.reason)
+          : matchingScores(v.probabilities,v.decision,v.reason)))) return false
     if (t===end && view.chart_review==='MATCHED') {
       const panel=market.models
       if (!panel || market.meeting.verdict!==row.proposal || market.meeting.review!==row.review ||
           panel.decision!==row.decision || panel.reason!==row.reason ||
-          panel.votes.some(v=>v.decision!==row.votes[v.agent]?.decision || v.reason!==row.votes[v.agent]?.reason)) return false
+          panel.votes.some(v=>{
+            const saved=row.votes[v.agent]
+            return v.decision!==saved?.decision || v.reason!==saved.reason ||
+              classes.some(k=>v.probabilities?.[k]!==saved.probabilities?.[k])
+          })) return false
     }
     return matchesConsensus(votes,row.proposal,row.review==='VOLATILITY_VETO',
       votes.some(v=>noEvidence.includes(v.reason)),row.decision,row.reason)
@@ -324,7 +333,10 @@ export function plot(market, hours, time, view) {
   const {bars, studies} = market
   points = studies.points.slice(-hours*12)
   metrics = market.metrics
-  if (rows.at(-1)?.timestamp_ms !== bars.at(-1).timestamp_ms || length !== hours*12) selected = null
+  if (rows.at(-1)?.timestamp_ms !== bars.at(-1).timestamp_ms || length !== hours*12) {
+    selected = null
+    pinned = false
+  }
   rows = bars
   length = hours*12
   displayTime = time
@@ -342,11 +354,43 @@ function selectedBallot(close, gap) {
   const recorded=displayTime(row.recorded_utc,true,true).slice(11)
   const heading='규칙 '+choice[row.proposal]+' · AI '+choice[row.decision]+' · '+recorded+' 기록'
   const note=selected===length-1 && conflict?'차트와 원장 불일치 · 원장 기준':why
-  if (!touch) return [heading,note,traders.map(n=>n+' '+choice[row.votes[n].decision]).join('  ')]
+  if (!pinned) return [heading,note,traders.map(n=>n+' '+choice[row.votes[n].decision]).join('  ')]
   return [heading,note,...traders.map(name=>{
     const v=row.votes[name]
     return name+' · '+choice[v.decision]+' · '+voteReason[v.reason]
   })]
+}
+
+function ballotDetails(review, close) {
+  const details=document.querySelector('#candle-ballot')
+  details.hidden=!review.length
+  const items=[]
+  let scored=false
+  for (const [i,text] of review.entries()) {
+    const line=document.createElement(i===0?'b':'span')
+    line.textContent=text
+    items.push(line)
+    if (i<2) continue
+    const p=ballots.get(close).votes[traders[i-2]].probabilities
+    if (!p) continue
+    scored=true
+    const scores=document.createElement('div')
+    scores.className='candle-scores'
+    const highest=Math.max(...classes.map(k=>p[k]))
+    for (const k of ['LONG','WAIT','SHORT']) {
+      const cell=document.createElement(p[k]===highest?'strong':'span')
+      cell.textContent=(k==='WAIT'?'중립':choice[k])+' '+number(p[k]*100,1)+'%'
+      scores.append(cell)
+    }
+    items.push(scores)
+  }
+  if (scored) {
+    const guide=document.createElement('p')
+    guide.textContent='다음 봉 시가부터 30분간의 가격 변화 확률입니다. ±0.19% 이내는 중립입니다. '+
+      '상승·하락 투표에는 반올림 전 1위 확률 50% 이상, 2위와의 격차 10%p 이상이 필요합니다. 거래 승률과는 다릅니다.'
+    items.push(guide)
+  }
+  details.replaceChildren(...items)
 }
 
 function draw() {
@@ -427,8 +471,8 @@ function draw() {
   ctx.fillStyle = color
   ctx.fillRect(width,price-10,64,20)
   label(number(end.close),width+32,price+4,'center','white')
-  tip.hidden = selected === null || touch
-  candle.hidden = selected === null || !touch
+  tip.hidden = selected === null || pinned
+  candle.hidden = selected === null || !pinned
   if (selected === null) return
   const b = bars[selected]
   stroke([[x(selected),0],[x(selected),bottom]],'#526077')
@@ -445,7 +489,7 @@ function draw() {
     const source=selected<firstCovered?'대조 전':gap?'사후 복구':'직접 관측'
     fields.push(displayTime(b.timestamp_ms+interval,false)+' 마감 · '+source)
   }
-  if (touch) {
+  if (pinned) {
     document.querySelector('#candle-time').textContent=stamp
     document.querySelector('#candle-values').replaceChildren(...fields.map((value,index)=>{
       const span=document.createElement('span')
@@ -453,13 +497,7 @@ function draw() {
       if (firstCovered<length && index===fields.length-1) span.className=gap?'bar-source recovered':'bar-source'
       return span
     }))
-    const details=document.querySelector('#candle-ballot')
-    details.hidden=!review.length
-    details.replaceChildren(...review.map((text,i)=>{
-      const item=document.createElement(i===0?'b':'span')
-      item.textContent=text
-      return item
-    }))
+    ballotDetails(review,b.timestamp_ms+interval)
     earlier.disabled=selected===0
     later.disabled=selected===length-1
   } else {
@@ -469,26 +507,28 @@ function draw() {
   }
 }
 
-function select(i, byTouch=false) {
+function select(i, pin=false) {
   const next = i === null ? null : Math.min(length-1,Math.max(0,i))
-  if (next !== selected || byTouch !== touch) {
+  if (next !== selected || pin !== pinned) {
     selected = next
-    touch = byTouch
+    pinned = pin
     requestAnimationFrame(draw)
   }
 }
 canvas.onpointermove = canvas.onpointerdown = e => {
-  if (e.isPrimary) select(Math.floor(e.offsetX*length/(canvas.clientWidth-64)),e.pointerType==='touch')
+  if (!e.isPrimary || (e.type==='pointerdown' && e.button!==0)) return
+  const pin=e.type==='pointerdown' || e.pointerType==='touch'
+  if (!pinned || pin) select(Math.floor(e.offsetX*length/(canvas.clientWidth-64)),pin)
 }
 // Touch releases generate pointerleave even when the tap ended on the chart.
-canvas.onpointerleave = canvas.onblur = () => { if (!touch) select(null) }
+canvas.onpointerleave = canvas.onblur = () => { if (!pinned) select(null) }
 canvas.onpointercancel = () => select(null)
 earlier.onclick = () => select(selected-1,true)
 later.onclick = () => select(selected+1,true)
 function cycle(indices) {
   if (!indices.length) return
   // Start at the newest gap and wrap when the oldest has been reached.
-  const i=touch?indices.indexOf(selected):-1
+  const i=pinned?indices.indexOf(selected):-1
   select(i>0?indices[i-1]:indices.at(-1),true)
 }
 jump.onclick=()=>cycle(recovered)
@@ -496,14 +536,15 @@ proposalButton.onclick=()=>cycle(proposals)
 document.querySelector('#dismiss').onclick = () => select(null)
 // Mobile WebKit can omit click on non-interactive text.
 document.addEventListener('pointerup',e=>{
-  if (touch && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) &&
+  if (pinned && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) &&
       !candle.contains(e.target)) select(null)
 })
 canvas.onkeydown = e => {
   if (e.key==='Escape') select(null)
+  if (e.key==='Enter') select(selected ?? length-1,true)
   if (e.key==='ArrowLeft' || e.key==='ArrowRight') {
     e.preventDefault()
-    select((selected ?? length-1) + (e.key==='ArrowLeft' ? -1 : 1))
+    select((selected ?? length-1) + (e.key==='ArrowLeft' ? -1 : 1),pinned)
   }
 }
 for (const button of document.querySelectorAll('.legend [aria-pressed]')) {
