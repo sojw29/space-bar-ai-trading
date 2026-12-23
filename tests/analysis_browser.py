@@ -941,6 +941,7 @@ def check_resolved_forecast(page, app, paths):
     for i,key in enumerate(("ATLAS","ORBIT","ECHO","mean"),1):
         assert losses.nth(i).locator("td").first.inner_text()==f'{expected["scores"]["forecasts"][key]["brier"]:.6f}'
     assert study.locator("td,th").evaluate_all("cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)")
+    study_cells = study.locator("th,td").all_inner_texts()
     trade, = app.observations["okx"]["ledger"]["closed"]["recent"]
     detail = page.locator("#closed-detail")
     entry_review = detail.locator(".entry-review")
@@ -984,7 +985,9 @@ def check_resolved_forecast(page, app, paths):
     assert page.locator("#report-closed .exit-review").text_content()==bridge.text_content()
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
-    assert page.locator("#report-consensus .signal-study table").inner_text()==study.locator("table").inner_text()
+    # The paper page is hidden while the report is open. Compare visible
+    # cells on each page without relying on hidden-table whitespace.
+    assert page.locator("#report-consensus .signal-study :is(th,td)").all_inner_texts()==study_cells
     expect(page.locator("#report-forward .report-windows")).to_contain_text("채점한 1구간")
     assert "Bybit" not in page.locator("#report-forward").inner_text()
     # The regular book has closed. Its delayed counterpart settles two bars later.
