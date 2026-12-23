@@ -1502,6 +1502,35 @@ function delayBreakdown(pair,label,report=false) {
   return '<div class="delay-breakdown">'+table+difference+split+flags+'</div>'
 }
 
+function closedCostComparison(d) {
+  const {base,double_cost:stress}=d.scenarios
+  const rounded=v=>Math.abs(v)<.00005?0:v
+  const amount=v=>money(rounded(v))
+  function column(label,run) {
+    const gaps=run.closed_with_gaps?' · 공백 '+count(run.closed_with_gaps)+'건':''
+    return '<div><dt>'+label+'</dt><dd class="'+tone(rounded(run.realized))+'">'+
+      (run.closed?amount(run.realized):'—')+'<small>청산 '+count(run.closed)+'건'+gaps+'</small></dd></div>'
+  }
+  function book(key,title) {
+    const a=base[key], b=stress[key]
+    if (!a.closed && !b.closed) return ''
+    const change=d.closed_cost_change?.[key]
+    const first=rounded(a.realized), last=rounded(b.realized)
+    const flip=change && first*last<0?(first>0?'이익 → 손실':'손실 → 이익'):''
+    const details=change?'<div class="cost-factors"><span>비용 전 손익 변화 <b>'+amount(change.gross)+
+      '</b></span><span>왕복 비용 변화 <b>'+amount(change.costs)+'</b></span></div>':
+      '<div>두 조건 모두 청산한 기록이 있어야 차이를 계산합니다.</div>'
+    return '<div class="cost-book"><div class="row"><b>'+title+'</b>'+
+      (flip?'<strong>'+flip+'</strong>':'')+'</div><dl>'+column('기본 비용',a)+column('비용 2배',b)+
+      '<div><dt>손익 변화</dt><dd>'+(change?amount(change.realized):'—')+'</dd></div></dl>'+details+'</div>'
+  }
+  const books=book('rules','규칙만 적용')+book('reviewed','모델 확인 추가')
+  if (!books) return ''
+  return '<div class="closed-costs"><b>비용에 따른 실현 손익 · USDT</b><div class="cost-books">'+books+'</div>'+
+    '<div>기본 대비 손익 변화는 비용 전 손익 변화에서 왕복 비용 변화를 뺀 값입니다. '+
+    '미청산 비용은 제외하며 체결 시점과 수량은 조건마다 다를 수 있습니다.</div></div>'
+}
+
 function reportDelayed(observations) {
   const sections=[]
   let hasTrades=false
@@ -1514,7 +1543,7 @@ function reportDelayed(observations) {
       continue
     }
     if (Object.values(d.scenarios).some(pair=>pair.rules.closed||pair.reviewed.closed)) hasTrades=true
-    sections.push('<article>'+title+'<p class="delay-flag">'+delayScreen(d)+'</p>'+delayCoverage(d)+
+    sections.push('<article>'+title+'<p class="delay-flag">'+delayScreen(d)+'</p>'+delayCoverage(d)+closedCostComparison(d)+
       '<div class="delay-tables">'+delayBreakdown(d.scenarios.base,'기본 비용',true)+
       delayBreakdown(d.scenarios.double_cost,'비용 2배',true)+'</div></article>')
   }
@@ -1548,7 +1577,7 @@ function delayedResults(d,current) {
       ' · 복구 봉 체결 시도 '+run.recovered+'건</p>'+
       (notes?'<small>'+notes+'</small>':'')+'</article>'
   }
-  result.innerHTML='<p>'+delayMethod+'</p>'+
+  result.innerHTML='<p>'+delayMethod+'</p>'+closedCostComparison(d)+
     '<div class="delay-grid">'+card('규칙만 적용',pair.rules,false)+card('모델 확인 추가',pair.reviewed,true)+'</div>'+
     delayBreakdown(pair,delayCost==='base'?'기본 비용':'비용 2배')+delayCoverage(d)+
     (pair.rules.closed||pair.reviewed.closed?'<p>'+delaySources+'</p>':'')+'<p>'+delayFootnote+'</p>'

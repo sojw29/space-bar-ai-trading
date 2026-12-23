@@ -495,6 +495,7 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(delayed["screen"],"BLOCKED")
         self.assertEqual((delayed["market_gaps"],delayed["missing_records"],delayed["awaiting_record"]),(1,1,0))
         self.assertFalse(delayed["used_for_book"] or delayed["orders_enabled"] or delayed["validated_edge"])
+        self.assertEqual(delayed["closed_cost_change"],{"rules":None,"reviewed":None})
         for cost in ("base","double_cost"):
             pair = delayed["scenarios"][cost]
             self.assertEqual(pair["realized_increment_usdt"],expected["scenarios"][cost]["realized_increment_usdt"])
@@ -517,6 +518,20 @@ class ObservationLogTests(unittest.TestCase):
         for token in ("sha256","discussion","votes.sqlite",str(self.root),"articles","weights",
                       "closed_reviews","last_execution","veto_votes","open_positions","quantity"):
             self.assertNotIn(token,json.dumps(delayed))
+
+    def test_closed_cost_change_uses_only_settled_legs_and_allows_different_paths(self):
+        from agents.analysis_observers import _closed_cost_change
+        base = dict(closed=2,realized=2.,costs=5.,open=True,closed_parts=dict(
+            signal_move=4.,entry_wait=-1.,exit_wait=1.,retry_move=1.,fees=1.,spread=.5,slippage=1.5))
+        stress = dict(closed=1,realized=-1.,costs=9.,open=True,closed_parts=dict(
+            signal_move=6.,entry_wait=-2.,exit_wait=2.,retry_move=-1.,fees=2.,spread=1.,slippage=3.))
+        self.assertEqual(_closed_cost_change(base,stress),dict(gross=0.,costs=3.,realized=-3.))
+        changed = dict(stress,realized=-2.,closed_parts=dict(stress["closed_parts"],exit_wait=1.))
+        self.assertEqual(_closed_cost_change(base,changed),dict(gross=-1.,costs=3.,realized=-4.))
+        for a,b in ((dict(closed=0),stress),(base,dict(closed=0))):
+            self.assertIsNone(_closed_cost_change(a,b))
+        with self.assertRaisesRegex(ValueError,"CLOSED_COST_MISMATCH"):
+            _closed_cost_change(base,dict(stress,realized=-.99))
 
     def test_delayed_comparison_reconciles_retry_gap_and_veto_without_position_details(self):
         from agents.paper_room_delayed import compare

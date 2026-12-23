@@ -1064,7 +1064,9 @@ def check_resolved_forecast(page, app, paths):
     assert "Bybit" not in page.locator("#report-forward").inner_text()
     # The regular book has closed. Its delayed counterpart settles two bars later.
     sources = page.locator("#report-delayed .delay-sources")
+    costs = page.locator("#report-delayed .closed-costs")
     expect(sources).to_have_count(0)
+    expect(costs).to_have_count(0)
     for step in (14,15):
         observation(database.parent,"okx",step)
         now = NOW+timedelta(minutes=step*5)
@@ -1073,8 +1075,16 @@ def check_resolved_forecast(page, app, paths):
     page.locator("#refresh").click()
     expect(page.locator("#report-state-title")).to_contain_text("OKX 모의 원장")
     expect(sources).to_have_count(0)
+    expect(costs).to_have_count(0)
     page.locator("#reissue").click()
     expect(sources).to_have_count(2)
+    expect(costs.locator(".cost-book")).to_have_count(1)
+    delayed = app.observations["okx"]["delayed"]
+    change = delayed["closed_cost_change"]["rules"]
+    assert delayed["closed_cost_change"]["reviewed"] is None
+    assert abs(change["gross"]-change["costs"]-change["realized"])<1e-8
+    expect(costs.locator("dd").last).to_have_text(f'{change["realized"]:+,.4f}')
+    expect(costs).to_contain_text(f'왕복 비용 변화 {change["costs"]:+,.4f}')
     for i,key in enumerate(("base","double_cost")):
         pair = app.observations["okx"]["delayed"]["scenarios"][key]
         amount = pair["rules"]["closed_coverage"]["direct"]["realized_pnl"]
@@ -1100,12 +1110,21 @@ def check_resolved_forecast(page, app, paths):
         page.locator("#json").click()
     doc = json.loads(download.value.path().read_bytes())
     assert doc["observations"]["okx"]["forecasts"]["exclusions"]==excluded
+    assert doc["observations"]["okx"]["delayed"]["closed_cost_change"]==(
+        app.observations["okx"]["delayed"]["closed_cost_change"])
+    frozen_costs = costs.text_content()
     assert doc["observations"]["okx"]["forecasts"]["window_comparison"]==(
         app.observations["okx"]["forecasts"]["window_comparison"])
     expect(page.locator("#report-forward .report-windows")).to_contain_text("채점한 2구간")
     page.locator('nav [href="#home"]').click()
     page.locator('#observation-panel a[href="#paper"]').click()
     resize(page,{"width":320,"height":740})
+    live_costs = page.locator("#delay-results .closed-costs")
+    expect(live_costs).to_be_visible()
+    assert live_costs.text_content()==frozen_costs
+    assert live_costs.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.locator("#delay-cost button").first.tap()
+    assert live_costs.text_content()==frozen_costs
     select = windows.locator("#window-select")
     expect(select.locator("option")).to_have_count(3)
     expect(times.first).to_contain_text("12:35 → 13:05")
@@ -1131,6 +1150,7 @@ def check_resolved_forecast(page, app, paths):
     expect(cards.first).to_contain_text("2025-01-02 00:00")
     assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth")
     page.locator('#paper-venue button[data-venue="bybit"]').click()
+    expect(live_costs).to_have_count(0)
     expect(panel).to_have_count(0)
     expect(windows).to_have_count(0)
     page.locator('#paper-venue button[data-venue="okx"]').click()
@@ -1346,6 +1366,7 @@ def run_workspace(observers,mobile_webkit):
             expect(comparison.locator(".delay-difference")).to_contain_text("실현 손익 차이 0.0000 USDT")
             expect(comparison.locator(".delay-difference")).to_contain_text("두 조건 모두 청산 기록이 없습니다")
             expect(comparison.locator(".delay-sources")).to_have_count(0)
+            expect(comparison.locator(".closed-costs")).to_have_count(0)
             assert "진입 대기" not in comparison.locator("table").inner_text()
             original = page.locator("#paper-equity").inner_text()
             page.locator("#delay-cost button").last.tap()
