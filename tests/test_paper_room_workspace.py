@@ -1140,6 +1140,21 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("market",self.app.report()["pending"])
             self.assertEqual(worker.call_count,4)
 
+    def test_fractional_first_visit_does_not_defer_the_exact_scheduled_poll(self):
+        self.app.public = True
+        self.app.observers = {"bybit":Mock()}
+        self.app.next_attempt["bybit"] = 0
+        self.now = NOW - timedelta(seconds=9.99)
+        with patch("agents.analysis_app.monotonic",return_value=10000) as tick, \
+                patch("agents.analysis_app.Thread"):
+            self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],22)
+            self.now += timedelta(seconds=21.989999)
+            tick.return_value = 10021.989999
+            self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],1)
+            self.now += timedelta(microseconds=1)
+            tick.return_value = 10021.99
+            self.assertEqual(self.app.report()["pending"],["bybit","news"])
+
     def test_late_resume_starts_one_five_second_audit_budget_at_first_eligible_poll(self):
         self.app.public = True
         self.app.observers = {"bybit":Mock()}

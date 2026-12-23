@@ -584,7 +584,9 @@ class Research:
                 jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
                 paired = self.observers.keys() & ({"bybit","okx"} if self.compare_okx else {"bybit"})
             tick = monotonic()
-            age = now.timestamp() - slot/1000
+            # Subtract datetimes before converting to seconds. Subtracting
+            # epoch floats can push an exact +22s poll past the boundary.
+            age = (now - datetime.fromtimestamp(slot//1000, timezone.utc)).total_seconds()
             if self.audit_slot != slot:
                 self.audit_slot = slot
                 self.audit_after = tick + max(0, AUDIT_OFFSET - age)
