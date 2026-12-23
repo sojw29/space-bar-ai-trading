@@ -299,6 +299,7 @@ class Research:
         self.latest = None
         self.news = None
         self.news_check = None
+        self.news_seen = {}
         self.news_deadlines = {}
         self.lock = Lock()
         self.next_attempt = {"market": 0, "reference": 0, "news": 0}
@@ -478,23 +479,35 @@ class Research:
 
     def read_news(self):
         started = self.clock()
+        history = NewsHistory()
+        with self.lock:
+            if self.news:
+                elapsed = started-datetime.fromisoformat(self.news["observed"])
+                if elapsed < timedelta(0):
+                    raise ValueError("NEWS_CLOCK_REVERSED")
+                if elapsed <= MAX_AGE:
+                    history.seen = self.news_seen.copy()
         requests = NewsRequests(self.news_deadlines, self.clock)
         result = collect_news(fetch=requests.fetch, clock=self.clock)
         checked = self.clock()
         if not 0 <= (checked-started).total_seconds() < 300:
             raise ValueError("INVALID_NEWS_WINDOW")
         # Validate the complete collection before taking the display slice.
-        NewsHistory().append(result, started, checked)
+        history.append(result, started, checked)
         states = source_states(result["sources"])
         counts = Counter(row["source"] for row in result["articles"])
         check = dict(checked=checked.isoformat(), sources=states, failures=requests.diagnostics(),
                      accepted={source:counts[source] for source in states})
         if all(status in ("INVALID", "UNAVAILABLE") for status in states.values()):
-            return check, None
-        articles, extra = headline_lists(result["articles"])
+            return check, None, {}
+        # The audit sorts by title change. Keep RSS publication order for
+        # all tabs, and remember only IDs in this complete verified batch.
+        verified = {row["article_id"]:row for row in history.latest}
+        seen = {uid:history.seen[uid] for uid in verified}
+        articles, extra = headline_lists([verified[row["article_id"]] for row in result["articles"]])
         feed = dict(sources=result["sources"], articles=articles, topic_articles=extra,
                     observed=check["checked"], degraded=result["degraded"])
-        return check, feed
+        return check, feed, seen
 
     def news_view(self, now):
         feed = self.news
@@ -564,7 +577,7 @@ class Research:
                     if key == "market" and staged is not None:
                         self.advisory, self.training = staged
                 else:
-                    self.news_check, feed = result
+                    self.news_check, feed, self.news_seen = result
                     if feed is None:
                         self.failed.add(key)
                         return
@@ -585,6 +598,7 @@ class Research:
                     self.observations.pop(key, None)
                 if key == "news":
                     self.news_check = None
+                    self.news_seen = {}
         finally:
             with self.lock:
                 self.pending.discard(key)

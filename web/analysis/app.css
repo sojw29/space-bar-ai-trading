@@ -232,8 +232,27 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #news-selection+#articles{margin-top:9px}
 #news-mix{color:#53637b;font-size:12px;line-height:1.6;word-break:keep-all}
 #articles:has(.story){border-top:1px solid var(--border)}
-.story{display:flex;align-items:baseline;gap:16px;line-height:1.6;border-bottom:1px solid var(--border);padding:16px 0}
-.story:last-child{border:0;padding-bottom:0}
+.story{line-height:1.6;border-bottom:1px solid var(--border)}
+.story:last-child{border:0}
+.story-heading{display:flex;align-items:baseline;gap:16px;padding:16px 0}
+#brief .story:last-child .story-heading{padding-bottom:0}
+summary.story-heading{cursor:pointer;list-style:none}
+summary.story-heading::-webkit-details-marker{display:none}
+summary.story-heading:hover,.story[open] summary{color:#2249bf}
+summary.story-heading>small:after{content:"";display:inline-block;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 3px 3px 10px}
+.story[open] summary>small:after{transform:rotate(225deg);margin-bottom:0}
+.story-heading strong b{display:inline-block;background:#fff1d6;color:#875100;border-radius:5px;font-size:11px;padding:1px 6px;margin-left:6px;white-space:nowrap}
+.story-receipt{margin:0 0 14px;background:#f2f6ff;border-radius:10px;padding:13px 16px;font-size:13px}
+.story-receipt b{color:#2445a5}
+.story-receipt dl{display:grid;grid-template-columns:auto auto;gap:4px 12px;justify-content:start;margin:9px 0}
+.story-receipt dt{color:#53637b;word-break:keep-all}
+.story-receipt dd{margin:0}
+.story-receipt p{color:#53637b;font-size:12px}
+@media(max-width:460px){
+  .story-receipt{padding:12px;font-size:12px}
+  .story-receipt dl{justify-content:space-between;gap:4px}
+  .story-receipt dd{text-align:right}
+}
 .story strong{font-size:12px;color:var(--blue);text-transform:capitalize;min-width:88px}
 .story span{font-weight:500;overflow-wrap:anywhere}
 .story .tags{display:block;color:#5868ac;white-space:normal}
@@ -668,7 +687,7 @@ dialog::backdrop{background:#16233a69}
 @media(max-width:1030px){
   .wrap{width:95%}.grid{gap:13px;grid-template-columns:minmax(0,1.65fr) minmax(320px,1fr)}
   section{padding:18px}.bar{gap:3%}nav{gap:19px}.tools{gap:9px}.stats{gap:8px}.stats b{font-size:14px}
-  .story{flex-wrap:wrap;gap:5px}.story span{order:3;width:100%}
+  .story-heading{flex-wrap:wrap;gap:5px}.story span{order:3;width:100%}
 }
 @media(max-width:850px){
   .grid{grid-template-columns:1fr;gap:15px}.wrap{width:93%}

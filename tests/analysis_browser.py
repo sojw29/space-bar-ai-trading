@@ -1192,6 +1192,48 @@ def check_rejected_exit(page, app):
     page.locator('nav [href="#meeting"]').click()
 
 
+def check_headline_receipt(page,app):
+    response = app.report()
+    feed = response["news"]
+    row = dict(feed["articles"][0],article_id="a"*64,change="REVISED",
+               published_claim_utc=(NOW-timedelta(hours=2)).isoformat(),
+               first_seen_utc=(NOW-timedelta(hours=1)).isoformat(),
+               observed_at_utc=NOW.isoformat(),title_since_utc=NOW.isoformat())
+    feed["articles"] = [row]
+    refresh = page.locator("#refresh")
+    story = page.locator("#articles details")
+    with patch.object(app,"report",return_value=response):
+        refresh.tap()
+        expect(story.locator("summary b")).to_have_text("제목 변경")
+        story.locator("summary").tap()
+        expect(story.locator("dd")).to_have_text([
+            "2025-01-01 19:00:10 KST","2025-01-01 20:00:10 KST",
+            "2025-01-01 21:00:10 KST","2025-01-01 21:00:10 KST"])
+        expect(page.locator("#articles img")).to_have_count(0)
+        page.locator("#zone").tap()
+        expect(story.locator("dd").first).to_have_text("2025-01-01 10:00:10 UTC")
+        expect(story.locator("dl")).to_be_visible()
+        page.locator("#zone").tap()
+        page.locator("#export").click()
+        expect(page.locator("#report-news")).to_contain_text("수집 당시 제목 변경 1건")
+        row["change"] = "REPEATED"
+        row["title_since_utc"] = (NOW-timedelta(minutes=5)).isoformat()
+        refresh.tap()
+        expect(page.locator("#report-state-title")).to_contain_text("뉴스")
+        expect(page.locator("#report-news")).to_contain_text("수집 당시 제목 변경 1건")
+        with page.expect_download() as download:
+            page.locator("#json").click()
+        saved = json.loads(download.value.path().read_bytes())["news"]["articles"][0]
+        assert saved["change"]=="REVISED" and saved["title_since_utc"]==NOW.isoformat()
+        page.locator('nav [href="#news"]').click()
+        expect(story.locator(".story-receipt")).to_contain_text("제목 유지")
+        expect(story.locator("dl")).to_be_visible()
+        row["first_seen_utc"] = (NOW+timedelta(seconds=1)).isoformat()
+        refresh.tap()
+        expect(story).to_have_count(0)
+        expect(page.locator("#articles .story")).to_have_count(1)
+
+
 def check_news_topics(page,app):
     """A title beyond the general cap belongs in both topics, not the report."""
     response = app.report()
@@ -1845,6 +1887,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#articles .story").count()==1
             page.locator("#topics button").first.click()
             assert page.locator("#articles .story").count()==3
+            check_headline_receipt(page,app)
             check_news_topics(page,app)
             check_news_report(page)
             for width in (320,390,768,851,1024,1440):

@@ -1767,6 +1767,35 @@ topics makes no extra request. The active count and publisher breakdown
 refer to the visible titles. The home brief still uses the first three
 general titles. Topic-only titles stay out of report downloads.
 
+### Headline receipt times and title changes
+
+On **시장 뉴스**, open a title to compare four times in KST or UTC.
+**게시처 표기** is the publisher's claim. **앱 첫 확인** is the first
+receipt of this article ID in the current sequence of checks.
+**현재 제목 첫 확인** is the first receipt of the present title in its
+current run. **최근 수신** is the latest receipt from that source. The
+feed check can finish later. None of these proves original publication
+time, market impact or availability for trading.
+
+The existing news audit compares canonical article IDs and normalized
+titles across successful workspace collections. The comparison includes
+the whole verified batch before applying topic and display limits. Only
+the previous batch's source, title signature and receipt times per ID
+are retained for comparison in memory. This is independent of the paper
+observer's session history. The sequence restarts when a title's ID
+disappears, the check fails, more than 24 hours pass between collection
+completion and the next start, or the server restarts. A clock reversal
+rejects that update. An outage leaves the previous display and its
+original times intact, subject to expiry.
+
+The article fields `first_seen_utc`, `title_since_utc` and
+`observed_at_utc` carry the receipt times. `change` is `NEW` at the
+start of a comparison, `REPEATED` for the same title, or `REVISED` for
+a different title on the same ID. A change in the claimed time alone
+does not count as a title change. A title change does not alter publication
+order. The report counts changed titles only in the displayed general
+list at issue and preserves its receipt fields in the JSON download.
+
 ## Preview server capacity
 
 ### Response sizes and freshness

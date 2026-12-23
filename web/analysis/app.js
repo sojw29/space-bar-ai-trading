@@ -1075,6 +1075,34 @@ function visibleNews(now=viewTime()) {
     news_health:{...check,server_status:check.status,status}}
 }
 
+const titleState={NEW:'비교 시작',REPEATED:'제목 유지',REVISED:'제목 변경'}
+function hasHeadlineReceipt(item,feed) {
+  const first=Date.parse(item.first_seen_utc), title=Date.parse(item.title_since_utc)
+  const seen=Date.parse(item.observed_at_utc), claim=Date.parse(item.published_claim_utc)
+  return /^[a-f0-9]{64}$/.test(item.article_id) && Object.hasOwn(titleState,item.change) &&
+    first<=title && title<=seen && claim<=seen && seen<=Date.parse(feed.observed) &&
+    (item.change!=='NEW' || first===seen) && (item.change!=='REVISED' || title===seen)
+}
+
+function headlineReceipt(item) {
+  const panel=document.createElement('div')
+  panel.className='story-receipt'
+  const status=document.createElement('b')
+  status.textContent=publishers[item.source]+' · '+titleState[item.change]
+  const times=document.createElement('dl')
+  for (const [label,stamp] of [['게시처 표기',item.published_claim_utc],['앱 첫 확인',item.first_seen_utc],
+                               ['현재 제목 첫 확인',item.title_since_utc],['최근 수신',item.observed_at_utc]]) {
+    const term=document.createElement('dt'), value=document.createElement('dd')
+    term.textContent=label
+    value.textContent=time(stamp,true,true)+' '+$('zone').textContent
+    times.append(term,value)
+  }
+  const note=document.createElement('p')
+  note.textContent='앱 첫 확인은 연속으로 수집한 기록의 시작입니다. 게시처 표기는 실제 최초 공개 시각과 다를 수 있습니다.'
+  panel.append(status,times,note)
+  return panel
+}
+
 let shownNews
 function news(force=false) {
   const now=viewTime()
@@ -1107,17 +1135,23 @@ function news(force=false) {
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
     DELAYED:'뉴스 갱신이 지연되고 있습니다.',EMPTY:feed?.degraded?'확인한 출처에서 표시할 기사가 없습니다.':''}
   for (const [el,list] of [[$('brief'),items.slice(0,3)],[$('articles'),matches]]) {
+    const open=new Set(Array.from(el.querySelectorAll('details[open]'),row=>row.dataset.receipt))
+    const focused=el.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.receipt:null
     el.replaceChildren()
     if (!items.length) el.textContent=emptyMessage[status]||
       (data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.')
     if (items.length && !list.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
     for (const item of list) {
-      const node=document.createElement('div')
+      const receipt=el.id==='articles' && hasHeadlineReceipt(item,feed)
+      const node=document.createElement(receipt?'details':'div')
+      const heading=document.createElement(receipt?'summary':'div')
+      heading.className='story-heading'
       node.className='story'
+      node.append(heading)
       for (const [tag,text] of [['strong',publishers[item.source]],['span',item.title],['small',time(item.published_claim_utc).slice(5)]]) {
         const part=document.createElement(tag)
         part.textContent=text
-        node.append(part)
+        heading.append(part)
       }
       if (el.id==='articles') {
         const labels=[...item.assets,...item.categories.map(c=>categories[c]).filter(Boolean)]
@@ -1128,7 +1162,19 @@ function news(force=false) {
           node.querySelector('span').append(tags)
         }
       }
+      if (receipt) {
+        const key=JSON.stringify([item.source,item.article_id,item.first_seen_utc])
+        node.dataset.receipt=key
+        node.open=open.has(key)
+        if (item.change==='REVISED') {
+          const badge=document.createElement('b')
+          badge.textContent=titleState.REVISED
+          heading.querySelector('strong').append(badge)
+        }
+        node.append(headlineReceipt(item))
+      }
       el.append(node)
+      if (focused && focused===node.dataset.receipt) heading.focus({preventScroll:true})
     }
   }
 }
@@ -2710,9 +2756,11 @@ function showReport() {
   showNotices('report-waits',marketWaitMessages(frozen))
   const feed=frozen.news
   const check=frozen.news_health
+  const revised=feed?.articles.filter(item=>item.change==='REVISED' && hasHeadlineReceipt(item,feed)).length
   $('report-news').textContent='뉴스 · '+newsState(check,feed)+
     (feed?' · '+feed.articles.length+'건 · 수집 '+time(feed.observed)+' '+$('zone').textContent:'')+
     (feed?.articles.length?' · 전체 목록 기준 · '+headlineSources(feed.articles):'')+
+    (revised?' · 수집 당시 제목 변경 '+revised+'건':'')+
     ' · 매매 판단에 미사용'
   const sources=sourceResults(check)
   $('report-feeds').hidden=!sources.length
