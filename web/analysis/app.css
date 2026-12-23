@@ -591,6 +591,8 @@ dialog::backdrop{background:#16233a69}
 #sandbox p{margin:9px 0}
 #sandbox code,#sandbox input{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;background:#f4f6fc;overflow-wrap:anywhere;user-select:all;font-size:16px;margin:8px 0}
 #sandbox button{margin:5px 6px 5px 0;padding:0 12px;background:#edf2ff;color:#2551d6}
+#sandbox .archive-match{color:#08775f}
+#sandbox .archive-warning{background:#fff6dc;color:#814b07;padding:10px;border-radius:8px}
 #sandbox .primary{background:var(--blue);color:white}
 #sandbox .remove-record{background:#fff0ef;color:#a12c32}
 #sandbox button:disabled{opacity:.55;cursor:default}

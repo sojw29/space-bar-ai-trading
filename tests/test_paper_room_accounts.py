@@ -76,6 +76,54 @@ class AccountTests(unittest.TestCase):
         self.store.handle(payload, token, lambda:report)
         self.assertEqual(self.call("view", token)[0]["history"], [doc])
 
+    def test_saved_trial_window_is_bounded_and_survives_restart_without_replacement(self):
+        member,cookie = self.call("create")
+        scope = dict(bars=10000,first_timestamp_ms=1700000100000,last_timestamp_ms=1702999800000,
+                     desktop=dict(input_bars=105120,excluded_bars=95120,timestamp_unit="seconds"))
+        report = dict(self.report(),history=dict(scope,path="private-source",
+                      desktop=dict(scope["desktop"],debug="private-source")))
+        doc = snapshot(report)
+        self.assertEqual(doc["trial_window"],scope)
+        self.assertNotIn("private-source",json.dumps(doc))
+        payload = dict(action="save",account=member["id"],close_ms=self.stamp,snapshot_id=snapshot_id(doc))
+        first,_ = self.store.handle(payload,cookie,lambda:report)
+        self.assertEqual(first["record_snapshots"],{str(self.stamp):snapshot_id(doc)})
+        self.assertNotIn("record_snapshots",first["history"][0])
+        self.assertNotIn("save_conflict",first)
+        reopened = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now)
+        report["asof"] = "new request time"
+        self.assertEqual(reopened.handle(payload,cookie,lambda:report)[0],first)
+        report["history"]["desktop"].update(input_bars=10001,excluded_bars=1)
+        self.assertEqual(doc["trial_window"],scope)
+        with self.assertRaises(ValueError):
+            reopened.handle(payload,cookie,lambda:report)
+        payload["snapshot_id"] = snapshot_id(snapshot(report))
+        second,_ = reopened.handle(payload,cookie,lambda:report)
+        self.assertEqual(second,dict(first,save_conflict=True))
+        self.assertEqual(reopened.handle({"action":"view"},cookie,lambda:report)[0],first)
+
+    def test_two_different_saves_at_one_close_report_one_conflict_and_preserve_the_winner(self):
+        account,cookie = self.call("create")
+        def save(value):
+            report = self.report()
+            report["market"]["bars"][-1]["close"] = value
+            sid = snapshot_id(snapshot(report))
+            result,_ = self.store.handle(dict(action="save",account=account["id"],
+                                              close_ms=self.stamp,snapshot_id=sid),cookie,lambda:report)
+            return result
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(save,[100,101]))
+        self.assertEqual(sum(bool(r.get("save_conflict")) for r in results),1)
+        kept = self.call("view",cookie)[0]
+        self.assertEqual(len(kept["history"]),1)
+        for value,row in zip([100,101],results):
+            self.assertEqual(row["record_keys"],kept["record_keys"])
+            self.assertEqual(row["history"],kept["history"])
+            self.assertEqual(bool(row.get("save_conflict")),value!=kept["history"][0]["close"])
+        other,session = self.call("create")
+        self.assertEqual(other["record_snapshots"],{})
+        self.assertEqual(self.call("view",session)[0]["record_snapshots"],{})
+
     def test_generated_credentials_rotate_are_hashed_and_expire(self):
         account,token = self.call("create")
         for flag in ("Secure","HttpOnly","SameSite=Strict","__Host-","Path=/"):
@@ -372,6 +420,9 @@ class AccountTests(unittest.TestCase):
             self.call("save",a,account=owner,close_ms=self.stamp)
         cancelled,_ = self.call("cancel_test",a,account=owner,version=2)
         self.assertEqual(len(cancelled["history"]),6)
+        # A retry does not use another slot, even above the downgraded cap.
+        retry,_ = self.call("save",a,account=owner,close_ms=self.stamp)
+        self.assertEqual(retry,cancelled)
         self.assertFalse(cancelled["premium"] or cancelled["charged"])
         self.assertEqual([r["result"] for r in cancelled["receipts"]],
                          ["cancel_test","approve_test","decline_test"])

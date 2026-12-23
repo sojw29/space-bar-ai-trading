@@ -2019,7 +2019,7 @@ async function refresh() {
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
-        analysisNotes,decision,reason,number,appendModelRecord,downloadJSON
+        analysisNotes,decision,reason,number,appendModelRecord,downloadJSON,desktopWindow
       }))
         .catch(()=>{accountModule=null})
     }

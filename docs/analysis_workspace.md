@@ -1473,12 +1473,19 @@ profile to ask the server for current state.
   Backup retention and user privacy review remain release requirements.
 - A save requires the close and `snapshot_id` shown by the current app.
   The ID covers the stored market and model evidence, status, source and
-  trial digest, excluding the changing query time. The account dialog
+  trial digest and backtest window, excluding the changing query time.
+  The account dialog
   pins this ID at render time. The server independently recomputes it
   before insertion. On a changed analysis, reopen the dialog to review
   the new one. Reload older clients after updating the server. At most one
   immutable record is stored for each close per account. A delayed record
-  retains its source and status. While viewing a frozen report, saving
+  retains its source and status. Repeating an identical save keeps the
+  original record and consumes no extra slot, even after a downgrade.
+  If another request saved different evidence at that close first, the
+  response marks `save_conflict` and the dialog explains that the original
+  was kept. The dialog compares the current analysis with the saved
+  evidence when loaded. Reopen it to check changes from other sessions.
+  While viewing a frozen report, saving
   is disabled if the current primary analysis differs from the displayed
   one. **다시 작성** creates a report for the latest loaded analysis.
   The report JSON's `snapshot_id` refers to the primary evidence as
@@ -1490,6 +1497,14 @@ profile to ask the server for current state.
   20 bars' low and high and the close five bars earlier. Records saved
   before this change stay readable and mark the missing prices. The
   display never fills missing evidence from the current chart.
+- Each new record includes `trial_window` with the number of backtest
+  candles and the opening timestamps of the first and last candle.
+  For desktop CSVs it also keeps the input count, excluded count and
+  source timestamp unit. A change in this scope invalidates a pending
+  save even if the replay results are identical. Records without this
+  scope remain viewable and are marked as unavailable for comparison.
+  The account API returns comparison IDs separately in `record_snapshots`.
+  Neither archive download contains those IDs or the removal keys.
 - **저장한 회의록 JSON** downloads one saved market and model record.
   It excludes the account identifier, login code, receipts, unrelated
   records, news, raw candle history and paper ledger. Use the separate
