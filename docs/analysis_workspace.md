@@ -248,10 +248,13 @@ The first report request for the close fixes the remaining delay using
 a monotonic clock. Repeated refreshes cannot extend it. A local audit
 started just before the close can run again at +22 seconds even if
 less than 30 seconds have elapsed. Public request intervals are never
-shortened. At +22 seconds, or the first page poll if later, the scheduler
-allows an in-flight audit up to five more seconds before admitting a
-separate chart read. A missing or slow receipt can still require that
-read. A verified rate limit takes priority over the scheduled wait.
+shortened. The first page poll at or after +22 seconds starts one shared
+five-second allowance for in-flight local audits. For example, if a tab
+polls at +2 seconds, sleeps and returns at +62 seconds, the audits can run
+until +67 seconds before separate chart requests become eligible. Each
+chart can proceed as soon as its own audit finishes. Further refreshes
+cannot extend that deadline. A missing or slow receipt can still require
+a public read. A verified rate limit takes priority over the scheduled wait.
 
 When the audit has at least 200 continuous candles, the chart can use
 the latest 200–220 rows from the same venue. The latest close must be
