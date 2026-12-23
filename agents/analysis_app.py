@@ -48,6 +48,9 @@ from agents.paper_room_timing import slot_ms
 from agents.paper_room_venues import compare_rule_inputs
 
 CHART_VENUES = {"market":"bybit", "reference":"okx"}
+# Only an unavailable feed can be retried early using a local receipt.
+# A rejected payload or conflicting history keeps the normal schedule.
+LOCAL_RECOVERY_REASONS = {"TIMEOUT", "DNS", "TLS", "NETWORK", "SERVER", "RATE_LIMIT"}
 # The collector starts at +15s. Allow time for the market and RSS receipt
 # to be committed before spending the first local audit of a new close.
 AUDIT_OFFSET = POLL_OFFSET + 7
@@ -311,6 +314,7 @@ class Research:
         self.failed = set()
         self.market_waits = MarketWaits()
         self.chart_incidents = {}
+        self.late_receipts = {}
         self.audit_slot = None
         self.audit_after = 0
         self.audit_until = None
@@ -532,7 +536,7 @@ class Research:
             status = "PARTIAL" if feed["degraded"] else "OK"
         return feed, dict(check, status=status)
 
-    def update(self, key, *, local_only=False):
+    def update(self, key, *, local_only=False, expected_audit=None):
         started = None
         try:
             if key in self.observers:
@@ -552,6 +556,10 @@ class Research:
                 with self.lock:
                     local_only = local_only or self.market_waits.active(venue, monotonic())
                     audit = self.observations.get(venue)
+                    if expected_audit is not None:
+                        if audit is not expected_audit:
+                            return
+                        local_only = True
                     book = audit if key=="market" and self.daily else None
                 started = self.clock()
                 result, staged = self.read_market(venue,before=started,book=book,local_only=local_only)
@@ -593,6 +601,9 @@ class Research:
                         prior = self.latest if key=="market" else self.reference
                         self.chart_incidents[venue] = chart_failure(self.chart_incidents.get(venue),
                             exc, started, prior["close_ms"] if prior else None)
+                        if (key in self.pending and venue in self.observers and not local_only
+                                and self.chart_incidents[venue]["reason"] in LOCAL_RECOVERY_REASONS):
+                            self.late_receipts[key] = started
                     self.market_waits.failed(venue, exc, self.clock, monotonic())
                 if key in self.observers:
                     self.observations.pop(key, None)
@@ -668,7 +679,16 @@ class Research:
                         waits[venue] = dict(reason="POLL_SCHEDULE", source="SCHEDULE",
                                             remaining_seconds=ceil(self.audit_after-tick))
                     continue
-                if key not in self.pending and tick >= self.next_attempt[key]:
+                if key not in self.pending:
+                    early = tick < self.next_attempt[key]
+                    if early:
+                        # The audit can outlast the five-second head start.
+                        # Consume at most one local attempt for this failure,
+                        # without advancing or extending the HTTP deadline.
+                        failed_at = self.late_receipts.get(key)
+                        if failed_at is None or now < failed_at or slot_ms(failed_at) != slot:
+                            continue
+                        local_only = True
                     if local_only and (venue not in paired or not self._observed_window_locked(venue,now)):
                         continue
                     # Once per close, allow an in-flight audit to supply the
@@ -676,8 +696,12 @@ class Research:
                     if venue in paired and venue in self.pending and tick < self.audit_until:
                         continue
                     self.pending.add(key)
-                    self.next_attempt[key] = tick + interval
+                    self.late_receipts.pop(key, None)
+                    if not early:
+                        self.next_attempt[key] = tick + interval
                     options = {"local_only":True} if local_only else {}
+                    if early:
+                        options["expected_audit"] = self.observations[venue]
                     Thread(target=self.update, args=(key,), kwargs=options, daemon=True).start()
             observations = {}
             for venue in self.observers:

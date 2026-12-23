@@ -326,6 +326,112 @@ class ObservationLogTests(unittest.TestCase):
             app.update("okx")
         self.assertIsNone(app.observed_window("okx",now))
 
+    def test_late_audits_recover_both_charts_before_the_network_retry(self):
+        other = observation(self.root,"okx")
+        for venue in ("bybit","okx"):
+            observation(self.root,venue,164)
+        now = NOW+timedelta(minutes=820,seconds=20)
+        app = Research(history(2016),training=workspace_seed(),public=True,compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        app.next_attempt["news"] = float("inf")
+        errors = [TimeoutError(),HTTPError("private",429,"private",{"Retry-After":"720"},None)]
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker, \
+                patch("agents.analysis_app.fetch_public",side_effect=errors) as fetch:
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            tick.return_value = 105
+            self.assertEqual(app.report()["pending"],["bybit","market","okx","reference"])
+            with self.assertLogs(level="WARNING"):
+                app.update("market")
+                app.update("reference")
+            self.assertEqual(app.report()["status"],"HISTORY")
+            deadlines = app.next_attempt.copy()
+            worker.reset_mock()
+            tick.return_value = 107
+            app.update("bybit")
+            self.assertEqual(app.report()["pending"],["market","okx"])
+            app.update("okx")
+            for _ in range(10):
+                self.assertEqual(app.report()["pending"],["market","reference"])
+            self.assertEqual(app.next_attempt,deadlines)
+            self.assertEqual(worker.call_count,2)
+            for call in worker.call_args_list:
+                job = call.kwargs
+                job["target"](*job["args"],**job["kwargs"])
+            view = app.report()
+            self.assertEqual(view["status"],"CURRENT")
+            self.assertEqual(view["comparison"]["status"],"PAIRED")
+            self.assertEqual(view["market"]["model_check"]["status"],"VERIFIED")
+            self.assertEqual(view["market_waits"]["okx"]["remaining_seconds"],718)
+            self.assertFalse(view["pending"] or view["failed"])
+            for venue,field in (("bybit","market"),("okx","comparison")):
+                self.assertEqual(view[field]["observed_utc"],(now-timedelta(seconds=20)).isoformat())
+                self.assertEqual(view["chart_incidents"][venue]["status"],"RECOVERED")
+                self.assertEqual(view["chart_incidents"][venue]["attempts"],1)
+            self.assertEqual(fetch.call_count,2)
+
+    def test_early_local_job_is_single_use_and_bound_to_its_current_audit(self):
+        app = self.restart(audited=False)
+        now = app.clock()+timedelta(seconds=20)
+        app.clock = lambda:now
+        app.next_attempt["market"] = 0
+        app.next_attempt["bybit"] = 0
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker, \
+                patch("agents.analysis_app.fetch_public",side_effect=TimeoutError) as fetch:
+            self.assertEqual(app.report()["pending"],["bybit"])
+            tick.return_value = 105
+            self.assertEqual(app.report()["pending"],["bybit","market"])
+            # The local audit wins the race against the network timeout.
+            def finish_audit(*args):
+                app.update("bybit")
+                raise TimeoutError()
+            fetch.side_effect = finish_audit
+            with self.assertLogs(level="WARNING"):
+                app.update("market")
+            audit = app.observations["bybit"]
+            app.observations["bybit"] = dict(audit,incident=dict(recovery="PENDING"))
+            self.assertFalse(app.report()["pending"])
+            app.observations["bybit"] = audit
+            self.assertEqual(app.report()["pending"],["market"])
+            job = worker.call_args.kwargs
+            app.observations["bybit"] = dict(audit)
+            with patch.object(app,"read_market") as read:
+                job["target"](*job["args"],**job["kwargs"])
+                read.assert_not_called()
+            self.assertIsNone(app.latest)
+            self.assertEqual(app.failed,{"market"})
+            app.next_attempt["bybit"] = float("inf")
+            for moment in (107,120,134.999):
+                tick.return_value = moment
+                self.assertFalse(app.report()["pending"])
+            tick.return_value = 135
+            self.assertEqual(app.report()["pending"],["market"])
+            app.update("market")
+            self.assertEqual(app.report()["status"],"CURRENT")
+            self.assertEqual(fetch.call_count,1)
+
+    def test_invalid_public_data_never_accelerates_a_local_attempt(self):
+        app = self.restart(audited=False)
+        now = app.clock()+timedelta(seconds=20)
+        app.clock = lambda:now
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread"), \
+                patch("agents.analysis_app.fetch_public",return_value={"retCode":False}) as fetch:
+            app.next_attempt["market"] = 0
+            self.assertEqual(app.report()["pending"],["market"])
+            with self.assertLogs(level="WARNING"):
+                app.update("market")
+            app.update("bybit")
+            tick.return_value = 129.999
+            view = app.report()
+            self.assertEqual(view["chart_incidents"]["bybit"]["reason"],"INVALID_RESPONSE")
+            self.assertEqual(view["status"],"HISTORY")
+            self.assertFalse(view["pending"])
+            tick.return_value = 130
+            self.assertEqual(app.report()["pending"],["market"])
+            fetch.assert_called_once()
+
     def test_chart_recovers_from_late_receipts_while_public_requests_remain_blocked(self):
         other = observation(self.root,"okx")
         now = NOW+timedelta(minutes=820,seconds=20)

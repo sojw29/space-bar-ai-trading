@@ -340,12 +340,24 @@ wait deadlines. A validation conflict rejects the update.
 ### Chart recovery during an exchange wait
 
 If a direct chart request is on hold, a later **current** receipt from
-the same venue can still restore the chart. The normal audit schedule
-and chart refresh interval apply. During the wait the server admits a
+the same venue can still restore the chart. During the wait the server admits a
 chart job only with a reusable verified window. The job cannot fall back
 to HTTP, even if the wait ends before it runs. A missing receipt, a
 pending failure or a replaced audit during calculation prevents that
 local update. Training and publication still require the usual checks.
+
+On a cold start, the audit may finish after the five-second allowance.
+If a scheduled request times out, encounters a connection, DNS, TLS or
+server failure, or hits a rate limit, the next page poll with a verified
+receipt can start one local chart check before the 30-second retry.
+The receipt must belong to that venue and the same five-minute close.
+The job is bound to the exact audit selected at admission. A replacement
+while queued cancels that attempt. Repeated page polls cannot queue a
+second early job. The HTTP and observer deadlines remain unchanged.
+Access denial, invalid responses, price conflicts and model validation
+errors do not authorize this early recovery. Without a matching current
+receipt the workspace keeps its previous delayed view or the historical
+CSV. The preview requires a separate running observer for this path.
 
 The notice **원장 시세 표시 · 거래소 직접 조회 대기** can appear with
 **확정봉 확인**. The chart has a verified close, while the exchange
