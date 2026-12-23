@@ -435,13 +435,17 @@ def check_journal_refresh(page, app):
         panel=market["models"]
         older = dict(close_ms=end-600000,recorded_utc=(NOW-timedelta(minutes=10)).isoformat(),
                      proposal="SHORT",review="CONSENSUS",decision="WAIT",reason="DISAGREEMENT",
-                     votes=dict(ATLAS=dict(decision="SHORT",reason="DIRECTIONAL"),
-                                ORBIT=dict(decision="LONG",reason="DIRECTIONAL"),
-                                ECHO=dict(decision="WAIT",reason="NEUTRAL_CLASS")))
+                     votes=dict(ATLAS=dict(decision="SHORT",reason="DIRECTIONAL",
+                                           probabilities=dict(LONG=.18,WAIT=.21,SHORT=.61)),
+                                ORBIT=dict(decision="LONG",reason="DIRECTIONAL",
+                                           probabilities=dict(LONG=.6,WAIT=.3,SHORT=.1)),
+                                ECHO=dict(decision="WAIT",reason="NEUTRAL_CLASS",
+                                          probabilities=dict(LONG=.2,WAIT=.52,SHORT=.28))))
         current = dict(close_ms=end,recorded_utc=forecasts["latest_record_utc"],
                        proposal=market["meeting"]["verdict"],review=market["meeting"]["review"],
                        decision=panel["decision"],reason=panel["reason"],
-                       votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"]) for v in panel["votes"]})
+                       votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"],
+                                              probabilities=v["probabilities"]) for v in panel["votes"]})
         bybit["chart_ballots"] = [older,current]
         expect(home).to_contain_text(matched+" · 시세 자료 공유",timeout=10000)
         counts = page.locator("#chart-counts")
@@ -463,7 +467,28 @@ def check_journal_refresh(page, app):
         expect(ballot).to_contain_text("ATLAS · 하락")
         expect(ballot).to_contain_text("ORBIT · 상승")
         expect(ballot).to_contain_text("ECHO · 관망")
+        expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
+        expect(ballot).to_contain_text("10%p")
         page.locator("#dismiss").tap()
+        with page.expect_response("**/api/analysis") as check:
+            refresh.click()
+        unchanged = check.value.json()["observations"]["bybit"]
+        assert unchanged["chart_ballots_unchanged"] and "chart_ballots" not in unchanged
+        page.locator("#jump-recovered").tap()
+        page.locator("#earlier").tap()
+        expect(source).to_have_text("20:50 마감 · 직접 관측")
+        expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
+        page.locator("#dismiss").tap()
+        atlas = older["votes"]["ATLAS"]
+        original = atlas["probabilities"]
+        # Below 50% even though the displayed score rounds up to 50.0%.
+        atlas["probabilities"] = dict(LONG=.2,WAIT=.30001,SHORT=.49999)
+        refresh.click()
+        expect(jump).to_be_hidden()
+        expect(counts).to_be_visible()
+        atlas["probabilities"] = original
+        refresh.click()
+        expect(jump).to_be_visible()
         older["decision"] = "SHORT"
         refresh.click()
         expect(jump).to_be_hidden()
@@ -1704,6 +1729,12 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#tip").wait_for()
             assert "거래량" in page.locator("#tip").inner_text()
             assert "ATR 14" in page.locator("#tip").inner_text()
+            page.locator("#chart").press("Enter")
+            expect(page.locator("#candle")).to_be_visible()
+            page.locator("#chart").press("Escape")
+            expect(page.locator("#candle")).to_be_hidden()
+            page.locator("#chart").click()
+            expect(page.locator("#candle")).to_be_visible()
             page.locator("#chart").press("Escape")
             page.locator("#tip").wait_for(state="hidden")
             page.locator("#ma20").click()

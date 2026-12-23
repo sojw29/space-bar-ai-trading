@@ -1497,11 +1497,26 @@ made for a gap. The newest direct close can be waiting for a record.
 When verified, `observations.bybit.chart_ballots` contains at most 144
 chronological records. Each has a close time, original issue time,
 rule verdict and review, advisory decision and reason, and the three
-individual decisions and reasons. The browser checks ordering, recording
-windows, alignment with direct closes and the consensus rule. An invalid
-list is discarded separately from price data. The report JSON keeps the
-list at issue time. These records never enter the account snapshot or
-change the paper book.
+individual decisions, reasons and original class probabilities. Tap or
+click a candle, or press Enter after moving with the arrow keys. The
+detail card highlights the highest class per analyst. These are forecasts
+of 30-minute price movement from the next open (neutral within ±0.19%).
+They do not measure trade success. Missing inputs or insufficient training
+produce a null distribution, never three zeroes. Escape closes the card.
+
+The browser checks ordering, recording windows, direct closes, class sums,
+the unrounded 50% and 10 percentage point voting thresholds, the consensus
+rule and exact scores for a matched latest meeting. An invalid list is
+discarded separately from price data. Report JSON keeps the list at issue
+time. These records never enter the account snapshot or change the paper book.
+
+A full GET may include an `X-Chart-Ballots` response header. A client that
+still holds the verified list in memory can echo this opaque version on
+the next GET. Only a single exact match covering both close time and
+complete list permits `chart_ballots_unchanged: true` in place of the
+list. Always check the response version, close and new receipt coverage
+before reusing records. No other fields are skipped. Omit the header to
+request the full response. Both forms use `Cache-Control: no-store`.
 
 ## Optional OKX price comparison
 

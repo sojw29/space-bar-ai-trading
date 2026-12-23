@@ -84,8 +84,9 @@ def run():
               window.fetch=async (...args)=>{
                 const res=await original(...args)
                 if(args[0]!='/api/analysis') return res
-                const payload=await res.json()
-                return new Promise(resolve=>held.push(()=>resolve({ok:true,json:async()=>payload})))
+                // Buffer independently of abort, preserving status and ballot headers.
+                const copy=new Response(await res.arrayBuffer(),{status:res.status,headers:res.headers})
+                return new Promise(resolve=>held.push(()=>resolve(copy)))
               }
               window.resumeFetch=()=>window.fetch=original
             }""")
