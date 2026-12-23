@@ -362,6 +362,34 @@ def check_archive_lock(browser, app, mobile):
             thread.join(3)
 
 
+def check_idle_clock(page):
+    """An unchanged clock tick must leave the live region alone. Age an article
+    across the 24h boundary before the feed or the five-minute bar expires."""
+    brief = page.locator("#brief .story")
+    expect(brief).to_have_count(3)
+    page.evaluate("""() => {
+      window.savedNow=Date.now
+      window.healthWrites=0
+      window.statusObserver=new MutationObserver(rows=>window.healthWrites+=rows.length)
+      statusObserver.observe(document.getElementById('health'),{childList:true,subtree:true,characterData:true})
+      Date.now=()=>window.savedNow()+125000
+    }""")
+    try:
+        expect(brief).to_have_count(2)
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
+        page.evaluate("() => {Date.now=window.savedNow}")
+        expect(brief).to_have_count(3)
+        assert page.evaluate("window.healthWrites")==0
+    finally:
+        page.evaluate("""() => {
+          Date.now=window.savedNow
+          statusObserver.disconnect()
+          delete window.statusObserver
+          delete window.healthWrites
+          delete window.savedNow
+        }""")
+
+
 def check_journal_refresh(page, app):
     """Only the audit changes. Keep the current meeting and any issued report intact."""
     response = deepcopy(app.report())
@@ -402,8 +430,20 @@ def check_journal_refresh(page, app):
         expect(meeting).to_contain_text("시세 확인 12:00:09 → AI 재검토 12:00:10")
         page.locator("#zone").click()
         bybit["chart_review"] = "DIFFERENT"
-        refresh.click()
+        # Pending jobs and a new RSS collection can arrive while reading a
+        # model's reasons. Simulate a poll without moving focus to refresh.
+        details = page.locator("#meeting .vote-diagnostics").first
+        details.evaluate("d=>{d.open=true;d.querySelector('summary').focus({preventScroll:true})}")
+        response["pending"] = ["bybit","news"]
+        refresh.evaluate("b=>b.click()")
         expect(meeting).to_contain_text("55봉 또는 AI 회의 불일치")
+        assert details.evaluate("d=>d.open && d.contains(document.activeElement)")
+        response["pending"] = []
+        response["news"]["observed"] = (NOW-timedelta(seconds=1)).isoformat()
+        with page.expect_response("**/api/analysis"):
+            refresh.evaluate("b=>b.click()")
+        expect(refresh).to_be_enabled()
+        assert details.evaluate("d=>d.open && d.contains(document.activeElement)")
         page.locator("#export").click()
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         bybit["chart_review"] = "MATCHED"
@@ -1155,6 +1195,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
+            check_idle_clock(page)
             check_journal_refresh(page,app)
             check_received_chart(page,app)
             check_home_ballots(page)

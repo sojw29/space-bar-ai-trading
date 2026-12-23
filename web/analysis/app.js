@@ -1027,16 +1027,17 @@ function viewTime() {
   return Date.parse(data.asof)+Math.floor(elapsedMs())
 }
 
+const freshnessMs=300000, headlineAgeMs=86400000
 function visibleNews(now=viewTime()) {
   const feed=data.news, check=data.news_health
   const items=(feed?.articles||[]).filter(a=>{
     const age=now-Date.parse(a.published_claim_utc)
-    return age>=0 && age<=86400000
+    return age>=0 && age<=headlineAgeMs
   })
   let status=check.status
   if (status!=='DISABLED' && (lost || checking)) status='OFFLINE'
   else if (feed && status!=='UNAVAILABLE') {
-    if (now-Date.parse(feed.observed)>=300000) status='DELAYED'
+    if (now-Date.parse(feed.observed)>=freshnessMs) status='DELAYED'
     else if (!items.length) status='EMPTY'
   }
   return {news:feed?{...feed,articles:items}:null,
@@ -1138,7 +1139,7 @@ function visibleObservations(now=viewTime()) {
     if (!(key in venueLabel)) continue
     let status=entry.status
     if (lost || checking) status=chartFault?'UNVERIFIED':lost?'OFFLINE':'PENDING'
-    else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+300000)) status='DELAYED'
+    else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+freshnessMs)) status='DELAYED'
     result[key]={...entry,status}
     if (status!=='CURRENT') delete result[key].chart_review
   }
@@ -1881,8 +1882,8 @@ function paperLedger() {
   const book=view?.ledger
   const current=view?.status==='CURRENT' && !!book
   $('health').classList.toggle('good',current)
-  $('health').textContent=view?logStatus[view.status]:'기록 없음'
-  $('stamp').textContent=view?.close_ms?time(view.close_ms)+' '+$('zone').textContent+' 마감':''
+  setStatusText('health',view?logStatus[view.status]:'기록 없음')
+  setStatusText('stamp',view?.close_ms?time(view.close_ms)+' '+$('zone').textContent+' 마감':'')
   const key=JSON.stringify([zone,selectedBook,delayCost,Object.keys(venues),view])
   if (bookKey===key) return
   bookKey=key
@@ -2004,7 +2005,7 @@ function observationHistory() {
 
 function currentBar(now=viewTime()) {
   const age=now-data.market.close_ms
-  return data.status==='CURRENT' && age>=0 && age<300000
+  return data.status==='CURRENT' && age>=0 && age<freshnessMs
 }
 
 const chartReasons={...newsErrors,REJECTED:'거래소 응답 거절',INVALID_RESPONSE:'응답 형식 오류',
@@ -2053,7 +2054,49 @@ function marketWaitMessages(waits,elapsed=0) {
   return messages
 }
 
+// Responses, navigation and connectivity changes always run health(). Between
+// them only the clock can change what is visible. The two ledgers can have
+// different closes, and an article is still eligible at exactly 24 hours.
+let previousTick, nextChange
+function nextClockChange(now) {
+  if (Object.values(data.market_waits||{}).some(wait=>wait.remaining_seconds>0)) return now
+  let next=Infinity
+  function consider(at) {
+    if (at>now && at<next) next=at
+  }
+  for (const view of [data.market,...Object.values(data.observations||{})]) {
+    if (!Number.isFinite(view.close_ms)) continue
+    consider(view.close_ms)
+    consider(view.close_ms+freshnessMs)
+  }
+  if (data.news) {
+    consider(Date.parse(data.news.observed)+freshnessMs)
+    for (const item of data.news.articles) {
+      const published=Date.parse(item.published_claim_utc)
+      consider(published)
+      consider(published+headlineAgeMs+1)
+    }
+  }
+  return next
+}
+
+function clockTick() {
+  if (!data || document.hidden) return
+  const now=viewTime()
+  if (now<previousTick || now>=nextChange) health()
+  else previousTick=now
+}
+
+function setStatusText(id,text) {
+  const node=$(id)
+  if (node.textContent!==text) node.textContent=text
+}
+
 function health() {
+  if (data) {
+    previousTick=viewTime()
+    nextChange=nextClockChange(previousTick)
+  }
   if (data && page==='paper') {
     $('notice').hidden=!chartFault
     if (chartFault) $('notice').textContent=faultTitle+' · '+chartFault+' 이전 검산 기록을 표시합니다.'
@@ -2062,8 +2105,8 @@ function health() {
   }
   const current=!checking && !lost && data && currentBar()
   $('health').classList.toggle('good',!!current)
-  $('health').textContent=chartFault?faultTitle:checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연'
-  $('stamp').textContent=data? time(data.market.close_ms)+' '+$('zone').textContent+' 마감':''
+  setStatusText('health',chartFault?faultTitle:checking?'다시 확인 중':lost?'연결 끊김':current?'확정봉 확인':data?.status==='HISTORY'?'과거 데이터':'수집 지연')
+  setStatusText('stamp',data?time(data.market.close_ms)+' '+$('zone').textContent+' 마감':'')
   const alerts=[]
   if (chartFault) alerts.push(chartFault+' 새 응답을 반영하지 않았습니다.')
   else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
@@ -2137,7 +2180,6 @@ function render() {
   if (page==='home') priceChart()
   if (page==='meeting' || page==='home') meeting()
   if (page==='test' || page==='home') backtest()
-  if (page==='news' || page==='home') news(true)
 }
 
 function navigate() {
@@ -2208,8 +2250,11 @@ async function refresh() {
     chartFault=''
     checking=false
     lost=false
-    const changed=next.snapshot_id!==data?.snapshot_id || next.history?.desktop?.input_bars!==data?.history?.desktop?.input_bars || next.office!==data?.office || next.trials_path!==data?.trials_path || next.market.close_ms!==data?.market.close_ms || next.news?.observed!==data?.news?.observed ||
-      next.pending.join()!==data?.pending.join() || next.status!==data?.status
+    // Pending jobs and RSS updates flow through health(). Replacing the full
+    // meeting on these responses would close an analyst's open evidence.
+    const changed=next.snapshot_id!==data?.snapshot_id || next.history?.desktop?.input_bars!==data?.history?.desktop?.input_bars ||
+      next.office!==data?.office || next.trials_path!==data?.trials_path ||
+      next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -2231,7 +2276,7 @@ async function refresh() {
     if (request!==controller) return
     request=null
     $('refresh').disabled=false
-    const remaining = data && currentBar() ? data.market.close_ms+300000-Date.parse(data.asof) : 0
+    const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
     let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
       for (const wait of Object.values(data.market_waits||{})) {
@@ -2504,7 +2549,7 @@ window.addEventListener('offline',()=>{
   interrupt(true)
   timer=setTimeout(refresh,30000)
 })
-setInterval(()=>{if(data&&!document.hidden) health()},1000)
+setInterval(clockTick,1000)
 navigate()
 refresh()
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/worker.js').catch(()=>{})

@@ -71,6 +71,14 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   where the browser clock pauses during sleep. These browser checks cannot
   establish the accuracy of the server or device clock. Reload the page after
   reconnecting if the local service restarted with different history.
+* The one-second clock skips display work until the next bar, ledger,
+  news freshness or headline expiry boundary. Headline age includes the
+  exact 24-hour mark. Active retry countdowns still update every second.
+  The clock also rechecks after a backward time adjustment. Incoming
+  responses, navigation and connectivity changes update independently.
+  A background task or RSS refresh with unchanged analysis leaves the
+  open AI voting details and keyboard focus in place. The journal match
+  label can still change while the same meeting is open.
 * A symbol mismatch, missing metadata, invalid prices, gaps, stale closes,
   overlapping revisions or a response crossing the slot boundary cannot
   replace a verified current view. A gap beyond the source window cannot
