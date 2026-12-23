@@ -308,7 +308,7 @@ class Research:
         self.chart_incidents = {}
         self.audit_slot = None
         self.audit_after = 0
-        self.audit_until = 0
+        self.audit_until = None
         self.review_rows = None
 
     def observed_window(self, provider, now):
@@ -588,7 +588,11 @@ class Research:
             if self.audit_slot != slot:
                 self.audit_slot = slot
                 self.audit_after = tick + max(0, AUDIT_OFFSET - age)
-                self.audit_until = self.audit_after + 5
+                self.audit_until = None
+            # A suspended tab may skip the scheduled poll entirely. Start the
+            # shared grace period on the first eligible report for this close.
+            if tick >= self.audit_after and self.audit_until is None:
+                self.audit_until = tick + 5
             waits = self.market_waits.report(tick)
             for key, interval in jobs:
                 if key == "market" and active:
@@ -611,7 +615,7 @@ class Research:
                 if key not in self.pending and tick >= self.next_attempt[key]:
                     # Once per close, allow an in-flight audit to supply the
                     # chart or report a rate limit. Never extend this budget.
-                    if venue in self.pending and tick < self.audit_until:
+                    if venue in paired and venue in self.pending and tick < self.audit_until:
                         continue
                     self.pending.add(key)
                     self.next_attempt[key] = tick + interval

@@ -355,6 +355,34 @@ class ObservationLogTests(unittest.TestCase):
             self.assertNotIn("market",limited["pending"])
             fetch.assert_not_called()
 
+    def test_resume_after_scheduled_window_reconciles_quota_and_peer_before_chart_jobs(self):
+        other = observation(self.root,"okx")
+        now = NOW + timedelta(minutes=820,seconds=-8)  # First page poll at close +2.
+        app = Research(history(2016),public=True,compare_okx=True,
+                       observers=dict(bybit=self.paths,okx=other),clock=lambda:now)
+        app.next_attempt["news"] = float("inf")
+        with patch("agents.analysis_app.monotonic",return_value=10) as tick, \
+                patch("agents.analysis_app.Thread"), patch("agents.analysis_app.fetch_public") as fetch:
+            self.assertEqual(set(app.report()["market_waits"]),{"bybit","okx"})
+            append(self.paths,failure(now+timedelta(seconds=14)))
+            observation(self.root,"okx",164)
+            # No client is polling at +22. The next request arrives at +62.
+            now += timedelta(seconds=60)
+            tick.return_value = 70
+            self.assertEqual(app.report()["pending"],["bybit","okx"])
+            app.update("okx")
+            self.assertEqual(app.report()["pending"],["bybit","reference"])
+            app.update("reference")
+            app.update("bybit")
+            tick.return_value = 75
+            report = app.report()
+            self.assertEqual(report["market_waits"],{"bybit":dict(
+                source="OBSERVER",reason="MARKET_RATE_LIMITED",remaining_seconds=249)})
+            self.assertEqual(report["status"],"HISTORY")
+            self.assertEqual(app.reference["observed_utc"],(NOW+timedelta(minutes=820)).isoformat())
+            self.assertFalse(report["pending"] or report["chart_incidents"])
+            fetch.assert_not_called()
+
     def test_legacy_clock_and_short_books_still_fetch_public_data(self):
         app = Research(history(2016),public=True,observers=dict(bybit=self.paths),clock=lambda:NOW)
         app.update("bybit")
