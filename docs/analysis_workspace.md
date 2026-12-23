@@ -1796,6 +1796,27 @@ does not count as a title change. A title change does not alter publication
 order. The report counts changed titles only in the displayed general
 list at issue and preserves its receipt fields in the JSON download.
 
+### Security mentions in the workspace
+
+The **규제·보안** filter includes the existing regulation and exchange
+security categories plus literal English phrases about withdrawal pauses,
+wallet incidents, data or security breaches and phishing. Selection still
+precedes the 12-title cap, in publication order. A title matching several
+rules appears once. Expand its row to see the original matching phrases.
+The general list in the report JSON preserves those phrases at issue.
+
+The optional `risk_mentions` map records the first matching phrase for each
+of `WITHDRAWAL_PAUSE`, `WALLET_INCIDENT`, `BREACH` and `PHISHING`. It is
+computed afresh from each verified title. For example, “halts withdrawals
+after hot wallet incident” matches two rules. A revision to “cover losses
+after hot wallet theft” only matches the wallet rule. A conditional warning
+to halt withdrawals also matches. No alert establishes an ongoing outage,
+verifies an incident or predicts its effect. Other phrasing, languages or
+missing feeds can leave incidents out. Consult the institution's notices.
+
+These fields are added only to display copies. They do not alter V128
+categories, the paper journal, the analyst meeting or simulation decisions.
+
 ## Preview server capacity
 
 ### Response sizes and freshness

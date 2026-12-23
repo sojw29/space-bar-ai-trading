@@ -1234,6 +1234,47 @@ def check_headline_receipt(page,app):
         expect(page.locator("#articles .story")).to_have_count(1)
 
 
+def check_news_risk_mentions(page,app):
+    response = app.report()
+    feed = response["news"]
+    row = dict(feed["articles"][0],article_id="b"*64,change="NEW",assets=[],
+               title="Crypto exchange halts withdrawals after hot wallet incident",
+               risk_mentions={"WITHDRAWAL_PAUSE":"halts withdrawals","WALLET_INCIDENT":"hot wallet incident"},
+               categories=["OTHER_UNCLASSIFIED"],first_seen_utc=NOW.isoformat(),
+               observed_at_utc=NOW.isoformat(),title_since_utc=NOW.isoformat())
+    feed["articles"] = [row]
+    refresh = page.locator("#refresh")
+    tabs = page.locator("#topics button")
+    story = page.locator("#articles details")
+    note = page.locator("#news-risk-note")
+    with patch.object(app,"report",return_value=response):
+        refresh.tap()
+        expect(story.locator(".tags")).to_have_text("출금 중단 언급 · 지갑 사고 언급")
+        expect(note).to_be_hidden()
+        tabs.nth(2).tap()
+        expect(note).to_be_visible()
+        expect(page.locator("#news-count")).to_have_text("규제·보안 1건")
+        story.locator("summary").tap()
+        expect(story.locator(".risk-mentions div")).to_have_text([
+            "출금 중단 언급 · “halts withdrawals”","지갑 사고 언급 · “hot wallet incident”"])
+        page.locator("#export").click()
+        row.update(title="Exchange resumes withdrawals",change="REVISED")
+        # Stale evidence or an unknown label cannot put this title in the risk tab.
+        row["risk_mentions"] = {"WITHDRAWAL_PAUSE":"halts withdrawals","UNKNOWN":"Exchange"}
+        refresh.tap()
+        expect(page.locator("#report-state-title")).to_contain_text("뉴스")
+        with page.expect_download() as download:
+            page.locator("#json").click()
+        saved = json.loads(download.value.path().read_bytes())["news"]["articles"][0]
+        assert saved["risk_mentions"]["WALLET_INCIDENT"]=="hot wallet incident"
+        page.locator('nav [href="#news"]').click()
+        expect(story).to_have_count(0)
+        tabs.first.tap()
+        expect(note).to_be_hidden()
+        expect(story.locator(".tags")).to_have_count(0)
+        expect(story.locator(".risk-mentions")).to_have_count(0)
+
+
 def check_news_topics(page,app):
     """A title beyond the general cap belongs in both topics, not the report."""
     response = app.report()
@@ -1888,6 +1929,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#topics button").first.click()
             assert page.locator("#articles .story").count()==3
             check_headline_receipt(page,app)
+            check_news_risk_mentions(page,app)
             check_news_topics(page,app)
             check_news_report(page)
             for width in (320,390,768,851,1024,1440):

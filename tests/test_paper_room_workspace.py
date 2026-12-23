@@ -23,6 +23,7 @@ from agents.analysis_app import _analysis_response, _response_encoding
 from agents.historical_ohlcv_quality_v244 import MAX_BARS, read_history
 from agents.paper_room import replay
 from agents.analysis_market_waits import MarketWaits
+from agents.analysis_news import headline_lists
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_folds import chronological_screen
 from agents.paper_room_research import evaluate as research
@@ -924,6 +925,50 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(report["news"]["articles"]),12)
         self.assertEqual(report["news_health"]["accepted"],dict(coindesk=9,cointelegraph=9))
         self.assertFalse(report["news"]["topic_articles"])
+
+    def test_news_risk_mentions_follow_title_without_changing_observer_labels(self):
+        prior = "Crypto exchange Paribu halts withdrawals after hot wallet incident"
+        later = "Crypto exchange Paribu to cover losses after hot wallet theft"
+        def headline(title):
+            feed = self.news_update(lambda source:rss(source,title=title))["news"]
+            return feed["articles"][0]
+        first = headline(prior)
+        self.assertEqual(first["risk_mentions"],{"WITHDRAWAL_PAUSE":"halts withdrawals",
+                                                  "WALLET_INCIDENT":"hot wallet incident"})
+        self.now += timedelta(minutes=5)
+        changed = headline(later)
+        self.assertEqual(changed["change"],"REVISED")
+        self.assertEqual(changed["risk_mentions"],{"WALLET_INCIDENT":"hot wallet theft"})
+        self.assertEqual(changed["categories"],["OTHER_UNCLASSIFIED"])
+        self.assertNotIn("risk_mentions",self.app.news_seen[changed["article_id"]])
+        self.now += timedelta(minutes=5)
+        self.assertNotIn("risk_mentions",headline("Paribu resumes withdrawals"))
+        self.assertIn("WITHDRAWAL_PAUSE",first["risk_mentions"])
+
+    def test_news_risk_mentions_bound_phrases_select_before_cap_and_preserve_input(self):
+        def row(title):
+            return dict(title=title,assets=[],categories=[])
+        for title, phrase in (
+            ("Broker may SUSPEND BTC withdrawals tomorrow","SUSPEND BTC withdrawals"),
+            ("Withdrawals temporarily paused","Withdrawals temporarily paused"),
+            ("Exchange freezes deposits and withdrawals","freezes deposits and withdrawals"),
+            ("Cold-wallet breach reported","Cold-wallet breach"),
+            ("Bridge suffers security breach","security breach"),
+            ("Phishing warning after customer data breach","Phishing"),
+        ):
+            with self.subTest(title=title):
+                inputs = [row("Latest"),row(title),row("Wallet theft")]
+                general, extra = headline_lists(inputs,limit=1)
+                self.assertEqual(general,inputs[:1])
+                self.assertEqual([item["title"] for item in extra],[title])
+                self.assertIn(phrase,extra[0]["risk_mentions"].values())
+                self.assertNotIn("risk_mentions",inputs[1])
+        benign = ["Trading freeze","Bitcoin wallet update","Theft of votes","Suspend security penalty",
+                  "Withdrawal limits increase","Cold wallet deposits","Pause for comment on withdrawals",
+                  "Withdrawals resume","Campaign halts withdrawalsXYZ","Company data center expanded"]
+        general, extra = headline_lists([row(title) for title in benign])
+        self.assertFalse(extra)
+        self.assertFalse(any("risk_mentions" in item for item in general))
 
     def test_news_topics_select_before_limit_and_share_overlapping_titles(self):
         def many(source):
