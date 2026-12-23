@@ -78,7 +78,7 @@ class ObservationLogTests(unittest.TestCase):
     def read(self, now=NOW):
         return observation_status(self.reader.read(lambda:now),now)
 
-    def restart(self, step=288):
+    def restart(self, step=288, *, audited=True):
         observation(self.root,"bybit",145)
         observation(self.root,"bybit",step)
         now = NOW+timedelta(minutes=5*step)
@@ -86,8 +86,103 @@ class ObservationLogTests(unittest.TestCase):
                        observers=dict(bybit=self.paths),clock=lambda:now)
         for key in app.next_attempt:
             app.next_attempt[key] = float("inf")
-        app.update("bybit")
+        if audited:
+            app.update("bybit")
         return app
+
+    def test_late_book_recovers_once_without_replacing_chart_inputs_or_first_report(self):
+        app = self.restart(audited=False)
+        now = app.clock()
+        with patch("agents.analysis_app.fetch_public",return_value=market(288)) as fetch:
+            app.update("market")
+            prior = app.report()
+            self.assertEqual(prior["market"]["model_check"]["status"],"EXPIRED")
+            encoded = json.dumps(prior)
+            self.assertNotIn("_review_rows",encoded)
+            later = now+timedelta(seconds=9)
+            app.clock = lambda:later
+            app.update("bybit")
+            result = app.latest
+            check = result["model_check"]
+            self.assertEqual(check["status"],"VERIFIED")
+            self.assertEqual(check["overlap"],218)
+            self.assertEqual(check["recovery"]["chart_checked_utc"],now.isoformat())
+            self.assertEqual(check["target"]["checked_utc"],later.isoformat())
+            self.assertEqual(result["checked"],later.isoformat())
+            self.assertNotIn("observed_utc",result)
+            for key in ("bars","meeting","technical","studies","metrics"):
+                self.assertIs(result[key],prior["market"][key])
+            self.assertEqual(encoded,json.dumps(prior))
+            self.assertIsNone(app.review_rows)
+            app.update("bybit")
+            self.assertIs(app.latest,result)
+            fetch.assert_called_once_with("BTCUSDT","bybit")
+
+    def test_audit_completing_during_public_fetch_also_triggers_review(self):
+        app = self.restart(219,audited=False)
+        app.pending.add("market")
+        def public(*args):
+            app.update("bybit")
+            self.assertIsNone(app.latest)
+            return market(219)
+        with patch("agents.analysis_app.fetch_public",side_effect=public) as fetch:
+            app.update("market")
+            fetch.assert_called_once()
+        self.assertEqual(app.latest["model_check"]["status"],"VERIFIED")
+        self.assertEqual(app.latest["model_check"]["recovery"]["bars"],219)
+        self.assertFalse(app.pending)
+
+    def test_late_audit_checks_candles_before_the_displayed_200(self):
+        app = self.restart(audited=False)
+        raw = market(288)
+        raw["result"]["list"][-1][5] += 1
+        with patch("agents.analysis_app.fetch_public",return_value=raw) as fetch:
+            app.update("market")
+            prior = app.latest
+            fit = app.training
+            with patch("agents.analysis_app.isolated") as workers:
+                app.update("bybit")
+                app.update("bybit")
+                workers.assert_not_called()
+            fetch.assert_called_once()
+        self.assertIs(app.latest,prior)
+        self.assertIs(app.training,fit)
+        self.assertFalse(app.pending)
+        self.assertFalse(app.chart_incidents)
+
+    def test_late_review_discards_expired_rolled_back_and_superseded_results(self):
+        from agents.analysis_app import model_review
+        app = self.restart(audited=False)
+        start = app.clock()
+        initial = app.training
+        for race in ("expiry","rollback","audit","chart","inference"):
+            app.clock = lambda:start
+            app.observations.clear()
+            with patch("agents.analysis_app.fetch_public",return_value=market(288)) as fetch:
+                app.update("market")
+                prior = app.latest
+                def finish(*args):
+                    self.assertIn("review",app.report()["pending"])
+                    if race=="expiry":
+                        app.clock = lambda:start+timedelta(minutes=5)
+                    elif race=="rollback":
+                        app.clock = lambda:start-timedelta(seconds=1)
+                    elif race=="audit":
+                        app.observations["bybit"] = dict(app.observations["bybit"])
+                    elif race=="chart":
+                        app.latest = dict(prior)
+                    elif race=="inference":
+                        return None,dict(status="UNVERIFIED")
+                    return model_review(*args)
+                with patch("agents.analysis_app.model_review",side_effect=finish) as review:
+                    app.update("bybit")
+                    app.clock = lambda:start
+                    app.update("bybit")
+                    review.assert_called_once()
+                fetch.assert_called_once()
+            self.assertEqual(app.latest,prior)
+            self.assertIs(app.training,initial)
+            self.assertFalse(app.pending or app.failed or app.chart_incidents)
 
     def test_restart_recreates_the_journal_fit_and_never_trains_on_the_signal(self):
         app = self.restart()

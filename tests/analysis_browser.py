@@ -201,7 +201,8 @@ def check_journal_refresh(page, app):
     market = response["market"]
     end = market["close_ms"]
     market["model_check"].update(daily=True,overlap=218,recovery=dict(
-        previous_ms=end-222*300000,through_ms=end-600000,bars=220,indirect=2,history_overlap=54))
+        previous_ms=end-222*300000,through_ms=end-600000,bars=220,indirect=2,history_overlap=54,
+        chart_checked_utc=(NOW-timedelta(seconds=1)).isoformat()))
     for view in (response["market"],response["comparison"]):
         view["observed_utc"] = (NOW-timedelta(seconds=2)).isoformat()
     forecasts = deepcopy(response["observations"]["okx"]["forecasts"])
@@ -222,6 +223,7 @@ def check_journal_refresh(page, app):
         refresh.click()
         expect(home).to_contain_text(matched+" · 시세 자료 공유")
         expect(home).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구 · 직접 관측 외 2봉")
+        expect(home).to_contain_text("시세 확인 21:00:09 → AI 재검토 21:00:10")
         for selector in ("#primary-check","#pair-method"):
             expect(page.locator(selector)).to_contain_text("모의 원장 시세 재사용 · 관측 21:00:08")
         page.locator('nav [href="#meeting"]').click()
@@ -229,6 +231,7 @@ def check_journal_refresh(page, app):
         expect(meeting).to_contain_text("기존 자료 54봉 · 차트 218봉 대조")
         page.locator("#zone").click()
         expect(meeting).to_contain_text("Bybit 예측 기록 12:00:10")
+        expect(meeting).to_contain_text("시세 확인 12:00:09 → AI 재검토 12:00:10")
         page.locator("#zone").click()
         bybit["chart_review"] = "DIFFERENT"
         refresh.click()
@@ -242,6 +245,7 @@ def check_journal_refresh(page, app):
         page.locator("#reissue").click()
         expect(sheet).to_contain_text(matched)
         expect(sheet).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구")
+        expect(sheet).to_contain_text("시세 확인 21:00:09 → AI 재검토 21:00:10")
         expect(page.locator("#report-venues")).to_contain_text("모의 원장 시세 재사용 · 관측 21:00:08")
         page.locator('nav [href="#home"]').click()
         forecasts["latest_record_utc"] = (NOW+timedelta(minutes=5)).isoformat()
@@ -298,7 +302,8 @@ def check_received_chart(page, app):
     page.locator("#reissue").click()
     sheet = page.locator("#sheet").inner_text()
     for field,reason in (("rule","판단 봉"),("model","분류 구간"),("check","검산 시각"),
-                         ("fit","학습 기준"),("input","모델 입력값"),("recovery","복구 구간")):
+                         ("fit","학습 기준"),("input","모델 입력값"),("recovery","복구 구간"),
+                         ("late","재검토의 순서")):
         bad = deepcopy(original)
         view = bad["market"]
         if field=="rule":
@@ -307,6 +312,11 @@ def check_received_chart(page, app):
             view["model_check"]["target"]["end_ms"] += 300000
         elif field=="check":
             view["model_check"]["target"]["checked_utc"] = (NOW-timedelta(minutes=5)).isoformat()
+        elif field=="late":
+            end = view["close_ms"]
+            view["model_check"].update(daily=True,overlap=218,recovery=dict(
+                previous_ms=end-222*300000,through_ms=end-600000,bars=220,indirect=2,history_overlap=54,
+                chart_checked_utc=(NOW+timedelta(seconds=1)).isoformat()))
         elif field=="recovery":
             end = view["close_ms"]
             view["model_check"].update(daily=True,overlap=219,recovery=dict(
