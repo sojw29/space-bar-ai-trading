@@ -140,10 +140,21 @@ async function smoke(){
  Object.assign(workflowStatus,{agent:"QUANT",phase:"PEER_REVIEW",attempted_calls:5,validated_responses:4});
  await writeFile(workflowStatusPath,JSON.stringify(workflowStatus),"utf8");
  await page.locator("#meeting-progress-refresh").click();
- await page.waitForFunction(()=>document.querySelector("#meeting-progress-detail")?.textContent?.includes("QUANT · 상호 검토"));
- assert.match(await page.locator("#meeting-progress-detail").textContent(),/검증된 응답: 4\/7/);
- assert.equal(await page.getByRole("progressbar",{name:"기록된 검증 응답 수"}).evaluate(node=>node.value),4);
- assert.equal(await page.locator('#meeting-progress-stages li[aria-current="step"]').getAttribute("data-stage"),"INFERENCE");
+ // The five-second status refresh clears the panel while checking the file.
+ // Read the detail, count and stage in the same browser task.
+ await page.getByRole("progressbar",{name:"기록된 검증 응답 수"}).waitFor();
+ const reviewProgress=await page.waitForFunction(()=>{
+  const detail=document.querySelector("#meeting-progress-detail")?.textContent;
+  if(!detail?.includes("QUANT · 상호 검토"))return false;
+  const bar=document.querySelector("#meeting-progress-count");
+  return {detail,value:bar.hidden?null:bar.value,
+   stage:document.querySelector('#meeting-progress-stages li[aria-current="step"]')?.dataset.stage};
+ });
+ const review=await reviewProgress.jsonValue();
+ await reviewProgress.dispose();
+ assert.match(review.detail,/검증된 응답: 4\/7/);
+ assert.equal(review.value,4);
+ assert.equal(review.stage,"INFERENCE");
 
  workflowStatus.updated_at_utc=new Date(Date.now()-6*60000).toISOString();
  await writeFile(workflowStatusPath,JSON.stringify(workflowStatus),"utf8");
