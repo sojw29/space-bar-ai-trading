@@ -216,6 +216,8 @@ class WorkspaceTests(unittest.TestCase):
         self.app.chart_incidents = {}
         self.app.news_deadlines = {}
         self.app.pending = set()
+        self.app.deferred = {}
+        self.app.late_receipts = {}
         self.app.next_attempt = dict(market=0, news=0, reference=0)
 
     def update(self, raw):
@@ -1106,6 +1108,105 @@ class WorkspaceTests(unittest.TestCase):
             self.app.pending.clear()
             self.app.report()
             self.assertEqual(worker.call_count,2)
+
+    def test_worker_start_failure_does_not_strand_charts_or_skip_other_jobs(self):
+        self.app.public = self.app.compare_okx = True
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            worker.return_value.start.side_effect = [RuntimeError("private details"), None, None, None]
+            with self.assertLogs("agents.analysis_app",level="WARNING") as messages:
+                report = self.app.report()
+            self.assertNotIn("private",str(messages.output)+json.dumps(report))
+            self.assertEqual(report["refresh_deferred"],["market"])
+            self.assertEqual(report["refresh_retry_ms"],15000)
+            self.assertEqual(report["pending"],["news","reference"])
+            self.assertFalse(report["failed"] or report["chart_incidents"] or report["market_waits"])
+            self.assertEqual(self.app.next_attempt,dict(market=0,reference=130,news=400))
+            tick.return_value = 114.999
+            for _ in range(20):
+                self.assertEqual(self.app.report()["pending"],["news","reference"])
+            self.assertEqual(worker.call_count,3)
+            tick.return_value = 115
+            for _ in range(10):
+                report = self.app.report()
+                self.assertFalse(report["refresh_deferred"])
+                self.assertIsNone(report["refresh_retry_ms"])
+                self.assertEqual(report["pending"],["market","news","reference"])
+            self.assertEqual(worker.call_count,4)
+            self.assertEqual(self.app.next_attempt["market"],145)
+            self.update(market())
+            self.assertEqual(self.app.report()["status"],"CURRENT")
+
+    def test_worker_start_repeated_failure_respects_venue_pause_and_prior_chart(self):
+        self.update(market())
+        self.now += timedelta(minutes=5)
+        self.app.public = True
+        self.app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),self.app.clock,100)
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread",side_effect=OSError("private")) as worker, \
+                self.assertLogs("agents.analysis_app",level="WARNING") as messages:
+            for when in (100,101,115,116):
+                tick.return_value = when
+                report = self.app.report()
+                self.assertEqual(report["refresh_deferred"],["news"])
+                self.assertEqual(report["news_health"]["status"],"DELAYED")
+                self.assertEqual(report["refresh_retry_ms"],15000 if when in (100,115) else 14000)
+                self.assertFalse(report["pending"])
+                self.assertIs(report["market"],self.app.latest)
+                self.assertEqual(report["status"],"DELAYED")
+                self.assertEqual(report["market_waits"]["bybit"]["remaining_seconds"],400-when)
+            self.assertEqual(worker.call_count,2)
+            self.assertNotIn("private",str(messages.output))
+            worker.side_effect = None
+            tick.return_value = 130
+            self.assertEqual(self.app.report()["pending"],["news"])
+            tick.return_value = 400
+            self.assertEqual(self.app.report()["pending"],["market","news"])
+            self.assertEqual(worker.call_count,4)
+
+    def test_worker_start_unavailable_audit_hides_old_receipt_until_verified(self):
+        view = self.waiting_journal()
+        self.app.observers["bybit"].read.return_value = view
+        with patch("agents.analysis_app.monotonic",return_value=122) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            worker.return_value.start.side_effect = [RuntimeError(),None]
+            with self.assertLogs("agents.analysis_app",level="WARNING"):
+                report = self.app.report()
+            self.assertEqual(report["refresh_deferred"],["bybit"])
+            self.assertFalse(report["pending"])
+            self.assertEqual(report["observations"]["bybit"],{"status":"UNVERIFIED"})
+            self.assertIsNone(report["journal_refresh_ms"])
+            self.assertNotIn("bybit",self.app.observations)
+            tick.return_value = 137
+            report = self.app.report()
+            self.assertEqual(report["pending"],["bybit"])
+            self.assertNotIn("forecasts",report["observations"]["bybit"])
+            self.app.update("bybit")
+            self.assertEqual(self.app.report()["observations"]["bybit"]["status"],"CURRENT")
+            self.app.observers["bybit"].read.assert_called_once()
+
+    def test_worker_start_failure_preserves_one_local_recovery_and_http_deadline(self):
+        self.now += timedelta(seconds=20)
+        self.app.public = True
+        self.app.observers = {"bybit":Mock()}
+        book = dict(checked=self.now.isoformat(),incident=None,close_ms=int(NOW.timestamp())//300*300000)
+        self.app.observations = {"bybit":book}
+        self.app.late_receipts["market"] = self.now
+        self.app.next_attempt.update(bybit=200,market=130,news=400)
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch.object(self.app,"_observed_window_locked",return_value=True), \
+                patch("agents.analysis_app.Thread") as worker:
+            worker.return_value.start.side_effect = [RuntimeError(),None]
+            with self.assertLogs("agents.analysis_app",level="WARNING"):
+                self.assertEqual(self.app.report()["refresh_deferred"],["market"])
+            self.assertIn("market",self.app.late_receipts)
+            tick.return_value = 115
+            self.assertEqual(self.app.report()["pending"],["market"])
+            self.assertFalse(self.app.late_receipts)
+            self.assertEqual(self.app.next_attempt["market"],130)
+            options = worker.call_args.kwargs["kwargs"]
+            self.assertTrue(options["local_only"])
+            self.assertIs(options["expected_audit"],book)
 
     def test_venue_limits_throttle_only_that_chart_and_recover_once(self):
         self.app.public = self.app.compare_okx = True

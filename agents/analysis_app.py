@@ -57,6 +57,7 @@ AUDIT_OFFSET = POLL_OFFSET + 7
 # A verified, waiting journal can bring one local audit forward per close.
 # Leave time for the scheduled write. Public retry deadlines are independent.
 AUDIT_INTERVAL = 30
+WORKER_RETRY = 15
 JOURNAL_SETTLE = 8
 JOURNAL_CHECK_OFFSET = RECORD_OFFSET + JOURNAL_SETTLE
 logger = logging.getLogger(__name__)
@@ -313,6 +314,7 @@ class Research:
         self.observations = {}
         self.next_attempt.update({venue: 0 for venue in self.observers})
         self.pending = set()
+        self.deferred = {}
         self.failed = set()
         self.market_waits = MarketWaits()
         self.chart_incidents = {}
@@ -529,6 +531,8 @@ class Research:
                 if age >= timedelta(0) else None
         if "news" in self.failed or (self.news and not feed):
             status = "UNAVAILABLE"
+        elif "news" in self.deferred:
+            status = "DELAYED"
         elif not feed:
             status = "PENDING" if self.public else "DISABLED"
         elif age >= timedelta(minutes=5):
@@ -704,7 +708,7 @@ class Research:
                         waits[venue] = dict(reason="POLL_SCHEDULE", source="SCHEDULE",
                                             remaining_seconds=ceil(self.audit_after-tick))
                     continue
-                if key not in self.pending:
+                if key not in self.pending and tick >= self.deferred.get(key, 0):
                     early = tick < self.next_attempt[key]
                     if early:
                         # The audit can outlast the five-second head start.
@@ -718,20 +722,30 @@ class Research:
                         continue
                     # Once per close, allow an in-flight audit to supply the
                     # chart or report a rate limit. Never extend this budget.
-                    if venue in paired and venue in self.pending and tick < self.audit_until:
+                    if venue in paired and (venue in self.pending or venue in self.deferred) and tick < self.audit_until:
                         continue
+                    options = {"local_only":True} if local_only else {}
+                    if early:
+                        options["expected_audit"] = self.observations[venue]
+                    # update() must take this same lock to publish or finish.
+                    # Only a started job can consume an attempt or a late receipt.
+                    try:
+                        Thread(target=self.update, args=(key,), kwargs=options, daemon=True).start()
+                    except (RuntimeError, OSError) as exc:
+                        self.deferred[key] = tick + WORKER_RETRY
+                        if key in self.observers:
+                            self.observations.pop(key, None)
+                        logger.warning("Refresh deferred for %s (%s)", key, type(exc).__name__)
+                        continue
+                    self.deferred.pop(key, None)
                     self.pending.add(key)
                     self.late_receipts.pop(key, None)
                     if not early:
                         self.next_attempt[key] = tick + interval
-                    options = {"local_only":True} if local_only else {}
-                    if early:
-                        options["expected_audit"] = self.observations[venue]
-                    Thread(target=self.update, args=(key,), kwargs=options, daemon=True).start()
             comparison = self.comparison(active, reference_current)
             observations = {}
             for venue in self.observers:
-                if venue in self.failed:
+                if venue in self.failed or venue in self.deferred:
                     observations[venue] = {"status":"UNVERIFIED"}
                 elif venue not in self.observations:
                     observations[venue] = {"status":"PENDING"}
@@ -749,10 +763,13 @@ class Research:
             refresh = None
             if self.public and active and (not self.compare_okx or reference_current):
                 refresh = self.journal_refresh_ms(observations, age, tick)
+            retry_ms = min((ceil((due-tick)*1000) for due in self.deferred.values() if due > tick),
+                           default=None)
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
+                        refresh_deferred=sorted(self.deferred), refresh_retry_ms=retry_ms,
                         market_waits=waits, journal_refresh_ms=refresh,
                         chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,

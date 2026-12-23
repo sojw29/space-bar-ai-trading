@@ -563,6 +563,21 @@ def check_exclusion_links(page, app, original):
     reload_chart()
 
 
+def check_refresh_recovery(page, app):
+    response = deepcopy(app.report())
+    assert not response["pending"]
+    response.update(refresh_deferred=["bybit","news","unknown"],refresh_retry_ms=2500)
+    notice = page.locator("#notice")
+    with patch.object(app,"report",return_value=response):
+        page.locator("#refresh").click()
+        expect(notice).to_contain_text("서버 갱신 지연 · 뉴스, Bybit 원장")
+        expect(notice).not_to_contain_text("unknown")
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
+        response.update(refresh_deferred=[],refresh_retry_ms=None)
+        expect(notice).not_to_contain_text("서버 갱신 지연",timeout=8000)
+        expect(page.locator("#health")).to_have_text("확정봉 확인")
+
+
 def check_journal_refresh(page, app):
     """Only the audit changes. Keep the current meeting and any issued report intact."""
     response = deepcopy(app.report())
@@ -1833,6 +1848,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")
             assert page.locator("#agents .analyst").count()==6
             check_idle_clock(page)
+            check_refresh_recovery(page,app)
             check_price_comparison(page,app)
             check_journal_refresh(page,app)
             check_received_chart(page,app)
