@@ -734,6 +734,7 @@ def check_resolved_forecast(page, app, paths):
     expect(times.first).to_contain_text("12:00 → 12:30")
     expect(times.last).to_contain_text("12:05 → 12:35")
     assert windows.evaluate("e=>e.scrollWidth<=e.clientWidth")
+    assert select.evaluate("e=>e.scrollWidth<=e.clientWidth")
     panel = page.locator("#forward-exclusions")
     expect(panel.locator("summary")).to_contain_text("5구간 중 3구간 제외")
     panel.locator("summary").tap()

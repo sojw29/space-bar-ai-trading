@@ -1577,8 +1577,8 @@ function forwardWindows(f) {
     }
     select.value=stamp?String(stamp):''
     const votes=Object.entries(row.decisions).map(([name,v])=>name+' '+decision[v]).join(' · ')
-    body.innerHTML='<p>판단 봉 마감 '+time(row.close_ms)+' '+zone+' · 예측 기록 '+time(row.recorded_utc,true,true).slice(11)+
-      '</p><div class="window-pair"><div><b>학습 기준 · 참고용</b>'+windowPrice(row.training)+
+    body.innerHTML='<p>판단 봉 마감 '+time(row.close_ms)+' '+zone+' <span class="issue-time">예측 기록 '+time(row.recorded_utc,true,true).slice(11)+
+      '</span></p><div class="window-pair"><div><b>학습 기준 · 참고용</b>'+windowPrice(row.training)+
       '</div><div><b>원장 기준 · 채점에 사용</b>'+windowPrice(row.scored)+'</div></div>'+
       '<p>'+votes+'<br>결과 관측 '+time(row.observed_utc,true,true)+' '+zone+'</p>'
   }
