@@ -355,8 +355,15 @@ export function gapLines(g,format) {
   lines.push('가격 복구 확인 '+format(g.received_utc,true,true)+' · 마감 후 '+
     number((Date.parse(g.received_utc)-g.close_ms)/1000,1)+'초')
   const excluded=g.excluded_signals_ms
-  if (excluded) lines.push(excluded.length?'채점 제외 '+excluded.length+'구간 · 판단 봉 마감 '+
-    excluded.map(t=>format(t).slice(5)).join(' / '):'현재까지 이 봉을 포함한 채점 제외 구간 없음')
+  if (excluded) {
+    const day=format(g.close_ms).slice(0,10)
+    const clocks=excluded.map(t=>{
+      const stamp=format(t)
+      return stamp.startsWith(day)?stamp.slice(11):stamp.slice(5)
+    })
+    lines.push(clocks.length?'채점 제외 '+clocks.length+'구간 · 판단 봉 마감 '+clocks.join(' / '):
+      '현재까지 이 봉을 포함한 채점 제외 구간 없음')
+  }
   return lines
 }
 
