@@ -26,7 +26,7 @@ from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
 from agents.analysis_market_waits import MarketWaits, chart_failure
-from agents.analysis_news import NewsRequests
+from agents.analysis_news import NewsRequests, headline_lists
 from agents.analysis_observers import ObservationLog, ballot_version, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
 from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars, fetch_public, indicators_from_bars
@@ -491,7 +491,8 @@ class Research:
                      accepted={source:counts[source] for source in states})
         if all(status in ("INVALID", "UNAVAILABLE") for status in states.values()):
             return check, None
-        feed = dict(sources=result["sources"], articles=result["articles"][:12],
+        articles, extra = headline_lists(result["articles"])
+        feed = dict(sources=result["sources"], articles=articles, topic_articles=extra,
                     observed=check["checked"], degraded=result["degraded"])
         return check, feed
 
@@ -500,9 +501,12 @@ class Research:
         check = self.news_check or {}
         if feed:
             age = now-datetime.fromisoformat(feed["observed"])
-            items = [a for a in feed["articles"] if
-                     now-MAX_AGE <= datetime.fromisoformat(a["published_claim_utc"]) <= now]
-            feed = dict(feed, articles=items) if age >= timedelta(0) else None
+            def eligible(rows):
+                return [a for a in rows if
+                        now-MAX_AGE <= datetime.fromisoformat(a["published_claim_utc"]) <= now]
+            items = eligible(feed["articles"])
+            feed = dict(feed, articles=items, topic_articles=eligible(feed.get("topic_articles", ()))) \
+                if age >= timedelta(0) else None
         if "news" in self.failed or (self.news and not feed):
             status = "UNAVAILABLE"
         elif not feed:

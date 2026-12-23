@@ -255,9 +255,12 @@
           <button aria-pressed="true">전체</button><button aria-pressed="false">BTC 언급</button><button aria-pressed="false">규제·보안</button>
         </div>
       </div>
-      <p id="feeds">출처별 검증 건수는 수집 당시 기준입니다. 최근 24시간 내 기사 중 최대 12건을 표시하며 제목으로 분류합니다. 매매 판단에는 사용하지 않습니다.</p>
+      <p id="feeds">최근 24시간 내 수집한 제목을 분류해 탭마다 최신 12건까지 표시합니다. 검증 건수는 수집 당시 기준이며 매매 판단에는 사용하지 않습니다.</p>
       <p id="news-detail"></p>
       <div id="sources" aria-label="최근 수집 결과"></div>
+      <div id="news-selection" role="status" hidden>
+        <strong id="news-count"></strong><span id="news-mix"></span>
+      </div>
       <div id="articles"></div>
     </section>
   </div>

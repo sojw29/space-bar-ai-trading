@@ -1689,7 +1689,7 @@ authenticity, settlement quality or a profitable spread.
 ## Headline availability
 
 The workspace reuses the paper observer's source, timestamp, category
-and evidence checks before selecting up to 12 articles. The home card
+and evidence checks before selecting up to 12 articles per tab. The home card
 shows the collection time of the displayed list. The news page also
 shows the latest checked source states and a separate check time if an
 outage left an older list on screen. The report freezes news, venue observations,
@@ -1699,8 +1699,10 @@ JSON export, `asof` is the server time. The browser estimates
 time since the request started, so a device sleeping through a refresh
 can still age out data. This estimate includes request latency.
 
-The printed summary and JSON count all eligible headlines before topic
-filters. `news_health.server_status` retains the last server result.
+The printed summary and JSON use the unfiltered general list of up to 12
+eligible headlines. The summary counts this list by publisher. It can
+differ from both the selected topic and the latest source checks.
+`news_health.server_status` retains the last server result.
 `news_health.status` describes availability at report creation. A lost
 connection or pending resume check marks enabled news `OFFLINE`. The
 page flags previous source checks while disconnected or delayed. The
@@ -1749,11 +1751,21 @@ or failed source does not contribute new headlines. The waits apply
 only to this process's web reads. Paper observation evidence, trading
 inputs and the news coverage gate remain unchanged.
 
-The news page filters the current list locally. **BTC 언급** uses
+The news page applies each topic to the whole verified collection before
+the 12-title display limit. **BTC 언급** uses
 explicit Bitcoin or BTC mentions from V128. **규제·보안** uses the
 regulation and exchange security categories. The original headline stays
 in its source language. Unclassified titles remain in the full list.
 These filters have no effect on the brief, report, model or strategy.
+
+The analysis API keeps the latest 12 titles in `news.articles` and adds
+only the older matches needed for the two topic lists to
+`news.topic_articles` (at most 24 more). A match for both topics appears
+once in the response. Both lists retain newest-first order and expire at
+the same 24-hour boundary, including after a failed refresh. Switching
+topics makes no extra request. The active count and publisher breakdown
+refer to the visible titles. The home brief still uses the first three
+general titles. Topic-only titles stay out of report downloads.
 
 ## Preview server capacity
 

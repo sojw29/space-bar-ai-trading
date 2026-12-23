@@ -923,6 +923,37 @@ class WorkspaceTests(unittest.TestCase):
         report = self.news_update(many)
         self.assertEqual(len(report["news"]["articles"]),12)
         self.assertEqual(report["news_health"]["accepted"],dict(coindesk=9,cointelegraph=9))
+        self.assertFalse(report["news"]["topic_articles"])
+
+    def test_news_topics_select_before_limit_and_share_overlapping_titles(self):
+        def many(source):
+            if source=="coindesk":
+                return rss(source,title="Market update")
+            titles = ["Market update"]*11+["Bitcoin exchange hack"]+["BTC"]*14+["SEC"]*14
+            items = []
+            for i,title in enumerate(titles):
+                raw = rss(source,title=f"{title} {i}",published=NOW-timedelta(minutes=i+1),count=2)
+                item = raw.split(b"<channel>")[1].split(b"</channel>")[0]
+                items.append(item.replace(b"/article",f"/article-{i}".encode()))
+            return b"<rss><channel>"+b"".join(items)+b"</channel></rss>"
+        first = self.news_update(many)
+        self.assertEqual(first["news_health"]["accepted"],dict(coindesk=1,cointelegraph=40))
+        feed = first["news"]
+        self.assertEqual(len(feed["articles"]),12)
+        self.assertFalse(any(article["assets"] for article in feed["articles"]))
+        extra = feed["topic_articles"]
+        self.assertEqual([row["title"] for row in extra],
+                         ["Bitcoin exchange hack 11"]+[f"BTC {i}" for i in range(12,23)]+
+                         [f"SEC {i}" for i in range(26,37)])
+        self.assertEqual(len({row["article_id"] for row in feed["articles"]+extra}),35)
+        self.now += timedelta(hours=24,minutes=-12)
+        retained = self.news_update(lambda source:b"invalid")
+        self.assertEqual(retained["news_health"]["status"],"UNAVAILABLE")
+        self.assertEqual(retained["news"]["topic_articles"],extra[:1])
+        self.now += timedelta(microseconds=1)
+        self.assertEqual(self.app.report()["news"]["topic_articles"],[])
+        self.assertEqual(len(extra),23)
+        self.assertEqual(self.news_update(lambda source:rss(source,count=0))["news"]["topic_articles"],[])
 
     def test_news_outage_preserves_last_verified_headlines_until_expiry(self):
         self.assertEqual(self.app.report()["news_health"]["status"],"DISABLED")
