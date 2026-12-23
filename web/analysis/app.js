@@ -1009,8 +1009,15 @@ function backtest() {
 const publishers={coindesk:'CoinDesk',cointelegraph:'Cointelegraph',theblock:'The Block'}
 const categories={MONETARY_POLICY:'통화 정책',INFLATION:'인플레이션',REGULATION:'규제',ETF:'ETF',
   EXCHANGE_SECURITY:'보안',TOKEN_SUPPLY:'토큰 공급',NETWORK:'네트워크'}
+const riskLabels={WITHDRAWAL_PAUSE:'출금 중단',WALLET_INCIDENT:'지갑 사고',BREACH:'보안 침해',PHISHING:'피싱'}
+function riskMentions(item) {
+  return Object.entries(riskLabels).flatMap(([code,label])=>{
+    const phrase=item.risk_mentions?.[code]
+    return typeof phrase==='string' && phrase.trim() && item.title.includes(phrase)?[{label,phrase}]:[]
+  })
+}
 const topics=[()=>true, item=>item.assets.includes('BTC'),
-  item=>item.categories.some(c=>c==='REGULATION' || c==='EXCHANGE_SECURITY')]
+  item=>item.categories.some(c=>c==='REGULATION' || c==='EXCHANGE_SECURITY') || riskMentions(item).length>0]
 let topic=0
 const feedLabels={OK:'정상',PARTIAL:'일부 수집',STALE:'기간 초과',EMPTY:'기사 없음',INVALID:'검증 실패',UNAVAILABLE:'응답 없음'}
 const newsLabels={OK:'수집 완료',PARTIAL:'일부 출처만 확인',DELAYED:'갱신 지연',EMPTY:'최근 기사 없음',
@@ -1084,7 +1091,7 @@ function hasHeadlineReceipt(item,feed) {
     (item.change!=='NEW' || first===seen) && (item.change!=='REVISED' || title===seen)
 }
 
-function headlineReceipt(item) {
+function headlineReceipt(item,mentions) {
   const panel=document.createElement('div')
   panel.className='story-receipt'
   const status=document.createElement('b')
@@ -1100,6 +1107,19 @@ function headlineReceipt(item) {
   const note=document.createElement('p')
   note.textContent='앱 첫 확인은 연속으로 수집한 기록의 시작입니다. 게시처 표기는 실제 최초 공개 시각과 다를 수 있습니다.'
   panel.append(status,times,note)
+  if (mentions.length) {
+    const evidence=document.createElement('div')
+    evidence.className='risk-mentions'
+    for (const {label,phrase} of mentions) {
+      const line=document.createElement('div')
+      line.textContent=label+' 언급 · “'+phrase+'”'
+      evidence.append(line)
+    }
+    const context=document.createElement('p')
+    context.textContent='제목에서 찾은 표현입니다. 사고 발생 여부와 현재 상태는 해당 기관의 공식 공지를 확인하세요.'
+    evidence.append(context)
+    panel.append(evidence)
+  }
   return panel
 }
 
@@ -1131,6 +1151,7 @@ function news(force=false) {
   $('news-selection').hidden=!items.length
   $('news-count').textContent=$('topics').children[topic].textContent+' '+matches.length+'건'
   $('news-mix').textContent=headlineSources(matches)
+  $('news-risk-note').hidden=topic!==2 || !items.length
   const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
     DELAYED:'뉴스 갱신이 지연되고 있습니다.',EMPTY:feed?.degraded?'확인한 출처에서 표시할 기사가 없습니다.':''}
@@ -1142,6 +1163,7 @@ function news(force=false) {
       (data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.')
     if (items.length && !list.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
     for (const item of list) {
+      const mentions=riskMentions(item)
       const receipt=el.id==='articles' && hasHeadlineReceipt(item,feed)
       const node=document.createElement(receipt?'details':'div')
       const heading=document.createElement(receipt?'summary':'div')
@@ -1154,7 +1176,8 @@ function news(force=false) {
         heading.append(part)
       }
       if (el.id==='articles') {
-        const labels=[...item.assets,...item.categories.map(c=>categories[c]).filter(Boolean)]
+        const labels=[...item.assets,...item.categories.map(c=>categories[c]).filter(Boolean),
+          ...mentions.map(m=>m.label+' 언급')]
         if (labels.length) {
           const tags=document.createElement('small')
           tags.className='tags'
@@ -1171,7 +1194,7 @@ function news(force=false) {
           badge.textContent=titleState.REVISED
           heading.querySelector('strong').append(badge)
         }
-        node.append(headlineReceipt(item))
+        node.append(headlineReceipt(item,mentions))
       }
       el.append(node)
       if (focused && focused===node.dataset.receipt) heading.focus({preventScroll:true})
