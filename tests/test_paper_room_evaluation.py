@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from agents.analysis_accounts import snapshot, snapshot_id
 from agents.analysis_app import Research
-from agents.analysis_evaluation import evaluate
+from agents.analysis_evaluation import _ballot, _vote_outcomes, evaluate
 from agents.paper_room_advisors import CLASSES, TRAIN_BARS, label, train
 from agents.paper_room_delayed import historical
 from agents.paper_room_vote_bounds import joint_vote_limits
@@ -56,11 +56,13 @@ class ForecastEvaluationTests(unittest.TestCase):
             r["volume"] = 0.
         result = evaluate(rows,now=NOW)
         self.assertEqual(result["agents"]["ORBIT"],dict(scored=0,directional=0,
-                         brier=None,frequency_brier=None,positive_grids=None,class_errors=None))
+                         brier=None,frequency_brier=None,positive_grids=None,class_errors=None,
+                         vote_outcomes=None))
         self.assertEqual(result["agents"]["ATLAS"]["scored"],7)
         self.assertEqual(result["windows"],7)
         score = result["periods"][0]["agents"]["ORBIT"]
         self.assertEqual(score["reasons"],{"MISSING_FEATURE":7})
+        self.assertIsNone(score["vote_outcomes"])
         self.assertIsNone(score["class_errors"])
         for direction in score["directions"].values():
             self.assertIsNone(direction["peak_probability"])
@@ -96,6 +98,20 @@ class ForecastEvaluationTests(unittest.TestCase):
                 votes = [model.predict(rows[i-54:i+1]) for i in indices]
                 agent = period["agents"][model.name]
                 self.assertEqual(agent["reasons"],Counter(v["reason"] for v in votes))
+                table = agent["vote_outcomes"]
+                expected = Counter()
+                for index,vote in zip(indices,votes):
+                    probabilities = vote["probabilities"]
+                    if probabilities is None:
+                        continue
+                    kind = vote["decision"]
+                    if kind=="WAIT":
+                        winner = max(CLASSES,key=probabilities.get)
+                        kind = "NEUTRAL_CLASS" if winner=="WAIT" else "WEAK_"+winner
+                    expected[kind,label(rows,index+1)] += 1
+                for kind,row in table["rows"].items():
+                    self.assertEqual(row,{k:expected[kind,k] for k in CLASSES})
+                self.assertEqual(sum(table["shortfalls"].values()),agent["reasons"].get("WEAK_MARGIN",0))
                 scores = [(v["probabilities"],label(rows,i+1)) for i,v in zip(indices,votes)
                           if v["probabilities"] is not None]
                 self.assertEqual(agent["scored"],len(scores))
@@ -120,6 +136,13 @@ class ForecastEvaluationTests(unittest.TestCase):
                                        for _,t in scores for k in CLASSES)/len(scores))
 
         for name, agent in result["agents"].items():
+            table = agent["vote_outcomes"]
+            parts = [p["agents"][name]["vote_outcomes"] for p in result["periods"]]
+            for kind,row in table["rows"].items():
+                for side,number in row.items():
+                    self.assertEqual(number,sum(t["rows"][kind][side] for t in parts))
+            for key,value in table["shortfalls"].items():
+                self.assertEqual(value,sum(t["shortfalls"][key] for t in parts))
             for side, detail in agent["class_errors"].items():
                 for field, value in detail.items():
                     expected = sum(p["agents"][name]["class_errors"][side][field] *
@@ -127,6 +150,30 @@ class ForecastEvaluationTests(unittest.TestCase):
                     self.assertAlmostEqual(value, expected)
             for field in ("brier","frequency_brier"):
                 self.assertAlmostEqual(sum(row[field] for row in agent["class_errors"].values()),agent[field])
+
+    def test_weak_votes_distinguish_unrounded_thresholds_and_stable_tie_order(self):
+        cases = [
+            (.48,.27,.25,"WEAK_LONG","probability_only"),
+            (.46,.50,.04,"WEAK_SHORT","lead_only"),
+            (.44,.44,.12,"WEAK_LONG","both"),
+            (.40,.20,.40,"WEAK_LONG","both"),
+        ]
+        for up,down,flat,kind,reason in cases:
+            vote = dict(reason="WEAK_MARGIN",decision="WAIT",
+                        probabilities=dict(WAIT=flat,SHORT=down,LONG=up))
+            self.assertEqual(_ballot(vote),(kind,reason))
+        vote["probabilities"] = dict(LONG=.55,SHORT=.35,WAIT=.10)
+        with self.assertRaisesRegex(ValueError,"FORECAST_ABSTENTION_MISMATCH"):
+            _ballot(vote)
+
+    def test_equal_ballot_totals_cannot_hide_wrong_outcomes_or_missing_shortfalls(self):
+        agent = dict(scored=1,directional=0,class_errors={
+            side:dict(observed_frequency=float(side=="LONG")) for side in CLASSES})
+        counts = Counter({("WEAK_LONG","SHORT"):1,"both":1})
+        with self.assertRaisesRegex(ValueError,"FORECAST_BALLOT_OUTCOME_MISMATCH"):
+            _vote_outcomes(agent,counts)
+        with self.assertRaisesRegex(ValueError,"FORECAST_BALLOT_MISMATCH"):
+            _vote_outcomes(agent,Counter({("WEAK_SHORT","LONG"):1}))
 
     def test_score_equivalence_alone_cannot_hide_conflicting_class_means(self):
         rows = history(TRAIN_BARS+15)
@@ -153,6 +200,7 @@ class ForecastEvaluationTests(unittest.TestCase):
         agents = evaluate(rows,now=NOW)["periods"][0]["agents"]
         for agent in agents.values():
             self.assertEqual(agent["reasons"],{"INSUFFICIENT_TRAINING":7})
+            self.assertIsNone(agent["vote_outcomes"])
             self.assertIsNone(agent["class_errors"])
             self.assertEqual(agent["scored"],0)
             for d in agent["directions"].values():

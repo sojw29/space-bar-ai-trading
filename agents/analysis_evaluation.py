@@ -99,6 +99,47 @@ def _record_directions(directions, vote):
             row["peak_lead"] = lead
 
 
+_BALLOTS = ("LONG", "SHORT", "NEUTRAL_CLASS", "WEAK_LONG", "WEAK_SHORT")
+_SHORTFALLS = ("probability_only", "lead_only", "both")
+
+
+def _ballot(vote):
+    """Explain an already verified vote, before looking at its outcome."""
+    if vote["probabilities"] is None:
+        return None, None
+    if vote["reason"] == "DIRECTIONAL":
+        return vote["decision"], None
+    if vote["reason"] == "NEUTRAL_CLASS":
+        return "NEUTRAL_CLASS", None
+    probabilities = vote["probabilities"]
+    first, second, _ = sorted(CLASSES, key=probabilities.get, reverse=True)
+    low = probabilities[first] < .50
+    narrow = probabilities[first] - probabilities[second] < .10
+    if vote["reason"] != "WEAK_MARGIN" or first == "WAIT" or not (low or narrow):
+        raise ValueError("FORECAST_ABSTENTION_MISMATCH")
+    reason = "both" if low and narrow else "probability_only" if low else "lead_only"
+    return "WEAK_" + first, reason
+
+
+def _vote_outcomes(agent, counts):
+    """Reconcile the decision rows and observed classes on scored windows only."""
+    n = agent["scored"]
+    rows = {kind: {side: counts[kind, side] for side in CLASSES} for kind in _BALLOTS}
+    shortfalls = {key: counts[key] for key in _SHORTFALLS}
+    totals = {key: sum(row.values()) for key, row in rows.items()}
+    if (sum(totals.values()) != n or totals["LONG"] + totals["SHORT"] != agent["directional"]
+            or totals["WEAK_LONG"] + totals["WEAK_SHORT"] != sum(shortfalls.values())):
+        raise ValueError("FORECAST_BALLOT_MISMATCH")
+    if not n:
+        return None
+    for side in CLASSES:
+        observed = sum(row[side] for row in rows.values()) / n
+        if not isclose(observed, agent["class_errors"][side]["observed_frequency"],
+                       rel_tol=0, abs_tol=1e-12):
+            raise ValueError("FORECAST_BALLOT_OUTCOME_MISMATCH")
+    return dict(rows=rows, shortfalls=shortfalls)
+
+
 def _fit_diagnostics(rows, count, run, pooled):
     """Recheck ballots by training period against the frozen seven-grid replay."""
     # DailyModels reuses the replay's cached fits. Do not touch live models
@@ -108,6 +149,7 @@ def _fit_diagnostics(rows, count, run, pooled):
         raise ValueError("INVALID_FIT_COUNT")
     rows = tuple(MappingProxyType(row) for row in rows)
     periods = []
+    combined_ballots = {name: Counter() for name in FEATURES}
     for offset in range(0, count, DAY_BARS):
         start = TRAIN_BARS + offset
         stop = min(start + DAY_BARS, TRAIN_BARS + count)
@@ -128,6 +170,7 @@ def _fit_diagnostics(rows, count, run, pooled):
         outcomes = Counter()
         scores = PairedScores(daily.references)
         reasons = {name: Counter() for name in FEATURES}
+        ballots = {name: Counter() for name in FEATURES}
         for i in range(start, stop):
             window = rows[i-HISTORY+1:i+1]
             votes = []
@@ -139,6 +182,13 @@ def _fit_diagnostics(rows, count, run, pooled):
                 votes.append(vote)
             outcome = label(rows, i+1)
             outcomes[outcome] += 1
+            for vote in votes:
+                kind, shortfall = _ballot(vote)
+                if kind:
+                    counts = ballots[vote["agent"]]
+                    counts[kind, outcome] += 1
+                    if shortfall:
+                        counts[shortfall] += 1
             scores.add(dict(votes=votes, training_sha256=panel.training_sha256), outcome)
         agents = {}
         for name, score in scores.report().items():
@@ -146,6 +196,8 @@ def _fit_diagnostics(rows, count, run, pooled):
             agents[name]["reasons"] = dict(reasons[name])
             agents[name]["directions"] = directions[name]
             agents[name]["class_errors"] = class_errors(score, scores.samples[name], daily.references)
+            agents[name]["vote_outcomes"] = _vote_outcomes(agents[name], ballots[name])
+            combined_ballots[name].update(ballots[name])
             if score["directional"] != sum(d["votes"] for d in directions[name].values()):
                 raise ValueError("FORECAST_DIRECTION_MISMATCH")
         periods.append(dict(first_close_ms=rows[start]["timestamp_ms"]+INTERVAL_MS,
@@ -164,7 +216,7 @@ def _fit_diagnostics(rows, count, run, pooled):
             if value != total[key] and (value is None or total[key] is None or
                     not isclose(value, total[key], rel_tol=0, abs_tol=1e-12)):
                 raise ValueError("FORECAST_SCORE_MISMATCH")
-    return periods
+    return periods, combined_ballots
 
 
 def evaluate(rows, *, now):
@@ -191,9 +243,10 @@ def evaluate(rows, *, now):
                      for name in FEATURES})
         for g in groups
     ]
-    periods = _fit_diagnostics(rows, count, run, pooled)
+    periods, ballots = _fit_diagnostics(rows, count, run, pooled)
     for name, total in pooled.items():
         total["class_errors"] = _pooled_errors(periods, groups, name, total)
+        total["vote_outcomes"] = _vote_outcomes(total, ballots[name])
     return dict(input_sha256=run["input_sha256"], bars=len(rows), daily_fits=run["daily_fits"],
                 first_close_ms=rows[TRAIN_BARS]["timestamp_ms"] + INTERVAL_MS,
                 last_close_ms=rows[-pending-1]["timestamp_ms"] + INTERVAL_MS,

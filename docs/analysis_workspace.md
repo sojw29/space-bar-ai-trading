@@ -1058,6 +1058,28 @@ Different analysts can have different denominators. Missing all
 forecasts yields no comparison. Mean gaps alone do not measure
 calibration at individual probability levels.
 
+**판단별 실제 결과** uses the same analyst and training period. Read each
+row across to see the later price moves (up, neutral, down). The first
+two rows count actual directional votes. The remaining rows separate
+neutral-first abstentions from a leading long or short probability that
+missed a voting requirement. Ties follow the existing LONG, SHORT, WAIT
+order. The counts use the unrounded probabilities at issuance. The
+three shortfall counts are mutually exclusive: below 50% only, below
+the 10 percentage point lead only, or below both. There is no simulated
+fill or profitability measure attached to these counts.
+
+The JSON includes `vote_outcomes` for each model in `agents` and in
+`periods[].agents`. A null table means no probabilities were scored.
+In `rows`, the keys `LONG`, `SHORT`, `NEUTRAL_CLASS`, `WEAK_LONG` and
+`WEAK_SHORT` separate those five cases. The inner keys are the observed
+classes. The sum of the last two rows equals the sum of `shortfalls`
+(`probability_only`, `lead_only`, `both`). The server reconciles row totals
+with the scored and directional counts and column totals with the observed
+frequencies. Missing inputs, insufficient training and pending outcomes
+contribute no entries. The frozen report covers all models and periods
+and omits empty rows in print. Selections on the backtest page do not
+filter the exported JSON.
+
 In `agents.<name>.class_errors` each class contributes its mean squared
 error against a binary outcome indicator. The three terms sum to the
 existing multiclass Brier score. The same calculation uses the original

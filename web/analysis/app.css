@@ -454,7 +454,18 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .class-result dl{margin:14px 0 0;border-top:1px solid var(--border);padding-top:8px;font-size:12px}
 .class-result dl div{display:flex;justify-content:space-between;gap:8px;margin-top:5px}
 .class-result dd{margin:0;font-weight:600}
-#report-evaluation,#report-class-errors{break-inside:avoid}
+#report-evaluation,#report-class-errors,#report-ballots>div{break-inside:avoid}
+#ballot-outcomes{margin:18px 0 8px}
+.ballot-results{table-layout:fixed;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ballot-results caption{text-align:left;font-weight:700;font-size:14px;padding:10px 0}
+.ballot-results th{position:static;word-break:keep-all}
+.ballot-results th:first-child{width:36%}
+.ballot-results :is(th,td){padding:9px 6px}
+.ballot-results tbody th{font-weight:500;background:none;color:inherit}
+.ballot-results tbody tr.empty{color:#687589}
+.ballot-results tbody tr:not(.empty) td:last-child{font-weight:700;background:#edf3ff;color:#244db1}
+.ballot-shortfall{background:#fff6e6;color:#75490a;padding:9px 12px;margin:8px 0;line-height:1.6;border-radius:7px}
+@media(max-width:540px){#report-ballots :is(th,td){padding:8px 2px;font-size:12px}}
 #report-class-errors{margin:12px 0;font-size:13px}
 @media(max-width:960px){:is(#class-comparison,#forward-classes){grid-template-columns:1fr;gap:9px}}
 #fit-warning{margin-top:10px;background:#fff6dc;color:#8c5400;padding:10px 14px;border-radius:10px}
@@ -477,14 +488,14 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #evaluation-body summary{cursor:pointer;color:#2855d8;font-weight:600}
 #evaluation-body details p{margin-top:10px}
 #evaluation table{table-layout:fixed;white-space:normal;overflow-wrap:anywhere}
-#evaluation th:first-child{width:14%}
-#evaluation th:nth-child(2){width:12%}
+#evaluation .scroll th:first-child{width:14%}
+#evaluation .scroll th:nth-child(2){width:12%}
 #evaluation .baseline{color:#526487}
 #evaluation .mobile-count{display:none}
 @media(max-width:850px){
   #evaluation th,#evaluation td{padding:8px 2px;font-size:12px}
-  #evaluation th:first-child{width:19%}
-  #evaluation .loss-divider,#evaluation tr>:nth-child(2){display:none}
+  #evaluation .scroll th:first-child{width:19%}
+  #evaluation .loss-divider,#evaluation .scroll tr>:nth-child(2){display:none}
   #evaluation .mobile-count,#evaluation .baseline,#evaluation td small{display:block;margin-top:4px;font-size:11px;color:#596780}
 }
 #rounds ol,.model-cards,.score-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:16px 0;padding:0}
@@ -695,6 +706,9 @@ dialog::backdrop{background:#16233a69}
   #sheet .report-chart{margin:10px 0}
   #sheet .report-chart .sparkline{height:90px;margin:8px 0 4px}
   .trend-range{margin-top:6px;padding:6px 8px}
+  #sheet #report-ballots :is(caption,th,td){padding:3px 6px;font-size:11px}
+  #sheet #report-ballots p{font-size:11px;line-height:1.4;margin:5px 0}
+  #sheet #report-ballots .ballot-shortfall{padding:4px 6px}
   #sheet #report-trials :is(th,td){padding:4px 8px;font-size:11px}
   #sheet #report-trials p{font-size:11px;line-height:1.4;margin:4px 0}
   #sheet .impact-note{margin:6px 0;padding:5px 10px}

@@ -596,6 +596,24 @@ def check_touch_chart(page):
     assert page.evaluate("document.body.scrollWidth<=innerWidth")
 
 
+def check_ballot_table(container, name, agent, *, compact=False):
+    table = container.locator(".ballot-results").filter(has_text=name)
+    result = agent["vote_outcomes"]
+    if result is None:
+        expect(table).to_have_count(0)
+        return
+    expected = []
+    for kind in ("LONG","SHORT","NEUTRAL_CLASS","WEAK_LONG","WEAK_SHORT"):
+        row = result["rows"][kind]
+        values = [row[k] for k in ("LONG","WAIT","SHORT")]
+        if not compact or sum(values):
+            expected.append(values+[sum(values)])
+    actual = table.locator("tbody tr").evaluate_all("""rows=>rows.map(row=>
+        [...row.querySelectorAll('td')].filter(c=>c.clientWidth>0).map(c=>Number(c.textContent.replaceAll(',',''))))""")
+    assert actual==expected and sum(row[-1] for row in actual)==agent["scored"]
+    assert table.locator("th,td").evaluate_all("cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)")
+
+
 def check_report_layout(page, report):
     prices = report["closes_6h"]
     zone = page.locator("#zone").inner_text()
@@ -657,7 +675,7 @@ def check_report_layout(page, report):
     size = page.viewport_size
     for width in (320,390,540,541,1024):
         page.set_viewport_size({"width":width,"height":820})
-        assert page.locator("#report-trials, #report-trials :is(th,td), .report-chart, .trend-range, "
+        assert page.locator("#report-trials, #report-trials :is(th,td), #report-ballots :is(th,td), .report-chart, .trend-range, "
                             "#report-journal-news, #report-journal-news .journal-news, "
                             "#report-risk, #report-risk article, #report-venues, #report-polls, "
                             "#report-polls :is(article,.poll-summary,.forecast-clock), "
@@ -1311,6 +1329,8 @@ def run_workspace(observers,mobile_webkit):
                         class_panel=page.locator("#class-comparison")
                         assert class_panel.locator(".class-result").count()==3
                         assert "16개 중 15개 채점" in page.locator("#class-coverage").inner_text()
+                        panel = page.locator("#ballot-outcomes")
+                        check_ballot_table(panel,"ORBIT",app.evaluation["periods"][1]["agents"]["ORBIT"])
                         assert class_panel.locator(".class-result").first.locator(".class-bar b").all_text_contents()==[
                             "43.53%", "0.00%", "48.06%"]
                         assert class_panel.locator(".class-result").first.locator("dd").all_text_contents()==[
@@ -1336,9 +1356,10 @@ def run_workspace(observers,mobile_webkit):
                         assert "투표 불가 2 / 2구간" in orbit.inner_text()
                         assert "채점 303개" in orbit.inner_text()
                         assert "전체 · ORBIT · 304개 중 303개 채점" in page.locator("#class-coverage").inner_text()
+                        check_ballot_table(panel,"ORBIT",app.evaluation["agents"]["ORBIT"])
                         assert "47.52%" in class_panel.locator(".observed").first.inner_text()
                         page.locator("#evaluation summary").click()
-                        assert page.locator("#evaluation tbody tr").count()==7
+                        assert page.locator("#evaluation .scroll tbody tr").count()==7
                         table = page.locator("#evaluation .scroll")
                         for font in (["","DejaVu Sans"] if width==851 else [""]):
                             table.evaluate("(el,font)=>el.style.fontFamily=font",font)
@@ -1458,6 +1479,8 @@ def run_workspace(observers,mobile_webkit):
             assert "합의 불가" not in page.locator("#report-models").inner_text()
             assert report["market"]["model_check"]["used_for_book"] is False
             assert report["evaluation"]==app.evaluation
+            for name,agent in report["evaluation"]["agents"].items():
+                check_ballot_table(page.locator("#report-ballots"),name,agent,compact=True)
             assert "결과 확인 304개" in page.locator("#report-evaluation").inner_text()
             assert "ORBIT · 303개 채점 · 상승 +0.00175" in page.locator("#report-class-errors").inner_text()
             assert "상승 합의 불가 0 / 2구간" in page.locator("#report-evaluation").inner_text()
