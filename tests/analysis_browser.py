@@ -1192,6 +1192,49 @@ def check_rejected_exit(page, app):
     page.locator('nav [href="#meeting"]').click()
 
 
+def check_news_topics(page,app):
+    """A title beyond the general cap belongs in both topics, not the report."""
+    response = app.report()
+    news = response["news"]
+    story = news["articles"][0]
+    news["articles"] = [dict(story,title=f"Market {n}",assets=[],categories=[]) for n in range(12)]
+    extra = dict(story,title="Bitcoin exchange hack",assets=["BTC"],categories=["EXCHANGE_SECURITY"],
+                 source="theblock",published_claim_utc=(NOW-timedelta(hours=23,minutes=59)).isoformat())
+    news["topic_articles"] = [extra]
+    tabs = page.locator("#topics button")
+    selection = page.locator("#news-selection")
+    rows = page.locator("#articles .story")
+    with patch.object(app,"report",return_value=response):
+        page.locator("#refresh").click()
+        expect(selection).to_contain_text("전체 12건")
+        expect(rows).to_have_count(12)
+        for i in (1,2):
+            tabs.nth(i).tap()
+            expect(rows).to_have_count(1)
+            expect(rows).to_contain_text(extra["title"])
+            expect(selection).to_contain_text("The Block 1건")
+        expect(page.locator("#brief .story")).to_have_count(3)
+        expect(page.locator("#brief")).not_to_contain_text(extra["title"])
+        page.locator("#export").click()
+        expect(page.locator("#report-news")).to_contain_text("전체 목록 기준 · CoinDesk 12건")
+        with page.expect_download() as download:
+            page.locator("#json").click()
+        report = json.loads(download.value.path().read_bytes())
+        assert report["news"]["articles"]==news["articles"] and "topic_articles" not in report["news"]
+        page.locator('nav [href="#news"]').click()
+        page.evaluate("() => {window.wall=Date.now;Date.now=()=>window.wall()+65000}")
+        try:
+            expect(rows).to_have_count(0)
+            expect(selection).to_contain_text("규제·보안 0건")
+            expect(page.locator("#news-mix")).to_be_empty()
+        finally:
+            page.evaluate("() => {Date.now=window.wall;delete window.wall}")
+        expect(rows).to_have_count(1)
+        tabs.first.tap()
+    page.locator("#refresh").click()
+    expect(rows).to_have_count(3)
+
+
 def check_news_report(page):
     def download_report():
         with page.expect_download() as download:
@@ -1201,7 +1244,9 @@ def check_news_report(page):
     page.get_by_role("button",name="BTC 언급").click()
     # Wall time can advance while a sleeping device pauses performance.now().
     page.evaluate("() => {window.originalWall=Date.now;Date.now=()=>window.originalWall()+305000}")
-    expect(page.locator("#news-detail")).to_contain_text("갱신 지연 · 표시 2건")
+    expect(page.locator("#news-detail")).to_contain_text("갱신 지연 · 이전 수집")
+    expect(page.locator("#news-count")).to_have_text("BTC 언급 1건")
+    expect(page.locator("#news-mix")).to_have_text("CoinDesk 1건")
     expect(page.locator("#sources .warning")).to_contain_text("CoinDesk 이전 확인")
     expect(page.locator("#articles .story")).to_have_count(1)
     page.locator("#export").click()
@@ -1753,6 +1798,7 @@ def run_workspace(observers,mobile_webkit):
                 app.news_check = dict(checked=NOW.isoformat(),sources={"coindesk":"UNAVAILABLE"})
             page.locator("#refresh").click()
             expect(page.locator("#news-status")).to_contain_text("수집 실패")
+            expect(page.locator("#news-status")).to_contain_text("이전 수집")
             assert "onerror" in page.locator("#brief").inner_text()
             page.locator('nav [href="#news"]').click()
             assert "CoinDesk 응답 없음" in page.locator("#sources .warning").inner_text()
@@ -1799,6 +1845,7 @@ def run_workspace(observers,mobile_webkit):
             assert page.locator("#articles .story").count()==1
             page.locator("#topics button").first.click()
             assert page.locator("#articles .story").count()==3
+            check_news_topics(page,app)
             check_news_report(page)
             for width in (320,390,768,851,1024,1440):
                 resize(page,{"width":width,"height":850})

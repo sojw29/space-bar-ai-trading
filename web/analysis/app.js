@@ -1046,33 +1046,50 @@ function viewTime() {
 }
 
 const freshnessMs=300000, headlineAgeMs=86400000
-function visibleNews(now=viewTime()) {
-  const feed=data.news, check=data.news_health
-  const items=(feed?.articles||[]).filter(a=>{
+function eligibleHeadlines(rows,now) {
+  return rows.filter(a=>{
     const age=now-Date.parse(a.published_claim_utc)
     return age>=0 && age<=headlineAgeMs
   })
+}
+
+function headlineSources(items) {
+  return Object.entries(publishers).flatMap(([key,label])=>{
+    const n=items.filter(item=>item.source===key).length
+    return n?[label+' '+n+'건']:[]
+  }).join(' · ')
+}
+
+function visibleNews(now=viewTime()) {
+  const feed=data.news, check=data.news_health
+  // Topic-only overflow is for the local filters, never the general report.
+  const {topic_articles, ...general}=feed||{}
+  const items=eligibleHeadlines(general.articles||[],now)
   let status=check.status
   if (status!=='DISABLED' && (lost || checking)) status='OFFLINE'
   else if (feed && status!=='UNAVAILABLE') {
     if (now-Date.parse(feed.observed)>=freshnessMs) status='DELAYED'
     else if (!items.length) status='EMPTY'
   }
-  return {news:feed?{...feed,articles:items}:null,
+  return {news:feed?{...general,articles:items}:null,
     news_health:{...check,server_status:check.status,status}}
 }
 
 let shownNews
 function news(force=false) {
-  const {news:feed,news_health:check}=visibleNews()
+  const now=viewTime()
+  const {news:feed,news_health:check}=visibleNews(now)
   const items=feed?.articles||[]
+  const matches=topic?items.concat(eligibleHeadlines(data.news?.topic_articles||[],now))
+    .filter(topics[topic]).slice(0,12):items
   const {status}=check
-  const key=JSON.stringify([check,items,feed?.observed,data.pending.includes('news'),zone,topic])
+  const key=JSON.stringify([check,items,topic?matches:null,feed?.observed,data.pending.includes('news'),zone,topic])
   if (!force && shownNews===key) return
   shownNews=key
   const state=newsState(check,feed)
   const label=$('news-status')
-  label.textContent=state+(feed?' · '+time(feed.observed,false):'')
+  const retained=items.length && ['UNAVAILABLE','DELAYED','OFFLINE'].includes(status)
+  label.textContent=state+(feed?' · '+(retained?'이전 수집 ':'')+time(feed.observed,false):'')
   label.classList.toggle('warning',feed?.degraded || ['OFFLINE','DELAYED','UNAVAILABLE','PARTIAL'].includes(status))
   $('sources').replaceChildren()
   for (const {text,warning} of sourceResults(check)) {
@@ -1081,18 +1098,20 @@ function news(force=false) {
     source.classList.toggle('warning',warning)
     $('sources').append(source)
   }
-  $('news-detail').textContent=[state,feed?'표시 '+items.length+'건':'',feed?'표시 자료 '+time(feed.observed)+' '+$('zone').textContent:'',
+  $('news-detail').textContent=[state,feed?(retained?'이전 수집 ':'수집 ')+time(feed.observed)+' '+$('zone').textContent:'',
     check.checked && check.checked!==feed?.observed?'출처 확인 '+time(check.checked)+' '+$('zone').textContent:''].filter(Boolean).join(' · ')
+  $('news-selection').hidden=!items.length
+  $('news-count').textContent=$('topics').children[topic].textContent+' '+matches.length+'건'
+  $('news-mix').textContent=headlineSources(matches)
   const emptyMessage={UNAVAILABLE:'뉴스를 확인할 수 없습니다. 다음 수집을 기다리고 있습니다.',
     DISABLED:'이 환경에서는 뉴스 수집을 사용하지 않습니다.',OFFLINE:'연결 후 다시 확인하세요.',
     DELAYED:'뉴스 갱신이 지연되고 있습니다.',EMPTY:feed?.degraded?'확인한 출처에서 표시할 기사가 없습니다.':''}
-  for (const [el,count] of [[$('brief'),3],[$('articles'),12]]) {
+  for (const [el,list] of [[$('brief'),items.slice(0,3)],[$('articles'),matches]]) {
     el.replaceChildren()
     if (!items.length) el.textContent=emptyMessage[status]||
       (data.pending.includes('news')?'뉴스를 수집하고 있습니다.':'최근 24시간 내 확인된 헤드라인이 없습니다.')
-    const matches=el.id==='articles'?items.filter(topics[topic]):items
-    if (items.length && !matches.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
-    for (const item of matches.slice(0,count)) {
+    if (items.length && !list.length) el.textContent='수집한 제목 중 이 조건에 맞는 기사가 없습니다.'
+    for (const item of list) {
       const node=document.createElement('div')
       node.className='story'
       for (const [tag,text] of [['strong',publishers[item.source]],['span',item.title],['small',time(item.published_claim_utc).slice(5)]]) {
@@ -2211,7 +2230,7 @@ function nextClockChange(now) {
   }
   if (data.news) {
     consider(Date.parse(data.news.observed)+freshnessMs)
-    for (const item of data.news.articles) {
+    for (const item of data.news.articles.concat(data.news.topic_articles||[])) {
       const published=Date.parse(item.published_claim_utc)
       consider(published)
       consider(published+headlineAgeMs+1)
@@ -2693,6 +2712,7 @@ function showReport() {
   const check=frozen.news_health
   $('report-news').textContent='뉴스 · '+newsState(check,feed)+
     (feed?' · '+feed.articles.length+'건 · 수집 '+time(feed.observed)+' '+$('zone').textContent:'')+
+    (feed?.articles.length?' · 전체 목록 기준 · '+headlineSources(feed.articles):'')+
     ' · 매매 판단에 미사용'
   const sources=sourceResults(check)
   $('report-feeds').hidden=!sources.length

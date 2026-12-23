@@ -1,4 +1,4 @@
-"""Workspace-only RSS transport diagnostics. Never change paper observer evidence."""
+"""Workspace-only RSS display and transport. Never change paper observer evidence."""
 from http.client import HTTPException
 from math import ceil, inf
 from time import monotonic
@@ -6,6 +6,28 @@ from urllib.error import HTTPError
 
 from agents.analysis_market_waits import http_wait, transport_reason
 from agents.paper_room_news import fetch_rss
+
+
+def headline_lists(articles, limit=12):
+    """Build the general list and the union of extra titles needed for each filter.
+
+    Input is already verified, deduplicated and sorted newest first. An older
+    omitted item will expire before any newer item it could displace.
+    """
+    btc = risk = 0
+    extra = []
+    for index, article in enumerate(articles):
+        bitcoin = btc < limit and "BTC" in article["assets"]
+        security = risk < limit and any(
+            label in ("REGULATION","EXCHANGE_SECURITY") for label in article["categories"])
+        if bitcoin or security:
+            btc += bitcoin
+            risk += security
+            if index >= limit:
+                extra.append(article)
+        if btc == risk == limit:
+            break
+    return articles[:limit], extra
 
 
 class NewsRequests:
