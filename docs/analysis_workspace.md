@@ -1575,6 +1575,31 @@ status. It consumes the internal version before encoding the response.
 Standalone report providers without this metadata use the same digest
 calculation on demand.
 
+### Reviewing a scored forecast on the chart
+
+**최근 채점** cycles newest first through the verified Bybit decisions
+visible in the selected range, drawn from the journal's latest 12 scored
+windows. Try 12 hours for a wider selection. The count can be smaller
+than the number of ballots or directional proposals. A vote to wait can
+have a scored probability distribution.
+
+For each decision the card compares the two opens 5 and 35 minutes
+after its close, using the forward ledger and excluding the training
+window. **결과 확인** gives the time of the direct receipt at or after
+the final close 40 minutes after the decision. The observed class is
+neutral for absolute changes up to 0.19%. The table shows the original
+probability assigned to the observed class and each analyst's single
+multiclass Brier score. Sum the squared differences between the three
+unrounded probabilities and the one-hot outcome. Lower is better on
+that observation. A missing distribution has two dashes. These numbers
+do not measure profit or trade success.
+
+The chart checks the seven-bar schedule, all nine direct closes, ballot
+times and decisions, both open prices, the outcome and the latest
+journal summary. Missing or inconsistent evidence hides the optional
+score view. It uses the existing window comparison, chart and ballots,
+without fetching data, changing the forecast or writing to the ledger.
+
 ## Optional OKX price comparison
 
 Use `--public --compare-okx` to compare the Bybit perpetual with

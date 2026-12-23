@@ -57,6 +57,7 @@
           <span id="chart-counts"></span>
           <div>
             <button id="jump-proposal" aria-controls="candle" title="최근 규칙 방향 제안부터 이전 제안으로 이동" hidden></button>
+            <button id="jump-scored" aria-controls="candle" title="최근 12개 채점 구간 중 화면에 있는 판단을 최신순으로 보기" hidden></button>
             <button id="jump-recovered" aria-controls="candle" hidden>복구 봉 보기</button>
           </div>
         </div>
@@ -70,6 +71,7 @@
             </div>
           </div>
           <div id="candle-values" role="status" aria-atomic="true"></div>
+          <div id="candle-outcome" role="status" aria-atomic="true" hidden></div>
           <div id="candle-ballot" role="status" aria-atomic="true" hidden></div>
           <div id="candle-links" role="group" aria-label="채점 제외 근거" hidden></div>
         </div>

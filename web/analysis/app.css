@@ -92,6 +92,12 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #candle-values span:nth-child(5){grid-column:1/-1}
 #candle-values .bar-source{grid-column:1/-1;color:#46536c}
 #candle-values .bar-source.recovered{color:#914700;font-weight:650}
+#candle-outcome{margin-top:10px;border-radius:9px;padding:10px;background:#fff;color:#435371;font-size:12px;line-height:1.55;word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#candle-outcome b{display:block;font-size:13px;color:#183365}
+#candle-outcome table{margin:7px 0;white-space:normal}
+#candle-outcome :is(th,td){position:static;background:none;color:inherit;font-size:12px;text-align:right;padding:3px 0;border-bottom:1px solid #e5ebf5}
+#candle-outcome th:first-child{text-align:left}
+#candle-outcome thead{color:#254994}
 #candle-ballot{display:grid;border-top:1px solid #d0dcf4;padding-top:8px;margin-top:9px;gap:3px;font-size:12px;line-height:1.55;color:#485975}
 #candle-ballot b{color:#1c3877;font-size:13px}
 #candle-ballot.gap,.report-chart .trend-gap{background:#fff7e9;border:1px solid #edd6b1;border-radius:8px;padding:10px;color:#744506;word-break:keep-all;overflow-wrap:anywhere}
@@ -110,7 +116,8 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #candle-links span:first-child{font-weight:700;margin-right:auto}
 #tip{line-height:1.45}
 #chart-coverage>div{display:flex;gap:6px;flex-wrap:wrap}
-#jump-proposal{color:#2446ae;background:#eaf0ff;border-radius:9px;font-weight:650;padding:4px 11px;min-height:38px}
+#jump-proposal,#jump-scored{color:#2446ae;background:#eaf0ff;border-radius:9px;font-weight:650;padding:4px 11px;min-height:38px}
+#jump-scored{color:#34445f;background:#eef2f7}
 #chart-coverage{order:4;display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin:-6px 0 12px;font-size:12px;color:#51617b;line-height:1.6}
 #jump-recovered{color:#894400;background:#fff3dc;border-radius:9px;font-weight:650;padding:4px 11px;min-height:38px}
 #jump-recovered:before{content:"";width:7px;height:7px;background:#c6690c;transform:rotate(45deg)}

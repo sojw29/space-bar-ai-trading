@@ -391,6 +391,74 @@ def check_idle_clock(page):
         }""")
 
 
+def check_chart_outcome(page, app, original):
+    """Match the two delayed opens to the original ballot, including abstentions."""
+    response = deepcopy(original)
+    book = response["observations"]["bybit"]
+    bars = response["market"]["bars"]
+    end = book["close_ms"]
+    close = end-8*300000
+    older,current = book["chart_ballots"]
+    issued = (NOW-timedelta(minutes=40)).isoformat()
+    observed = (NOW-timedelta(seconds=2)).isoformat()
+    ballot = dict(older,close_ms=close,recorded_utc=issued)
+    book.update(observations=9,backfilled=0,chart_coverage=dict(bars=9,recovered_close_ms=[]),
+                chart_ballots=[ballot,older,current],chart_gaps=[],
+                recent_closes=[dict(close_ms=close+i*300000,direct=True) for i in range(9)])
+    book["delayed"] = dict(response["observations"]["okx"]["delayed"],first_signal_ms=close-300000)
+    decisions = {k:v["decision"] for k,v in ballot["votes"].items()}
+    start,stop = bars[-7]["open"],bars[-1]["open"]
+    move = stop/start-1
+    target = "LONG" if move>.0019 else "SHORT" if move<-.0019 else "WAIT"
+    window = dict(start_ms=close+300000,end_ms=end-300000,start_open=start,end_open=stop,
+                  target=target,move_pct=100*move)
+    details = dict(recorded_utc=issued,observed_utc=observed,decisions=decisions)
+    row = dict(close_ms=close,scored=window,training=window,**details)
+    f = book["forecasts"]
+    f.update(matured=1,last=dict(signal_ms=close-300000,**window,**details),
+             window_comparison=dict(changed=0,reversals=0,recent=[row]))
+    refresh = page.locator("#refresh")
+    jump = page.locator("#jump-scored")
+    outcome = page.locator("#candle-outcome")
+    def reload_chart():
+        with page.expect_response("**/api/analysis"):
+            refresh.click()
+        expect(refresh).to_be_enabled()
+    with patch.object(app,"report",return_value=response):
+        reload_chart()
+        expect(jump).to_have_text("최근 채점 1건")
+        jump.tap()
+        expect(page.locator("#candle-values")).to_contain_text("20:20 마감")
+        expect(outcome).to_contain_text("시가 20:25")
+        expect(outcome).to_contain_text("20:55")
+        expect(outcome).to_contain_text("결과 확인 21:00")
+        expect(outcome).to_contain_text(f"{100*move:+.4f}%" if move else "0.0000%")
+        for name,vote in ballot["votes"].items():
+            p = vote["probabilities"]
+            loss = sum((value-int(k==target))**2 for k,value in p.items())
+            cells = outcome.locator("tbody tr").filter(has_text=name).locator("td")
+            expect(cells).to_have_text([f"{100*p[target]:.1f}%",f"{loss:.4f}"])
+        page.locator("#later").tap()
+        expect(outcome).to_be_hidden()
+        jump.press("Enter")
+        expect(outcome).to_be_visible()
+        # Prices and ballot version stay unchanged while the assessment changes.
+        for field,bad in (("start_open",start+1),("end_ms",end),("move_pct",100*move+1)):
+            value = window[field]
+            window[field] = bad
+            reload_chart()
+            expect(jump).to_be_hidden()
+            expect(page.locator("#jump-proposal")).to_be_visible()
+            window[field] = value
+        reload_chart()
+        expect(jump).to_be_visible()
+        row["recorded_utc"] = observed
+        reload_chart()
+        expect(jump).to_be_hidden()
+        expect(page.locator("#chart-counts")).to_be_visible()
+    reload_chart()
+
+
 def check_exclusion_links(page, app, original):
     """The 20:05 gap covers both 19:25 and 20:00 on the seven-bar grid."""
     response = deepcopy(original)
@@ -545,8 +613,9 @@ def check_journal_refresh(page, app):
         expect(source).to_have_text("20:50 마감 · 직접 관측")
         expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
         page.locator("#dismiss").tap()
-        # A retry at the next close is unrelated. Drop only the optional detail.
+        check_chart_outcome(page,app,response)
         check_exclusion_links(page,app,response)
+        # A retry at the next close is unrelated. Drop only the optional detail.
         original_time = gap["last_failure_utc"]
         gap["last_failure_utc"] = (NOW-timedelta(seconds=10)).isoformat()
         refresh.click()
