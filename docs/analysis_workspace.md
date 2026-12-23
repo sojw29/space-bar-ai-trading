@@ -207,17 +207,32 @@ no credentials or account identifiers.
   window reports its standalone display mode. Availability depends on
   the browser, device, gateway and OS settings. Opening from the home
   screen can require owner authentication again.
-- The service worker claims clients on activation. It only supplies a
-  static 503 document on a transport failure for a same-origin GET
-  navigation to the app root without a query string. Its reconnect link
-  starts at home. Login responses, server errors, assets and API
-  requests are never replaced with a cached view. No offline analysis,
-  background trading, or persistent session is provided by the worker.
+- The service worker claims clients on activation. It supplies a 503
+  recovery page only for a transport failure during a same-origin GET
+  navigation to the root without a query. Login responses, server errors,
+  assets and API requests pass through unchanged. A fresh nonce restricts
+  the page to its own style and recovery code. No application data,
+  credentials or reports are cached by the worker.
+- On a network reconnect, foreground return or back-forward cache restore,
+  the visible recovery page checks the same-origin root with one
+  uncached HEAD request. The server marks the static response with
+  `X-Space-Bar-Workspace: 1` without running analysis or opening a session.
+  This marker identifies the app response only. It does not authenticate
+  the owner or establish that live prices are available. Gateways that
+  strip the marker or disallow HEAD require manual reconnection.
+- Only a marked HTTP 200 triggers a reload. The check does not follow
+  redirects and stops on interruption, backgrounding or a six-second
+  timeout. There is no periodic polling from the recovery page.
+  **다시 연결** retries the navigation directly, including owner login if
+  needed. Recognized menu fragments reopen their view. An unknown or
+  changed fragment returns home. Reopening a report creates a new report
+  from the latest response. Previous unsaved state cannot be restored.
 - The browser regression uses an isolated local origin, a synthetic
   HttpOnly owner cookie and a protected manifest. Chromium checks that
   the browser actually retrieved and parsed it. Both engines exercise
   simulated prompt events, a dropped navigation, an empty Cache Storage,
-  reconnection and an unchanged 401. These checks cannot certify an OS
+  automatic and manual route recovery, a gateway page without the marker,
+  a redirect and an unchanged 401. These checks cannot certify an OS
   installation or the production behavior of a preview login gateway.
 
 ### Public chart request limits
