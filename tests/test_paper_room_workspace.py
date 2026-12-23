@@ -988,6 +988,21 @@ class WorkspaceTests(unittest.TestCase):
             tick.return_value=15
             self.assertIn("market",self.app.report()["pending"])
 
+    def test_new_close_gives_the_local_audit_one_bounded_head_start(self):
+        self.app.public = True
+        self.app.observers = {"bybit":Mock()}
+        self.app.next_attempt["bybit"] = 0
+        self.update(market())
+        with patch("agents.analysis_app.monotonic",return_value=10) as tick, \
+                patch("agents.analysis_app.Thread"):
+            self.app.report()
+            self.app.pending.clear()
+            self.now += timedelta(minutes=5)
+            tick.return_value=310
+            self.assertNotIn("market",self.app.report()["pending"])
+            tick.return_value=315
+            self.assertIn("market",self.app.report()["pending"])
+
     def test_optional_renderer_is_local_and_integrity_checked(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

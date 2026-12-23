@@ -198,6 +198,8 @@ def check_journal_refresh(page, app):
     """Only the audit changes. Keep the current meeting and any issued report intact."""
     response = deepcopy(app.report())
     bybit = response["observations"]["bybit"]
+    for view in (response["market"],response["comparison"]):
+        view["observed_utc"] = (NOW-timedelta(seconds=2)).isoformat()
     forecasts = deepcopy(response["observations"]["okx"]["forecasts"])
     bybit.update(status="CURRENT", incident=None, recovery=None, failures=0,
                  forecasts=forecasts, chart_review="MATCHED")
@@ -214,7 +216,9 @@ def check_journal_refresh(page, app):
         expect(home).to_contain_text("이 봉의 기록 대기 중")
         latest["signal_ms"] = signal
         refresh.click()
-        expect(home).to_contain_text(matched)
+        expect(home).to_contain_text(matched+" · 시세 자료 공유")
+        for selector in ("#primary-check","#pair-method"):
+            expect(page.locator(selector)).to_contain_text("모의 원장 시세 재사용 · 관측 21:00:08")
         page.locator('nav [href="#meeting"]').click()
         expect(meeting).to_contain_text(matched)
         page.locator("#zone").click()
@@ -231,6 +235,7 @@ def check_journal_refresh(page, app):
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         page.locator("#reissue").click()
         expect(sheet).to_contain_text(matched)
+        expect(page.locator("#report-venues")).to_contain_text("모의 원장 시세 재사용 · 관측 21:00:08")
         page.locator('nav [href="#home"]').click()
         forecasts["latest_record_utc"] = (NOW+timedelta(minutes=5)).isoformat()
         refresh.click()
@@ -256,6 +261,15 @@ def check_received_chart(page, app):
     """A malformed chart must never replace the previous report or price."""
     original = app.report()
     price = page.locator("#price").inner_text()
+    for key in ("market","comparison"):
+        early = deepcopy(original)
+        early[key]["observed_utc"] = (NOW-timedelta(minutes=5)).isoformat()
+        with patch.object(app,"report",return_value=early):
+            page.locator("#refresh").click()
+            expect(page.locator("#notice")).to_contain_text("모의 원장 시세의 관측 시각")
+            assert page.locator("#price").inner_text()==price
+        page.locator("#refresh").click()
+        page.locator("#health.good").wait_for()
     bad = deepcopy(original)
     bad["market"]["studies"]["points"][0]["rsi14"] = 55.
     with patch.object(app,"report",return_value=bad):

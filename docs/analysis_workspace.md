@@ -170,11 +170,33 @@ requests to that chart for the lifetime of this process.
 An enabled local observer can also report a rate limit. After verifying
 its journal of poll attempts, the preview respects the remaining part of
 the same five-minute wait from the last failed poll. Re-reading the
-incident does not restart the timer. On the first workspace request, a
-chart with a matching observer can defer its first public read until the
-local check finishes, for up to five seconds. A response already in flight
-can still arrive. The independent observer runs on its original schedule.
-The web app cannot change that schedule or create missing receipts.
+incident does not restart the timer. Once per five-minute close, the
+scheduler allows an in-flight audit of the matching venue up to five
+seconds from the first page poll before admitting a separate chart read.
+An HTTP request already in flight can still finish. The web app cannot
+change the observer schedule or create missing receipts.
+
+When the audit has at least 200 continuous candles, the chart can use
+the latest 200–220 rows from the same venue. The latest close must be
+directly observed in the current slot and the audit must have no pending
+failure. Earlier rows can include warm-up and recovered candles. A short
+Bybit window that could lose the model training overlap falls back to
+the public endpoint. The chart still validates the candles, checks
+previously published prices and recomputes the indicators and meeting.
+An unavailable local window leaves public reads subject to all existing
+wait deadlines. A validation conflict rejects the update.
+
+New Bybit observers record the response clock in the immutable receipt
+and reject a clock more than 60 seconds ahead. The audit checks the clock
+against the close and observation time. Older Bybit receipts remain valid
+for replay and require a separate chart request. OKX uses its confirmed
+candle flag. In **시세 검증** and in the report, **모의 원장 시세 재사용**
+shows when the observer received the latest bar. The JSON fields
+`market.observed_utc` and `comparison.observed_utc` appear only on reuse.
+The chart's `checked` time remains its own publication check. When prices
+are shared, matching votes provide a reproducibility check, without
+independent price confirmation. No reuse is counted as a new paper poll,
+news check, forecast or live order.
 
 These deadlines use elapsed time and are shared across clients of the
 same running server. They do not persist across server restarts or
@@ -1084,7 +1106,8 @@ a forecast journal, and the separate supervised observation is unchanged.
 ## Optional OKX price comparison
 
 Use `--public --compare-okx` to compare the Bybit perpetual with
-OKX BTC-USDT-SWAP. The extra public request runs independently from
+OKX BTC-USDT-SWAP. The comparison checks for a reusable OKX window
+before making a public request. This runs independently from
 the primary read, at most once per verified five-minute slot, with
 failed attempts spaced at least 30 seconds apart. The normal run
 without this option makes no OKX calls.

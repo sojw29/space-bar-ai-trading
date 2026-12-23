@@ -497,13 +497,13 @@ class ObservationLog:
         self.prefix = {}
         self.checked = None
 
-    def read(self, clock):
+    def read(self, clock, *, with_chart=False):
         # One in-flight audit per venue, outside the web application's report lock.
         started = clock()
         prefix = SessionPrefix(self.prefix)
         with watch_inputs(self.database, self.polls) as unchanged:
             result = audit(self.database, poll_log=self.polls, prefix=prefix,
-                           with_evidence=True, with_levels=True)
+                           with_evidence=True, with_levels=True, with_chart=with_chart)
             if result["source"] != self.source or not result["reconciled"]:
                 raise ValueError("OBSERVER_SOURCE_MISMATCH")
             health = result["poll_health"]
@@ -547,6 +547,8 @@ class ObservationLog:
                         ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
+            if "_chart" in result:
+                view["_chart"] = result["_chart"]
             if meeting_key:
                 view["_meeting_key"] = meeting_key
             unchanged()
@@ -563,6 +565,7 @@ def observation_status(view, now, *, primary=None):
     else:
         status = "CURRENT" if view["close_ms"] == slot_ms(now) else "DELAYED"
     result = dict(view, status=status)
+    result.pop("_chart", None)
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
     if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"

@@ -86,6 +86,13 @@ export function chartIssue(next,previous) {
       !['CURRENT','DELAYED','HISTORY'].includes(next.status) ||
       (next.status==='CURRENT' && asof-end>=300000) ||
       (previous && asof<Date.parse(previous.asof))) return '마감 시각과 조회 시각을 확인할 수 없습니다.'
+  for (const view of [next.market,next.comparison]) {
+    if (view?.observed_utc===undefined) continue
+    const observed=Date.parse(view.observed_utc), checked=Date.parse(view.checked)
+    if (next.status==='HISTORY' || view.close_ms!==end || typeof view.observed_utc!=='string' ||
+        !(end<=observed && observed<=checked && checked<end+300000 && checked<=asof))
+      return '모의 원장 시세의 관측 시각을 확인할 수 없습니다.'
+  }
   if (!Array.isArray(bars) || bars.length!==200) return '확정봉 200개가 필요합니다.'
   // The server can restart while a tab stays open. Only compare live
   // windows with live windows, never with the offline CSV fallback.

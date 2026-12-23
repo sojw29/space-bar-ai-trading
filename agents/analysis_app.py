@@ -25,7 +25,7 @@ from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests
 from agents.analysis_observers import ObservationLog, observation_status
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
-from agents.ohlcv_indicators_v225 import completed_bars, fetch_public, indicators
+from agents.ohlcv_indicators_v225 import PROVIDERS, completed_bars, fetch_public, indicators_from_bars
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
 from agents.paper_room_advisors import Advisory, TRAIN_BARS
@@ -187,7 +187,7 @@ def model_review(rows, meeting, advisory, training):
 
 
 def compare_venues(primary, reference):
-    """The display window is independent of the audited paper observation journal."""
+    """Compare aligned windows and preserve each venue's chart provenance."""
     left, right = primary["bars"], reference["bars"]
     if (len(left) != 200 or len(right) != 200 or primary["close_ms"] != reference["close_ms"]
             or left[-1]["timestamp_ms"] + INTERVAL_MS != primary["close_ms"]
@@ -199,7 +199,7 @@ def compare_venues(primary, reference):
     rules = compare_rule_inputs(left[-1]["timestamp_ms"], (left[-1]["close"],primary),
                                 (right[-1]["close"],reference), left, right)
     changed = rules.pop("vote_differences")
-    return dict(status="PAIRED", source="OKX", paired_bars=len(left), close_ms=primary["close_ms"],
+    pair = dict(status="PAIRED", source="OKX", paired_bars=len(left), close_ms=primary["close_ms"],
                 checked=reference["checked"], reference_close=right[-1]["close"],
                 difference_bps=differences[-1], max_absolute_bps=max(map(abs,differences)),
                 primary_verdict=primary["meeting"]["verdict"],
@@ -207,6 +207,9 @@ def compare_venues(primary, reference):
                 reference_review=reference["meeting"]["review"], vote_differences=changed, rules=rules,
                 reference_volume_ratio=reference["meeting"]["analysis"]["metrics"]["volume_ratio"],
                 used_for_decisions=False)
+    if "observed_utc" in reference:
+        pair["observed_utc"] = reference["observed_utc"]
+    return pair
 
 
 class Research:
@@ -263,24 +266,48 @@ class Research:
         self.failed = set()
         self.market_waits = MarketWaits()
         self.chart_incidents = {}
-        self.initial_audit_until = None
+        self.audit_slot = None
+        self.audit_until = 0
+
+    def observed_window(self, provider, now):
+        # Only the local, reconciled ledger can supply this private field.
+        with self.lock:
+            view = self.observations.get(provider)
+        if not self.public or not view or "_chart" not in view:
+            return None
+        source, rows, received = view["_chart"]
+        if source != PROVIDERS[provider] or observation_status(view, now)["status"] != "CURRENT":
+            return None
+        # During warm-up a full public response could still bridge a seed
+        # that ends just before the available local candles.
+        if (provider == "bybit" and len(rows) < 220
+                and next(reversed(self.training)) < rows[0]["timestamp_ms"]):
+            return None
+        return rows, received
 
     def read_market(self, provider="bybit", *, before=None):
         before = before or self.clock()
-        raw = check_market_status(fetch_public("BTCUSDT", provider), provider)
-        bars = completed_bars("BTCUSDT", lambda _: raw, provider=provider, now=before, strict=True)
+        cached = self.observed_window(provider, before)
+        if cached:
+            bars, received = cached
+        else:
+            raw = check_market_status(fetch_public("BTCUSDT", provider), provider)
+            bars = completed_bars("BTCUSDT", lambda _: raw, provider=provider, now=before, strict=True)
         validate_candles(bars, now=before, min_bars=200)
         if bars[-1]["timestamp_ms"] + INTERVAL_MS != slot_ms(before):
             raise ValueError("STALE_MARKET")
+        if provider == "bybit":
+            if not cached and raw["time"] > self.clock().timestamp()*1000 + 60000:
+                raise ValueError("MARKET_CLOCK_AHEAD")
+            for row in bars:
+                if self.history.get(row["timestamp_ms"], row) != row:
+                    raise ValueError("HISTORY_CONFLICT")
+        view = market_view(bars)
+        if cached:
+            view["observed_utc"] = received
         if provider == "okx":
             # Never evaluate the Bybit training panel on the reference feed.
-            return market_view(bars), None
-        if raw["time"] > self.clock().timestamp()*1000 + 60000:
-            raise ValueError("MARKET_CLOCK_AHEAD")
-        for row in bars:
-            if self.history.get(row["timestamp_ms"], row) != row:
-                raise ValueError("HISTORY_CONFLICT")
-        view = market_view(bars)
+            return view, None
         fit, history = self.advisory, self.training
         staged = None
         if self.daily:
@@ -297,13 +324,15 @@ class Research:
         if self.daily:
             view["model_check"]["daily"] = True
         view["quality"] = len(bars)
-        view["technical"] = indicators("BTCUSDT", lambda _: raw, now=before)
+        view["technical"] = indicators_from_bars("BTCUSDT", bars)
         return view, staged
 
     def publish_market(self, key, result):
         now = self.clock()
         if result["close_ms"] != slot_ms(now):
             raise ValueError("MARKET_WINDOW_EXPIRED")
+        if "observed_utc" in result and now < datetime.fromisoformat(result["observed_utc"]):
+            raise ValueError("MARKET_CLOCK_ROLLBACK")
         prior = self.latest if key == "market" else self.reference
         if prior:
             if result["close_ms"] < prior["close_ms"]:
@@ -379,9 +408,10 @@ class Research:
         started = None
         try:
             if key in self.observers:
-                view = self.observers[key].read(self.clock)
+                chart_enabled = self.public and (key=="bybit" or self.compare_okx)
+                view = self.observers[key].read(self.clock, with_chart=chart_enabled)
                 with self.lock:
-                    if self.public and (key=="bybit" or self.compare_okx):
+                    if chart_enabled:
                         self.market_waits.observed(key, view, monotonic())
                     self.observations[key] = view
                     self.failed.discard(key)
@@ -441,8 +471,9 @@ class Research:
             if self.public:
                 jobs.extend((("market", 30), ("reference", 30), ("news", 300)))
             tick = monotonic()
-            if self.initial_audit_until is None:
-                self.initial_audit_until = tick + 5
+            if self.audit_slot != slot_ms(now):
+                self.audit_slot = slot_ms(now)
+                self.audit_until = tick + 5
             for key, interval in jobs:
                 if key == "market" and active:
                     continue
@@ -452,9 +483,9 @@ class Research:
                 if venue and self.market_waits.active(venue, tick):
                     continue
                 if key not in self.pending and tick >= self.next_attempt[key]:
-                    # On cold start let the first local audit report an existing
-                    # rate limit before scheduling a separate public chart read.
-                    if venue in self.pending and tick < self.initial_audit_until:
+                    # Once per close, allow an in-flight audit to supply the
+                    # chart or report a rate limit. Never extend this budget.
+                    if venue in self.pending and tick < self.audit_until:
                         continue
                     self.pending.add(key)
                     self.next_attempt[key] = tick + interval

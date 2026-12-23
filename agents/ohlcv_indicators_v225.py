@@ -115,6 +115,13 @@ def completed_bars(symbol, fetch=None, *, provider='bybit', now=None, strict=Fal
 
 def indicators(symbol, fetch=None, *, provider='bybit', now=None):
     completed=completed_bars(symbol,fetch,provider=provider,now=now)
+    return indicators_from_bars(symbol,completed)
+
+
+def indicators_from_bars(symbol, completed):
+    """Summarize an already normalized, validated five-minute series."""
+    if symbol not in SYMBOLS or len(completed)<200:
+        raise ValueError("INVALID_INDICATOR_INPUT")
     closes=[x["close"] for x in completed];volumes=[x["volume"] for x in completed]
     sma50=sum(closes[-50:])/50
     sma200=sum(closes[-200:])/200
