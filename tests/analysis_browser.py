@@ -405,6 +405,9 @@ def check_journal_refresh(page, app):
     forecasts = deepcopy(response["observations"]["okx"]["forecasts"])
     bybit.update(status="CURRENT", incident=None, recovery=None, failures=0,
                  forecasts=forecasts, chart_review="MATCHED")
+    response["source"] = "BYBIT"
+    covered = dict(bars=3,recovered_close_ms=[end-300000])
+    bybit["chart_coverage"] = covered
     latest = forecasts["forecast_timing"]["latest"]
     signal = latest["signal_ms"]
     home = page.locator("#ballot-window")
@@ -430,6 +433,22 @@ def check_journal_refresh(page, app):
         latest["signal_ms"] = signal
         response["journal_refresh_ms"] = None
         expect(home).to_contain_text(matched+" · 시세 자료 공유",timeout=10000)
+        counts = page.locator("#chart-counts")
+        expect(counts).to_have_text("직접 관측 2개 · 복구 1개 · 대조 전 69개")
+        page.locator("#jump-recovered").tap()
+        expect(page.locator("#candle-time")).to_have_text("2025-01-01 20:50 KST")
+        source = page.locator("#candle-values .bar-source")
+        expect(source).to_have_text("20:55 마감 · 사후 복구")
+        page.locator("#later").tap()
+        expect(source).to_have_text("21:00 마감 · 직접 관측")
+        page.locator("#dismiss").tap()
+        # Reject an inconsistent receipt even if the price snapshot is unchanged.
+        bybit["chart_coverage"] = dict(bars=3,recovered_close_ms=[end-600000])
+        refresh.click()
+        expect(page.locator("#chart-coverage")).to_be_hidden()
+        bybit["chart_coverage"] = covered
+        refresh.click()
+        expect(counts).to_be_visible()
         expect(bybit_card).to_contain_text("차트와 기록 일치")
         expect(bybit_card.locator("dd").last).to_have_text("21:00:10")
         expect(home).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구 · 직접 관측 외 2봉")
@@ -462,12 +481,17 @@ def check_journal_refresh(page, app):
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         receipt = page.locator("#report-polls article").filter(has_text="Bybit").locator(".receipt-summary")
         expect(receipt).to_contain_text("차트와 기록 불일치")
+        trend = page.locator(".report-chart .trend-coverage")
+        expect(trend).to_have_text("종가 73개 · 직접 관측 2개 · 복구 1개 · 대조 전 70개")
+        del bybit["chart_coverage"]
         bybit["chart_review"] = "MATCHED"
         refresh.click()
         expect(page.locator("#report-state-title")).to_contain_text("Bybit 모의 원장")
         expect(sheet).to_contain_text("55봉 또는 AI 회의 불일치")
         expect(receipt).to_contain_text("차트와 기록 불일치")
+        expect(trend).to_be_visible()
         page.locator("#reissue").click()
+        expect(trend).to_have_count(0)
         expect(sheet).to_contain_text(matched)
         expect(receipt).to_contain_text("차트와 기록 일치")
         expect(sheet).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구")
@@ -491,6 +515,7 @@ def check_journal_refresh(page, app):
             page.locator("#json").click()
         frozen = json.loads(saved.value.path().read_bytes())
         assert "chart_review" not in frozen["observations"]["bybit"]
+        assert "chart_coverage" not in frozen["observations"]["bybit"]
         page.locator('nav [href="#home"]').click()
     refresh.click()
     expect(home).not_to_contain_text("Bybit 예측")

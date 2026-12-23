@@ -50,8 +50,12 @@
         <div class="legend"><button id="ma20" aria-pressed="true">MA 20 <b></b></button><button id="ma50" aria-pressed="true">MA 50 <b></b></button>
         <button id="type" aria-label="선 차트로 변경" title="차트 유형 변경" data-icon="line"></button></div>
         <div class="plot">
-          <canvas id="chart" role="img" tabindex="0" aria-label="5분봉 가격과 거래량. 차트를 탭하거나 좌우 방향키로 봉을 선택하세요."></canvas>
+          <canvas id="chart" role="img" tabindex="0" aria-describedby="chart-counts" aria-label="5분봉 가격과 거래량. 차트를 탭하거나 좌우 방향키로 봉을 선택하세요."></canvas>
           <div id="tip" role="status" hidden></div>
+        </div>
+        <div id="chart-coverage" hidden>
+          <span id="chart-counts"></span>
+          <button id="jump-recovered" aria-controls="candle" hidden>복구 봉 보기</button>
         </div>
         <div id="candle" hidden>
           <div class="row">

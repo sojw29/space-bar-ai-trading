@@ -3,6 +3,7 @@ const tip = document.querySelector('#tip')
 const candle = document.querySelector('#candle')
 const earlier = document.querySelector('#earlier')
 const later = document.querySelector('#later')
+const jump = document.querySelector('#jump-recovered')
 const ctx = canvas.getContext('2d')
 let touch = false
 const UP = '#00aa8b', DOWN = '#ed5369'
@@ -241,7 +242,30 @@ export const number = (v, digits=2) => v.toLocaleString('en-US', {
   minimumFractionDigits: digits, maximumFractionDigits: digits
 })
 
-export function plot(market, hours, time) {
+// A candle is indexed by its open. Ledger receipts use its close.
+const interval=300000
+export function coverageText(coverage, end, size) {
+  const n=Math.min(size,coverage.bars)
+  const gaps=coverage.recovered_close_ms.filter(t=>t>end-n*interval).length
+  return '직접 관측 '+(n-gaps)+'개 · 복구 '+gaps+'개'+(n<size?' · 대조 전 '+(size-n)+'개':'')
+}
+
+let coverageKey, firstCovered=0, recovered=[]
+export function updateCoverage(coverage, end, repaint=true) {
+  if (!rows.length || rows.at(-1).timestamp_ms+interval!==end) return
+  const key=JSON.stringify([coverage,end,length])
+  if (key===coverageKey) return
+  coverageKey=key
+  firstCovered=length-Math.min(length,coverage?.bars||0)
+  recovered=(coverage?.recovered_close_ms||[]).map(t=>length-1-(end-t)/interval).filter(i=>i>=0)
+  document.querySelector('#chart-coverage').hidden=!coverage
+  document.querySelector('#chart-counts').textContent=coverage?coverageText(coverage,end,length):''
+  jump.hidden=!recovered.length
+  jump.textContent=recovered.length>1?'복구 봉 넘겨보기':'복구 봉 보기'
+  if (repaint) draw()
+}
+
+export function plot(market, hours, time, coverage) {
   const {bars, studies} = market
   points = studies.points.slice(-hours*12)
   metrics = market.metrics
@@ -249,6 +273,7 @@ export function plot(market, hours, time) {
   rows = bars
   length = hours*12
   displayTime = time
+  updateCoverage(coverage,market.close_ms,false)
   draw()
 }
 
@@ -313,6 +338,17 @@ function draw() {
   })
   if (line) stroke(bars.map((b,i)=>[x(i),y(b.close)]),'#1a8e84',2)
   for (const l of lines) stroke(l.series.map((v,i)=>[x(i),y(v)]), l.color, 1.5)
+  // Keep recovery marks between price and volume in both chart modes.
+  ctx.fillStyle='#c6690c'
+  for (const i of recovered) {
+    const mid=x(i), top=bottom*.82
+    ctx.beginPath()
+    ctx.moveTo(mid,top-4)
+    ctx.lineTo(mid+3.5,top)
+    ctx.lineTo(mid,top+4)
+    ctx.lineTo(mid-3.5,top)
+    ctx.fill()
+  }
   const price = y(end.close), color = end.close>=end.open ? UP : DOWN
   ctx.setLineDash([4,4])
   stroke([[0,price],[width,price]],color)
@@ -331,11 +367,17 @@ function draw() {
   if (point?.open_ms===b.timestamp_ms) {
     fields.push('RSI 14   '+number(point.rsi14),'ATR 14   '+number(point.atr14)+' USDT')
   }
+  const gap=recovered.includes(selected)
+  if (firstCovered<length) {
+    const source=selected<firstCovered?'대조 전':gap?'사후 복구':'직접 관측'
+    fields.push(displayTime(b.timestamp_ms+interval,false)+' 마감 · '+source)
+  }
   if (touch) {
     document.querySelector('#candle-time').textContent=stamp
-    document.querySelector('#candle-values').replaceChildren(...fields.map(value=>{
+    document.querySelector('#candle-values').replaceChildren(...fields.map((value,index)=>{
       const span=document.createElement('span')
       span.textContent=value
+      if (firstCovered<length && index===fields.length-1) span.className=gap?'bar-source recovered':'bar-source'
       return span
     }))
     earlier.disabled=selected===0
@@ -363,10 +405,16 @@ canvas.onpointerleave = canvas.onblur = () => { if (!touch) select(null) }
 canvas.onpointercancel = () => select(null)
 earlier.onclick = () => select(selected-1,true)
 later.onclick = () => select(selected+1,true)
+jump.onclick = () => {
+  if (!recovered.length) return
+  // Start at the newest gap and wrap when the oldest has been reached.
+  const i=touch?recovered.indexOf(selected):-1
+  select(i>0?recovered[i-1]:recovered.at(-1),true)
+}
 document.querySelector('#dismiss').onclick = () => select(null)
 // Mobile WebKit can omit click on non-interactive text.
 document.addEventListener('pointerup',e=>{
-  if (touch && e.target!==canvas && !candle.contains(e.target)) select(null)
+  if (touch && e.target!==canvas && !jump.contains(e.target) && !candle.contains(e.target)) select(null)
 })
 canvas.onkeydown = e => {
   if (e.key==='Escape') select(null)
