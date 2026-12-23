@@ -7,7 +7,8 @@ from email.utils import format_datetime
 from urllib.error import HTTPError, URLError
 from ssl import SSLError
 from hashlib import sha256
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse, RemoteDisconnected
+from io import StringIO
 import json
 import socket
 import subprocess
@@ -1203,6 +1204,83 @@ class WorkspaceTests(unittest.TestCase):
                 for _ in range(server.worker_limit+1):
                     with self.assertRaises(ConnectionAbortedError):
                         server.get_request()
+
+    def test_private_access_log_and_empty_http_errors(self):
+        with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server, \
+                patch("sys.stderr",new_callable=StringIO) as logs:
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                for line, status in [
+                        (b"GET /api/analysis?key=private-marker HTTP/1.1",404),
+                        (b"POST /private-marker HTTP/1.1",405),
+                        (b"private-marker / HTTP/1.1",501),
+                        (b"GET / private-marker",400),
+                        (b"GET /api/analysis",400),
+                        (b"GET /api/analysis HTTP/0.9",400),
+                        (b"GET /private-marker HTTP/2.0",505),
+                        (b"GET /"+b"x"*65536+b" HTTP/1.1",414)]:
+                    with self.subTest(line=line[:50]), closing(HTTPConnection(
+                            *server.server_address,timeout=5)) as client:
+                        client.connect()
+                        client.sock.sendall(line+b"\r\nCookie: private-marker\r\n\r\n")
+                        with closing(HTTPResponse(client.sock)) as response:
+                            response.begin()
+                            self.assertEqual(response.status,status)
+                            self.assertEqual(response.read(),b"")
+                            self.assertEqual(response.getheader("Cache-Control"),"no-store")
+                            self.assertEqual(response.getheader("X-Content-Type-Options"),"nosniff")
+                            self.assertIn("frame-ancestors 'none'",response.getheader("Content-Security-Policy"))
+                            self.assertNotIn("private-marker",response.reason+str(response.headers))
+                with closing(HTTPConnection(*server.server_address,timeout=5)) as client:
+                    client.request("GET",self.app.trial_path)
+                    self.assertEqual(client.getresponse().read(),self.app.trial_bytes)
+            finally:
+                server.shutdown()
+                thread.join(3)
+            logged=logs.getvalue()
+            for value in ("private-marker","127.0.0.1",self.app.trial_path):
+                self.assertNotIn(value,logged)
+            self.assertIn("GET unknown 404",logged)
+            self.assertIn("OTHER asset 501",logged)
+            self.assertIn("GET trials 200",logged)
+            self.assertLess(len(logged),1500)
+
+    def test_interrupted_client_releases_slot_and_preserves_safe_diagnostics(self):
+        class SingleReader(WorkspaceServer):
+            worker_limit = 1
+
+        faults = [BrokenPipeError,ConnectionResetError,ConnectionAbortedError,ValueError]
+
+        class Reader(handler(self.app)):
+            def do_GET(self):
+                if faults:
+                    raise faults.pop(0)("private-marker")
+                super().do_GET()
+
+        with SingleReader(("127.0.0.1",0),Reader) as server, self.assertLogs(
+                "agents.analysis_app",level="DEBUG") as captured:
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                for _ in range(4):
+                    with closing(HTTPConnection(*server.server_address,timeout=3)) as client:
+                        client.request("GET","/api/analysis")
+                        with self.assertRaises(RemoteDisconnected):
+                            client.getresponse()
+                with closing(HTTPConnection(*server.server_address,timeout=3)) as client:
+                    client.request("GET","/api/analysis")
+                    response=client.getresponse()
+                    self.assertEqual(response.status,200)
+                    self.assertFalse(json.loads(response.read())["orders_enabled"])
+            finally:
+                server.shutdown()
+                thread.join(3)
+            self.assertEqual([r.levelname for r in captured.records],["DEBUG"]*3+["ERROR"])
+            self.assertIn("ValueError",captured.output[-1])
+            self.assertIn("test_paper_room_workspace.py",captured.output[-1])
+            for value in ("private-marker","127.0.0.1","Traceback"):
+                self.assertNotIn(value," ".join(captured.output))
 
     def test_encoding_negotiation_respects_explicit_preferences_and_refusals(self):
         for values, expected in [
