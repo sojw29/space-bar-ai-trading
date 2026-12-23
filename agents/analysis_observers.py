@@ -15,7 +15,7 @@ from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
-from agents.paper_room_advisors import EXIT_OFFSET, FEATURES, LABEL_BAND, label
+from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import COVERAGE_SECONDS
@@ -444,7 +444,7 @@ def _check_proposal_losses(scores):
                 raise ValueError("PROPOSAL_LOSS_MISMATCH")
 
 
-def _proposal_windows(evidence, records, study, recent):
+def _proposal_windows(evidence, records, study, recent, entries=()):
     """Reconcile meeting details with the separate non-overlapping proposal study."""
     history, steps, receipts = evidence
     if (study["span_bars"] != SPAN or study["used_for_screen"] is not False
@@ -452,7 +452,15 @@ def _proposal_windows(evidence, records, study, recent):
         raise ValueError("INVALID_PROPOSAL_STUDY")
     # Daily fits cover the full timeline. Include indirect and unrecorded
     # rule proposals after the first issue, unlike the journal-only tally.
-    by_close = {item["close_ms"]: item for item in recent}
+    targets = {item["close_ms"]: item["proposal"] for item in recent}
+    if len(targets) != len(recent):
+        raise ValueError("PROPOSAL_WINDOW_MISMATCH")
+    # Keep evolving outcomes separate from the immutable entry ballots.
+    # A buy may also appear in recent. Reserve and score its window once.
+    buys = [row["close_ms"] for row in entries if row["status"] == "VERIFIED"]
+    for stamp in buys:
+        if targets.setdefault(stamp, "LONG") != "LONG":
+            raise ValueError("PROPOSAL_WINDOW_MISMATCH")
     counts = {side: Counter() for side in ("LONG", "SHORT")}
     details = {}
     reserved = None
@@ -488,8 +496,8 @@ def _proposal_windows(evidence, records, study, recent):
                 detail = dict(status="scored", window=window,
                               observed_utc=receipts[i+SPAN-1][0].isoformat())
         row[detail["status"]] += 1
-        if close in by_close:
-            if by_close[close]["proposal"] != side or i not in records:
+        if close in targets:
+            if targets[close] != side or i not in records:
                 raise ValueError("PROPOSAL_WINDOW_MISMATCH")
             details[close] = detail
     for side, row in counts.items():
@@ -500,10 +508,11 @@ def _proposal_windows(evidence, records, study, recent):
             raise ValueError("PROPOSAL_STUDY_MISMATCH")
         if row["scored"]:
             _check_proposal_losses(result["scores"])
-    if len(details) != len(recent):
+    if len(details) != len(targets):
         raise ValueError("PROPOSAL_WINDOW_MISMATCH")
     for item in recent:
         item["assessment"] = details[item["close_ms"]]
+    return [dict(close_ms=stamp, proposal="LONG", assessment=details[stamp]) for stamp in buys]
 
 
 def _recent_proposals(evidence, records, models, fits):
@@ -570,9 +579,15 @@ def _entry_reviews(evidence, ledger, records, fits, now):
             reviews.append(dict(close_ms=stamp, status=status))
             continue
         issued, discussion = records[i]
+        vote_details = {}
+        for vote in discussion["votes"]:
+            scores = vote["probabilities"]
+            vote_details[vote["agent"]] = dict(reason=vote["reason"], probabilities=(
+                {key: scores[key] for key in CLASSES} if scores is not None else None))
         reviews.append(dict(close_ms=stamp, status="VERIFIED", recorded_utc=issued.isoformat(),
                             lag_us=(issued-close)//timedelta(microseconds=1),
                             decision=discussion["decision"], reason=discussion["reason"],
+                            vote_details=vote_details,
                             excluded="LONG" in limits[discussion["training_sha256"]],
                             votes={v["agent"]:v["decision"] for v in discussion["votes"]}))
     return reviews
@@ -599,7 +614,8 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
         scores["entry_reviews"] = _entry_reviews(evidence, ledger, records, review["fit_scores"], now)
         scores["consensus"] = _consensus_audit(evidence, records, review["fit_scores"])
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
-        _proposal_windows(evidence, records, review["signal_skill"], scores["proposals"])
+        scores["entry_assessments"] = _proposal_windows(
+            evidence, records, review["signal_skill"], scores["proposals"], scores["entry_reviews"])
         scores["signal_skill"] = review["signal_skill"]
         result = review["delayed"]
         unchanged()

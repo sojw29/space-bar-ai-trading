@@ -683,6 +683,20 @@ eight proposal details. Only the verified journal supplies these rows.
 - `VERIFIED` includes the three model decisions, final direction, reason,
   and whether the original fit ruled out upward consensus. `recorded_utc`
   is the issue time, with `lag_us` measured from the assumed entry open.
+  The `vote_details` map adds each advisor's original reason and three
+  class probabilities. A missing distribution stays null. The display
+  rounds the probabilities after the model has made its decision.
+  Neither the probability of an upward move nor voting for one measures
+  the chance of a profitable trade.
+- Match `forecasts.entry_assessments` by the same close for verified
+  entries. This is the rule proposal's evaluation under the existing
+  non-overlapping study. It can mature independently of the immutable
+  vote. Its 30-minute window runs from the open five minutes after the
+  assumed entry to the open 35 minutes after it. The outcome is available
+  only after the latter bar closes. Excluded windows retain their reason.
+  These assessments never change trade P&L, reserve extra windows, or
+  increase study counts. The printed report shows the latest closed
+  trade per venue. Its JSON contains all displayed entry records.
 - `RECOVERED` means the signal was reconstructed. Recovery of only the
   fill bar does not invalidate a direct signal. `AWAITING_RECORD` means
   the recording window was still open at audit time. `MISSING` means
