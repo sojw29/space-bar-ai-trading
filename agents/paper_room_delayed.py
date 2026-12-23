@@ -171,7 +171,7 @@ def compare(evidence,votes,now):
             "orders_enabled":False, "used_for_book":False, "validated_edge":False}
 
 
-def historical(rows, *, include_meetings=False):
+def historical(rows):
     """Counterfactual delay sensitivity only. Never write to an observer or a journal."""
     from agents.historical_ohlcv_quality_v244 import validate_candles
     from agents.paper_room_advisors import TRAIN_BARS
@@ -180,10 +180,10 @@ def historical(rows, *, include_meetings=False):
     validate_candles(rows,min_bars=TRAIN_BARS+1)
     sample = rows[TRAIN_BARS-LOOKBACK+1:]
     panels = DailyModels.from_history(rows[:TRAIN_BARS]).bind(sample)
-    return _historical_replay(rows, sample, panels, include_meetings=include_meetings)
+    return _historical_replay(rows, sample, panels)
 
 
-def _historical_replay(rows, sample, panels, *, include_meetings=False):
+def _historical_replay(rows, sample, panels):
     """Shared offline schedule for the original and matched-label experiments."""
     from datetime import datetime, timedelta, timezone
     from hashlib import sha256
@@ -204,7 +204,7 @@ def _historical_replay(rows, sample, panels, *, include_meetings=False):
         discussion = checked_discussion(panels,window,meeting)
         votes[i] = (issued,discussion)
     delayed = compare((sample,steps,receipts),votes,issued)
-    result = {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,
+    return {"mode":"HYPOTHETICAL_TIMING", "observed_forecasts":False,
             "input_sha256":sha256(json.dumps(rows,sort_keys=True,allow_nan=False).encode()).hexdigest(),
             "daily_fits":len(panels.panels), "delayed":delayed,
             "fit_limits":[{"training_sha256":panel.training_sha256,
@@ -215,12 +215,6 @@ def _historical_replay(rows, sample, panels, *, include_meetings=False):
                                "double_cost":replay(sample,stress=True)["summary"]},
             "paper_only":True, "orders_enabled":False, "strategy_approved":False,
             "validated_edge":False, "live_trading_approved":False}
-    if include_meetings:
-        # Optional in-memory evidence for the analysis workspace only.
-        # Keep the CLI, matched experiments and default report unchanged.
-        result["meetings"] = [(step["bar_open_ms"], step["meeting"], votes[i][1])
-                              for i,step in enumerate(steps,LOOKBACK-1)]
-    return result
 
 
 if __name__ == "__main__":

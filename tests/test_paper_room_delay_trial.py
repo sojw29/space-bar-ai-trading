@@ -31,6 +31,20 @@ class RegistrationTests(unittest.TestCase):
         with patch.object(trial,"_now_ms",return_value=stamp("2024-09-07")):
             return delay.register(*self.args)
 
+    def test_workspace_replay_still_uses_registered_meeting_and_model_sources(self):
+        # The full historical protocol runs on its pinned revision. Guard
+        # the shared meeting and model paths used by analysis_evaluation.
+        root = Path(__file__).resolve().parents[1]/"docs"/"paper_room_trials"
+        for filename in ("historical-2026-09.json","forward-2026-12.json"):
+            parent = json.loads((root/filename).read_bytes())
+            extra = json.loads((root/"delayed"/filename).read_bytes())
+            sources = {**parent["source_sha256"],**extra["additional_source_sha256"]}
+            for name in ("paper_room","multi_agent_v26","paper_room_advisors","paper_room_daily",
+                         "paper_room_delayed","paper_room_minutes","paper_room_rule_evidence","paper_room_scoring"):
+                with self.subTest(plan=filename,module=name):
+                    raw = Path(delay.__file__).with_name(name+".py").read_bytes()
+                    self.assertEqual(sha256(raw).hexdigest(),sources[name])
+
     def test_late_registration_is_never_future_and_no_overwrite(self):
         for day in ("2024-09-08","2024-09-20","2024-09-29"):
             with patch.object(trial,"_now_ms",return_value=stamp(day)),self.assertRaisesRegex(

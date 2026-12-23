@@ -4,10 +4,12 @@ from math import fsum, isclose
 from types import MappingProxyType
 
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
+from agents.paper_room import replay
 from agents.paper_room_advisors import CLASSES, EXIT_OFFSET, FEATURES, HISTORY, TRAIN_BARS, label
 from agents.paper_room_daily import DAY_BARS, DailyModels
 from agents.paper_room_delayed import historical
-from agents.paper_room_minutes import verify_prediction, verify_rule_meeting
+from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
+from agents.paper_room_rule_evidence import verify_rule_evidence
 from agents.paper_room_scoring import PairedScores
 from agents.paper_room_vote_bounds import joint_vote_limits
 
@@ -185,7 +187,8 @@ def _review_summary(counts, outcomes):
 def _fit_diagnostics(rows, count, run, pooled):
     """Recheck ballots by training period against the frozen seven-grid replay."""
     # DailyModels reuses the replay's cached fits. Do not touch live models
-    # or regenerate trading decisions. The final fit can be entirely pending.
+    # or update the trading book. The final fit can be entirely pending.
+    steps = replay(rows[TRAIN_BARS-HISTORY+1:TRAIN_BARS+count], trace=True)["timeline"]
     daily = DailyModels.from_history(rows[:TRAIN_BARS]).bind(rows[TRAIN_BARS-HISTORY+1:])
     if len(daily.panels) != run["daily_fits"]:
         raise ValueError("INVALID_FIT_COUNT")
@@ -193,8 +196,6 @@ def _fit_diagnostics(rows, count, run, pooled):
     periods = []
     combined_ballots = {name: Counter() for name in FEATURES}
     combined_reviews = Counter()
-    if len(run["meetings"]) != len(rows) - TRAIN_BARS:
-        raise ValueError("INVALID_MEETING_COUNT")
     for offset in range(0, count, DAY_BARS):
         start = TRAIN_BARS + offset
         stop = min(start + DAY_BARS, TRAIN_BARS + count)
@@ -219,19 +220,21 @@ def _fit_diagnostics(rows, count, run, pooled):
         ballots = {name: Counter() for name in FEATURES}
         for i in range(start, stop):
             window = rows[i-HISTORY+1:i+1]
-            votes = []
-            for model in panel.models:
-                vote = model.predict(window)
-                verify_prediction(vote, FEATURES[model.name](window), model)
-                _record_directions(directions[model.name], vote)
-                reasons[model.name][vote["reason"]] += 1
-                votes.append(vote)
-            stamp, meeting, discussion = run["meetings"][i-TRAIN_BARS]
-            if (stamp != rows[i]["timestamp_ms"] or discussion["votes"] != votes
-                    or discussion["training_sha256"] != panel.training_sha256):
+            # Reconstruct the same close through the existing checked paths.
+            # The registered delayed replay and its source digests stay frozen.
+            step = steps[i-TRAIN_BARS]
+            if step["bar_open_ms"] != rows[i]["timestamp_ms"]:
                 raise ValueError("FORECAST_MEETING_MISMATCH")
+            rule = step["meeting"]
+            verify_rule_evidence(rule["analysis"], window)
+            discussion = checked_discussion(panel, window, rule)
+            votes = discussion["votes"]
+            for vote in votes:
+                name = vote["agent"]
+                _record_directions(directions[name], vote)
+                reasons[name][vote["reason"]] += 1
             outcome = label(rows, i+1)
-            _record_review(reviews, meeting, discussion, limits["excluded_consensus"], outcome)
+            _record_review(reviews, rule, discussion, limits["excluded_consensus"], outcome)
             outcomes[outcome] += 1
             for vote in votes:
                 kind, shortfall = _ballot(vote)
@@ -277,7 +280,7 @@ def evaluate(rows, *, now):
     # observation at every offset, including the last one.
     pending = EXIT_OFFSET + 1
     validate_candles(rows, now=now, min_bars=TRAIN_BARS + pending + EXIT_OFFSET)
-    run = historical(rows, include_meetings=True)
+    run = historical(rows)
     timing = run["timing_sensitivity"]
     groups = timing["grids"]
     count = len(rows) - TRAIN_BARS - pending

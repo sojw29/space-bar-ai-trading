@@ -7,6 +7,7 @@ from unittest.mock import patch
 from agents.analysis_accounts import snapshot, snapshot_id
 from agents.analysis_app import Research
 from agents.analysis_evaluation import _ballot, _record_review, _review_summary, _vote_outcomes, evaluate
+from agents.paper_room import replay
 from agents.paper_room_advisors import CLASSES, TRAIN_BARS, label, train
 from agents.paper_room_delayed import historical
 from agents.paper_room_vote_bounds import joint_vote_limits
@@ -23,11 +24,14 @@ class ForecastEvaluationTests(unittest.TestCase):
     def test_review_counts_match_verified_replay_by_decision_time(self):
         rows = history(TRAIN_BARS+288+24)
         result = evaluate(rows,now=NOW)
-        original = historical(rows)
-        self.assertNotIn("meetings",original)
-        replay = historical(rows,include_meetings=True)
-        meetings = replay.pop("meetings")
-        self.assertEqual(original,replay)
+        meetings = []
+        steps = replay(rows[TRAIN_BARS-54:],trace=True)["timeline"]
+        for i,step in enumerate(steps,TRAIN_BARS):
+            if (i-TRAIN_BARS)%288==0:
+                panel = train(rows[i-TRAIN_BARS:i])
+            rule = step["meeting"]
+            votes = panel.discuss(rows[i-54:i+1],rule["verdict"],rule["analysis"]["commander"]["risk_veto"])
+            meetings.append((step["bar_open_ms"],rule,votes))
         self.assertNotIn("peer_reviews",json.dumps(result))
         for scope in [result,*result["periods"]]:
             tally = scope["meeting_review"]
@@ -77,16 +81,15 @@ class ForecastEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"FORECAST_SUPPORT_BOUND_MISMATCH"):
             record(["LONG","LONG","WAIT"],"CONFIRMED",True)
 
-    def test_meeting_evidence_cannot_be_shifted_or_dropped(self):
+    def test_meeting_evidence_cannot_be_shifted_or_relabelled(self):
         rows = history(TRAIN_BARS+15)
-        report = historical(rows,include_meetings=True)
-        with patch("agents.analysis_evaluation.historical",return_value=report):
-            meetings = report["meetings"]
-            meetings[0],meetings[1] = meetings[1],meetings[0]
-            with self.assertRaisesRegex(ValueError,"FORECAST_MEETING_MISMATCH"):
+        steps = replay(rows[TRAIN_BARS-54:],trace=True)["timeline"]
+        steps[0]["meeting"],steps[1]["meeting"] = steps[1]["meeting"],steps[0]["meeting"]
+        with patch("agents.analysis_evaluation.replay",return_value=dict(timeline=steps)):
+            with self.assertRaisesRegex(ValueError,"INVALID_RULE_SCOPE"):
                 evaluate(rows,now=NOW)
-            meetings.pop()
-            with self.assertRaisesRegex(ValueError,"INVALID_MEETING_COUNT"):
+            steps[0]["meeting"] = dict(steps[1]["meeting"],review="UNKNOWN")
+            with self.assertRaisesRegex(ValueError,"INVALID_RULE_REVIEW"):
                 evaluate(rows,now=NOW)
 
     def test_pooled_losses_match_direct_scoring_despite_uneven_grids(self):
@@ -246,7 +249,7 @@ class ForecastEvaluationTests(unittest.TestCase):
 
     def test_score_equivalence_alone_cannot_hide_conflicting_class_means(self):
         rows = history(TRAIN_BARS+15)
-        run = historical(rows, include_meetings=True)
+        run = historical(rows)
         profile = run["timing_sensitivity"]["grids"][3]["agents"]["ORBIT"]["forecast_profile"]
         for field in ("mean_reference","mean_probabilities","observed_frequencies"):
             with self.subTest(field=field), patch("agents.analysis_evaluation.historical",return_value=run), \
@@ -291,7 +294,7 @@ class ForecastEvaluationTests(unittest.TestCase):
 
     def test_conflicting_original_replay_cannot_be_displayed(self):
         rows = history(TRAIN_BARS+15)
-        report = historical(rows, include_meetings=True)
+        report = historical(rows)
         with patch("agents.analysis_evaluation.historical",return_value=report):
             grid = report["timing_sensitivity"]["grids"][0]
             grid["class_counts"]["WAIT"] += 1
