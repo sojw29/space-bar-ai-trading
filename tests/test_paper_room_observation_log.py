@@ -1,7 +1,9 @@
 """Private web observer views use real locally generated books, never exchange accounts."""
+from contextlib import closing
 import csv
 from datetime import datetime, timedelta, timezone
 import json
+import sqlite3
 from pathlib import Path
 import tempfile
 from threading import Event
@@ -606,13 +608,22 @@ class ObservationLogTests(unittest.TestCase):
         pending = reader.read(lambda:NOW)
         review, = pending["forecasts"]["entry_reviews"]
         signal, = pending["forecasts"]["proposals"]
+        with closing(sqlite3.connect(journal)) as db:
+            payload, = db.execute("SELECT payload FROM votes WHERE stamp=?", (review["close_ms"]-300000,)).fetchone()
+        votes = json.loads(payload)["discussion"]["votes"]
+        details = {v["agent"]:dict(reason=v["reason"],probabilities=v["probabilities"]) for v in votes}
         self.assertEqual(review,dict(close_ms=pending["close_ms"], status="VERIFIED",
             decision="WAIT", reason="DISAGREEMENT", excluded=False, lag_us=10_000_000,
+            vote_details=details,
             recorded_utc=NOW.isoformat(), votes={v["agent"]:v["decision"] for v in signal["traders"]}))
+        self.assertEqual(pending["forecasts"]["entry_assessments"],[
+            dict(close_ms=review["close_ms"], proposal="LONG", assessment=signal["assessment"])])
         for step in (1,13):
             observation(self.root,"bybit",step)
             view = reader.read(lambda:NOW+timedelta(minutes=5*step))
             self.assertEqual(view["forecasts"]["entry_reviews"],[review])
+            outcome, = view["forecasts"]["entry_assessments"]
+            self.assertEqual(outcome["assessment"]["status"],"pending" if step==1 else "gap")
             book = view["ledger"]
             stamp = book["entry"]["open_ms"] if step==1 else book["closed"]["recent"][0]["entry_ms"]
             self.assertEqual(stamp,review["close_ms"])
@@ -633,7 +644,8 @@ class ObservationLogTests(unittest.TestCase):
         records = {i:(NOW+timedelta(minutes=(i-54)*5),
                       dict(training_sha256="new",decision="LONG",reason="CONFIRMED",votes=[]))
                    for i in range(57,68)}
-        records[54] = NOW,dict(training_sha256="old",decision="WAIT",reason="NO_CONFIRMATION",votes=[])
+        records[54] = NOW,dict(training_sha256="old",decision="WAIT",reason="INCOMPLETE_EVIDENCE",votes=[
+            dict(agent="ORBIT",decision="WAIT",reason="MISSING_FEATURE",probabilities=None,features=None)])
         def reviews(now):
             return _entry_reviews((history,steps,receipts),ledger,records,fits,now)
         rows = reviews(NOW+timedelta(minutes=70))
@@ -643,6 +655,7 @@ class ObservationLogTests(unittest.TestCase):
         for i in (0,2,3):
             self.assertEqual(set(rows[i]),{"close_ms","status"})
         self.assertTrue(rows[-1]["excluded"])
+        self.assertEqual(rows[-1]["vote_details"],{"ORBIT":dict(reason="MISSING_FEATURE",probabilities=None)})
         self.assertFalse(rows[1]["excluded"])
         self.assertEqual(rows[1]["decision"],"LONG")
         self.assertEqual(reviews(NOW+timedelta(minutes=75))[0]["status"],"MISSING")
@@ -746,6 +759,17 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual(results[0]["observed_utc"],receipts[62][0].isoformat())
         for j in (8,11,19,20,28,46):
             self.assertNotIn("window",results[j])
+        entries = [dict(close_ms=close(j),status="VERIFIED") for j in (28,11,0)]
+        entries.extend([dict(close_ms=close(10),status="MISSING"),dict(close_ms=close(9),status="RECOVERED")])
+        latest = [dict(close_ms=close(j),proposal=sides[j]) for j in (46,37,28)]
+        assessments = _proposal_windows(evidence,records,study,latest,entries)
+        self.assertEqual(assessments,[recent[j] for j in (28,11,0)])
+        self.assertEqual(latest,[recent[j] for j in (46,37,28)])
+        for proposals in (latest,[]):
+            with self.assertRaisesRegex(ValueError,"PROPOSAL_WINDOW_MISMATCH"):
+                _proposal_windows(evidence,records,study,proposals,[dict(close_ms=close(37),status="VERIFIED")])
+        with self.assertRaisesRegex(ValueError,"PROPOSAL_WINDOW_MISMATCH"):
+            _proposal_windows(evidence,records,study,[recent[0],recent[0]])
         with patch.dict(study["sides"]["LONG"],hits=0), self.assertRaisesRegex(ValueError,"PROPOSAL_STUDY"):
             _proposal_windows(evidence,records,study,[])
         with patch.dict(study["sides"]["SHORT"]["excluded"],gap=0), self.assertRaisesRegex(ValueError,"PROPOSAL_STUDY"):
@@ -778,6 +802,9 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual((result["recorded"],result["matured"],result["pending"]),(9,1,1))
         self.assertEqual(result["signal_skill"],ref["signal_skill"])
         self.assertEqual(result["signal_skill"]["sides"]["LONG"]["scored"],1)
+        outcome, = result["entry_assessments"]
+        self.assertEqual(outcome["assessment"]["status"],"scored")
+        self.assertEqual(outcome["assessment"]["window"]["start_ms"],stamp+300000)
         self.assertEqual(result["next_available_ms"],stamp+15*300000)
         self.assertEqual(result["last"]["start_ms"],stamp+300000)
         self.assertEqual(result["last"]["end_ms"],stamp+7*300000)

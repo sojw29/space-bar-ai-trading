@@ -274,6 +274,7 @@ function modelSummary(market) {
 
 // Use the verified features from this ballot, never the latest chart or rounded metrics.
 const modelLabels=['LONG','WAIT','SHORT']
+const probabilityText=scores=>modelLabels.map(key=>outcomeLabel[key]+' '+number(scores[key]*100,1)+'%').join(' · ')
 const modelTarget='다음 봉 시가부터 30분간의 가격 변화를 분류합니다. ±0.19% 이내는 중립입니다. 확률은 거래 승률이 아닙니다.'
 function journalLine(market,view) {
   if (!view?.forecasts) return ''
@@ -395,8 +396,7 @@ function appendModelRecord(parent,market,view) {
     add('b',vote.agent+' · '+decision[vote.decision]+' · '+reason[vote.reason],row)
     const inputs=modelInputs(vote)
     add('small',inputs.map(pair=>pair.join(' ')).join(' · ')||'입력값 없음',row).className='model-values'
-    if (vote.probabilities) add('small',modelLabels.map(side=>
-      outcomeLabel[side]+' '+number(vote.probabilities[side]*100,1)+'%').join(' · '),row)
+    if (vote.probabilities) add('small',probabilityText(vote.probabilities),row)
     add('small',peerNote(vote,models.peer_reviews.find(peer=>peer.agent===vote.agent)),row)
     for (const entry of voteDiagnostics(market.model_check,vote)) {
       diagnosed=true
@@ -488,7 +488,7 @@ function ballotRow(rule,note,models) {
     const inputs=modelInputs(model).map(pair=>pair.join(' ')).join(' · ')
     const peer=models.peer_reviews.find(p=>p.agent===agent)
     const scores=model.probabilities
-    const distribution=scores?modelLabels.map(key=>outcomeLabel[key]+' '+number(scores[key]*100,1)+'%').join(' · '):''
+    const distribution=scores?probabilityText(scores):''
     details.push('<p><b>AI · '+decision[model.decision]+'</b> · '+reason[model.reason]+'<br>'+
       (inputs||'입력값 없음')+'</p><p>'+peerNote(model,peer)+'</p>'+
       (distribution?'<p class="ballot-probability">'+distribution+'<br>'+modelTarget+'</p>':''))
@@ -1301,14 +1301,24 @@ function entryReview(f,stamp) {
       AWAITING_RECORD:'검산 당시 AI 기록 대기'}
     return header+'<small>'+(missing[r?.status]||'AI 기록 검증 불가')+'</small></div>'
   }
-  const ballots=Object.entries(r.votes).map(([name,side])=>'<span>'+name+' '+decision[side]+'</span>').join('')
+  const ballots=['ATLAS','ORBIT','ECHO'].map(name=>{
+    const vote=r.vote_details?.[name]
+    const heading='<span>'+name+' '+decision[r.votes[name]]+'</span>'
+    if (!vote) return heading
+    return '<div>'+heading+'<small>'+reason[vote.reason]+'</small><small>'+
+      (vote.probabilities?probabilityText(vote.probabilities):'확률 없음')+'</small></div>'
+  }).join('')
+  const outcome=f.entry_assessments?.find(item=>item.close_ms===stamp)
+  const guide=r.vote_details?'<small>방향 투표 기준은 확률 50% 이상, 2위와의 차이 10%p 이상입니다. '+
+    '확률은 30분 가격 변화에 대한 모델 추정치이며 반올림해 표시합니다.</small>':''
   const constraint=r.excluded?' · 당시 모델로 상승 합의 불가':''
   const lag=signalTiming({signal_lag_us:r.lag_us})
   return header+'<p>AI '+decision[r.decision]+' · '+reason[r.reason]+constraint+'</p>'+
-    '<div class="entry-votes">'+ballots+'</div>'+
+    '<div class="entry-votes">'+ballots+'</div>'+guide+
     '<small>AI 기록 '+time(r.recorded_utc,true,true)+' '+zone+' · '+
     '<time datetime="PT'+(r.lag_us/1e6).toFixed(6)+'S">가정 '+lag+'</time>'+
-    '<br>모의 매수는 규칙으로만 결정했습니다.</small></div>'
+    '<br>모의 매수는 규칙으로만 결정했습니다.</small>'+
+    (outcome?proposalAssessment(outcome,zone,'매수 제안 · 30분 가격 변화'):'')+'</div>'
 }
 
 function currentEntryReview(view) {
@@ -1603,7 +1613,7 @@ function consensusSummary(f,label) {
   return '<div class="consensus">'+header+detail+(total?table:'')+'</div>'
 }
 
-function proposalAssessment(item,tz) {
+function proposalAssessment(item,tz,label='선택한 제안') {
   const a=item.assessment
   if (!a) return ''
   let text
@@ -1621,7 +1631,7 @@ function proposalAssessment(item,tz) {
   } else if (a.status==='gap'||a.status==='incomplete') {
     text='<b>채점 제외 · '+(a.status==='gap'?'직접 관측 공백':'모델 확률 누락')+'</b>'
   } else return ''
-  return '<div class="signal-result"><small>선택한 제안 · 중복 제외 평가</small>'+text+'</div>'
+  return '<div class="signal-result"><small>'+label+' · 중복 제외 평가</small>'+text+'</div>'
 }
 
 function proposalStudy(f,label) {

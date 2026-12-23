@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from threading import Thread
 from unittest.mock import patch
@@ -1020,6 +1021,9 @@ def check_resolved_forecast(page, app, paths):
     expect(entry_review).to_contain_text("AI 관망 · 모델 간 방향 충돌")
     expect(page.locator("#zone")).to_have_text("UTC")
     expect(entry_review).to_contain_text("규칙 매수 판단 · 2025-01-01 12:00 UTC")
+    expect(entry_review.locator(".signal-result")).to_contain_text("매수 제안 · 30분 가격 변화")
+    expect(entry_review.locator(".signal-result")).to_contain_text("100.09 → 100.69 USDT · 제안 방향과 일치")
+    expect(entry_review.locator(".signal-result")).to_contain_text("결과 관측 2025-01-01 12:40:10 UTC")
     expect(detail).to_contain_text("60분 보유")
     review = trade["exit_review"]
     bridge = detail.locator(".exit-review")
@@ -1325,6 +1329,13 @@ def run_workspace(observers,mobile_webkit):
             expect(entry_review).to_contain_text("가정 시가보다 약 10.000초 늦음")
             expect(entry_review.locator("time")).to_have_attribute("datetime","PT10.000000S")
             assert entry_review.locator("span").all_text_contents()==["ATLAS 하락","ORBIT 관망","ECHO 상승"]
+            cards = entry_review.locator(".entry-votes>div")
+            expect(cards).to_have_count(3)
+            for index in (0,2):
+                expect(cards.nth(index)).to_contain_text("방향 판단 기준 충족")
+            for card in cards.all():
+                assert re.fullmatch(r"상승 \d+\.\d% · 중립 \d+\.\d% · 하락 \d+\.\d%",card.locator("small").last.inner_text())
+            expect(entry_review.locator(".signal-result")).to_contain_text("2025-01-01 21:40 KST 마감")
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
             expect(proposal.locator(".signal-result")).to_contain_text("2025-01-01 21:40 KST 마감")
             expect(page.locator("#proposal-study")).to_contain_text("규칙 제안 1건 중 0건 채점")
@@ -1354,6 +1365,7 @@ def run_workspace(observers,mobile_webkit):
             expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
             expect(proposal.locator(".signal-result")).to_contain_text("2025-01-01 12:40 UTC 마감")
             expect(entry_review).to_contain_text("AI 기록 2025-01-01 12:00:10 UTC")
+            expect(entry_review.locator(".signal-result")).to_contain_text("2025-01-01 12:40 UTC 마감")
             assert selector.input_value()==stamp
             expect(proposal).to_contain_text("예측 기록 2025-01-01 12:00:10 UTC")
             page.locator("#zone").click()
@@ -1386,6 +1398,7 @@ def run_workspace(observers,mobile_webkit):
             expect(page.locator("#proposal-study")).to_be_empty()
             expect(entry_review).to_contain_text("AI 기록 검증 불가")
             assert not entry_review.locator("span").count()
+            assert not entry_review.locator(".entry-votes,.signal-result").count()
             assert not page.locator("#proposal-body").inner_html() and not selector.inner_html()
             assert not comparison.inner_html() and page.locator("#delay-cost").is_hidden()
             assert page.locator("#paper-equity").inner_text()==original
