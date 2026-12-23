@@ -5,6 +5,8 @@ const earlier = document.querySelector('#earlier')
 const later = document.querySelector('#later')
 const jump = document.querySelector('#jump-recovered')
 const proposalButton = document.querySelector('#jump-proposal')
+const scoredButton = document.querySelector('#jump-scored')
+const outcome = document.querySelector('#candle-outcome')
 const links = document.querySelector('#candle-links')
 const ctx = canvas.getContext('2d')
 let pinned = false
@@ -343,6 +345,46 @@ export function validGaps(view) {
     (Number.isSafeInteger(f.exclusions?.total) && affected.size<=f.exclusions.total))
 }
 
+// Match the journal's most recent scored decisions to the verified chart.
+// Never infer an outcome from price alone or shift the grid past a gap.
+export function chartOutcomes(view,bars) {
+  const f=view?.forecasts, recent=f?.window_comparison?.recent
+  const first=view?.delayed?.first_signal_ms+interval, end=view?.close_ms
+  const coverage=view?.chart_coverage
+  if (!coverage || !view.chart_ballots || f?.status!=='VERIFIED' || view.delayed?.status!=='VERIFIED' ||
+      !Number.isSafeInteger(first) || first%interval || first>end-8*interval || f.stride!==7 || f.label_band_pct!==.19 ||
+      !Number.isSafeInteger(f.matured) || !Array.isArray(recent) || !recent.length ||
+      recent.length!==Math.min(12,f.matured)) return []
+  const start=end-(coverage.bars-1)*interval
+  const votes=new Map(view.chart_ballots.map(row=>[row.close_ms,row]))
+  const result=[]
+  const latest=end-8*interval
+  for (let t=latest-(latest-first)%(7*interval); t>=first && t>=start && result.length<12; t-=7*interval) {
+    const ballot=votes.get(t), due=t+8*interval
+    if (!ballot || coverage.recovered_close_ms.some(g=>g>=t && g<=due)) continue
+    const row=recent[result.length], w=row?.scored
+    const observed=Date.parse(row?.observed_utc)
+    if (row?.close_ms!==t || row.recorded_utc!==ballot.recorded_utc ||
+        typeof row.observed_utc!=='string' || !(due<=observed && observed<due+interval && observed<=Date.parse(f.checked)) ||
+        traders.some(n=>row.decisions?.[n]!==ballot.votes[n].decision) ||
+        w?.start_ms!==t+interval || w.end_ms!==t+7*interval) return []
+    const i=bars.length-1-(end-t)/interval
+    if (bars[i+2]?.timestamp_ms!==w.start_ms || bars[i+8]?.timestamp_ms!==w.end_ms ||
+        bars[i+2].open!==w.start_open || bars[i+8].open!==w.end_open) return []
+    const move=w.end_open/w.start_open-1
+    if (w.move_pct!==100*move || w.target!==(move>.0019?'LONG':move<-.0019?'SHORT':'WAIT')) return []
+    if (!result.length) {
+      const last=f.last
+      if (last?.signal_ms!==t-interval || last.recorded_utc!==row.recorded_utc ||
+          last.observed_utc!==row.observed_utc || traders.some(n=>last.decisions?.[n]!==row.decisions[n]) ||
+          ['start_ms','end_ms','move_pct','target'].some(k=>last[k]!==w[k])) return []
+    }
+    result.push(row)
+  }
+  if (recent.slice(result.length).some(row=>!Number.isSafeInteger(row?.close_ms) || row.close_ms>=start)) return []
+  return result
+}
+
 export function pollReason(code) {
   if (code.endsWith('RATE_LIMITED')) return '요청 제한'
   if (code.includes('TIMEOUT')) return '시간 초과'
@@ -380,11 +422,13 @@ export function coverageText(coverage, end, size) {
 
 let coverageKey, firstCovered=0, recovered=[], gapDetails, proposals=[], ballots, conflict=false
 let linkKey, firstReceipt
+let outcomes=new Map(), scoredIndices=[]
 const interruptions=new Map()
 export function updateCoverage(view, end, repaint=true) {
   if (!rows.length || rows.at(-1).timestamp_ms+interval!==end) return
   const coverage=view?.chart_coverage, records=view?.chart_ballots
-  const key=JSON.stringify([coverage,view?.chart_gaps,records,view?.chart_review,end,length])
+  const matches=chartOutcomes(view,rows)
+  const key=JSON.stringify([coverage,view?.chart_gaps,records,view?.chart_review,matches,end,length])
   if (key===coverageKey) return
   coverageKey=key
   firstCovered=length-Math.min(length,coverage?.bars||0)
@@ -401,6 +445,10 @@ export function updateCoverage(view, end, repaint=true) {
   }
   conflict=view?.chart_review==='DIFFERENT'
   ballots=records && new Map(records.map(r=>[r.close_ms,r]))
+  outcomes=new Map(matches.map(r=>[r.close_ms,r]))
+  scoredIndices=matches.map(r=>length-1-(end-r.close_ms)/interval).filter(i=>i>=0).reverse()
+  scoredButton.hidden=!scoredIndices.length
+  scoredButton.textContent='최근 채점 '+scoredIndices.length+'건'
   proposals=[]
   for (const row of records||[]) {
     const i=length-1-(end-row.close_ms)/interval
@@ -445,6 +493,51 @@ function selectedBallot(close, gap) {
     const v=row.votes[name]
     return name+' · '+choice[v.decision]+' · '+voteReason[v.reason]
   })]
+}
+
+function relativeClock(close) {
+  const day=displayTime(close).slice(0,10)
+  return t=>{
+    const full=displayTime(t)
+    return full.slice(0,10)===day?full.slice(11):full.slice(5)
+  }
+}
+
+function outcomeDetails(close) {
+  const row=outcomes.get(close)
+  outcome.hidden=!row
+  outcome.replaceChildren()
+  if (!row) return
+  const w=row.scored, label=w.target==='WAIT'?'중립':choice[w.target]
+  const clock=relativeClock(close)
+  const title=document.createElement('b'), prices=document.createElement('p')
+  title.textContent='30분 가격 변화 · '+label+' '+(w.move_pct>0?'+':'')+number(w.move_pct,4)+'%'
+  const from=document.createElement('span'), to=document.createElement('span')
+  from.textContent='시가 '+clock(w.start_ms)+' '+number(w.start_open)
+  to.textContent='→ '+clock(w.end_ms)+' '+number(w.end_open)+' USDT'
+  prices.append(from,' ',to)
+  const table=document.createElement('table')
+  const head=table.createTHead().insertRow()
+  for (const text of ['분석가',label+' 예측 확률','브라이어 점수']) {
+    const th=document.createElement('th')
+    th.scope='col'
+    th.textContent=text
+    head.append(th)
+  }
+  const body=table.createTBody()
+  for (const name of traders) {
+    const p=ballots.get(close).votes[name].probabilities
+    const tr=body.insertRow(), th=document.createElement('th')
+    th.scope='row'
+    th.textContent=name
+    tr.append(th)
+    tr.insertCell().textContent=p?number(100*p[w.target],1)+'%':'—'
+    const loss=p && classes.reduce((sum,k)=>sum+(p[k]-Number(k===w.target))**2,0)
+    tr.insertCell().textContent=p?number(loss,4):'—'
+  }
+  const note=document.createElement('p')
+  note.textContent='결과 확인 '+clock(row.observed_utc)+' · 세 방향의 확률 오차를 각각 제곱해 더한 값입니다. 점수가 낮을수록 이 구간의 예측이 정확합니다.'
+  outcome.append(title,prices,table,note)
 }
 
 function ballotDetails(review, close) {
@@ -501,10 +594,7 @@ function reviewLinks(close) {
   links.hidden=!key
   links.replaceChildren()
   if (!key) return
-  const clock=t=>{
-    const full=displayTime(t)
-    return full.slice(0,10)===key.slice(0,10)?full.slice(11):full.slice(5)
-  }
+  const clock=relativeClock(close)
   const title=document.createElement('b'), note=document.createElement('p')
   if (signals?.length) {
     title.textContent='채점 제외 '+signals.length+'구간'
@@ -629,6 +719,7 @@ function draw() {
   label(number(end.close),width+32,price+4,'center','white')
   tip.hidden = selected === null || pinned
   candle.hidden = selected === null || !pinned
+  if (candle.hidden && !outcome.hidden) outcomeDetails(null)
   if (candle.hidden && !links.hidden) {
     linkKey=null
     links.hidden=true
@@ -658,6 +749,7 @@ function draw() {
       if (firstCovered<length && index===fields.length-1) span.className=gap?'bar-source recovered':'bar-source'
       return span
     }))
+    outcomeDetails(b.timestamp_ms+interval)
     ballotDetails(review,b.timestamp_ms+interval)
     reviewLinks(b.timestamp_ms+interval)
     earlier.disabled=selected===0
@@ -689,16 +781,17 @@ earlier.onclick = () => select(selected-1,true)
 later.onclick = () => select(selected+1,true)
 function cycle(indices) {
   if (!indices.length) return
-  // Start at the newest gap and wrap when the oldest has been reached.
+  // Start at the newest match and wrap when the oldest has been reached.
   const i=pinned?indices.indexOf(selected):-1
   select(i>0?indices[i-1]:indices.at(-1),true)
 }
 jump.onclick=()=>cycle(recovered)
 proposalButton.onclick=()=>cycle(proposals)
+scoredButton.onclick=()=>cycle(scoredIndices)
 document.querySelector('#dismiss').onclick = () => select(null)
 // Mobile WebKit can omit click on non-interactive text.
 document.addEventListener('pointerup',e=>{
-  if (pinned && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) &&
+  if (pinned && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) && !scoredButton.contains(e.target) &&
       !candle.contains(e.target)) select(null)
 })
 canvas.onkeydown = e => {
