@@ -417,15 +417,19 @@ def check_journal_refresh(page, app):
     refresh = page.locator("#refresh")
     with patch.object(app,"report",return_value=response):
         latest["signal_ms"] -= 300000
+        response["journal_refresh_ms"] = 2500
+        assert not response["pending"]
         refresh.click()
         expect(home).to_contain_text("이 봉의 기록 대기 중")
         expect(bybit_card).to_contain_text("AI 기록 대기")
         expect(bybit_card.locator("dd").last).to_have_text("—")
         expect(okx_card).to_contain_text("AI 기록 확인")
         expect(okx_card.locator("dd").last).to_have_text("21:00:10")
+        # The chart identity is unchanged. A single timer should pick up
+        # the new vote without clicking Refresh or replacing the meeting.
         latest["signal_ms"] = signal
-        refresh.click()
-        expect(home).to_contain_text(matched+" · 시세 자료 공유")
+        response["journal_refresh_ms"] = None
+        expect(home).to_contain_text(matched+" · 시세 자료 공유",timeout=10000)
         expect(bybit_card).to_contain_text("차트와 기록 일치")
         expect(bybit_card.locator("dd").last).to_have_text("21:00:10")
         expect(home).to_contain_text("Bybit 원장으로 누적 자료 220봉 복구 · 직접 관측 외 2봉")

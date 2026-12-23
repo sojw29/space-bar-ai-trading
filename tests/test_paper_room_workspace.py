@@ -1191,6 +1191,79 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(self.app.report()["pending"],["bybit"])
             self.assertEqual(self.app.report()["market_waits"]["bybit"]["remaining_seconds"],277)
 
+    def waiting_journal(self):
+        self.app.public = True
+        self.update(market())
+        self.now = NOW+timedelta(seconds=20)
+        close = self.app.latest["close_ms"]
+        self.app.observers = {"bybit":Mock()}
+        self.app.observations = {"bybit":dict(
+            checked=self.now.isoformat(),close_ms=close,incident=None,
+            forecasts=dict(status="VERIFIED",awaiting_record=0),
+            delayed=dict(status="VERIFIED",awaiting_record=1))}
+        self.app.next_attempt.update(bybit=122,news=400)
+        return self.app.observations["bybit"]
+
+    def test_journal_refresh_advances_only_the_browser_wakeup_for_the_waiting_bar(self):
+        self.waiting_journal()
+        original = self.app.next_attempt.copy()
+        with patch("agents.analysis_app.monotonic",return_value=100) as tick, \
+                patch("agents.analysis_app.Thread") as worker:
+            report = self.app.report()
+            self.assertEqual(report["journal_refresh_ms"],38000)
+            self.assertEqual(self.app.next_attempt,original)
+            self.assertFalse(report["pending"] or report["market_waits"])
+            worker.assert_not_called()
+            self.now += timedelta(seconds=38)
+            tick.return_value = 138
+            for _ in range(5):
+                result = self.app.report()
+                self.assertEqual(result["pending"],["bybit"])
+                self.assertIsNone(result["journal_refresh_ms"])
+            self.assertEqual(worker.call_count,1)
+            self.assertEqual(self.app.next_attempt,dict(original,bybit=168))
+            self.app.pending.clear()
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+
+    def test_journal_refresh_respects_both_ledger_intervals_and_existing_limits(self):
+        view = self.waiting_journal()
+        self.app.observers["okx"] = Mock()
+        self.app.observations["okx"] = dict(view)
+        self.now += timedelta(seconds=29)
+        self.app.next_attempt["okx"] = 129.125
+        with patch("agents.analysis_app.monotonic",return_value=100), \
+                patch("agents.analysis_app.Thread") as worker:
+            self.app.market_waits.failed("bybit",ValueError("MARKET_RATE_LIMITED"),self.app.clock,100)
+            report = self.app.report()
+            self.assertEqual(report["journal_refresh_ms"],29125)
+            self.assertEqual(report["market_waits"]["bybit"]["remaining_seconds"],300)
+            self.app.observations["okx"]["delayed"] = dict(status="VERIFIED",awaiting_record=0)
+            self.assertEqual(self.app.report()["journal_refresh_ms"],22000)
+            worker.assert_not_called()
+
+    def test_journal_refresh_skips_unverified_settled_stale_and_busy_views(self):
+        view = self.waiting_journal()
+        with patch("agents.analysis_app.monotonic",return_value=100), \
+                patch("agents.analysis_app.Thread") as worker:
+            for changes in (dict(delayed=None),dict(delayed=dict(status="UNVERIFIED")),
+                            dict(delayed=dict(status="VERIFIED",awaiting_record=0)),
+                            dict(forecasts=dict(status="UNVERIFIED")),
+                            dict(close_ms=view["close_ms"]-300000),
+                            dict(incident=dict(recovery="PENDING"))):
+                with patch.dict(view,changes):
+                    self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            self.app.pending.add("news")
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            self.app.pending.clear()
+            self.app.next_attempt["bybit"] = float("inf")
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            self.app.next_attempt.update(bybit=122,reference=150)
+            self.app.compare_okx = True
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            self.app.public = False
+            self.assertIsNone(self.app.report()["journal_refresh_ms"])
+            worker.assert_not_called()
+
     def test_optional_renderer_is_local_and_integrity_checked(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

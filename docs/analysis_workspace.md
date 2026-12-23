@@ -530,6 +530,18 @@ zero pending records even while the latest bar is awaiting a vote.
 Offline or expired views suppress these times. The issued report retains
 its original status and times until reissued.
 
+When all enabled charts are current and no jobs are in flight, the server
+can suggest an earlier browser refresh for a verified ledger awaiting this
+bar's vote. Before 68 seconds after the close, `journal_refresh_ms` targets
+the scheduled recording time (60 seconds) plus eight seconds for the write.
+If both ledgers are waiting, the hint respects the later of their existing
+local audit deadlines. It only shortens the ordinary 60-second idle wait.
+The browser keeps a 2.5-second minimum and still suspends polling while hidden.
+The hint is null once the target has passed or no earlier poll is needed.
+It does not start jobs, change exchange request limits, modify a forecast
+deadline or guarantee that a vote will be available. A late vote is still
+handled by normal refreshes. The hint stays out of the frozen report.
+
 **차트와 기록 일치** means that the Bybit chart and the journal agree
 on the 55-bar input and recorded discussion. Analysts can still disagree
 with each other. **AI 기록 확인** confirms a journal entry without

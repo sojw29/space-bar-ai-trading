@@ -34,6 +34,7 @@ from agents.paper_room import INITIAL_EQUITY, LOOKBACK, replay
 from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND
 from agents.paper_room_advisors import Advisory, TRAIN_BARS
 from agents.paper_room_daily import DAY_BARS, DAY_MS
+from agents.paper_room_forward_votes import RECORD_OFFSET
 from agents.paper_room_minutes import checked_discussion, verify_rule_meeting
 from agents.paper_room_rule_evidence import verify_rule_evidence
 from agents.paper_room_workers import isolated
@@ -50,6 +51,9 @@ CHART_VENUES = {"market":"bybit", "reference":"okx"}
 # The collector starts at +15s. Allow time for the market and RSS receipt
 # to be committed before spending the first local audit of a new close.
 AUDIT_OFFSET = POLL_OFFSET + 7
+# Allow time for the scheduled forecast to commit. This is a browser wakeup,
+# never a recording deadline or permission to bypass a local audit interval.
+JOURNAL_CHECK_OFFSET = RECORD_OFFSET + 8
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1] / "web" / "analysis"
 ASSETS = {
@@ -572,6 +576,26 @@ class Research:
             if retry:
                 self.retry_review(*retry)
 
+    def journal_refresh_ms(self, observations, age, tick):
+        """Coalesce both venues into one earlier poll while the chart is current."""
+        if self.pending or age >= JOURNAL_CHECK_OFFSET:
+            return None
+        waits = []
+        for venue, view in observations.items():
+            # The delayed book covers every bar. The scoring grid only checks
+            # every seventh bar and can show zero while this vote is pending.
+            book = view.get("delayed") or {}
+            if (view["status"] == "CURRENT" and book.get("status") == "VERIFIED"
+                    and book.get("awaiting_record") == 1
+                    and (view.get("forecasts") or {}).get("status") == "VERIFIED"):
+                remaining = self.next_attempt[venue] - tick
+                if isfinite(remaining):
+                    waits.append(remaining)
+        if not waits:
+            return None
+        delay = max(JOURNAL_CHECK_OFFSET-age, max(waits))
+        return ceil(delay*1000) if delay < 60 else None
+
     def report(self):
         with self.lock:
             now = self.clock()
@@ -632,11 +656,15 @@ class Research:
                     primary = self.latest if self.public and venue == "bybit" else None
                     observations[venue] = observation_status(self.observations[venue], now, primary=primary)
             news, news_health = self.news_view(now)
+            # Never accelerate a request for a missing primary or comparison chart.
+            refresh = None
+            if self.public and active and (not self.compare_okx or reference_current):
+                refresh = self.journal_refresh_ms(observations, age, tick)
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
                         pending=sorted(self.pending), failed=sorted(self.failed),
-                        market_waits=waits,
+                        market_waits=waits, journal_refresh_ms=refresh,
                         chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=self.comparison(active, reference_current),

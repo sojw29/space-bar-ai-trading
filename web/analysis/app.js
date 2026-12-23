@@ -2366,6 +2366,11 @@ async function refresh() {
     const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
     let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
+      // Keep the usual in-flight poll and bar-expiry deadlines. An earlier
+      // journal check only shortens an idle wait for a current chart.
+      const journal=data.journal_refresh_ms
+      if (remaining && !data.pending.length && Number.isSafeInteger(journal) && journal>0 && journal<delay)
+        delay=Math.min(delay,Math.max(2500,journal))
       for (const wait of Object.values(data.market_waits||{})) {
         if (wait.source==='SCHEDULE' && Number.isInteger(wait.remaining_seconds) && wait.remaining_seconds>0)
           delay=Math.min(delay,wait.remaining_seconds*1000)
