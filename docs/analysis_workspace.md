@@ -605,8 +605,8 @@ with separately retained checkpoints for durable evidence, including
 the vote and supervision journals.
 
 Page requests schedule a single background refresh per venue, normally
-every 30 seconds, with the close-time scheduling exception described
-above. The web server does not wait for that refresh. If the collector
+every 30 seconds, with the close-time and pending-vote exceptions
+described here. The web server does not wait for that refresh. If the collector
 appends between the SQLite snapshot and poll reconciliation, a mixed
 read may fail. The web refresh can discard it and repeat the full local
 audit once if the same poll file grew and the database file identity
@@ -644,17 +644,25 @@ zero pending records even while the latest bar is awaiting a vote.
 Offline or expired views suppress these times. The issued report retains
 its original status and times until reissued.
 
-When all enabled charts are current and no jobs are in flight, the server
-can suggest an earlier browser refresh for a verified ledger awaiting this
-bar's vote. Before 68 seconds after the close, `journal_refresh_ms` targets
-the scheduled recording time (60 seconds) plus eight seconds for the write.
-If both ledgers are waiting, the hint respects the later of their existing
-local audit deadlines. It only shortens the ordinary 60-second idle wait.
-The browser keeps a 2.5-second minimum and still suspends polling while hidden.
-The hint is null once the target has passed or no earlier poll is needed.
-It does not start jobs, change exchange request limits, modify a forecast
-deadline or guarantee that a vote will be available. A late vote is still
-handled by normal refreshes. The hint stays out of the frozen report.
+The forecast writer normally starts 60 seconds after the close. A manual
+reload at second 54 could previously push the next local audit out to
+second 84. The server now reserves a check at second 68 on its monotonic
+clock. A successful replay of a current ledger waiting for that vote can
+bring its next finite audit deadline forward to this target, with at
+least eight seconds after the replay for the writer. This can advance
+one local read per venue per close. An earlier existing deadline stays
+earlier. Failed, expired, unverified and settled views cannot advance it.
+
+When all enabled charts are current and no jobs are in flight,
+`journal_refresh_ms` suggests a browser wake-up at the later of the
+target and the waiting venues' audit deadlines. If a replay during
+the recording window still found no vote, the server can suggest a
+follow-up at the normal local deadline until second 98. No subsequent
+deadline is shortened for a late write. The browser keeps its 2.5-second
+minimum and suspends polling while hidden. The hint stays out of the
+frozen report. No timers run the audit in the absence of page requests.
+Neither a wake-up nor an audit guarantees a recorded vote. Exchange
+request limits and the forecast deadline are independent of this check.
 
 **차트와 기록 일치** means that the Bybit chart and the journal agree
 on the 55-bar input and recorded discussion. Analysts can still disagree
