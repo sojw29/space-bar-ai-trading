@@ -1573,11 +1573,58 @@ function consensusSummary(f,label) {
   return '<div class="consensus">'+header+detail+(total?table:'')+'</div>'
 }
 
+function proposalAssessment(item,tz) {
+  const a=item.assessment
+  if (!a) return ''
+  let text
+  if (a.status==='scored') {
+    const w=a.window
+    text='<b>채점 완료 · 이후 '+outcomeLabel[w.target]+' '+signed(w.move_pct)+'</b>'+
+      '<p>'+time(w.start_ms)+' → '+time(w.end_ms)+' '+tz+' 시가</p>'+
+      '<p>'+number(w.start_open)+' → '+number(w.end_open)+' USDT · 제안 방향과 '+
+      (w.target===item.proposal?'일치':'불일치')+'</p><p>결과 관측 '+time(a.observed_utc,true,true)+' '+tz+'</p>'
+  } else if (a.status==='overlap') {
+    text='<b>채점 제외 · 앞선 제안과 구간 중복</b><p>'+time(a.anchor_ms)+' 마감 제안이 '+
+      time(a.through_ms)+' '+tz+' 마감까지 포함합니다.</p>'
+  } else if (a.status==='pending') {
+    text='<b>결과 대기</b><p>'+time(a.available_after_ms)+' '+tz+' 마감 봉까지 관측한 뒤 확인합니다.</p>'
+  } else if (a.status==='gap'||a.status==='incomplete') {
+    text='<b>채점 제외 · '+(a.status==='gap'?'직접 관측 공백':'모델 확률 누락')+'</b>'
+  } else return ''
+  return '<div class="signal-result"><small>선택한 제안 · 중복 제외 평가</small>'+text+'</div>'
+}
+
+function proposalStudy(f,label) {
+  if (f?.status!=='VERIFIED'||!f.signal_skill) return ''
+  const {LONG,SHORT}=f.signal_skill.sides, sides=[LONG,SHORT]
+  const row=(name,values)=>'<tr><th scope="row">'+name+'</th>'+values.map(v=>'<td>'+v+'</td>').join('')+'</tr>'
+  const metric=(name,read)=>row(name,sides.map(s=>s.scores?number(read(s.scores),6):'—'))
+  const excluded={indirect:'사후 복구',overlap:'구간 중복',unrecorded:'예측 미기록',pending:'결과 대기',
+    gap:'관측 공백',incomplete:'확률 누락',no_reference:'기준 누락'}
+  const skips=Object.entries(excluded).map(([k,name])=>sides.some(s=>s.excluded[k])?
+    row(name,sides.map(s=>count(s.excluded[k]))):'').join('')
+  const scored=LONG.scored+SHORT.scored
+  const losses=scored?'<tr><th colspan="3" scope="rowgroup">방향 확률 오차 · 낮을수록 좋음</th></tr>'+
+    ['ATLAS','ORBIT','ECHO','mean'].map(k=>metric(k==='mean'?'세 모델 평균':k,s=>s.forecasts[k].brier)).join('')+
+    metric('학습 빈도',s=>s.frequency_brier)+metric('이전 일치율',s=>s.prior_brier):''
+  return '<div class="signal-study"><h3>'+label+' · 중복 제외 평가</h3>'+
+    '<p>첫 예측 기록부터 규칙 제안 '+count(LONG.proposals+SHORT.proposals)+'건 중 '+count(scored)+'건 채점</p>'+
+    '<table aria-label="방향 제안 평가"><thead><tr><th scope="col">항목</th><th scope="col">상승 제안</th>'+
+    '<th scope="col">하락 제안</th></tr></thead><tbody>'+
+    row('전체 제안',sides.map(s=>count(s.proposals)))+skips+row('채점 완료',sides.map(s=>count(s.scored)))+
+    row('그중 방향 일치',sides.map(s=>count(s.hits)))+'</tbody>'+(losses?'<tbody>'+losses+'</tbody>':'')+'</table>'+
+    '<p>사후 복구된 봉과 예측 미기록 봉의 제안도 전체에 포함합니다. 직접 관측한 첫 제안부터 방향에 관계없이 다음 8개 봉의 제안은 건너뜁니다. 미기록은 검산 시점 기준입니다.</p>'+
+    '<p>제안 후 2번째와 8번째 봉의 시가를 비교합니다. ±0.19% 이내는 중립으로 방향 불일치에 포함합니다. 거래 승률이나 수익률을 뜻하지 않습니다.</p>'+
+    (scored?'<p>이진 브라이어 점수로 각 모델과 세 모델의 평균 확률을 비교합니다. 기준은 당시 학습 빈도와 그 빈도를 1건으로 반영한 같은 방향의 이전 일치율입니다. 대시는 채점 자료가 없음을 뜻합니다.</p>':
+      '<p>채점을 마친 제안이 없어 확률 오차를 표시하지 않습니다.</p>')+'</div>'
+}
+
 function reportConsensus(observations) {
   const summaries=Object.entries(observations).map(([venue,view])=>{
     const f=view.forecasts
     if (f?.status!=='VERIFIED') return ''
-    return consensusSummary(f,venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+' 검산')
+    const label=venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(f.checked)+' '+$('zone').textContent+' 검산'
+    return consensusSummary(f,label)+proposalStudy(f,label)
   }).join('')
   return summaries?'<div id="report-consensus"><h3>모의 원장 · 규칙 제안과 AI 검토</h3>'+summaries+'</div>':''
 }
@@ -1589,6 +1636,7 @@ function proposalReview(f,current) {
   const verified=f?.status==='VERIFIED'
   section.hidden=!verified
   $('proposal-summary').innerHTML=consensusSummary(f,(current?'':'이전 검산 기록 · ')+venueLabel[selectedBook])
+  $('proposal-study').innerHTML=proposalStudy(f,(current?'':'이전 검산 기록 · ')+venueLabel[selectedBook])
   const proposals=verified?f.proposals||[]:[]
   const tz=$('zone').textContent
   const prior=proposalChoices.get(selectedBook)
@@ -1625,7 +1673,7 @@ function proposalReview(f,current) {
       '<p>'+reason[t.reason]+'</p>'+details+'<p class="proposal-limit">'+limit+'</p></article>'
   }).join('')
   const warning=chosen.excluded?'<p class="proposal-warning">당시 모델로는 '+side+' 합의가 불가능했습니다. 두 모델 이상이 투표 기준에 도달할 수 없었습니다.</p>':''
-  body.innerHTML='<p>규칙 분석가 6명의 표결</p><div class="proposal-votes">'+votes+'</div>'+warning+
+  body.innerHTML=proposalAssessment(chosen,tz)+'<p>규칙 분석가 6명의 표결</p><div class="proposal-votes">'+votes+'</div>'+warning+
     '<p>AI 모델별 검토</p><div class="score-cards">'+cards+'</div>'+
     '<p>학습 자료 마지막 봉 마감 '+time(chosen.trained_close_ms)+' · 시세 관측 '+time(chosen.observed_utc,true,true)+
     ' · 예측 기록 '+time(chosen.recorded_utc,true,true)+' '+tz+'</p>'+

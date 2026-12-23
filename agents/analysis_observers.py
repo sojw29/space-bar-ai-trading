@@ -1,5 +1,5 @@
 """Read-only, venue-specific summaries of local paper observer evidence."""
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import groupby
@@ -15,11 +15,12 @@ from agents.paper_room_audit import audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
-from agents.paper_room_advisors import EXIT_OFFSET, LABEL_BAND, label
+from agents.paper_room_advisors import EXIT_OFFSET, FEATURES, LABEL_BAND, label
 from agents.paper_room_forward_votes import summarize
 from agents.paper_room_observer import encode
 from agents.paper_room_poll_health import COVERAGE_SECONDS
 from agents.paper_room_proposal import explain_proposal
+from agents.paper_room_signal_skill import EXCLUSIONS, SPAN
 from agents.paper_room_timing import slot_ms
 
 
@@ -415,6 +416,80 @@ def _consensus_audit(evidence, records, fits):
     return dict(WAIT=waits, **sides)
 
 
+def _check_proposal_losses(scores):
+    if set(scores["forecasts"]) != {*FEATURES, "mean"}:
+        raise ValueError("PROPOSAL_MODEL_MISMATCH")
+    for model in scores["forecasts"].values():
+        loss = model["brier"]
+        for key in ("frequency", "prior"):
+            baseline = scores[key+"_brier"]
+            if (not 0 <= loss <= 1 or not 0 <= baseline <= 1 or
+                    not isclose(baseline-loss, model[key+"_minus_model"], rel_tol=0, abs_tol=1e-12)):
+                raise ValueError("PROPOSAL_LOSS_MISMATCH")
+
+
+def _proposal_windows(evidence, records, study, recent):
+    """Reconcile meeting details with the separate non-overlapping proposal study."""
+    history, steps, receipts = evidence
+    if (study["span_bars"] != SPAN or study["used_for_screen"] is not False
+            or study["used_for_book"] is not False):
+        raise ValueError("INVALID_PROPOSAL_STUDY")
+    # Daily fits cover the full timeline. Include indirect and unrecorded
+    # rule proposals after the first issue, unlike the journal-only tally.
+    by_close = {item["close_ms"]: item for item in recent}
+    counts = {side: Counter() for side in ("LONG", "SHORT")}
+    details = {}
+    reserved = None
+    for i in range(min(records), len(history)):
+        side = steps[i-LOOKBACK+1]["meeting"]["verdict"]
+        if side == "WAIT":
+            continue
+        close = history[i]["timestamp_ms"] + INTERVAL_MS
+        row = counts[side]
+        row["proposals"] += 1
+        if i not in receipts:
+            row["indirect"] += 1
+            continue
+        # Use the close of the last reserved bar, including across a
+        # change of direction or fit. A missing forecast cannot free it.
+        if reserved and close <= reserved["through_ms"]:
+            detail = dict(status="overlap", **reserved)
+        else:
+            reserved = dict(anchor_ms=close, through_ms=close+(SPAN-1)*INTERVAL_MS)
+            if i not in records:
+                row["unrecorded"] += 1
+                continue
+            if i+SPAN > len(history):
+                detail = dict(status="pending", available_after_ms=reserved["through_ms"])
+            elif any(j not in receipts for j in range(i+1, i+SPAN)):
+                detail = dict(status="gap")
+            elif any(v["probabilities"] is None for v in records[i][1]["votes"]):
+                detail = dict(status="incomplete")
+            else:
+                # The workspace always binds training references to its daily fits.
+                window = _price_window(history, i+1)
+                row["hits"] += int(window["target"] == side)
+                detail = dict(status="scored", window=window,
+                              observed_utc=receipts[i+SPAN-1][0].isoformat())
+        row[detail["status"]] += 1
+        if close in by_close:
+            if by_close[close]["proposal"] != side or i not in records:
+                raise ValueError("PROPOSAL_WINDOW_MISMATCH")
+            details[close] = detail
+    for side, row in counts.items():
+        result = study["sides"][side]
+        if (any(row[k] != result[k] for k in ("proposals", "hits", "scored"))
+                or result["excluded"] != {k: row[k] for k in EXCLUSIONS}
+                or (result["scores"] is None) != (row["scored"] == 0)):
+            raise ValueError("PROPOSAL_STUDY_MISMATCH")
+        if row["scored"]:
+            _check_proposal_losses(result["scores"])
+    if len(details) != len(recent):
+        raise ValueError("PROPOSAL_WINDOW_MISMATCH")
+    for item in recent:
+        item["assessment"] = details[item["close_ms"]]
+
+
 def _recent_proposals(evidence, records, models, fits):
     """Match only direct, verified directional meetings to their original daily fits."""
     history, steps, receipts = evidence
@@ -508,6 +583,8 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
         scores["entry_reviews"] = _entry_reviews(evidence, ledger, records, review["fit_scores"], now)
         scores["consensus"] = _consensus_audit(evidence, records, review["fit_scores"])
         scores["proposals"] = _recent_proposals(evidence, records, model, review["fit_scores"])
+        _proposal_windows(evidence, records, review["signal_skill"], scores["proposals"])
+        scores["signal_skill"] = review["signal_skill"]
         result = review["delayed"]
         unchanged()
     view = {key:result[key] for key in (
