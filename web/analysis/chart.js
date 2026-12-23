@@ -204,7 +204,11 @@ function meetingIssue(market,asof) {
   return ''
 }
 
-export function chartIssue(next,previous) {
+export function chartShift(market,prior) {
+  return (market.close_ms-prior.close_ms)/300000
+}
+
+export function chartIssue(next,previous,lastLive) {
   const {bars,close_ms:end,studies,metrics}=next.market||{}
   const asof=Date.parse(next.asof)
   if (typeof next.asof!=='string' || !Number.isFinite(asof) ||
@@ -220,10 +224,10 @@ export function chartIssue(next,previous) {
       return '모의 원장 시세의 관측 시각을 확인할 수 없습니다.'
   }
   if (!Array.isArray(bars) || bars.length!==200) return '확정봉 200개가 필요합니다.'
-  // The server can restart while a tab stays open. Only compare live
-  // windows with live windows, never with the offline CSV fallback.
-  const prior=previous && previous.status!=='HISTORY' && next.status!=='HISTORY'?previous.market:null
-  const shift=prior?(end-prior.close_ms)/300000:200
+  // Check the clock against the last response, but live prices against
+  // the last accepted live bars, even across a server's startup CSV.
+  const prior=next.status==='HISTORY'?null:previous?.status==='HISTORY'?lastLive:previous?.market
+  const shift=prior?chartShift(next.market,prior):200
   if (shift<0) return '이전보다 오래된 차트입니다.'
   for (let i=0;i<bars.length;i++) {
     const bar=bars[i]

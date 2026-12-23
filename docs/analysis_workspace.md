@@ -87,6 +87,31 @@ the outbound proxy or CA configuration may only be able to show CSV data.
   replace a verified current view. A gap beyond the source window cannot
   be reconciled by this display. For evidence of continuous collection,
   use the existing supervised paper journal.
+
+### Comparing live charts across a CSV interruption
+
+An open tab remembers only the last accepted live chart's close and 200
+bars for overlap checking. A server can briefly return historical CSV data
+after restarting. The CSV remains available and clearly labeled. It cannot
+replace the live comparison window. The next live chart, even if delayed,
+must still have a nondecreasing close and identical open, high, low, close
+and volume on every shared bar. Response time is checked independently
+against the last accepted response, including CSV. A rejected response
+cannot move either reference.
+
+**시세 검증** and the issued report show the previous live close and
+comparison result. The report JSON field `chart_continuity` is normally
+null. `CSV_FALLBACK` identifies an intervening archive. `MATCHED` includes
+the number of common bars on return. `NO_OVERLAP` warns when the windows
+are at least 200 bars apart, including after a long absence without CSV.
+This is a local comparison of two windows, not proof of uninterrupted
+collection. The result stays with the returning close across refreshes.
+A new close starts a new comparison. Reloading the document or closing the
+tab clears the reference. No chart history is written to browser storage
+or sent back to the server.
+
+### Analyst evidence
+
 * Six V26 rule votes pass through the original deterministic risk and
   volume review. The app independently checks the rule inputs, tally,
   risk veto and review before publishing each market view. Three local

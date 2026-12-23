@@ -897,6 +897,55 @@ def check_received_chart(page, app):
     expect(page.locator("#ballot-clock")).to_contain_text("확정봉")
 
 
+def check_csv_interruption(page, app):
+    """A server startup CSV must not erase the tab's last live comparison."""
+    live = dict(app.report(),source="BYBIT")
+    archive = dict(live,market=app.archive,status="HISTORY",observations={},
+                   comparison={"status":"PRIMARY_UNAVAILABLE"})
+    revised = deepcopy(live)
+    # This old volume is outside the meeting inputs and indicator windows.
+    revised["market"]["bars"][0]["volume"] += 1
+    end = live["market"]["close_ms"]
+    def receive(response):
+        with patch.object(app,"report",return_value=response):
+            with page.expect_response("**/api/analysis"):
+                page.locator("#refresh").click()
+            expect(page.locator("#refresh")).to_be_enabled()
+    def download():
+        with page.expect_download() as saved:
+            page.locator("#json").click()
+        return json.loads(saved.value.path().read_bytes())
+
+    receive(archive)
+    expect(page.locator("#health")).to_have_text("과거 데이터")
+    receive(archive)
+    page.locator("#export").click()
+    frozen = download()
+    assert frozen["source"]=="CSV" and frozen["status"]=="HISTORY"
+    receive(revised)
+    expect(page.locator("#notice")).to_contain_text("확정봉의 값이 변경")
+    expect(page.locator("#reissue")).to_be_disabled()
+    assert frozen["chart_continuity"]==dict(status="CSV_FALLBACK",previous_close_ms=end)
+    assert download()==frozen
+    receive(dict(archive,status="DELAYED"))
+    expect(page.locator("#notice")).to_contain_text("이전보다 오래된 차트")
+    expect(page.locator("#reissue")).to_be_disabled()
+    receive(dict(revised,status="DELAYED"))
+    expect(page.locator("#notice")).to_contain_text("확정봉의 값이 변경")
+    receive(live)
+    expect(page.locator("#health")).to_have_text("확정봉 확인")
+    assert download()==frozen
+    page.locator("#reissue").click()
+    expect(page.locator("#report-continuity")).to_contain_text("공통 봉 200개 일치")
+    assert download()["chart_continuity"]==dict(status="MATCHED",previous_close_ms=end,overlap_bars=200)
+    page.locator('nav [href="#home"]').click()
+    receive(live)
+    expect(page.locator("#chart-continuity")).to_contain_text("공통 봉 200개 일치")
+    page.locator("#zone").click()
+    expect(page.locator("#chart-continuity")).to_contain_text("UTC")
+    page.locator("#zone").click()
+
+
 def check_chart_recovery(page, app, clock):
     """Keep the meeting and its incident frozen until explicitly reissued."""
     previous = app.latest
@@ -1671,6 +1720,7 @@ def run_workspace(observers,mobile_webkit):
             check_idle_clock(page)
             check_journal_refresh(page,app)
             check_received_chart(page,app)
+            check_csv_interruption(page,app)
             check_home_ballots(page)
             check_touch_chart(page)
             page.locator("#studies summary").tap()
@@ -2469,6 +2519,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#model-review").wait_for()
             assert "288봉마다 갱신" in page.locator("#model-review").inner_text()
             assert "86개 대조" in page.locator("#model-review").inner_text()
+            expect(page.locator("#notice")).to_contain_text("공통 봉이 없어")
             clock[0] += timedelta(minutes=5)
             # Exercise real diagnostics and bounds for a neutral-only fixture.
             panel = app.advisory.panel
@@ -2481,6 +2532,7 @@ def run_workspace(observers,mobile_webkit):
             assert app.latest["model_check"]["limits"]["excluded_consensus"]==["LONG","SHORT"]
             page.locator("#refresh").click()
             page.locator(".fit-warning").wait_for()
+            expect(page.locator("#chart-continuity")).to_be_empty()
             assert "상승·하락 합의 불가" in page.locator("#rounds").inner_text()
             assert page.evaluate("document.body.scrollWidth<=innerWidth")
             page.locator("#export").click()
