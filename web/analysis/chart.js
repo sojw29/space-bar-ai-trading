@@ -46,13 +46,99 @@ function matchingInputs(bars,models) {
   }
   return Object.entries(inputs).every(([agent,expected],i)=>{
     const vote=models.votes[i]
-    if (vote.agent!==agent || models.peer_reviews?.[i]?.agent!==agent) return false
+    if (vote.agent!==agent) return false
     const given=vote.features
     if (!expected) return given===null && vote.probabilities===null &&
       vote.decision==='WAIT' && vote.reason==='MISSING_FEATURE'
     return Array.isArray(given) && given.length===3 &&
       expected.every((value,j)=>Number.isFinite(given[j]) && Math.abs(value-given[j])<=1e-8)
   })
+}
+
+// Recount the published meeting. These checks never issue a replacement signal.
+const classes=['LONG','SHORT','WAIT'] // Stable tie order in paper_room_advisors.
+const directions=classes.slice(0,2)
+const sameList=(a,b)=>Array.isArray(a) && a.length===b.length && b.every((v,i)=>a[i]===v)
+
+function matchingRuleReview(meeting,bars) {
+  const {agents,commander:c,metrics:m}=meeting.analysis
+  const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX']
+  if (!Array.isArray(agents) || agents.length!==names.length || !c ||
+      !agents.every((v,i)=>v?.agent===names[i] && classes.includes(v.decision) &&
+        (i<4 || v.decision==='WAIT'))) return false
+  const prior=bars.slice(-21,-1), volume=prior.reduce((n,b)=>n+b.volume,0)/20
+  const closes=bars.slice(-21).map(b=>b.close)
+  const volatility=Math.sqrt(prior.reduce((n,b,i)=>n+(closes[i+1]/b.close-1)**2,0)/20)
+  // The displayed ratio and volatility are rounded to 4 and 6 places.
+  if ((volume===0 ? m.volume_ratio!==null : !Number.isFinite(m.volume_ratio) ||
+       Math.abs(m.volume_ratio-bars.at(-1).volume/volume)>.0000500001) ||
+      !Number.isFinite(m.realized_volatility) || Math.abs(m.realized_volatility-volatility)>.0000005001 ||
+      typeof c.risk_veto!=='boolean' ||
+      (Math.abs(volatility-.02)>1e-12 && c.risk_veto!==(volatility>.02))) return false
+  const [longs,shorts]=directions.map(side=>agents.filter(v=>v.decision===side).length)
+  const proposal=c.risk_veto?'WAIT':longs>=3 && !shorts?'LONG':shorts>=3 && !longs?'SHORT':'WAIT'
+  const review=c.risk_veto?'VOLATILITY_VETO':proposal==='WAIT'?'NO_CONSENSUS':
+    proposal==='LONG' && agents[1].decision!=='LONG'?'VOLUME_UNCONFIRMED':'CONSENSUS'
+  return c.long_votes===longs && c.short_votes===shorts && c.decision===proposal &&
+    meeting.review===review && meeting.verdict===(review==='CONSENSUS'?proposal:'WAIT')
+}
+
+function matchingVote({probabilities:p,decision,reason,features,training_samples:n}) {
+  if (!Number.isInteger(n) || n<0 || n>2016) return false
+  if (p===null) return decision==='WAIT' &&
+    reason===(features===null?'MISSING_FEATURE':'INSUFFICIENT_TRAINING')
+  if (n<500 || !p || Object.keys(p).length!==3 ||
+      !classes.every(k=>Number.isFinite(p[k]) && p[k]>=0 && p[k]<=1) ||
+      Math.abs(p.LONG+p.SHORT+p.WAIT-1)>1e-12) return false
+  const [best,second]=[...classes].sort((a,b)=>p[b]-p[a])
+  const why=best==='WAIT'?'NEUTRAL_CLASS':p[best]<.5 || p[best]-p[second]<.1?'WEAK_MARGIN':'DIRECTIONAL'
+  return reason===why && decision===(why==='DIRECTIONAL'?best:'WAIT')
+}
+
+function matchingDiagnostics({votes},check) {
+  const limits=check.limits
+  if (limits?.used_for_book!==false || limits.used_for_screen!==false) return false
+  const excluded=[]
+  for (const side of directions) {
+    let blocked=0
+    for (const {agent,probabilities:p} of votes) {
+      const bound=limits.bounds?.[agent]?.[side], row=check.diagnostics?.[agent]?.[side]
+      if (bound!==null) {
+        if (![bound?.probability_bp,bound?.lead_bp].every(n=>Number.isInteger(n) && n>=0 && n<=10000)) return false
+        if (bound.probability_bp<5000 || bound.lead_bp<1000) blocked++
+      }
+      if (!p) {
+        if (row!==undefined) return false
+        continue
+      }
+      const rival=classes.filter(k=>k!==side).sort((a,b)=>p[b]-p[a])[0]
+      const lead=p[side]-p[rival]
+      const matches=(given,target)=>Number.isFinite(given) && given>=0 && Math.abs(given-100*Math.max(0,target))<=1e-10
+      if (row?.rival!==rival || !matches(row.probability_shortfall_pp,.5-p[side]) ||
+          !matches(row.margin_shortfall_pp,.1-lead) ||
+          (bound && (p[side]*10000>bound.probability_bp || lead*10000>bound.lead_bp))) return false
+    }
+    if (blocked>=2) excluded.push(side)
+  }
+  return sameList(limits.excluded_consensus,excluded)
+}
+
+function matchingDiscussion({votes,peer_reviews:reviews,decision,reason},meeting) {
+  if (!Array.isArray(reviews) || reviews.length!==votes.length) return false
+  const positions=side=>votes.filter(v=>v.decision===side).map(v=>v.agent)
+  const longs=positions('LONG'), shorts=positions('SHORT')
+  for (const [i,v] of votes.entries()) {
+    const row=reviews[i], abstain=v.decision==='WAIT'
+    const support=abstain?[]:positions(v.decision).filter(name=>name!==v.agent)
+    const opposed=abstain?[]:v.decision==='LONG'?shorts:longs
+    if (row?.agent!==v.agent || !sameList(row.support,support) || !sameList(row.opposition,opposed)) return false
+  }
+  const proposal=meeting.verdict
+  const why=meeting.analysis.commander.risk_veto?'RISK_VETO':
+    votes.some(v=>v.probabilities===null)?'INCOMPLETE_EVIDENCE':
+    longs.length && shorts.length?'DISAGREEMENT':
+    proposal!=='WAIT' && positions(proposal).length>=2?'CONFIRMED':'NO_CONFIRMATION'
+  return reason===why && decision===(why==='CONFIRMED'?proposal:'WAIT')
 }
 
 function meetingIssue(market,asof) {
@@ -62,15 +148,21 @@ function meetingIssue(market,asof) {
       Date.parse(rules.last_closed_candle_utc)!==end-300000 ||
       ['sma20','sma50','volume_ratio','realized_volatility'].some(key=>rules.metrics?.[key]!==metrics[key]))
     return '회의의 판단 봉 또는 규칙 지표가 차트와 일치하지 않습니다.'
-  if (models===null && check?.status!=='VERIFIED' && !check?.target) return ''
+  if (rules.schema_version!=='26.0' || rules.paper_only!==true || rules.orders_enabled!==false ||
+      rules.live_trading_approved!==false || rules.independent_oos_verified!==false || check?.used_for_book!==false)
+    return '회의의 모의 분석 전용 설정을 확인할 수 없습니다.'
+  if (!matchingRuleReview(meeting,market.bars)) return '규칙 투표 집계와 위험 검토 결과를 확인할 수 없습니다.'
+  if (models===null && !check.target &&
+      ['NOT_REQUESTED','AWAITING_BAR','EXPIRED','UNMATCHED_HISTORY','UNVERIFIED'].includes(check.status)) return ''
   const target=check?.target, checked=Date.parse(market.checked)
-  if (!models || check?.status!=='VERIFIED' || check.used_for_book!==false || models.orders_enabled!==false ||
+  if (!models || check.status!=='VERIFIED' || models.orders_enabled!==false ||
       target?.start_ms!==end || target.end_ms!==end+1800000 || target.label_band_pct!==.19 ||
       target.checked_utc!==market.checked || !Number.isFinite(checked) || checked<end ||
       checked>=end+300000 || checked>asof)
     return '회의의 모델 분류 구간 또는 검산 시각이 차트와 일치하지 않습니다.'
   const cutoff=check.trained_through_ms
   if (!Number.isSafeInteger(cutoff) || cutoff%300000!==0 || cutoff>=end-300000 ||
+      !/^[0-9a-f]{64}$/.test(models.training_sha256) ||
       end-300000-cutoff>86400000 || !Array.isArray(models.votes) || models.votes.length!==3 ||
       models.votes.some(v=>v?.trained_through_ms!==cutoff))
     return '회의의 모델별 학습 기준 시각을 확인할 수 없습니다.'
@@ -92,6 +184,9 @@ function meetingIssue(market,asof) {
     }
   }
   if (!matchingInputs(market.bars,models)) return '회의의 모델 입력값이 확정봉과 일치하지 않습니다.'
+  if (!models.votes.every(matchingVote)) return '모델 확률과 투표 사유가 일치하지 않습니다.'
+  if (!matchingDiagnostics(models,check)) return '모델별 판단 기준과 확률 근거가 일치하지 않습니다.'
+  if (!matchingDiscussion(models,meeting)) return '동료 검토와 AI 회의 결론이 투표 기록과 일치하지 않습니다.'
   return ''
 }
 
