@@ -222,6 +222,28 @@ def _delayed_pair(pair):
                                   for group in ("confirmed","vetoed","gap")})
 
 
+def _price_window(history, signal):
+    first, last = history[signal+1], history[signal+EXIT_OFFSET]
+    return dict(start_ms=first["timestamp_ms"], end_ms=last["timestamp_ms"],
+                start_open=first["open"], end_open=last["open"],
+                move_pct=100*(last["open"]/first["open"]-1), target=label(history, signal))
+
+
+def _check_latest_window(recent, last):
+    """Reconcile the displayed prices with the journal's original scored outcome."""
+    if not recent and last is None:
+        return
+    if not recent or not last:
+        raise ValueError("FORWARD_WINDOW_MISMATCH")
+    row = recent[0]
+    expected = dict(signal_ms=row["close_ms"]-INTERVAL_MS, recorded_utc=row["recorded_utc"],
+                    observed_utc=row["observed_utc"], decisions=row["decisions"])
+    for key in ("start_ms","end_ms","move_pct","target"):
+        expected[key] = row["scored"][key]
+    if any(last.get(key) != value for key,value in expected.items()):
+        raise ValueError("FORWARD_WINDOW_MISMATCH")
+
+
 def _matched_samples(evidence, records, review, now):
     """Independently match only journaled, mature, directly observed targets."""
     history, _, receipts = evidence
@@ -232,6 +254,8 @@ def _matched_samples(evidence, records, review, now):
     recovered = set()
     recent = deque(maxlen=8)
     reasons = dict(RECOVERED_SIGNAL=0, UNRECORDED_SIGNAL=0, INTERRUPTED=0)
+    windows = deque(maxlen=12)
+    changed = reversals = 0
     pending = awaiting = early_missing = 0
     # The first issue anchors every seventh bar, even across gaps and refits.
     for i in range(min(records), len(history), EXIT_OFFSET):
@@ -255,8 +279,20 @@ def _matched_samples(evidence, records, review, now):
             recent.appendleft(dict(close_ms=close, reason=reason, recovered_closes_ms=gaps,
                                    recorded_utc=records[i][0].isoformat() if i in records else None))
             continue
-        discussion = records[i][1]
-        target = label(history, i+1)
+        issued, discussion = records[i]
+        # Compare identical, fully observed samples only. The training label
+        # can start before issuance and never enters the forward losses.
+        training = _price_window(history, i)
+        scored = _price_window(history, i+1)
+        target = scored["target"]
+        if training["target"] != target:
+            changed += 1
+            if "WAIT" not in (training["target"],target):
+                reversals += 1
+        windows.appendleft(dict(close_ms=close, recorded_utc=issued.isoformat(),
+                                observed_utc=receipts[end][0].isoformat(),
+                                decisions={v["agent"]:v["decision"] for v in discussion["votes"]},
+                                training=training, scored=scored))
         counts[target] += 1
         for vote in discussion["votes"]:
             if vote["probabilities"] is not None:
@@ -272,8 +308,11 @@ def _matched_samples(evidence, records, review, now):
             or uncertainty["elapsed_windows"] != total + review["matured"]
             or (uncertainty["status"] == "MISSING_WINDOWS") != bool(total)):
         raise ValueError("FORWARD_COVERAGE_MISMATCH")
-    return groups, dict(total=total, reasons=reasons, recovered_bars=len(recovered),
-                        early_missing=early_missing, recent=list(recent))
+    _check_latest_window(windows, review["last_outcome"])
+    excluded = dict(total=total, reasons=reasons, recovered_bars=len(recovered),
+                    early_missing=early_missing, recent=list(recent))
+    comparison = dict(changed=changed, reversals=reversals, recent=list(windows))
+    return groups, excluded, comparison
 
 
 def _forward_scores(review, now, evidence, records, references):
@@ -284,7 +323,8 @@ def _forward_scores(review, now, evidence, records, references):
         "used_for_book", "validated_edge")}
     scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
                   label_band_pct=100*LABEL_BAND, agents={})
-    samples, scores["exclusions"] = _matched_samples(evidence, records, review, now)
+    samples, scores["exclusions"], scores["window_comparison"] = _matched_samples(
+        evidence, records, review, now)
     uncertainty = review["gain_uncertainty"]
     scores["uncertainty"] = {k: uncertainty[k] for k in (
         "status", "elapsed_windows", "method", "family_coverage", "comparisons", "streams")}

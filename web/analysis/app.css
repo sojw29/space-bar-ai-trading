@@ -228,7 +228,7 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 #report-closed article{padding:5px 0;break-inside:avoid}
 #report-closed article+article{border-top:1px solid var(--border)}
 #report-closed article>b{font-size:13px}
-#closed-select,#proposal-select{max-width:100%;min-height:42px;padding:6px 9px;background:#f4f7ff;color:#274ba3;border:1px solid #d0defa;border-radius:9px;font:inherit;font-size:16px}
+#closed-select,#proposal-select,#window-select{max-width:100%;min-height:42px;padding:6px 9px;background:#f4f7ff;color:#274ba3;border:1px solid #d0defa;border-radius:9px;font:inherit;font-size:16px}
 .consensus{margin:14px 0;padding:14px;border-radius:12px;border:1px solid var(--border);font-size:14px;break-inside:avoid}
 .consensus p,#sheet .consensus p{font-size:13px;line-height:1.55;margin:5px 0;color:#50617a}
 .consensus span{display:inline-block}
@@ -255,7 +255,16 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 :is(#forward,#proposal-review) .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 :is(#forward,#proposal-review) .stats b{font-size:17px}
 #forward .forward-result{background:#eff4ff;color:#24428c;border-radius:10px;padding:12px 14px}
-#forward .forward-result span{display:block;margin-top:4px}
+#forward-windows{border-top:1px solid var(--border);padding-top:16px;font-size:14px;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+#forward-windows h3{font-size:16px}
+#forward-windows label{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;color:#425675;max-width:100%}
+#window-select{min-width:0}
+#forward-windows .window-summary,#sheet .report-windows{color:#24428c;font-weight:600}
+#window-detail{margin-top:12px;font-variant-numeric:tabular-nums}
+.window-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;margin:9px 0}
+.window-pair>div{display:grid;gap:4px;color:#425675;border:1px solid var(--border);border-radius:12px;padding:13px}
+.window-pair>div:last-child{background:#eff4ff;border-color:#d8e3fc;color:#24428c}
+.window-pair strong{font-size:18px}
 #forward-interval{background:#edf3ff;color:#27478d;border-radius:10px;padding:11px 14px;font-weight:600;margin-bottom:10px}
 #report-forward>div{break-inside:avoid;margin-top:10px;font-size:13px}
 #forward-exclusions{background:#fff8eb;border:1px solid #f2deb6;border-radius:12px;padding:0 14px;margin-top:12px;word-break:keep-all;overflow-wrap:anywhere}
