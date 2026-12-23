@@ -658,6 +658,36 @@ function ballotOutcomes(name,ballots,compact=false) {
       '건 · 격차만 미달 '+count(s.lead_only)+'건 · 모두 미달 '+count(s.both)+'건</p>':'')
 }
 
+function meetingReview(scope,title) {
+  const {stops,proposals}=scope.meeting_review
+  const labels={CONFIRMED:'합의',ZERO_SUPPORT:'지지 0표',ONE_SUPPORT:'지지 1표',
+    DISAGREEMENT:'의견 충돌',INCOMPLETE_EVIDENCE:'자료 부족'}
+  const n=Object.values(stops).reduce((a,b)=>a+b,0)
+  const tables=['LONG','SHORT'].map(side=>{
+    const {reviews,excluded}=proposals[side]
+    let total=0
+    const body=Object.entries(labels).map(([key,label])=>{
+      const row=reviews[key],sum=row.LONG+row.WAIT+row.SHORT
+      total+=sum
+      return sum?'<tr><th scope="row">'+label+'</th>'+
+        [row.LONG,row.WAIT,row.SHORT,sum].map(v=>'<td>'+count(v)+'</td>').join('')+'</tr>':''
+    }).join('')
+    const heading=decision[side]+' 제안 '+count(total)+'건'
+    if (!total) return '<div><b>'+heading+'</b><p>검토할 제안이 없습니다.</p></div>'
+    return '<div><table class="ballot-results"><caption>'+heading+' · 합의 '+count(reviews.CONFIRMED.LONG+
+      reviews.CONFIRMED.WAIT+reviews.CONFIRMED.SHORT)+'건</caption><thead><tr>'+
+      ['AI 검토','상승','중립','하락','합계'].map(t=>'<th scope="col">'+t+'</th>').join('')+
+      '</tr></thead><tbody>'+body+'</tbody></table><p>제안 중 학습 상한으로 합의 불가 <b>'+
+      count(excluded)+'건</b></p></div>'
+  }).join('')
+  return '<h3>규칙 제안과 AI 합의 · '+title+'</h3><p>'+count(scope.windows)+'건 중 방향 제안 <b>'+
+    count(scope.windows-n)+'건</b> · 제안 없음 '+count(n)+'건</p><p>제안 제외 사유 · 규칙 미합의 '+
+    count(stops.NO_CONSENSUS)+'건 · 변동성 제한 '+count(stops.VOLATILITY_VETO)+'건 · 거래량 미확인 '+
+    count(stops.VOLUME_UNCONFIRMED)+'건</p><div class="proposal-pair">'+tables+'</div>'+
+    '<p>자료 부족과 의견 충돌을 먼저 구분하고, 남은 제안은 같은 방향 2표 이상이면 합의합니다. 학습 상한으로 합의가 불가능한 건수는 제안에 포함됩니다.</p>'+
+    '<p>열은 판단 후 2번째와 8번째 봉의 시가 변화입니다. ±0.19% 이내는 중립이며 관측 구간이 겹칩니다. 매매 건수나 수익률을 뜻하지 않습니다.</p>'
+}
+
 function reportBallots(study) {
   return '<div id="report-ballots"><h3>모델 판단과 이후 가격 변화 · 전체 기간</h3>'+
     '<p>'+ballotGuide+' 판단 기준은 확률 50% 이상과 2위와의 격차 10%p 이상입니다. 채점한 예측 중 기록이 있는 행만 표시합니다.</p>'+
@@ -700,6 +730,7 @@ function forecastCards(study) {
   const selected=study.periods[$('fit-select').selectedIndex-1]
   const fits=selected?[selected]:study.periods
   const {windows,outcomes,agents,first_close_ms,last_close_ms}=selected||study
+  $('fit-review').innerHTML=meetingReview(selected||study,selected?'구간 '+$('fit-select').selectedIndex:'전체')
   $('evaluation-period').textContent=time(first_close_ms)+' ~ '+time(last_close_ms)+' '+$('zone').textContent+' 마감'
   $('fit-outcomes').textContent='실제 가격 변화 · 상승 '+count(outcomes.LONG)+'개 · 중립 '+count(outcomes.WAIT)+'개 · 하락 '+count(outcomes.SHORT)+'개'
   $('fit-map').querySelectorAll('button').forEach((button,i)=>{
@@ -752,7 +783,7 @@ function forecastEvaluation(study) {
     '<p id="fit-map-label">구간별 투표 불가 모델 수 · 전체 3개 모델</p>'+
     '<div id="fit-map" role="group" aria-labelledby="fit-map-label">'+fitMap(periods)+'</div>'+
     '<div aria-live="polite"><p id="fit-guide"></p><p id="fit-outcomes"></p><p id="fit-warning" hidden></p>'+
-    '<div id="fit-cards" class="score-cards"></div></div>'+
+    '<div id="fit-review" class="proposal-review"></div><div id="fit-cards" class="score-cards"></div></div>'+
     '<p>학습 상한이 확률 50% 또는 격차 10%p 기준 중 하나라도 밑돌면 해당 방향으로 투표할 수 없습니다. 상한이 기준 이상이어도 투표 가능성이 보장되지는 않습니다.</p>'+
     '<p>중립 확률이 가장 높으면 관망합니다. 상승 또는 하락이 우세해도 확률이 50% 미만이거나 2위와의 차이가 10%p 미만이면 확신 부족으로 관망합니다.</p>'+
     '<p>브라이어 점수는 상승·하락·중립의 예측 확률과 실제 결과의 차이를 제곱해 더한 뒤 평균한 값입니다. 낮을수록 오차가 작습니다. 각 모델의 학습 기간에 관측한 세 범주의 빈도를 비교 기준으로 사용합니다.</p>'+
@@ -2370,6 +2401,7 @@ function showReport() {
     '<div id="report-assumptions">'+
     (frozen.evaluation?'<p id="report-evaluation">AI 예측 검증 · 별도 CSV 전체 · 결과 확인 '+count(frozen.evaluation.windows)+'개<br>'+
       fitSummary(frozen.evaluation)+' · 해당 방향의 투표 기준에 도달할 수 없는 모델이 2개 이상인 구간입니다.</p>'+
+      '<div class="proposal-review" id="report-review">'+meetingReview(frozen.evaluation,'전체 기간')+'</div>'+
       reportClassErrors(frozen.evaluation)+reportBallots(frozen.evaluation):'')+
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p></div>'

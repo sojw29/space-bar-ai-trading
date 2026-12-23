@@ -1048,6 +1048,26 @@ The displayed range uses the first and last scored decision times
 The server checks the fit digest and cutoff, outcome counts and pooled
 losses against the seven-offset replay before returning a report.
 
+**규칙 제안과 AI 합의** follows the selected fit. The frozen sheet
+always shows the full study. The JSON `meeting_review` under the study
+and each period partitions mature decisions by final V26 review.
+`stops` counts rule disagreement or insufficient votes, volatility
+vetoes and missing volume confirmation. For each remaining direction,
+`proposals` groups the later price labels by the checked panel result.
+Missing evidence takes precedence over conflicting model votes. With
+complete, unopposed evidence, two or more matching votes confirm the
+proposal. The other rows distinguish zero from one matching vote.
+Only nonempty rows appear. A SHORT proposal describes a direction and
+does not open a short position.
+
+The separate `excluded` count overlaps these rows. It counts proposals
+where the fit in effect at the decision ruled out two matching votes
+even before seeing the features. Zero exclusions cannot prove that
+consensus was attainable. The analysis checks replay timestamps, fit
+identity, rule tallies, votes and outcome totals. Only aggregates reach
+the client. These counts precede position, scheduling and cost filters
+and cannot be interpreted as fills, wins or a test of profitability.
+
 The cards separate neutral winners from directions below 50% probability
 or a 10 percentage point lead. Missing inputs and insufficient training
 are reported separately. A direction is flagged as impossible for
