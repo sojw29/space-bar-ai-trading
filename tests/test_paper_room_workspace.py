@@ -1671,6 +1671,26 @@ class WorkspaceTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(3)
 
+    def test_preview_reconnect_checks_static_root_without_starting_analysis(self):
+        research = Mock(trial_path=None)
+        with WorkspaceServer(("127.0.0.1",0),handler(research)) as server:
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                for path,status in (("/",200),("/?token=ignored",404),("/worker.js",200)):
+                    with closing(HTTPConnection(*server.server_address,timeout=3)) as client:
+                        client.request("HEAD",path)
+                        response = client.getresponse()
+                        self.assertEqual(response.status,status)
+                        self.assertEqual(response.read(),b"")
+                        self.assertEqual(response.getheader("Cache-Control"),"no-store")
+                        self.assertEqual(response.getheader("X-Space-Bar-Workspace"),"1" if path=="/" else None)
+                        self.assertIsNone(response.getheader("Set-Cookie"))
+                research.report.assert_not_called()
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
     def test_http_allowlist_and_security_headers(self):
         with WorkspaceServer(("127.0.0.1",0),handler(self.app)) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True)

@@ -165,9 +165,27 @@ def check_modal_rotation(page, dialog):
 def check_installation(browser, app, mobile):
     """A fresh origin enforces a synthetic owner cookie on the manifest."""
     requests = []
+    probes = []
     state = {"root":"ok"}
 
     class PrivatePreview(handler(app)):
+        def do_HEAD(self):
+            probes.append((self.path,state["root"]))
+            if state["root"]=="login":
+                return self.reply(401)
+            if state["root"]=="portal":
+                # Successful gateway HTML without the application marker.
+                self.send_response(200)
+                self.send_header("Content-Type","text/html")
+                self.end_headers()
+                return
+            if state["root"]=="redirect":
+                self.send_response(302)
+                self.send_header("Location","/login")
+                self.end_headers()
+                return
+            super().do_HEAD()
+
         def do_GET(self):
             if self.path == "/app.webmanifest":
                 authorized = self.headers.get("Cookie") == "owner=fixture"
@@ -245,11 +263,37 @@ def check_installation(browser, app, mobile):
             assert response.headers["cache-control"]=="no-store"
             assert "default-src 'none'" in response.headers["content-security-policy"]
             assert "오프라인" in page.locator("body").inner_text()
-            assert not page.locator("script, #pages, #sandbox").count()
+            policy = response.headers["content-security-policy"]
+            assert "unsafe-inline" not in policy and "connect-src 'self'" in policy
+            assert "script-src 'nonce-" in policy and "style-src 'nonce-" in policy
+            assert not page.locator("script[src], #pages, #sandbox").count()
+            expect(page.locator("strong")).to_have_text("SPACE BAR · 시장 뉴스")
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
             assert not page.evaluate("caches.keys()")
+            assert not probes
+            for mode in ("portal","login","redirect"):
+                state["root"]=mode
+                page.evaluate("""()=>{
+                    for (let i=0;i<3;i++) window.dispatchEvent(new Event('online'))
+                }""")
+                expect(page.get_by_role("status")).to_contain_text("소유자 로그인")
+                assert probes==[("/",mode)],probes
+                probes.clear()
+                assert page.url.endswith("#news")
+            state["root"]="ok"
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            page.locator("#news").wait_for()
+            assert probes==[("/","ok")]
+            page.locator('nav [href="#meeting"]').tap()
+            page.locator("#meeting").wait_for()
+            state["root"]="disconnect"
+            again = page.reload(wait_until="domcontentloaded")
+            assert again.status==503 and again.headers["content-security-policy"]!=policy
+            expect(page.locator("strong")).to_have_text("SPACE BAR · AI 회의록")
             state["root"]="ok"
             page.get_by_role("link",name="다시 연결").tap()
-            page.locator("#home").wait_for()
+            page.locator("#meeting").wait_for()
+            assert probes==[("/","ok")] and not page.evaluate("caches.keys()")
             state["root"]="login"
             response = page.reload(wait_until="domcontentloaded")
             assert response.status==401 and "login required" in page.locator("body").inner_text()

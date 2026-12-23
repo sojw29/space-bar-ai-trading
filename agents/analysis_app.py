@@ -901,6 +901,8 @@ def handler(research, accounts=None, *, three_dir=None):
 
         def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None, ballots=None):
             self.send_response(code)
+            if code == 200 and self.command == "HEAD" and self.path == "/":
+                self.send_header("X-Space-Bar-Workspace", "1")
             if encoding or code == 406:
                 self.send_header("Vary", "Accept-Encoding, X-Chart-Ballots" if ballots else "Accept-Encoding")
             if ballots:
