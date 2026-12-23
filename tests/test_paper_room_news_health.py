@@ -6,7 +6,9 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from agents.news_taxonomy_v128 import classify_article
 from agents.paper_room_audit import audit
 from agents.paper_room_news import collect_news, parse_rss
 from agents.paper_room_news_health import NewsHistory, source_states
@@ -48,6 +50,85 @@ class NewsHealthTests(unittest.TestCase):
 
     def runs(self):
         return self.report()["news_health"]["coverage"]["source_runs"]
+
+    def test_repeat_reuses_only_exact_source_article_and_title_in_one_replay(self):
+        self.poll(0,rss)
+        self.poll(1,rss)
+        self.poll(2,lambda name:rss(name,title="Ethereum hack") if name=="coindesk" else rss(name))
+        self.poll(3,lambda name:rss(name).replace(b"/article?",b"/new?")
+                  if name=="cointelegraph" else rss(name))
+        # Two initial articles, one revision, its reversal and one new URL.
+        with patch("agents.paper_room_news_health.classify_article",wraps=classify_article) as classify:
+            report = self.report()
+            self.assertEqual(classify.call_count,5)
+            self.assertEqual(self.report(),report)
+            self.assertEqual(classify.call_count,10)
+        self.assertEqual(report["news_health"]["title_revisions"],2)
+        self.assertEqual(report["news_health"]["distinct_articles"],3)
+        self.assertEqual(report["news_health"]["latest_new"],1)
+        self.assertEqual(report["news_health"]["latest_revised"],1)
+        self.assertNotIn("_labels",encode(report))
+
+    def test_absent_articles_drop_out_of_label_cache_but_keep_original_first_sighting(self):
+        self.poll(0,rss)
+        self.poll(1,lambda _:b"bad")
+        self.poll(2,rss)
+        with patch("agents.paper_room_news_health.classify_article",wraps=classify_article) as classify:
+            report = self.report()
+            self.assertEqual(classify.call_count,4)
+        for article in report["monitor"]["news"]["articles"]:
+            self.assertEqual(article["first_seen_utc"],NOW.isoformat())
+            self.assertEqual(article["change"],"REPEATED")
+        self.assertEqual(report["news_health"]["coverage"]["source_runs"]["coindesk"]["observations"],1)
+
+    def test_reused_labels_still_verify_each_receipt_and_do_not_alias_the_input(self):
+        history = NewsHistory()
+        first = self.poll(0,rss)["snapshot"]["news"]
+        second = self.poll(1,rss)["snapshot"]["news"]
+        later = NOW+timedelta(minutes=5)
+        history.append(first,NOW,NOW)
+        first["articles"][0]["categories"][:] = ["OTHER_UNCLASSIFIED"]
+        first["articles"][0]["assets"][:] = ["ETH"]
+        with patch("agents.paper_room_news_health.classify_article",side_effect=AssertionError("repeat")):
+            for changes,reason in [
+                    ({"assets":["ETH"]},"LABEL"),
+                    ({"categories":["OTHER_UNCLASSIFIED"]},"LABEL"),
+                    ({"observed_at_utc":NOW.isoformat()},"TIME"),
+                    ({"published_claim_utc":(later+timedelta(seconds=1)).isoformat()},"TIME")]:
+                forged = deepcopy(second)
+                forged["articles"][0].update(changes)
+                with self.assertRaisesRegex(ValueError,"INVALID_NEWS_"+reason):
+                    history.append(forged,later,later)
+            history.append(second,later,later)
+        self.assertEqual(history.report()["latest_revised"],0)
+        self.assertEqual(history.report()["coverage"]["source_runs"]["coindesk"]["observations"],2)
+
+    def test_rejected_revision_cannot_change_history_or_seed_the_next_validation(self):
+        history = NewsHistory()
+        first = self.poll(0,rss)["snapshot"]["news"]
+        second = self.poll(1,lambda name:rss(name,title="Ethereum hack")
+                           if name=="coindesk" else rss(name))["snapshot"]["news"]
+        later = NOW+timedelta(minutes=5)
+        history.append(first,NOW,NOW)
+        before = deepcopy((history.report(),history.latest,history.comparison_sample()))
+        for corrupt in ("counts","source","coverage","duplicate"):
+            bad = deepcopy(second)
+            if corrupt=="counts":
+                bad["categories"]["ETF"] = True
+            elif corrupt=="source":
+                bad["articles"][1]["source"] = "coindesk"
+            elif corrupt=="coverage":
+                bad["sources"]["cointelegraph"]["stale"] = 100
+            else:
+                bad["articles"].append(bad["articles"][0])
+            with self.assertRaises(ValueError):
+                history.append(bad,later,later)
+            self.assertEqual((history.report(),history.latest,history.comparison_sample()),before)
+        with patch("agents.paper_room_news_health.classify_article",wraps=classify_article) as classify:
+            history.append(second,later,later)
+            classify.assert_called_once()
+        self.assertEqual(history.report()["latest_revised"],1)
+        self.assertEqual(history.latest[0]["title_since_utc"],later.isoformat())
 
     def test_same_list_ignores_order_and_claim_edits_and_tracks_actual_elapsed_time(self):
         def feed(source, flip=False):

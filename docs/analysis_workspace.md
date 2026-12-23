@@ -457,6 +457,14 @@ venue's own RSS checks. These run separately from the workspace news
 page. A later workspace request can fail while the earlier observer
 record still shows healthy sources, or vice versa.
 
+During a ledger replay, each venue reuses locally computed headline labels
+only from its preceding accepted news snapshot. The source, article ID and
+exact title must all match. A new replay starts empty. A changed title or
+a return after absence triggers classification again. Every snapshot still
+checks timestamps, stored labels, asset mentions, integer category counts
+and source coverage before updating the history. A rejected snapshot cannot
+seed the next lookup. Headlines remain outside trading decisions.
+
 * `observations[venue].news_evidence.sources` describes the request at
   `last_poll`. A failed market poll leaves these sources unknown.
   The coverage status follows the paper monitor. A healthy backup can
