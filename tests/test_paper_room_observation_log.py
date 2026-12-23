@@ -2,6 +2,7 @@
 from contextlib import closing
 import csv
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import sqlite3
 from pathlib import Path
@@ -10,7 +11,7 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_app import Research, restore_history
+from agents.analysis_app import Research, restore_history, _analysis_response
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
@@ -438,6 +439,27 @@ class ObservationLogTests(unittest.TestCase):
             decision=primary["models"]["decision"],reason=primary["models"]["reason"],
             votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"],probabilities=v["probabilities"])
                    for v in primary["models"]["votes"]}))
+        # A verified publication should only encode the large ballot window
+        # during the audit. Repeated conditional reads still get fresh health.
+        key = json.dumps([primary["close_ms"],[ballot]],allow_nan=False,separators=(",",":")).encode()
+        expected = sha256(key).hexdigest()
+        with patch("agents.analysis_app.ballot_version",side_effect=AssertionError("rehash")):
+            for seconds in (0,5,20):
+                app.clock = lambda:NOW+timedelta(seconds=seconds)
+                fresh = app.report()
+                payload,version = _analysis_response(fresh,[expected])
+                self.assertEqual(version,expected)
+                result = json.loads(payload)
+                self.assertEqual(result["asof"],app.clock().isoformat())
+                self.assertTrue(result["observations"]["bybit"]["chart_ballots_unchanged"])
+                self.assertNotIn("chart_ballots",result["observations"]["bybit"])
+                self.assertNotIn("chart_ballot_version",result["observations"]["bybit"])
+                self.assertEqual(fresh["observations"]["bybit"]["chart_ballots"],[ballot])
+            app.clock = lambda:NOW+timedelta(minutes=5)
+            stale,version = _analysis_response(app.report(),[expected])
+            self.assertIsNone(version)
+            self.assertNotIn("chart_ballots_unchanged",json.loads(stale)["observations"]["bybit"])
+        app.clock = lambda:NOW
         self.assertNotIn("_ballot_window",json.dumps(report))
         self.assertNotIn("_meeting_key",json.dumps(report))
         self.assertNotIn("chart_review",report["market"])
@@ -489,7 +511,23 @@ class ObservationLogTests(unittest.TestCase):
         self.assertEqual([(b["close_ms"],b["recorded_utc"]) for b in report["chart_ballots"]],
                          [(raw["close_ms"]-1200000,NOW.isoformat()),(raw["close_ms"]-300000,issued.isoformat())])
         self.assertNotIn("_ballot_window",report)
-        self.assertNotIn("chart_ballots",observation_status(raw,now,primary=dict(primary,bars=bars[1:])))
+        mismatch = observation_status(raw,now,primary=dict(primary,bars=bars[1:]))
+        self.assertNotIn("chart_ballots",mismatch)
+        self.assertNotIn("chart_ballot_version",mismatch)
+        # A delayed journal append changes the representation but not the
+        # close. Prior clients must receive the complete updated list.
+        _,old = _analysis_response(dict(observations=dict(bybit=report)),None)
+        now += timedelta(seconds=4)
+        record(*self.paths,journal,model,clock=lambda:now)
+        updated = ObservationLog("bybit",*self.paths,journal,seed).read(lambda:now,with_chart=True)
+        current = observation_status(updated,now,primary=primary)
+        full,version = _analysis_response(dict(observations=dict(bybit=current)),[old])
+        self.assertNotEqual(old,version)
+        refreshed = json.loads(full)["observations"]["bybit"]
+        self.assertNotIn("chart_ballot_version",refreshed)
+        self.assertEqual(refreshed["chart_ballots"][-1]["recorded_utc"],now.isoformat())
+        self.assertEqual(len(report["chart_ballots"]),2)
+        self.assertEqual(len(current["chart_ballots"]),3)
 
     def test_forecast_clock_counts_only_recorded_votes_even_after_a_new_direct_close(self):
         journal,seed = journal_fixture(self.root,self.paths)

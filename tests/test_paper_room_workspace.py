@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from agents.analysis_history import read_desktop_history
-from agents.analysis_app import _response_encoding
+from agents.analysis_app import _analysis_response, _response_encoding
 from agents.historical_ohlcv_quality_v244 import MAX_BARS, read_history
 from agents.paper_room import replay
 from agents.analysis_market_waits import MarketWaits
@@ -1446,6 +1446,20 @@ class WorkspaceTests(unittest.TestCase):
                 (["gzip;q=nan"], "identity"), (["gzip2"], "identity")]:
             with self.subTest(values=values):
                 self.assertEqual(_response_encoding(values),expected)
+
+    def test_private_ballot_metadata_cannot_set_arbitrary_response_headers(self):
+        invalid = "0"*64 + "\r\nUnexpected: header"
+        book = dict(close_ms=300000,chart_ballot_version=invalid)
+        report = dict(observations=dict(bybit=book))
+        body,version = _analysis_response(report,[invalid])
+        self.assertIsNone(version)
+        self.assertEqual(json.loads(body)["observations"]["bybit"],dict(close_ms=300000))
+        book["chart_ballots"] = [dict(close_ms=300000)]
+        body,version = _analysis_response(report,[invalid])
+        self.assertRegex(version,r"^[a-f0-9]{64}$")
+        self.assertNotIn(b"chart_ballot_version",body)
+        self.assertNotIn(b"Unexpected",body)
+        self.assertEqual(json.loads(body)["observations"]["bybit"]["chart_ballots"],book["chart_ballots"])
 
     def test_ballot_reuse_requires_one_exact_version_and_leaves_report_intact(self):
         report = self.app.report()

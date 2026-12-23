@@ -1543,6 +1543,15 @@ list. Always check the response version, close and new receipt coverage
 before reusing records. No other fields are skipped. Omit the header to
 request the full response. Both forms use `Cache-Control: no-store`.
 
+The observer computes this version once when it verifies a new journal
+window. The window and its version are published together and remain
+immutable until replaced. A late vote triggers a new version even at the
+same close. The handler still builds each response from current evidence,
+including clock, feed health, price coverage, recovery details and audit
+status. It consumes the internal version before encoding the response.
+Standalone report providers without this metadata use the same digest
+calculation on demand.
+
 ## Optional OKX price comparison
 
 Use `--public --compare-okx` to compare the Bybit perpetual with
