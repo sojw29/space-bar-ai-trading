@@ -8,6 +8,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, MAX_BARS
 from agents.paper_room_news_health import source_states
 from agents.paper_room_observer import FAILURE_CODES, encode
 from agents.paper_room_outbox import MAX_LINE
+from agents.paper_room_timing import slot_ms
 
 
 COVERAGE_SECONDS = 24 * 60 * 60
@@ -83,7 +84,7 @@ class _FailureRuns:
                 "same_slot":self.same, "later_slot":self.later, "latest":self.latest}
 
 
-def reconcile_polls(path, digests, *, prefix=None, timeline=None):
+def reconcile_polls(path, digests, *, prefix=None, timeline=None, gap_slots=None):
     """One insertion per database row. Retries refer to the same immutable snapshot."""
     remaining = iter(digests)
     current = previous = last_failure = streak_start = None
@@ -112,6 +113,11 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
             last_failure = now
             # Earlier observers recorded Python exception class names only.
             last_code = poll["error"] if poll["error"] in FAILURE_CODES else "UNCLASSIFIED"
+            # The caller preselects only missing receipts. Retries in a direct
+            # slot, including the eventual recovery slot, belong to neither gap.
+            if gap_slots and (gap := gap_slots.get(slot_ms(now))) is not None:
+                gap["failures"] += 1
+                gap.update(last_failure_utc=_utc(now), last_code=last_code)
             codes[last_code] = codes.get(last_code, 0) + 1
             runs.failure(now,last_code)
             states = streak_start = news_start = None

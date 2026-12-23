@@ -12,7 +12,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
 from agents.paper_room_attribution import closed_totals
-from agents.paper_room_audit import audit, watch_inputs
+from agents.paper_room_audit import ANALYSIS_CHART_BARS as CHART_BARS, audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_checks import news_coverage_status
 from agents.paper_room_daily import DailyModels
@@ -23,8 +23,6 @@ from agents.paper_room_poll_health import COVERAGE_SECONDS
 from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_signal_skill import EXCLUSIONS, SPAN
 from agents.paper_room_timing import slot_ms
-
-CHART_BARS = 144
 
 
 def _news_evidence(result):
@@ -301,7 +299,7 @@ def _check_latest_window(recent, last):
         raise ValueError("FORWARD_WINDOW_MISMATCH")
 
 
-def _matched_samples(evidence, records, review, now):
+def _matched_samples(evidence, records, review, now, gap_windows):
     """Independently match only journaled, mature, directly observed targets."""
     history, _, receipts = evidence
     groups = {name: {} for name in review["agents"]}
@@ -333,6 +331,11 @@ def _matched_samples(evidence, records, review, now):
                       "UNRECORDED_SIGNAL" if i in receipts else "RECOVERED_SIGNAL")
             reasons[reason] += 1
             recovered.update(gaps)
+            # Capture all affected elapsed grid windows before the eight-row
+            # recent list is trimmed. A price can appear in two exclusions.
+            for gap in gaps:
+                if gap in gap_windows:
+                    gap_windows[gap].append(close)
             recent.appendleft(dict(close_ms=close, reason=reason, recovered_closes_ms=gaps,
                                    recorded_utc=records[i][0].isoformat() if i in records else None))
             continue
@@ -372,7 +375,7 @@ def _matched_samples(evidence, records, review, now):
     return groups, excluded, comparison
 
 
-def _forward_scores(review, now, evidence, records, references):
+def _forward_scores(review, now, evidence, records, references, gap_windows):
     """Keep the precommitted scoring grid separate from every-bar paper decisions."""
     scores = {key:review[key] for key in (
         "recorded", "matured", "pending", "gap", "missing", "awaiting_record",
@@ -381,7 +384,7 @@ def _forward_scores(review, now, evidence, records, references):
     scores.update(status="VERIFIED", checked=now.isoformat(), stride=EXIT_OFFSET,
                   label_band_pct=100*LABEL_BAND, agents={})
     samples, scores["exclusions"], scores["window_comparison"] = _matched_samples(
-        evidence, records, review, now)
+        evidence, records, review, now, gap_windows)
     uncertainty = review["gain_uncertainty"]
     scores["uncertainty"] = {k: uncertainty[k] for k in (
         "status", "elapsed_windows", "method", "family_coverage", "comparisons", "streams")}
@@ -629,7 +632,8 @@ def _journal_view(report, ledger, journal, training, now, prior_head, *, with_ch
         model = DailyModels.from_history(read_history(training)).bind(evidence[0])
         records = {}
         review = summarize(report, journal, model, now, prior_head=prior_head, records=records)
-        scores = _forward_scores(review, now, evidence, records, model.references)
+        gap_windows = {g["close_ms"]:[] for g in report.get("_chart_gaps", ())}
+        scores = _forward_scores(review, now, evidence, records, model.references, gap_windows)
         current = records.get(len(evidence[0])-1)
         key = None
         if current is not None and report["source"] == PROVIDERS["bybit"]:
@@ -641,8 +645,10 @@ def _journal_view(report, ledger, journal, training, now, prior_head, *, with_ch
             evidence, records, review["signal_skill"], scores["proposals"], scores["entry_reviews"])
         scores["signal_skill"] = review["signal_skill"]
         result = review["delayed"]
-        window = (_ballot_window(evidence, records)
-                  if with_chart and report["source"] == PROVIDERS["bybit"] else None)
+        window = None
+        if with_chart and report["source"] == PROVIDERS["bybit"]:
+            inputs, ballots = _ballot_window(evidence, records)
+            window = inputs, ballots, gap_windows
         unchanged()
     view = {key:result[key] for key in (
         "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
@@ -758,11 +764,9 @@ class ObservationLog:
             if with_chart and self.source == PROVIDERS["bybit"]:
                 # A short ledger can already explain part of the chart, even
                 # before it has enough bars to supply prices. Exclude warm-up.
-                rows, _, receipts = result["_evidence"]
+                rows = result["_evidence"][0]
                 start = max(LOOKBACK - 1, len(rows) - CHART_BARS)
-                recovered = [rows[i]["timestamp_ms"] + INTERVAL_MS
-                             for i in range(start, len(rows)) if i not in receipts]
-                view["_receipt_window"] = (rows[start:], recovered)
+                view["_receipt_window"] = (rows[start:], result["_chart_gaps"])
                 if ballot_window:
                     view["_ballot_window"] = ballot_window
             if (with_training and self.source == PROVIDERS["bybit"]
@@ -800,13 +804,18 @@ def observation_status(view, now, *, primary=None):
     window = result.pop("_receipt_window", None)
     ballot_window = result.pop("_ballot_window", None)
     if window and status == "CURRENT" and primary and primary["close_ms"] == view["close_ms"]:
-        rows, recovered = window
+        rows, gaps = window
         if rows == primary["bars"][-len(rows):]:
-            result["chart_coverage"] = dict(bars=len(rows), recovered_close_ms=recovered)
+            result["chart_coverage"] = dict(bars=len(rows), recovered_close_ms=[g["close_ms"] for g in gaps])
+            if gaps:
+                result["chart_gaps"] = gaps
             if ballot_window and view["forecasts"]["status"] == "VERIFIED":
-                inputs, ballots = ballot_window
+                inputs, ballots, gap_windows = ballot_window
                 if inputs == primary["bars"][-len(inputs):]:
                     result["chart_ballots"] = ballots
+                    if gaps:
+                        result["chart_gaps"] = [
+                            dict(g, excluded_signals_ms=gap_windows[g["close_ms"]]) for g in gaps]
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
     if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"

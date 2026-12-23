@@ -1,4 +1,4 @@
-import {plot, number, chartIssue, updateCoverage, coverageText, validBallots} from './chart.js'
+import {plot, number, chartIssue, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -1197,22 +1197,12 @@ function visibleObservations(now=viewTime()) {
     result[key]={...entry,status}
     if (status!=='CURRENT') delete result[key].chart_review
     if (key!=='bybit' || !validChartCoverage(result[key])) {
+      delete result[key].chart_gaps
       delete result[key].chart_coverage
       delete result[key].chart_ballots
     }
   }
   return result
-}
-
-function pollReason(code) {
-  if (code.endsWith('RATE_LIMITED')) return '요청 제한'
-  if (code.includes('TIMEOUT')) return '시간 초과'
-  if (code.startsWith('STALE_')) return '최신 봉 확인 실패'
-  if (code.endsWith('WINDOW_EXPIRED')) return '수집 시간 초과'
-  if (code==='NETWORK_ERROR' || code==='CONNECTION_FAILED') return '통신 오류'
-  if (code==='MARKET_SERVER_ERROR' || code==='TEMPORARY_HTTP_FAILURE') return '서버 오류'
-  if (code==='REVISED_CLOSED_CANDLE') return '확정봉 변경'
-  return code==='UNCLASSIFIED'?'원인 미분류':'수집 오류'
 }
 
 function recoveryNote(view) {
@@ -2349,6 +2339,7 @@ async function refresh() {
       }
       delete book.chart_ballots_unchanged
       if (!validBallots(book,next.market)) delete book.chart_ballots
+      if (!validGaps(book)) delete book.chart_gaps
     }
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
     if (data?.trials_path===next.trials_path) {
@@ -2558,7 +2549,10 @@ function reportState() {
   box.hidden=false
 }
 
-function reportTrend(prices,closeMs,coverage) {
+function reportTrend(prices,closeMs,view) {
+  const coverage=view?.chart_coverage
+  const gaps=(view?.chart_gaps||[]).filter(g=>g.close_ms>closeMs-prices.length*300000)
+  const latest=gaps.at(-1)
   const zoneLabel=$('zone').textContent
   const stamp=i=>time(closeMs-(prices.length-1-i)*300000).slice(5)
   const first=prices[0], last=prices.at(-1), delta=signed((last/first-1)*100)
@@ -2572,6 +2566,8 @@ function reportTrend(prices,closeMs,coverage) {
     '<div class="row trend-range">'+(low===high?'모든 종가 동일 · '+number(low)+' USDT':
       extreme('최저 종가',low)+extreme('최고 종가',high))+'</div>'+
     (coverage?'<p class="trend-coverage">종가 '+prices.length+'개 · '+coverageText(coverage,closeMs,prices.length)+'</p>':'')+
+    (latest?'<p class="trend-gap"><b>최근 복구 봉 · '+time(latest.close_ms)+' 마감</b><br>'+
+      gapLines(latest,time).join('<br>')+'</p>':'')+
     '</figure>'
 }
 
@@ -2609,7 +2605,7 @@ function showReport() {
   const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김',UNVERIFIED:'차트 검증 실패 · 이전 자료'}
   const base=trials[0]
   const prices=frozen.closes_6h
-  const chart=reportTrend(prices,market.close_ms,frozen.observations.bybit?.chart_coverage)
+  const chart=reportTrend(prices,market.close_ms,frozen.observations.bybit)
   const windows=trials.map(({drawdown:d},i)=>'<p>'+(i?'비용 2배':'기본 비용')+' · '+
     (d?'고점 '+time(d.peak_close_ms)+' → 저점 '+time(d.trough_close_ms)+' · '+number(d.change,4)+' USDT · ':'')+
     drawdownPeriod(d)+'</p>').join('')

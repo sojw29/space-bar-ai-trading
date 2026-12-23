@@ -1477,6 +1477,31 @@ price cannot create a missing forecast or extend a direct observation
 streak. These annotations do not change the analysis, model inputs,
 account snapshot, polling schedule or simulation.
 
+### Inspecting a recovered close
+
+Choose **복구 봉 넘겨보기** (or **복구 봉 보기** for a single gap) to
+inspect the selected five-minute close. Read the time of the first
+subsequent direct receipt, the delay since the missed close and the
+number of failed requests in that slot. The final failure is a
+sanitized diagnostic. Missing failure records leave the cause unknown.
+A retry in the next slot cannot be attributed to the missed close.
+
+The optional `observations.bybit.chart_gaps` array follows the exact
+chronological recovery list in the current matched chart. Multiple
+consecutive gaps share the same receipt but keep their own failures.
+When forecast inputs also match, `excluded_signals_ms` lists the
+decision **close** times of all elapsed forward windows containing that
+gap. One gap can fall in two windows. A window may contain multiple gaps,
+so adding these counts can double-count exclusions. An empty list means
+no such window has elapsed. An absent field means evidence is unavailable.
+The seven-bar grid remains anchored to the first recorded signal.
+
+The six-hour report shows the most recent recovered close among its 73
+price points at issue time. Export JSON for the full matched chart
+window of up to 144 closes. These details reuse the existing read-only
+audit. They never schedule a request, create a vote, restore eligibility
+for scoring or count toward uninterrupted coverage.
+
 ### Recorded votes at a selected close
 
 Select a candle to see the rule verdict and the AI review recorded for
