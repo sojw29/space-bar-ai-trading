@@ -1,6 +1,7 @@
 const canvas = document.querySelector('#chart')
 const tip = document.querySelector('#tip')
 const candle = document.querySelector('#candle')
+const refresh = document.querySelector('#refresh')
 const earlier = document.querySelector('#earlier')
 const later = document.querySelector('#later')
 const jump = document.querySelector('#jump-recovered')
@@ -791,7 +792,8 @@ scoredButton.onclick=()=>cycle(scoredIndices)
 document.querySelector('#dismiss').onclick = () => select(null)
 // Mobile WebKit can omit click on non-interactive text.
 document.addEventListener('pointerup',e=>{
-  if (pinned && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) && !scoredButton.contains(e.target) &&
+  // A manual refresh follows the same close/range invalidation as an automatic one.
+  if (pinned && e.target!==canvas && !refresh.contains(e.target) && !jump.contains(e.target) && !proposalButton.contains(e.target) && !scoredButton.contains(e.target) &&
       !candle.contains(e.target)) select(null)
 })
 canvas.onkeydown = e => {
