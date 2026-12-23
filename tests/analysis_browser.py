@@ -391,6 +391,64 @@ def check_idle_clock(page):
         }""")
 
 
+def check_exclusion_links(page, app, original):
+    """The 20:05 gap covers both 19:25 and 20:00 on the seven-bar grid."""
+    response = deepcopy(original)
+    book = response["observations"]["bybit"]
+    end = book["close_ms"]
+    close = lambda offset:end-offset*300000
+    stamp = lambda offset:(NOW-timedelta(minutes=offset*5)).isoformat()
+    gap = dict(close_ms=close(11),failures=1,last_code="MARKET_RATE_LIMITED",
+               last_failure_utc=stamp(11),received_utc=stamp(10),
+               excluded_signals_ms=[close(19),close(12)])
+    older,current = book["chart_ballots"]
+    book.update(observations=19,backfilled=1,failures=1,chart_gaps=[gap],
+                chart_coverage=dict(bars=20,recovered_close_ms=[close(11)]),
+                recent_closes=[dict(close_ms=close(i),direct=i!=11) for i in range(19,-1,-1)],
+                chart_ballots=[dict(older,close_ms=close(i),recorded_utc=stamp(i))
+                               for i in (19,12)]+[older,current])
+    book["delayed"] = dict(response["observations"]["okx"]["delayed"],first_signal_ms=close(20))
+    book["forecasts"]["exclusions"]["total"] = 2
+    refresh = page.locator("#refresh")
+    def reload_chart():
+        with page.expect_response("**/api/analysis"):
+            refresh.click()
+        expect(refresh).to_be_enabled()
+    links = page.locator("#candle-links")
+    buttons = links.get_by_role("button")
+    source = page.locator("#candle-values .bar-source")
+    with patch.object(app,"report",return_value=response):
+        reload_chart()
+        page.locator('[data-hours="1"]').tap()
+        page.locator("#jump-recovered").tap()
+        expect(links).to_contain_text("채점 제외 2구간")
+        expect(buttons).to_have_count(2)
+        expect(buttons.first).to_contain_text("19:25 판단 봉")
+        expect(buttons.last).to_contain_text("확인 마감 20:40")
+        buttons.first.tap()
+        expect(page.locator("#candle-time")).to_be_focused()
+        expect(page.locator("#period")).to_have_text("3시간 전 대비")
+        expect(source).to_have_text("19:25 마감 · 직접 관측")
+        expect(links).to_contain_text("시가 비교 19:30 → 20:00 · 확인 마감 20:05")
+        expect(page.locator(".candle-scores")).to_have_count(3)
+        buttons.first.press("Enter")
+        expect(source).to_have_text("20:05 마감 · 사후 복구")
+        expect(page.locator(".candle-scores")).to_have_count(0)
+        buttons.last.tap()
+        expect(source).to_have_text("20:00 마감 · 직접 관측")
+        expect(links).to_contain_text("20:05 복구 봉")
+        buttons.first.tap()
+        expect(buttons).to_have_count(2)
+        # A missing overlapping window invalidates navigation, not the chart.
+        gap["excluded_signals_ms"].pop()
+        reload_chart()
+        page.locator("#jump-recovered").tap()
+        expect(links).to_be_hidden()
+        expect(page.locator("#chart-counts")).to_be_visible()
+        page.locator('[data-hours="6"]').tap()
+    reload_chart()
+
+
 def check_journal_refresh(page, app):
     """Only the audit changes. Keep the current meeting and any issued report intact."""
     response = deepcopy(app.report())
@@ -488,6 +546,7 @@ def check_journal_refresh(page, app):
         expect(ballot.locator(".candle-scores strong")).to_have_text(["하락 61.0%","상승 60.0%","중립 52.0%"])
         page.locator("#dismiss").tap()
         # A retry at the next close is unrelated. Drop only the optional detail.
+        check_exclusion_links(page,app,response)
         original_time = gap["last_failure_utc"]
         gap["last_failure_utc"] = (NOW-timedelta(seconds=10)).isoformat()
         refresh.click()

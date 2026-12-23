@@ -1502,6 +1502,23 @@ so adding these counts can double-count exclusions. An empty list means
 no such window has elapsed. An absent field means evidence is unavailable.
 The seven-bar grid remains anchored to the first recorded signal.
 
+On the chart, **채점 제외** links a recovered close to each affected
+decision close. The top timestamp says **시작** and precedes the close
+by five minutes. Open a decision to see the original votes, the two
+opens compared for scoring and the last required receipt. Links back
+to the recovered closes identify the interruptions. For example, a
+16:20 decision compares opens at 16:25 and 16:55. The latter bar closes
+at 17:00, so a missing 17:00 receipt prevents scoring. At 17:35 another
+window starting at 16:55 can become eligible for the same exclusion.
+These times describe the required evidence, not a reconstructed outcome.
+
+Moving to an earlier close expands the chart to the smallest suitable
+range if needed. Times outside the audited chart and a reference to
+the selected recovered close itself are labels only. The browser
+requires consistent evidence across the gap list and counts unique
+affected decisions against the verified exclusion total. An invalid
+link set leaves the price chart and basic recovery markers available.
+
 The six-hour report shows the most recent recovered close among its 73
 price points at issue time. Export JSON for the full matched chart
 window of up to 144 closes. These details reuse the existing read-only

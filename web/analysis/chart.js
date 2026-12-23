@@ -5,6 +5,7 @@ const earlier = document.querySelector('#earlier')
 const later = document.querySelector('#later')
 const jump = document.querySelector('#jump-recovered')
 const proposalButton = document.querySelector('#jump-proposal')
+const links = document.querySelector('#candle-links')
 const ctx = canvas.getContext('2d')
 let pinned = false
 const UP = '#00aa8b', DOWN = '#ed5369'
@@ -305,6 +306,7 @@ export function validGaps(view) {
   const closes=coverage?.recovered_close_ms
   if (!Array.isArray(list) || !list.length || list.length>144 || !Array.isArray(closes) ||
       list.length!==closes.length || !Number.isSafeInteger(view.failures)) return false
+  const linked=Object.hasOwn(list[0]||{},'excluded_signals_ms'), affected=new Set()
   let direct=end, received, attempts=0
   for (let i=list.length-1;i>=0;i--) {
     const g=list[i], t=g?.close_ms
@@ -323,7 +325,8 @@ export function validGaps(view) {
       if (typeof g.last_code!=='string' || !/^[A-Z_]{1,48}$/.test(g.last_code) ||
           typeof g.last_failure_utc!=='string' || !(t<=last && last<t+interval)) return false
     } else if (g.last_code!==null || g.last_failure_utc!==null) return false
-    if (Object.hasOwn(g,'excluded_signals_ms')) {
+    if (Object.hasOwn(g,'excluded_signals_ms')!==linked) return false
+    if (linked) {
       // Reconstruct the anchored seven-bar grid, including both endpoints.
       const first=delayed?.first_signal_ms+interval
       if (!view.chart_ballots || delayed?.status!=='VERIFIED' || f?.status!=='VERIFIED' ||
@@ -332,10 +335,12 @@ export function validGaps(view) {
       for (let signal=t-8*interval; signal<=t; signal+=interval) {
         if (signal>=first && signal+8*interval<=end && (signal-first)%(7*interval)===0) expected.push(signal)
       }
-      if (!sameList(g.excluded_signals_ms,expected) || !(expected.length<=f.exclusions?.total)) return false
+      if (!sameList(g.excluded_signals_ms,expected)) return false
+      for (const signal of expected) affected.add(signal)
     }
   }
-  return attempts<=view.failures
+  return attempts<=view.failures && (!linked ||
+    (Number.isSafeInteger(f.exclusions?.total) && affected.size<=f.exclusions.total))
 }
 
 export function pollReason(code) {
@@ -374,6 +379,8 @@ export function coverageText(coverage, end, size) {
 }
 
 let coverageKey, firstCovered=0, recovered=[], gapDetails, proposals=[], ballots, conflict=false
+let linkKey, firstReceipt
+const interruptions=new Map()
 export function updateCoverage(view, end, repaint=true) {
   if (!rows.length || rows.at(-1).timestamp_ms+interval!==end) return
   const coverage=view?.chart_coverage, records=view?.chart_ballots
@@ -383,6 +390,15 @@ export function updateCoverage(view, end, repaint=true) {
   firstCovered=length-Math.min(length,coverage?.bars||0)
   recovered=(coverage?.recovered_close_ms||[]).map(t=>length-1-(end-t)/interval).filter(i=>i>=0)
   gapDetails=new Map((view?.chart_gaps||[]).map(g=>[g.close_ms,g]))
+  firstReceipt=end-((coverage?.bars||0)-1)*interval
+  linkKey=undefined
+  interruptions.clear()
+  for (const gap of gapDetails.values()) {
+    for (const signal of gap.excluded_signals_ms||[]) {
+      if (!interruptions.has(signal)) interruptions.set(signal,[])
+      interruptions.get(signal).push(gap.close_ms)
+    }
+  }
   conflict=view?.chart_review==='DIFFERENT'
   ballots=records && new Map(records.map(r=>[r.close_ms,r]))
   proposals=[]
@@ -457,7 +473,9 @@ function ballotDetails(review, close) {
   const gap=gapDetails?.get(close)
   details.classList.toggle('gap',!!gap)
   if (gap) {
-    for (const text of gapLines(gap,displayTime)) {
+    const lines=gapLines(gap,displayTime)
+    if (gap.excluded_signals_ms?.length) lines.pop() // Interactive rows replace the static summary.
+    for (const text of lines) {
       const line=document.createElement('span')
       line.textContent=text
       items.push(line)
@@ -470,6 +488,65 @@ function ballotDetails(review, close) {
     items.push(guide)
   }
   details.replaceChildren(...items)
+}
+
+// Receipt times are closes. Only the selected chart index uses the candle open.
+function reviewLinks(close) {
+  const signals=gapDetails?.get(close)?.excluded_signals_ms
+  const gaps=interruptions.get(close)
+  const targets=signals?.length?signals:gaps
+  const key=targets?.length?displayTime(close):null
+  if (key===linkKey) return
+  linkKey=key
+  links.hidden=!key
+  links.replaceChildren()
+  if (!key) return
+  const clock=t=>{
+    const full=displayTime(t)
+    return full.slice(0,10)===key.slice(0,10)?full.slice(11):full.slice(5)
+  }
+  const title=document.createElement('b'), note=document.createElement('p')
+  if (signals?.length) {
+    title.textContent='채점 제외 '+signals.length+'구간'
+    note.textContent='판단 봉부터 40분 뒤까지 모든 봉을 직접 관측해야 합니다.'
+  } else {
+    title.textContent='채점 제외 · 직접 관측 공백'
+    note.textContent='시가 비교 '+clock(close+interval)+' → '+clock(close+7*interval)+
+      ' · 확인 마감 '+clock(close+8*interval)
+  }
+  links.append(title,note)
+  for (const t of targets) {
+    const outside=t<firstReceipt
+    const label=clock(t)+(signals?.length?' 판단 봉 마감':' 복구 봉 마감')
+    const hint=outside?'차트 범위 밖':t===close?'이 봉 · 투표 없음':
+      signals?.length?'확인 마감 '+clock(t+8*interval):'복구 기록 보기'
+    const row=document.createElement(outside || t===close?'div':'button')
+    const name=document.createElement('span'), detail=document.createElement('span')
+    name.textContent=label
+    detail.textContent=hint
+    row.append(name,detail)
+    if (row.tagName==='BUTTON') {
+      row.setAttribute('aria-controls','candle')
+      row.onclick=()=>followClose(t)
+    }
+    links.append(row)
+  }
+}
+
+function followClose(target) {
+  const distance=(rows.at(-1).timestamp_ms+interval-target)/interval
+  if (distance>=length) {
+    // Use the same range control so price, indicators and chart stay together.
+    const range=Array.from(document.querySelectorAll('#ranges button')).find(b=>distance<Number(b.dataset.hours)*12)
+    if (!range) return
+    range.click()
+  }
+  const index=length-1-distance
+  if (index<firstCovered || index>=length) return
+  select(index,true)
+  requestAnimationFrame(()=>{
+    if (pinned && selected===index) document.querySelector('#candle-time').focus()
+  })
 }
 
 function draw() {
@@ -552,6 +629,11 @@ function draw() {
   label(number(end.close),width+32,price+4,'center','white')
   tip.hidden = selected === null || pinned
   candle.hidden = selected === null || !pinned
+  if (candle.hidden && !links.hidden) {
+    linkKey=null
+    links.hidden=true
+    links.replaceChildren()
+  }
   if (selected === null) return
   const b = bars[selected]
   stroke([[x(selected),0],[x(selected),bottom]],'#526077')
@@ -577,6 +659,7 @@ function draw() {
       return span
     }))
     ballotDetails(review,b.timestamp_ms+interval)
+    reviewLinks(b.timestamp_ms+interval)
     earlier.disabled=selected===0
     later.disabled=selected===length-1
   } else {
