@@ -51,6 +51,7 @@ class NewsHistory:
         self._observed = None
         self._lists = {}
         self._runs = {}
+        self._labels = {}
 
     def _track_lists(self, listings, close, observed):
         """Only consecutive, complete source snapshots can extend the same list."""
@@ -84,26 +85,31 @@ class NewsHistory:
                 or news["used_for_decisions"] is not False or not isinstance(news["articles"], list)
                 or len(news["articles"]) > len(states) * 100):
             raise ValueError("INVALID_NEWS_EVIDENCE")
-        self.latest = []
-        ids = set()
+        latest, revisions = [], 0
+        sightings, labels = {}, {}
         listings = {key:{} for key in states}
         categories, counts = Counter(), Counter()
         for article in news["articles"]:
             source, uid, title = article["source"], article["article_id"], article["title"]
-            if (source not in states or uid in ids or not re.fullmatch("[0-9a-f]{64}", uid)
+            if (source not in states or uid in sightings or not re.fullmatch("[0-9a-f]{64}", uid)
                     or not isinstance(title, str) or not title.strip() or len(title) > 500):
                 raise ValueError("INVALID_NEWS_ARTICLE")
-            ids.add(uid)
             received = datetime.fromisoformat(article["observed_at_utc"])
             published = datetime.fromisoformat(article["published_claim_utc"])
             if (received.utcoffset() != timedelta(0) or published.utcoffset() != timedelta(0)
                     or not earliest <= received <= observed
                     or not timedelta(0) <= received - published <= MAX_AGE):
                 raise ValueError("INVALID_NEWS_TIME")
-            labels = classify_article({"title": title, "article_id": uid, "topic": "MACRO"})
-            if (labels["categories"] != article["categories"]
-                    or labels["explicit_title_asset_mentions"] != article["assets"]):
+            # Reuse only the classifier output for the exact same input in
+            # the preceding observation. Never trust labels from the ledger.
+            key = (source, uid, title)
+            expected = self._labels.get(key)
+            if expected is None:
+                result = classify_article({"title": title, "article_id": uid, "topic": "MACRO"})
+                expected = result["categories"], result["explicit_title_asset_mentions"]
+            if expected != (article["categories"], article["assets"]):
                 raise ValueError("INVALID_NEWS_LABEL")
+            labels[key] = expected
             categories.update(article["categories"])
             counts[source] += 1
 
@@ -119,19 +125,28 @@ class NewsHistory:
                     state, changed = "REPEATED", previous_change
                 else:
                     state = "REVISED"
-                    self.revisions += 1
-            self.seen[uid] = (source, signature, first, changed)
-            self.latest.append({**article, "first_seen_utc": first, "title_since_utc": changed,
-                                "change": state})
-        if dict(categories) != news["categories"]:
+                    revisions += 1
+            sightings[uid] = (source, signature, first, changed)
+            latest.append({**article, "first_seen_utc": first, "title_since_utc": changed,
+                           "change": state})
+        if (dict(categories) != news["categories"]
+                or any(type(count) is not int for count in news["categories"].values())):
             raise ValueError("INVALID_NEWS_COUNTS")
-        self.no_coverage += int(not self.latest)
-        self.backup_uses += int(BACKUP in states)
         for key, status in states.items():
             record = news["sources"][key]
             if ((status in ("OK", "PARTIAL")) != bool(counts[key])
                     or counts[key]+record.get("invalid", 0)+record.get("stale", 0) > 100):
                 raise ValueError("INVALID_SOURCE_COVERAGE")
+
+        # Publish only a fully checked snapshot. Dropping absent entries
+        # bounds the cache to one feed batch and isolates separate audits.
+        self._labels = labels
+        self.seen.update(sightings)
+        self.latest = latest
+        self.revisions += revisions
+        self.no_coverage += int(not latest)
+        self.backup_uses += int(BACKUP in states)
+        for key, status in states.items():
             stats = self.sources.setdefault(key, {"observations": 0, "ok": 0, "last_ok_utc": None})
             stats["observations"] += 1
             if status == "OK":
@@ -147,9 +162,9 @@ class NewsHistory:
                    if a["change"] != "REPEATED"]
         if changes:
             self.last_change = max(changes).isoformat()
-        latest = max((datetime.fromisoformat(a["published_claim_utc"]) for a in self.latest),
+        newest = max((datetime.fromisoformat(a["published_claim_utc"]) for a in self.latest),
                      default=None)
-        self.newest_claim = latest.isoformat() if latest is not None else None
+        self.newest_claim = newest.isoformat() if newest is not None else None
         # Show recently changed titles first. Publisher timestamps are only claims.
         self.latest.sort(key=lambda a: datetime.fromisoformat(a["title_since_utc"]), reverse=True)
 
