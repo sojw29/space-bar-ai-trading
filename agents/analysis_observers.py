@@ -769,6 +769,13 @@ class ObservationLog:
                         ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
+            if with_chart:
+                # Compare even short and legacy books, without granting them
+                # permission to supply the chart. Warm-up has no poll receipts.
+                rows, _, receipts = result["_evidence"]
+                start = max(0, len(rows) - 200)
+                direct = sum(i in receipts for i in range(start, len(rows)))
+                view["_price_window"] = (rows[start:], direct, max(0, LOOKBACK-1-start))
             if "_chart" in result:
                 view["_chart"] = result["_chart"]
             elif with_chart:
@@ -799,7 +806,29 @@ class ObservationLog:
         return view
 
 
-def observation_status(view, now, *, primary=None):
+def _price_check(window, chart):
+    """Check the common suffix, including pre-indicator history. Return no raw ledger rows."""
+    rows, direct, warmup = window
+    n = len(rows)
+    candles = chart["bars"][-n:]
+    if len(candles) != n:
+        return None
+    check = dict(bars=n, direct=direct, warmup=warmup, backfilled=n-warmup-direct,
+                 source="LEDGER" if "observed_utc" in chart else "PUBLIC",
+                 status="MATCHED", differences=0)
+    if candles != rows:
+        fields = ("timestamp_ms", "open", "high", "low", "close", "volume")
+        for row, candle in zip(rows, candles):
+            changed = [k for k in fields if row[k] != candle[k]]
+            if changed:
+                if not check["differences"]:
+                    check.update(status="DIFFERENT", first_close_ms=row["timestamp_ms"] + INTERVAL_MS,
+                                 fields=changed)
+                check["differences"] += 1
+    return check
+
+
+def observation_status(view, now, *, primary=None, reference=None):
     """Publish a point-in-time comparison without changing either cached input."""
     if now < datetime.fromisoformat(view["checked"]):
         return {"status":"UNVERIFIED"}
@@ -817,7 +846,16 @@ def observation_status(view, now, *, primary=None):
             for name, run in view["coverage"].items()
         }
     result.pop("_chart", None)
-    result.pop("_chart_blocker", None)
+    blocker = result.pop("_chart_blocker", None)
+    prices = result.pop("_price_window", None)
+    if status == "CURRENT" and prices:
+        if blocker:
+            result["chart_reuse_blocker"] = blocker
+        chart = primary if primary is not None else reference
+        if chart and chart["close_ms"] == view["close_ms"]:
+            check = _price_check(prices, chart)
+            if check:
+                result["chart_check"] = check
     result.pop("_daily_rows", None)
     window = result.pop("_receipt_window", None)
     ballot_window = result.pop("_ballot_window", None)

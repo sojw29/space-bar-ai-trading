@@ -703,6 +703,7 @@ class Research:
                     if early:
                         options["expected_audit"] = self.observations[venue]
                     Thread(target=self.update, args=(key,), kwargs=options, daemon=True).start()
+            comparison = self.comparison(active, reference_current)
             observations = {}
             for venue in self.observers:
                 if venue in self.failed:
@@ -712,7 +713,8 @@ class Research:
                 else:
                     primary = self.latest if self.public and venue == "bybit" else None
                     audit = self.observations[venue]
-                    observations[venue] = observation_status(audit, now, primary=primary)
+                    reference = self.reference if venue == "okx" and comparison["status"] == "PAIRED" else None
+                    observations[venue] = observation_status(audit, now, primary=primary, reference=reference)
                     if (venue in waits and waits[venue]["source"]!="SCHEDULE" and
                             not (active if venue=="bybit" else reference_current) and
                             observations[venue]["status"]=="CURRENT" and "_chart_blocker" in audit):
@@ -729,7 +731,7 @@ class Research:
                         market_waits=waits, journal_refresh_ms=refresh,
                         chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,
-                        comparison=self.comparison(active, reference_current),
+                        comparison=comparison,
                         observations=observations,
                         history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
 
