@@ -418,6 +418,17 @@ the 24-hour completion label until the observer is current again.
 The report JSON includes `recent_closes` and `coverage` per verified
 venue. Interpret these historical fields together with the venue status.
 
+The home log, selected paper ledger and frozen report show the remaining
+requirements separately for market data and news. Each verified venue's
+`coverage.market` and `coverage.news` include `remaining_bars` and
+`remaining_seconds`, clipped at zero at the last audited poll. The bars
+meter measures only the count. With 289 bars but 86,399 elapsed seconds,
+one second of observed time is still missing. Time spent viewing the page
+does not count. Only an audited poll can change these figures. There is
+no projected completion time. When the venue is no longer current, the
+page shows historical counts and durations without live progress or a
+completion claim. A frozen report retains the status at report creation.
+
 ### Interpreting collection failures and forecast timing
 
 Open **수집 장애와 예측 기록** in the selected paper ledger or see the

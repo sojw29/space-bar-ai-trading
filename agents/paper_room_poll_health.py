@@ -10,6 +10,9 @@ from agents.paper_room_observer import FAILURE_CODES, encode
 from agents.paper_room_outbox import MAX_LINE
 
 
+COVERAGE_SECONDS = 24 * 60 * 60
+
+
 def _unique_object(fields):
     obj = dict(fields)
     if len(obj) != len(fields):
@@ -156,14 +159,14 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
         raise ValueError("INCOMPLETE_POLL_LEDGER")
     seconds = int((previous-streak_start).total_seconds()) if streak_start else 0
     news_seconds = int((previous-news_start).total_seconds()) if news_start else 0
-    day_bars = 86400000 // INTERVAL_MS + 1
+    day_bars = COVERAGE_SECONDS * 1000 // INTERVAL_MS + 1
     return {
         "coverage_runs":{"as_of_utc":_utc(previous),"required_bars":day_bars,
                          "market":_coverage(streak_start,streak_bars,seconds,market_break),
                          "news":_coverage(news_start,news_bars,news_seconds,news_break)},
         "uninterrupted_bars": streak_bars,
         "news_covered_bars": news_bars, "news_covered_seconds": news_seconds,
-        "news_covered_day": news_seconds >= 86400 and news_bars >= day_bars,
+        "news_covered_day": news_seconds >= COVERAGE_SECONDS and news_bars >= day_bars,
         "attempts": attempts, "failures": failed, "duplicates": retries,
         "last_poll_utc": _utc(previous),
         "last_failure_utc": _utc(last_failure),
@@ -171,5 +174,5 @@ def reconcile_polls(path, digests, *, prefix=None, timeline=None):
         "failure_runs":runs.report(),
         "market_status": "FAILED" if states is None else "OK",
         "latest_news_status": states, "degraded_news_polls": degraded,
-        "uninterrupted_seconds": seconds, "uninterrupted_day": seconds >= 86400 and streak_bars >= day_bars,
+        "uninterrupted_seconds": seconds, "uninterrupted_day": seconds >= COVERAGE_SECONDS and streak_bars >= day_bars,
     }

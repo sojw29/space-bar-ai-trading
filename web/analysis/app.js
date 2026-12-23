@@ -1069,8 +1069,7 @@ function pollSummary(view) {
 function reportPolls(observations) {
   const rows=Object.entries(observations).map(([venue,v])=>
     '<article><b>'+venueLabel[venue]+' · '+logStatus[v.status]+'</b>'+
-    (v.checked?'<p>직접 관측 '+count(v.observations)+'개 · 복구 봉 '+count(v.backfilled)+'개<br>연속 관측 · 시세 '+
-      count(v.market_run)+'개 · 뉴스 '+count(v.news_run)+'개</p>':'')+pollSummary(v)+'</article>')
+    (v.checked?'<p>직접 관측 '+count(v.observations)+'개 · 복구 봉 '+count(v.backfilled)+'개</p>'+coverageRuns(v,true):'')+pollSummary(v)+'</article>')
   return rows.length?'<div id="report-polls"><h3>모의 원장 · 수집 장애와 예측 기록</h3><div>'+rows.join('')+
     '</div><p>'+pollMethod+'</p></div>':''
 }
@@ -1712,7 +1711,7 @@ function paperLedger() {
   $('paper-message').classList.toggle('warning',!current || !!warning)
   $('paper-news').innerHTML=view?journalNews(view):''
   $('paper-polls').hidden=!view?.checked
-  $('paper-poll-detail').innerHTML=view?.checked?pollSummary(view)+'<p>'+pollMethod+'</p>':''
+  $('paper-poll-detail').innerHTML=view?.checked?coverageRuns(view)+pollSummary(view)+'<p>'+pollMethod+'</p>':''
   if (!book) {
     for (const id of ['paper-equity','paper-risk','paper-levels','paper-trades']) $(id).replaceChildren()
     return
@@ -1749,20 +1748,35 @@ function recentCloses(bars) {
     (times?'<p>복구한 봉 마감 · '+times+'</p>':'')+'</div>'
 }
 
-function coverageRuns(d) {
+function coverageRuns(d,compact=false) {
   const current=d.status==='CURRENT'
   const reasons={BACKFILL:'복구 후 집계 재시작',MARKET_FAILURE:'시세 수집 실패',NO_USABLE_FEED:'유효 뉴스 없음'}
+  const duration=(s,short=false)=>{
+    const values=[Math.floor(s/3600),Math.floor(s/60)%60,s%60]
+    const units=['시간','분','초']
+    return values.map((n,i)=>short && !n?'':n+units[i]).filter(Boolean).join(' ')
+  }
   const line=(label,run,met)=>{
-    const seconds=run.elapsed_seconds
-    const duration=Math.floor(seconds/3600)+'시간 '+(Math.floor(seconds/60)%60)+'분 '+(seconds%60)+'초'
+    const bars=label+' '+count(run.bars)+' / '+count(d.required_bars)+'개'
+    const elapsed=duration(run.elapsed_seconds)
     const stop=run.last_interruption
-    const note=stop?'<small>'+time(stop.poll_utc)+' · '+reasons[stop.reason]+'</small>':''
-    return '<div><div class="row"><b>'+label+' '+count(run.bars)+' / '+count(d.required_bars)+'개</b>'+
-      '<span>'+duration+'</span></div>'+note+
-      (current && met?'<strong>24시간 충족</strong>':'')+'</div>'
+    const note=stop?'<small>'+time(stop.poll_utc,true,true)+' · '+reasons[stop.reason]+'</small>':''
+    let verdict=''
+    if (current) {
+      const left=[]
+      if (run.remaining_bars>0) left.push('봉 '+count(run.remaining_bars)+'개')
+      if (run.remaining_seconds>0) left.push(duration(run.remaining_seconds,true))
+      if (left.length) verdict='<span class="day-left">남은 조건 · '+left.join(' · ')+'</span>'
+      else if (met && run.remaining_bars===0 && run.remaining_seconds===0) verdict='<strong>24시간 충족</strong>'
+    }
+    if (compact) return '<p>'+bars+' · '+elapsed+(verdict?'<br>'+verdict:'')+'</p>'
+    const meter=current?'<progress aria-label="'+label+' 연속 관측 봉 수" max="'+d.required_bars+
+      '" value="'+Math.min(run.bars,d.required_bars)+'"></progress>':''
+    return '<div><div class="row"><b>'+bars+'</b><span>'+elapsed+'</span></div>'+meter+verdict+note+'</div>'
   }
   return '<div class="coverage"><b>연속 관측 · '+(current?'최근 확인 기준':'이전 검산 기록')+'</b>'+
-    line('시세',d.coverage.market,d.market_day)+line('뉴스',d.coverage.news,d.news_day)+'</div>'
+    line('시세',d.coverage.market,d.market_day)+line('뉴스',d.coverage.news,d.news_day)+
+    (current?'<small>마지막 요청 기준 · '+count(d.required_bars)+'개 봉과 24시간을 모두 채워야 합니다.</small>':'')+'</div>'
 }
 
 let observationKey

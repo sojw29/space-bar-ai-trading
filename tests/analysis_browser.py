@@ -876,6 +876,12 @@ def run_workspace(observers,mobile_webkit):
             assert "복구한 봉 마감 · 20:55" in page.locator("#venue-logs").inner_text()
             assert "시세 0 / 289개" in page.locator("#venue-logs").inner_text()
             assert "뉴스 1 / 289개" in page.locator("#venue-logs").inner_text()
+            streaks = page.locator("#venue-logs .coverage")
+            expect(streaks.first.locator("progress, .day-left")).to_have_count(0)
+            expect(streaks.last.locator("progress")).to_have_count(2)
+            expect(streaks.last.locator("progress").first).to_have_attribute("max","289")
+            expect(streaks.last.locator("progress").first).to_have_attribute("value","1")
+            expect(streaks.last).to_contain_text("남은 조건 · 봉 288개 · 24시간")
             feeds = page.locator("#venue-logs .journal-news")
             expect(feeds).to_have_count(2)
             expect(feeds.first).to_contain_text("시세 수집 실패로 미확인")
@@ -888,6 +894,7 @@ def run_workspace(observers,mobile_webkit):
             polls = page.locator("#paper-poll-detail")
             expect(polls).to_contain_text("장애 1건")
             expect(polls).to_contain_text("복구 대기")
+            expect(polls.locator(".day-left")).to_have_count(0)
             expect(polls.locator(".forecast-clock")).to_have_count(0)
             journal = page.locator("#paper-news")
             expect(journal).to_contain_text("과거 기록")
@@ -902,6 +909,7 @@ def run_workspace(observers,mobile_webkit):
             page.locator("#health.good").wait_for()
             assert "OKX" in page.locator("#paper-name").inner_text()
             expect(polls).to_contain_text("기록된 요청 실패가 없습니다")
+            expect(polls.locator(".coverage")).to_contain_text("남은 조건 · 봉 288개 · 24시간")
             expect(polls).to_contain_text("마감 → 기록 10.000초 · 95백분위 10.000초")
             expect(polls.locator(".incident")).to_have_count(0)
             page.locator("#paper-polls summary").tap()
@@ -1017,7 +1025,14 @@ def run_workspace(observers,mobile_webkit):
             # Simulate an audited day at the presentation boundary only.
             with app.lock:
                 previous = app.observations["okx"]
-                market_run = dict(previous["coverage"]["market"], bars=289, elapsed_seconds=86400)
+                market_run = dict(previous["coverage"]["market"], bars=289, elapsed_seconds=86399)
+                app.observations["okx"] = dict(previous, market_run=289,
+                                               coverage=dict(previous["coverage"], market=market_run))
+            page.locator("#refresh").click()
+            expect(streaks.last.locator(".day-left")).to_have_text(["남은 조건 · 1초","남은 조건 · 봉 288개 · 24시간"])
+            expect(streaks.last.locator("strong")).to_have_count(0)
+            with app.lock:
+                market_run = dict(market_run,elapsed_seconds=86400)
                 app.observations["okx"] = dict(previous, market_day=True, market_run=289,
                                                coverage=dict(previous["coverage"], market=market_run))
             page.locator("#refresh").click()
@@ -1032,6 +1047,7 @@ def run_workspace(observers,mobile_webkit):
             expect(page.locator("#ballot-clock")).to_contain_text("연결 끊김")
             expect(page.locator("#jump-ballots")).to_have_text("이전 판단 보기")
             assert "24시간 충족" not in page.locator("#venue-logs").inner_text()
+            expect(streaks.locator("progress, .day-left")).to_have_count(0)
             assert page.locator("#venue-logs").inner_text().count("이전 검산 기록")==2
             assert "bp" not in page.locator("#quality-label").inner_text()
             page.context.set_offline(False)
@@ -1278,6 +1294,10 @@ def run_workspace(observers,mobile_webkit):
             assert report["observations"]["bybit"]["status"]=="FAILED"
             recorded_polls = page.locator("#report-polls")
             expect(recorded_polls.locator("article")).to_have_count(2)
+            expect(recorded_polls.locator("article").first.locator(".day-left")).to_have_count(0)
+            expect(recorded_polls.locator("article").last).to_contain_text("남은 조건 · 봉 288개 · 24시간")
+            assert report["observations"]["okx"]["coverage"]["market"]["remaining_seconds"]==86400
+            assert report["observations"]["okx"]["coverage"]["news"]["remaining_bars"]==288
             expect(recorded_polls).to_contain_text("첫 실패 2025-01-01 12:00:10")
             expect(recorded_polls).to_contain_text("수집 기록 · UTC")
             expect(recorded_polls.locator(".forecast-clock")).to_contain_text("수집 → 기록 0.000초")

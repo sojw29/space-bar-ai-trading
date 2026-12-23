@@ -856,6 +856,31 @@ class ObservationLogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"INCOMPLETE_REVIEW_INPUTS"):
             ObservationLog("bybit",*self.paths,journal)
 
+    def test_day_deficits_are_independent_and_do_not_advance_with_the_web_clock(self):
+        view = self.reader.read(lambda:NOW)
+        market = dict(view["coverage"]["market"], bars=289, elapsed_seconds=86399)
+        news = dict(view["coverage"]["news"], bars=288, elapsed_seconds=86100)
+        view["coverage"] = dict(market=market,news=news)
+        start = observation_status(view,NOW)["coverage"]
+        self.assertEqual(start["market"],dict(market,remaining_bars=0,remaining_seconds=1))
+        self.assertEqual(start["news"],dict(news,remaining_bars=1,remaining_seconds=300))
+        for delta in (1,299,300,86400):
+            later = observation_status(view,NOW+timedelta(seconds=delta))
+            self.assertEqual(later["coverage"],start)
+            self.assertFalse(later["market_day"] or later["news_day"])
+        self.assertNotIn("remaining_bars",market)
+        self.assertNotIn("remaining_seconds",news)
+
+    def test_day_deficits_stop_at_zero_and_reset_after_a_market_failure(self):
+        view = self.reader.read(lambda:NOW)
+        view["coverage"]["market"].update(bars=301,elapsed_seconds=90000)
+        view["market_day"] = True
+        market = observation_status(view,NOW)["coverage"]["market"]
+        self.assertEqual((market["remaining_bars"],market["remaining_seconds"]),(0,0))
+        append(self.paths,failure(NOW))
+        for run in self.read()["coverage"].values():
+            self.assertEqual((run["remaining_bars"],run["remaining_seconds"]),(289,86400))
+
     def test_clocks_recovery_and_backfill_are_separate_from_direct_observation(self):
         view = self.read()
         self.assertEqual(view["status"],"CURRENT")
