@@ -6,7 +6,7 @@ const message = {approve_test:'승인 처리했습니다.',decline_test:'거절 
   save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'체험 계정과 저장 자료를 삭제했습니다.'}
 
 export function attach(current, format, helpers) {
-  const {analysisNotes,decision:verdict,reason,number,appendModelRecord,downloadJSON}=helpers
+  const {analysisNotes,decision:verdict,reason,number,appendModelRecord,downloadJSON,desktopWindow}=helpers
   const stamp=ms=>format(ms)+' '+$('zone').textContent
   const dialog = $('sandbox')
   const open = $('profile')
@@ -46,6 +46,12 @@ export function attach(current, format, helpers) {
       sheet.className='saved-meeting'
       element('b',doc.source+' · BTC / USDT · '+number(doc.close)+' USDT',sheet)
       element('p','저장 시점 '+stamp(doc.asof),sheet)
+      const scope=doc.trial_window
+      if (scope) {
+        element('h4','저장 당시 백테스트 범위',sheet)
+        element('p',desktopWindow(scope)||'과거 CSV · 5분봉 '+number(scope.bars,0)+'개',sheet)
+        element('p','봉 시작 시각 '+stamp(scope.first_timestamp_ms)+' ~ '+stamp(scope.last_timestamp_ms),sheet)
+      } else element('p','이전 회의록에는 백테스트 범위 기록이 없습니다.',sheet)
       element('h4','규칙 표결 · '+verdict[meeting.verdict],sheet)
       element('p','상승 '+commander.long_votes+' · 하락 '+commander.short_votes+' · 관망 '+
         (agents.length-commander.long_votes-commander.short_votes)+' · '+reason[meeting.review],sheet)
@@ -181,14 +187,24 @@ export function attach(current, format, helpers) {
     reviewed=current()
     const save=button('현재 분석 저장','save')
     save.className='primary'
-    save.disabled=count>=limit || !reviewed || member.history.some(r=>r.close_ms===reviewed.market.close_ms)
+    const existing=reviewed && member.history.find(r=>r.close_ms===reviewed.market.close_ms)
+    save.disabled=count>=limit || !reviewed || !!existing
     if (count) {
       const all=element('button','전체 회의록 JSON')
       all.onclick=()=>downloadJSON({paper_only:true,orders_enabled:false,history:member.history},
         'SPACE-BAR-MEETINGS-'+member.history[0].close_ms+'.json')
     }
-    if (count>=limit) element('p','새로 저장하려면 회의록을 '+(count-limit+1)+'건 삭제하세요. 보관할 자료는 먼저 내려받으세요.')
+    if (!existing && count>=limit) element('p','새로 저장하려면 회의록을 '+(count-limit+1)+'건 삭제하세요. 보관할 자료는 먼저 내려받으세요.')
     if (reviewed) element('p',stamp(reviewed.market.close_ms)+' 마감 · '+verdict[reviewed.market.meeting.verdict])
+    if (existing) {
+      const id=member.record_snapshots?.[existing.close_ms]
+      const comparable=existing.trial_window && id
+      const same=comparable && id===reviewed.snapshot_id
+      const status=element('p',same?'보관함 조회 시점의 분석과 일치하는 회의록이 있습니다.':
+        (comparable?'같은 마감 시각에 다른 분석이 저장돼 있습니다.':'이전 회의록은 분석 범위를 대조할 수 없습니다.')+
+        ' 기존 회의록을 유지합니다.')
+      status.className=same?'archive-match':'archive-warning'
+    }
     if (!reviewed) element('p',location.hash==='#report'?
       '보고서와 최신 분석이 일치하는지 확인할 수 없습니다. 연결을 확인하고 보고서를 다시 작성하세요.':
       '현재 분석을 저장할 수 없습니다. 연결 상태와 최신 봉을 확인한 뒤 다시 열어주세요.')
@@ -245,7 +261,9 @@ export function attach(current, format, helpers) {
       if (['create','login','logout','delete','remove_record'].includes(action)) changes?.postMessage('reset')
       if (member && left(deadline)<=0) return lock()
       render(result,start)
-      if (active===control) note.textContent=message[action]||''
+      if (active===control) note.textContent=result.save_conflict?
+        '새로 저장하지 않았습니다. 같은 마감 시각의 기존 회의록을 유지했습니다.':message[action]||''
+      if (result.save_conflict) dialog.scrollTop=0
       if (action==='remove_record') dialog.scrollTop=0
     } catch(error) {
       if (control!==active || !dialog.open) return

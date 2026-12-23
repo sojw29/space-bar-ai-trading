@@ -33,7 +33,7 @@ def snapshot(report):
         inputs = dict(low_20=min(row["low"] for row in previous),
                       high_20=max(row["high"] for row in previous),
                       close_5_ago=bars[-6]["close"])
-    return {
+    document = {
         "asof": report["asof"], "status": report["status"], "symbol": report["symbol"],
         "source": "CSV" if report["status"] == "HISTORY" else report["source"],
         "close_ms": market["close_ms"], "close": bars[-1]["close"], "rule_inputs": inputs,
@@ -43,6 +43,16 @@ def snapshot(report):
         "trial_digest": report["trials_path"].split("/")[-1],
         "paper_only": True, "orders_enabled": False,
     }
+    # The same replay can come from a different source window after a
+    # restart. Pin the scope without copying file paths or raw candles.
+    history = report.get("history")
+    if history:
+        window = {k:history[k] for k in ("bars","first_timestamp_ms","last_timestamp_ms")}
+        if "desktop" in history:
+            window["desktop"] = {k:history["desktop"][k] for k in
+                                 ("input_bars","excluded_bars","timestamp_unit")}
+        document["trial_window"] = window
+    return document
 
 
 def snapshot_id(document):
@@ -211,11 +221,12 @@ class Accounts:
                 if (type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]
                         or snapshot_id(current)!=payload["snapshot_id"]):
                     raise ValueError()
-                db.execute("""INSERT OR IGNORE INTO records(owner,stamp,document,record_key)
-                           VALUES(?,?,?,lower(hex(randomblob(16))))""",
-                           (owner,current["close_ms"],json.dumps(current,allow_nan=False)))
+                inserted = db.execute(
+                    """INSERT INTO records(owner,stamp,document,record_key)
+                       VALUES(?,?,?,lower(hex(randomblob(16)))) ON CONFLICT(owner,stamp) DO NOTHING""",
+                    (owner,current["close_ms"],json.dumps(current,allow_nan=False))).rowcount
                 count = db.execute("SELECT count(*) FROM records WHERE owner=?",(owner,)).fetchone()[0]
-                if count > (30 if premium else 5):
+                if inserted and count > (30 if premium else 5):
                     raise OverflowError()
             elif action=="remove_record":
                 stamp,key = payload["close_ms"],payload["record_key"]
@@ -241,8 +252,14 @@ class Accounts:
             entries = db.execute("SELECT stamp,record_key,document FROM records WHERE owner=? ORDER BY id DESC",
                                  (owner,)).fetchall()
             receipts = db.execute("SELECT stamp,result FROM receipts WHERE owner=? ORDER BY id DESC",(owner,))
+            history = [json.loads(doc) for _,_,doc in entries]
+            # Compare the persisted evidence, including a concurrent first save.
+            # Keep comparison IDs outside downloadable documents and deletion keys.
+            snapshots = {str(doc["close_ms"]):snapshot_id(doc) for doc in history}
+            if action=="save" and snapshots[str(payload["close_ms"])]!=payload["snapshot_id"]:
+                result["save_conflict"] = True
             result.update(signed_in=True,id=owner,premium=bool(premium),version=version,
-                          expires=created+ACCOUNT_TTL,history=[json.loads(doc) for _,_,doc in entries],
+                          expires=created+ACCOUNT_TTL,history=history,record_snapshots=snapshots,
                           record_keys={str(stamp):key for stamp,key,_ in entries},
                           receipts=[dict(stamp=t,result=r) for t,r in receipts])
             result.update(self.session_window(expires,created))
