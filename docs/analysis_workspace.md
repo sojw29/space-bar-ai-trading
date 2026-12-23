@@ -1015,6 +1015,39 @@ includes recorded disagreements and abstentions, independent of returns.
   weights, feature values, training hashes and raw vote payloads. It cannot
   change the paper simulation or issue orders.
 
+### Following a proposal through its evaluation
+
+**선택한 제안 · 중복 제외 평가** links each of the eight recent
+verified proposals to its `assessment`. The journal's existing
+`signal_skill` study covers both directions from the first forecast
+through the last audited bar. The study includes rule proposals without
+a vote and those reconstructed after a gap. Its total can therefore
+exceed the directional count in the recorded meeting summary.
+
+The workspace checks the study counts and outcomes against the audited
+timeline. An indirect signal never reserves a window. The first direct
+proposal reserves its own close and the next eight closes across both
+directions and daily fits. This happens before checking forecast
+availability. An overlapping proposal identifies the earlier close and
+the last reserved close. An unrecorded proposal can still be awaiting
+issuance. A pending assessment shows the earliest possible result time.
+Once mature, missing direct observations take precedence over missing
+probabilities. Only scored windows show the two opens and the actual
+receipt time. Invalid evidence hides the comparison and preserves the
+separate rule ledger.
+
+The venue summary and frozen report compare the three probabilities of
+the proposed direction and their arithmetic mean. Binary Brier loss is
+the average squared difference from 1 for a matching move and 0 otherwise.
+The opens at i+2 and i+8 must move more than 0.19% in the proposed
+direction to match. A neutral or opposite move counts as a mismatch.
+The references are the original training frequency and the earlier
+same-side match rate with one pseudo-observation at that frequency.
+These observations can share market conditions and training data.
+They are separate from the seven-bar forecast grid, its uncertainty
+intervals and paper fills. No voting threshold or strategy gate uses
+this descriptive diagnostic.
+
 ## Historical forecast evaluation
 
 Optionally add `--evaluation-btc /path/to/history.csv` to show **AI 예측 검증**

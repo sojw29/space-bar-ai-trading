@@ -932,6 +932,15 @@ def check_resolved_forecast(page, app, paths):
     expect(times.last).to_contain_text("100.09 → 100.69 USDT")
     expect(windows).to_contain_text("예측 기록 12:00:10")
     expect(windows).to_contain_text("결과 관측 2025-01-01 12:40:10 UTC")
+    study = page.locator("#proposal-study")
+    expect(study).to_contain_text("이전 검산 기록 · OKX · 중복 제외 평가")
+    expected = verified["signal_skill"]["sides"]["LONG"]
+    assert expected["scored"]==1
+    losses = study.locator("tbody").last.locator("tr")
+    assert losses.count()==7
+    for i,key in enumerate(("ATLAS","ORBIT","ECHO","mean"),1):
+        assert losses.nth(i).locator("td").first.inner_text()==f'{expected["scores"]["forecasts"][key]["brier"]:.6f}'
+    assert study.locator("td,th").evaluate_all("cells=>cells.every(c=>c.scrollWidth<=c.clientWidth)")
     trade, = app.observations["okx"]["ledger"]["closed"]["recent"]
     detail = page.locator("#closed-detail")
     entry_review = detail.locator(".entry-review")
@@ -975,6 +984,7 @@ def check_resolved_forecast(page, app, paths):
     assert page.locator("#report-closed .exit-review").text_content()==bridge.text_content()
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     expect(page.locator("#report-forward")).to_contain_text("OKX")
+    assert page.locator("#report-consensus .signal-study table").inner_text()==study.locator("table").inner_text()
     expect(page.locator("#report-forward .report-windows")).to_contain_text("채점한 1구간")
     assert "Bybit" not in page.locator("#report-forward").inner_text()
     # The regular book has closed. Its delayed counterpart settles two bars later.
@@ -1220,6 +1230,9 @@ def run_workspace(observers,mobile_webkit):
             expect(entry_review.locator("time")).to_have_attribute("datetime","PT10.000000S")
             assert entry_review.locator("span").all_text_contents()==["ATLAS 하락","ORBIT 관망","ECHO 상승"]
             expect(proposal).to_contain_text("규칙 상승 → AI 검토 관망 · 모델 간 방향 충돌")
+            expect(proposal.locator(".signal-result")).to_contain_text("2025-01-01 21:40 KST 마감")
+            expect(page.locator("#proposal-study")).to_contain_text("규칙 제안 1건 중 0건 채점")
+            expect(page.locator("#proposal-study")).to_contain_text("확률 오차를 표시하지 않습니다")
             summary = proposal.locator("#proposal-summary")
             expect(summary).to_contain_text("OKX · 전체 기록 1건")
             expect(summary).to_contain_text("규칙 관망 0건 · 방향 제안 1건")
@@ -1243,6 +1256,7 @@ def run_workspace(observers,mobile_webkit):
             expect(journal).to_contain_text("마지막 요청 및 저장 2025-01-01 12:00:10 UTC")
             expect(page.locator("#forward-coverage")).to_contain_text("OKX · ORBIT")
             expect(proposal).to_contain_text("2025-01-01 12:00 UTC 마감")
+            expect(proposal.locator(".signal-result")).to_contain_text("2025-01-01 12:40 UTC 마감")
             expect(entry_review).to_contain_text("AI 기록 2025-01-01 12:00:10 UTC")
             assert selector.input_value()==stamp
             expect(proposal).to_contain_text("예측 기록 2025-01-01 12:00:10 UTC")
@@ -1272,6 +1286,7 @@ def run_workspace(observers,mobile_webkit):
             assert not page.locator("#forward-body").inner_html()
             expect(proposal).to_be_hidden()
             assert not summary.inner_html()
+            expect(page.locator("#proposal-study")).to_be_empty()
             expect(entry_review).to_contain_text("AI 기록 검증 불가")
             assert not entry_review.locator("span").count()
             assert not page.locator("#proposal-body").inner_html() and not selector.inner_html()
@@ -1636,6 +1651,7 @@ def run_workspace(observers,mobile_webkit):
             expect(summary).to_have_count(1)
             expect(summary).to_contain_text("OKX · 최근 봉 확인")
             expect(summary).to_contain_text("방향 제안 1건")
+            expect(page.locator("#report-consensus .signal-study")).to_contain_text("규칙 제안 1건 중 0건 채점")
             assert summary.locator("tbody td").all_text_contents()==["1","0","0","0","0","0","1","0","0","0"]
             for venue in ("okx","bybit"):
                 assert (report["observations"][venue]["ledger"]["levels"]==

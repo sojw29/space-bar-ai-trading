@@ -251,6 +251,18 @@ canvas{position:absolute;width:100%;height:100%;touch-action:pan-y;cursor:crossh
 .consensus tbody tr:first-child>*{font-weight:700;color:#2547a2;background:#eff4ff}
 .consensus tfoot :is(th,td){background:#fff7e5;color:#795000;font-weight:600}
 #proposal-state{font-weight:600;color:#2547a2}
+.signal-result{margin:12px 0;padding:12px 14px;background:#eef4ff;border-radius:10px;font-size:14px;color:#24428c}
+.signal-result small{display:block;color:#405677;margin-bottom:4px}
+.signal-result p,.signal-study p{font-size:13px;line-height:1.55;margin:5px 0;color:#465670}
+.signal-study{margin:16px 0 0;border-top:1px solid var(--border);padding-top:14px;break-inside:avoid}
+.signal-study h3{font-size:16px;margin:0}
+.signal-study table{table-layout:fixed;white-space:normal;margin:10px 0;font-variant-numeric:tabular-nums}
+.signal-study :is(th,td){position:static;padding:6px;font-size:13px}
+.signal-study thead th:first-child{width:38%}
+.signal-study th[scope=row]{font-weight:500;color:#405677;background:none}
+.signal-study th[colspan]{text-align:left}
+.signal-study tbody:first-of-type tr:nth-last-child(-n+2)>*{font-weight:700;color:#2547a2;background:#eff4ff}
+@media(max-width:540px){.signal-study :is(th,td){font-size:12px;padding:6px 1px}}
 .proposal-votes{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
 .proposal-votes span{border:1px solid var(--border);border-radius:8px;background:white;padding:6px 10px;color:#405677;font-size:13px}
 .proposal-warning{color:#805000;background:#fff6dc;padding:10px 14px;border-radius:10px}
@@ -729,6 +741,9 @@ dialog::backdrop{background:#16233a69}
   #sheet .consensus{padding:8px;margin:7px 0;font-size:12px}
   #sheet .consensus :is(th,td,p){padding:2px 5px;margin:0;font-size:11px;line-height:1.4}
   #sheet .consensus table{margin:4px 0}
+  #sheet .signal-study{margin:6px 0;padding-top:6px}
+  #sheet .signal-study table{margin:4px 0}
+  #sheet .signal-study :is(th,td,p){padding:2px 5px;margin:0;font-size:11px;line-height:1.4}
   #report-forward h3,#report-models .model-alignment,#report-models>p:first-child{break-after:avoid}
   #sheet .report-chart{margin:10px 0}
   #sheet .report-chart .sparkline{height:90px;margin:8px 0 4px}

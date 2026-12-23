@@ -13,8 +13,10 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_daily import DailyModels
 from agents.paper_room_vote_bounds import joint_vote_limits
 from agents.paper_room_forward_votes import inspect, record
+from agents.paper_room_signal_skill import signal_skill
 from agents.analysis_observers import (ObservationLog, observation_status, _attempt_timing,
-                                       _delayed_pair, _recent_proposals, _consensus_audit, _entry_reviews)
+                                       _delayed_pair, _recent_proposals, _consensus_audit, _entry_reviews,
+                                       _proposal_windows)
 from agents.paper_room_observer import encode, observe
 from agents.paper_room_audit import audit
 
@@ -626,6 +628,42 @@ class ObservationLogTests(unittest.TestCase):
             for row in item["traders"]:
                 self.assertEqual(row["bound"],limits["bounds"][row["agent"]][item["proposal"]])
 
+    def test_proposal_windows_reserve_both_sides_even_without_a_vote_or_complete_outcome(self):
+        bars = history(54+48)
+        for bar in bars:
+            bar["open"] = 100.
+        bars[54+8]["open"] = 101.
+        sides = {0:"LONG",8:"SHORT",9:"SHORT",10:"LONG",11:"LONG",19:"SHORT",
+                 20:"LONG",28:"LONG",37:"SHORT",46:"SHORT"}
+        steps = [dict(meeting=dict(verdict=sides.get(j,"WAIT"))) for j in range(48)]
+        receipts = {54+j:(NOW+timedelta(minutes=5*j),None) for j in range(48) if j not in (9,25,47)}
+        records = {i:(stamp,dict(training_sha256="a" if i<62 else "b",votes=[
+            dict(agent=name,probabilities=dict(LONG=.4,SHORT=.3,WAIT=.3))
+            for name in ("ATLAS","ORBIT","ECHO")])) for i,(stamp,_) in receipts.items() if i!=64}
+        records[54+28][1]["votes"][1]["probabilities"] = None
+        evidence = bars,steps,receipts
+        study = signal_skill(evidence,records,len(bars)-1,{"a":(.3,.2,.5),"b":(.2,.4,.4)})
+        def close(j):
+            return bars[54+j]["timestamp_ms"]+300000
+        recent = {j:dict(close_ms=close(j),proposal=s) for j,s in sides.items() if j+54 in records}
+        _proposal_windows(evidence,records,study,list(recent.values()))
+        results = {j:r["assessment"] for j,r in recent.items()}
+        self.assertEqual({j:r["status"] for j,r in results.items()},
+            {0:"scored",8:"overlap",11:"overlap",19:"gap",20:"overlap",28:"incomplete",37:"scored",46:"pending"})
+        self.assertEqual(results[8],dict(status="overlap",anchor_ms=close(0),through_ms=close(8)))
+        self.assertEqual(results[11]["anchor_ms"],close(10))
+        self.assertEqual(results[20]["anchor_ms"],close(19))
+        self.assertEqual(results[46],dict(status="pending",available_after_ms=close(46)+8*300000))
+        self.assertEqual(results[0]["window"]["target"],"LONG")
+        self.assertEqual(results[37]["window"]["target"],"WAIT")
+        self.assertEqual(results[0]["observed_utc"],receipts[62][0].isoformat())
+        for j in (8,11,19,20,28,46):
+            self.assertNotIn("window",results[j])
+        with patch.dict(study["sides"]["LONG"],hits=0), self.assertRaisesRegex(ValueError,"PROPOSAL_STUDY"):
+            _proposal_windows(evidence,records,study,[])
+        with patch.dict(study["sides"]["SHORT"]["excluded"],gap=0), self.assertRaisesRegex(ValueError,"PROPOSAL_STUDY"):
+            _proposal_windows(evidence,records,study,[])
+
     def test_forward_scores_wait_for_exit_and_reconcile_each_forecast(self):
         journal,seed = journal_fixture(self.root,self.paths)
         reader = ObservationLog("bybit",*self.paths,journal,seed)
@@ -633,6 +671,8 @@ class ObservationLogTests(unittest.TestCase):
         first = reader.read(lambda:NOW)["forecasts"]
         stamp = int(NOW.timestamp()//300)*300000
         self.assertEqual(first["next_available_ms"],stamp+8*300000)
+        self.assertEqual(first["proposals"][0]["assessment"],
+                         dict(status="pending",available_after_ms=stamp+8*300000))
         self.assertEqual(first["window_comparison"],dict(changed=0,reversals=0,recent=[]))
         for step in range(1,9):
             observation(self.root,"bybit",step)
@@ -649,6 +689,8 @@ class ObservationLogTests(unittest.TestCase):
         result = reader.read(lambda:now)["forecasts"]
         ref = inspect(*self.paths,journal,model,clock=lambda:now)
         self.assertEqual((result["recorded"],result["matured"],result["pending"]),(9,1,1))
+        self.assertEqual(result["signal_skill"],ref["signal_skill"])
+        self.assertEqual(result["signal_skill"]["sides"]["LONG"]["scored"],1)
         self.assertEqual(result["next_available_ms"],stamp+15*300000)
         self.assertEqual(result["last"]["start_ms"],stamp+300000)
         self.assertEqual(result["last"]["end_ms"],stamp+7*300000)
@@ -803,11 +845,15 @@ class ObservationLogTests(unittest.TestCase):
             record(*self.paths,journal,model,clock=lambda:now)
         valid = reader.read(lambda:now)
         pin = reader.prefix["votes"]
-        for key in ("class_counts","gain_uncertainty","gap","missing","pending","awaiting_record",
+        for key in ("proposal_loss","proposal_span","class_counts","gain_uncertainty","gap","missing","pending","awaiting_record",
                     "elapsed_windows","last_outcome","start_ms","target","move_pct","decisions","observed_utc"):
             def corrupt(*args,**kwargs):
                 result = summarize(*args,**kwargs)
-                if key=="class_counts":
+                if key=="proposal_loss":
+                    result["signal_skill"]["sides"]["LONG"]["scores"]["forecasts"]["mean"]["brier"] += .1
+                elif key=="proposal_span":
+                    result["signal_skill"]["span_bars"] -= 1
+                elif key=="class_counts":
                     result[key]["WAIT"] += 1
                 elif key=="gain_uncertainty":
                     result[key]["bounds"]["ORBIT"]["observed"] += .1
