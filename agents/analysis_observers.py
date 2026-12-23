@@ -730,6 +730,14 @@ class ObservationLog:
                 view.update(delayed=delayed, forecasts=forecasts)
             if "_chart" in result:
                 view["_chart"] = result["_chart"]
+            if with_chart and self.source == PROVIDERS["bybit"]:
+                # A short ledger can already explain part of the chart, even
+                # before it has enough bars to supply prices. Exclude warm-up.
+                rows, _, receipts = result["_evidence"]
+                start = max(LOOKBACK - 1, len(rows) - 144)
+                recovered = [rows[i]["timestamp_ms"] + INTERVAL_MS
+                             for i in range(start, len(rows)) if i not in receipts]
+                view["_receipt_window"] = (rows[start:], recovered)
             if (with_training and self.source == PROVIDERS["bybit"]
                     and (delayed is None or forecasts["status"] == "VERIFIED")):
                 # Keep the reconciled candles private. Forecasts and the paper
@@ -762,6 +770,11 @@ def observation_status(view, now, *, primary=None):
         }
     result.pop("_chart", None)
     result.pop("_daily_rows", None)
+    window = result.pop("_receipt_window", None)
+    if window and status == "CURRENT" and primary and primary["close_ms"] == view["close_ms"]:
+        rows, recovered = window
+        if rows == primary["bars"][-len(rows):]:
+            result["chart_coverage"] = dict(bars=len(rows), recovered_close_ms=recovered)
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
     if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"

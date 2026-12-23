@@ -1,4 +1,4 @@
-import {plot, number, chartIssue} from './chart.js'
+import {plot, number, chartIssue, updateCoverage, coverageText} from './chart.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -58,7 +58,7 @@ function priceChart() {
     ['거래량 (BTC)',number(slice.reduce((s,r)=>s+r.volume,0))],
     ['MA 200',number(metrics.sma200)]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')
-  plot(data.market,hours,time)
+  plot(data.market,hours,time,visibleObservations().bybit?.chart_coverage)
   indicatorPanel(data.market)
 }
 
@@ -1170,6 +1170,23 @@ function reportJournalNews(observations) {
     '<p>시장 뉴스와 별도로 수집합니다. 같은 봉의 재시도는 저장된 기사를 바꾸지 않습니다. 매매 판단에 사용하지 않습니다.</p></div>'
 }
 
+function validChartCoverage(view) {
+  const coverage=view.chart_coverage, end=view.close_ms
+  if (!coverage || view.status!=='CURRENT' || data.status!=='CURRENT' || data.source!=='BYBIT' ||
+      end!==data.market.close_ms || !Number.isSafeInteger(end)) return false
+  const {bars,recovered_close_ms:gaps}=coverage
+  if (!Number.isSafeInteger(view.observations) || view.observations<1 ||
+      !Number.isSafeInteger(view.backfilled) || view.backfilled<0 ||
+      !Number.isInteger(bars) || bars<1 || bars!==Math.min(144,view.observations+view.backfilled) ||
+      !Array.isArray(gaps) || gaps.length>view.backfilled || bars-gaps.length>view.observations ||
+      !gaps.every((t,i)=>Number.isSafeInteger(t) && t%freshnessMs===0 && t<end &&
+        t>end-bars*freshnessMs && (!i || gaps[i-1]<t))) return false
+  // The independent two-hour strip must describe the same trailing closes.
+  const recent=view.recent_closes
+  return Array.isArray(recent) && recent.length===Math.min(24,bars) &&
+    recent.every((r,i)=>r?.close_ms===end-(recent.length-1-i)*freshnessMs && r.direct===!gaps.includes(r.close_ms))
+}
+
 function visibleObservations(now=viewTime()) {
   const result={}
   for (const [key,entry] of Object.entries(data.observations||{})) {
@@ -1179,6 +1196,7 @@ function visibleObservations(now=viewTime()) {
     else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+freshnessMs)) status='DELAYED'
     result[key]={...entry,status}
     if (status!=='CURRENT') delete result[key].chart_review
+    if (key!=='bybit' || !validChartCoverage(result[key])) delete result[key].chart_coverage
   }
   return result
 }
@@ -2063,7 +2081,9 @@ function coverageRuns(d,compact=false) {
 
 let observationKey
 function observationHistory() {
-  const entries=Object.entries(visibleObservations())
+  const observed=visibleObservations()
+  updateCoverage(observed.bybit?.chart_coverage,data.market.close_ms)
+  const entries=Object.entries(observed)
   $('observation-panel').hidden=!entries.length
   if (!entries.length) return
   const key=JSON.stringify([zone,entries])
@@ -2473,7 +2493,7 @@ function ledgerKey(view) {
   if (!view) return null
   if (!ledgerKeys.has(view)) {
     // The top-level status ages independently. Retain nested verification states.
-    const {status,chart_review,...evidence}=view
+    const {status,chart_review,chart_coverage,...evidence}=view
     ledgerKeys.set(view,JSON.stringify(evidence,(key,value)=>key==='checked'?undefined:value))
   }
   return ledgerKeys.get(view)
@@ -2497,6 +2517,7 @@ function reportChanges(now) {
   for (const [venue,label] of Object.entries(venueLabel)) {
     const issued=frozen.observations[venue]
     if (observed[venue]?.status!==issued?.status || observed[venue]?.chart_review!==issued?.chart_review ||
+        JSON.stringify(observed[venue]?.chart_coverage)!==JSON.stringify(issued?.chart_coverage) ||
         ledgerKey(data.observations?.[venue])!==ledgerKey(issued))
       changed.push(label+' 모의 원장')
   }
@@ -2519,7 +2540,7 @@ function reportState() {
   box.hidden=false
 }
 
-function reportTrend(prices,closeMs) {
+function reportTrend(prices,closeMs,coverage) {
   const zoneLabel=$('zone').textContent
   const stamp=i=>time(closeMs-(prices.length-1-i)*300000).slice(5)
   const first=prices[0], last=prices.at(-1), delta=signed((last/first-1)*100)
@@ -2531,7 +2552,9 @@ function reportTrend(prices,closeMs) {
     curve(prices,null,label)+
     '<div class="row trend-times"><span>'+stamp(0)+'</span><span>'+stamp(prices.length-1)+'</span></div>'+
     '<div class="row trend-range">'+(low===high?'모든 종가 동일 · '+number(low)+' USDT':
-      extreme('최저 종가',low)+extreme('최고 종가',high))+'</div></figure>'
+      extreme('최저 종가',low)+extreme('최고 종가',high))+'</div>'+
+    (coverage?'<p class="trend-coverage">종가 '+prices.length+'개 · '+coverageText(coverage,closeMs,prices.length)+'</p>':'')+
+    '</figure>'
 }
 
 function reportTrials(trials,history,impact) {
@@ -2568,7 +2591,7 @@ function showReport() {
   const labels={CURRENT:'수집 확인',HISTORY:'과거 자료',DELAYED:'수집 지연',OFFLINE:'연결 끊김',UNVERIFIED:'차트 검증 실패 · 이전 자료'}
   const base=trials[0]
   const prices=frozen.closes_6h
-  const chart=reportTrend(prices,market.close_ms)
+  const chart=reportTrend(prices,market.close_ms,frozen.observations.bybit?.chart_coverage)
   const windows=trials.map(({drawdown:d},i)=>'<p>'+(i?'비용 2배':'기본 비용')+' · '+
     (d?'고점 '+time(d.peak_close_ms)+' → 저점 '+time(d.trough_close_ms)+' · '+number(d.change,4)+' USDT · ':'')+
     drawdownPeriod(d)+'</p>').join('')

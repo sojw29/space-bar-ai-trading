@@ -296,6 +296,12 @@ class ObservationLogTests(unittest.TestCase):
             fetch.assert_not_called()
         report = app.report()
         self.assertEqual(report["failed"],[])
+        coverage = report["observations"]["bybit"]["chart_coverage"]
+        self.assertEqual(coverage["bars"],144)
+        self.assertEqual(coverage["recovered_close_ms"],
+                         [b["timestamp_ms"]+300000 for b in expected["bars"][-144:-1]])
+        self.assertNotIn("chart_coverage",report["observations"]["okx"])
+        self.assertNotIn("_receipt_window",json.dumps(report))
         self.assertNotIn("_chart",json.dumps(report))
         self.assertNotIn("market_time_ms",json.dumps(report))
         self.assertEqual(report["comparison"]["observed_utc"],now.isoformat())
@@ -1041,6 +1047,28 @@ class ObservationLogTests(unittest.TestCase):
         append(self.paths,failure(NOW))
         for run in self.read()["coverage"].values():
             self.assertEqual((run["remaining_bars"],run["remaining_seconds"]),(289,86400))
+
+    def test_chart_coverage_skips_warmup_and_requires_an_exact_current_window(self):
+        observation(self.root,"bybit",2)
+        now = NOW+timedelta(minutes=10)
+        raw = self.reader.read(lambda:now,with_chart=True)
+        rows = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True)["_evidence"][0]
+        chart = dict(close_ms=raw["close_ms"],bars=rows)
+        matched = observation_status(raw,now,primary=chart)
+        self.assertEqual(matched["chart_coverage"],dict(
+            bars=3,recovered_close_ms=[raw["close_ms"]-300000]))
+        self.assertNotIn("_receipt_window",matched)
+        self.assertNotIn("chart_coverage",raw)
+        for field in ("timestamp_ms","open","high","low","close","volume"):
+            changed = rows.copy()
+            changed[-2] = dict(rows[-2],**{field:rows[-2][field]+1})
+            self.assertNotIn("chart_coverage",observation_status(raw,now,primary=dict(chart,bars=changed)))
+        for other in (None,dict(chart,close_ms=raw["close_ms"]-300000),dict(chart,bars=rows[-2:])):
+            self.assertNotIn("chart_coverage",observation_status(raw,now,primary=other))
+        self.assertNotIn("chart_coverage",observation_status(raw,now+timedelta(minutes=5),primary=chart))
+        append(self.paths,failure(now))
+        failed = self.reader.read(lambda:now,with_chart=True)
+        self.assertNotIn("chart_coverage",observation_status(failed,now,primary=chart))
 
     def test_clocks_recovery_and_backfill_are_separate_from_direct_observation(self):
         view = self.read()

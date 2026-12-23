@@ -1451,6 +1451,32 @@ The account snapshot and report JSON include the model check status.
 The in-memory view is evaluated on demand. It never creates or extends
 a forecast journal, and the separate supervised observation is unchanged.
 
+## Direct observations on the Bybit chart
+
+With a current public Bybit chart and a reconciled Bybit observer,
+the chart shows how many visible closes were observed directly and
+how many were filled in later. Amber diamonds identify recovered
+prices in both candle and line mode. Use **복구 봉 보기** to inspect
+a gap. When several are visible, **복구 봉 넘겨보기** starts with the
+newest, cycles to older gaps and wraps. The candle header shows the
+open time. The source line shows the close five minutes later.
+
+The server compares all OHLCV fields and timestamps over the last
+144 eligible bars or the shorter available ledger. Warm-up prices
+before the first receipt remain **대조 전**. The API only includes
+`observations.bybit.chart_coverage` when the two windows agree.
+Its `bars` counts eligible closes and `recovered_close_ms` lists the
+recovered close times in ascending order. The client cross-checks
+the latest two hours against the observation history. Missing,
+stale or inconsistent evidence suppresses the chart markers.
+
+The six-hour report counts 73 closing prices, including the initial
+comparison price. The six-hour live chart shows 72 five-minute bars.
+Reports retain the evidence available at issue time. A recovered
+price cannot create a missing forecast or extend a direct observation
+streak. These annotations do not change the analysis, model inputs,
+account snapshot, polling schedule or simulation.
+
 ## Optional OKX price comparison
 
 Use `--public --compare-okx` to compare the Bybit perpetual with
