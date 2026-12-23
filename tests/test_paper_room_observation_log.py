@@ -428,6 +428,12 @@ class ObservationLogTests(unittest.TestCase):
         with patch("agents.analysis_observers.summarize",side_effect=AssertionError("replay")):
             report = app.report()
         self.assertEqual(report["observations"]["bybit"]["chart_review"],"MATCHED")
+        ballot, = report["observations"]["bybit"]["chart_ballots"]
+        self.assertEqual(ballot,dict(close_ms=primary["close_ms"],recorded_utc=NOW.isoformat(),
+            proposal=primary["meeting"]["verdict"],review=primary["meeting"]["review"],
+            decision=primary["models"]["decision"],reason=primary["models"]["reason"],
+            votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"]) for v in primary["models"]["votes"]}))
+        self.assertNotIn("_ballot_window",json.dumps(report))
         self.assertNotIn("_meeting_key",json.dumps(report))
         self.assertNotIn("chart_review",report["market"])
         self.assertFalse(report["orders_enabled"])
@@ -442,6 +448,11 @@ class ObservationLogTests(unittest.TestCase):
         rows = list(primary["bars"])
         rows[-55] = dict(rows[-55],volume=0.)
         self.assertEqual(compare(dict(primary,bars=rows)),"DIFFERENT")
+        changed = observation_status(view,NOW,primary=dict(primary,bars=rows))
+        self.assertIn("chart_coverage",changed)
+        self.assertNotIn("chart_ballots",changed)
+        self.assertNotIn("chart_ballots",observation_status(view,NOW+timedelta(minutes=5),primary=primary))
+        self.assertNotIn("chart_ballots",observation_status(dict(view,forecasts=dict(status="UNVERIFIED")),NOW,primary=primary))
         self.assertIsNone(compare(dict(primary,close_ms=primary["close_ms"]-300000)))
         self.assertIsNone(compare(dict(primary,models=None)))
         self.assertIsNone(compare(primary,NOW+timedelta(minutes=5)))
@@ -452,8 +463,28 @@ class ObservationLogTests(unittest.TestCase):
         app.observers["okx"] = app.observers["bybit"]
         app.next_attempt["okx"] = float("inf")
         self.assertNotIn("chart_review",app.report()["observations"]["okx"])
+        self.assertNotIn("chart_ballots",app.report()["observations"]["okx"])
         app.public = False
         self.assertNotIn("chart_review",app.report()["observations"]["bybit"])
+
+    def test_chart_ballots_exclude_gaps_unrecorded_and_pending_closes(self):
+        journal,seed = journal_fixture(self.root,self.paths)
+        model = DailyModels.from_history(read_history(seed))
+        observation(self.root,"bybit",2)
+        observation(self.root,"bybit",3)
+        issued = NOW+timedelta(minutes=15,seconds=27)
+        record(*self.paths,journal,model,clock=lambda:issued)
+        observation(self.root,"bybit",4)
+        now = NOW+timedelta(minutes=20)
+        raw = ObservationLog("bybit",*self.paths,journal,seed).read(lambda:now,with_chart=True)
+        bars = audit(self.paths[0],poll_log=self.paths[1],with_evidence=True)["_evidence"][0]
+        primary = dict(bars=bars,close_ms=raw["close_ms"],models=None)
+        report = observation_status(raw,now,primary=primary)
+        self.assertEqual(report["chart_coverage"]["recovered_close_ms"],[raw["close_ms"]-900000])
+        self.assertEqual([(b["close_ms"],b["recorded_utc"]) for b in report["chart_ballots"]],
+                         [(raw["close_ms"]-1200000,NOW.isoformat()),(raw["close_ms"]-300000,issued.isoformat())])
+        self.assertNotIn("_ballot_window",report)
+        self.assertNotIn("chart_ballots",observation_status(raw,now,primary=dict(primary,bars=bars[1:])))
 
     def test_forecast_clock_counts_only_recorded_votes_even_after_a_new_direct_close(self):
         journal,seed = journal_fixture(self.root,self.paths)

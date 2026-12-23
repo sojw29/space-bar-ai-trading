@@ -432,16 +432,43 @@ def check_journal_refresh(page, app):
         # the new vote without clicking Refresh or replacing the meeting.
         latest["signal_ms"] = signal
         response["journal_refresh_ms"] = None
+        panel=market["models"]
+        older = dict(close_ms=end-600000,recorded_utc=(NOW-timedelta(minutes=10)).isoformat(),
+                     proposal="SHORT",review="CONSENSUS",decision="WAIT",reason="DISAGREEMENT",
+                     votes=dict(ATLAS=dict(decision="SHORT",reason="DIRECTIONAL"),
+                                ORBIT=dict(decision="LONG",reason="DIRECTIONAL"),
+                                ECHO=dict(decision="WAIT",reason="NEUTRAL_CLASS")))
+        current = dict(close_ms=end,recorded_utc=forecasts["latest_record_utc"],
+                       proposal=market["meeting"]["verdict"],review=market["meeting"]["review"],
+                       decision=panel["decision"],reason=panel["reason"],
+                       votes={v["agent"]:dict(decision=v["decision"],reason=v["reason"]) for v in panel["votes"]})
+        bybit["chart_ballots"] = [older,current]
         expect(home).to_contain_text(matched+" · 시세 자료 공유",timeout=10000)
         counts = page.locator("#chart-counts")
         expect(counts).to_have_text("직접 관측 2개 · 복구 1개 · 대조 전 69개")
         page.locator("#jump-recovered").tap()
         expect(page.locator("#candle-time")).to_have_text("2025-01-01 20:50 KST")
         source = page.locator("#candle-values .bar-source")
+        ballot = page.locator("#candle-ballot")
         expect(source).to_have_text("20:55 마감 · 사후 복구")
+        expect(ballot).to_have_text("사후 복구한 봉에는 AI 투표가 없습니다.")
         page.locator("#later").tap()
         expect(source).to_have_text("21:00 마감 · 직접 관측")
+        expect(ballot).to_contain_text("21:00:10 기록")
+        jump = page.locator("#jump-proposal")
+        jump.tap()
+        expect(source).to_have_text("20:50 마감 · 직접 관측")
+        expect(ballot).to_contain_text("규칙 하락 · AI 관망 · 20:50:10 기록")
+        expect(ballot).to_contain_text("분석가 의견 충돌")
+        expect(ballot).to_contain_text("ATLAS · 하락")
+        expect(ballot).to_contain_text("ORBIT · 상승")
+        expect(ballot).to_contain_text("ECHO · 관망")
         page.locator("#dismiss").tap()
+        older["decision"] = "SHORT"
+        refresh.click()
+        expect(jump).to_be_hidden()
+        expect(counts).to_be_visible()
+        older["decision"] = "WAIT"
         # Reject an inconsistent receipt even if the price snapshot is unchanged.
         bybit["chart_coverage"] = dict(bars=3,recovered_close_ms=[end-600000])
         refresh.click()
@@ -516,6 +543,7 @@ def check_journal_refresh(page, app):
         frozen = json.loads(saved.value.path().read_bytes())
         assert "chart_review" not in frozen["observations"]["bybit"]
         assert "chart_coverage" not in frozen["observations"]["bybit"]
+        assert "chart_ballots" not in frozen["observations"]["bybit"]
         page.locator('nav [href="#home"]').click()
     refresh.click()
     expect(home).not_to_contain_text("Bybit 예측")

@@ -24,6 +24,8 @@ from agents.paper_room_proposal import explain_proposal
 from agents.paper_room_signal_skill import EXCLUSIONS, SPAN
 from agents.paper_room_timing import slot_ms
 
+CHART_BARS = 144
+
 
 def _news_evidence(result):
     """Keep poll availability separate from the last immutable headline list."""
@@ -600,7 +602,26 @@ def _meeting_key(history, discussion):
     return sha256(encode([history[-LOOKBACK:], discussion]).encode()).hexdigest()
 
 
-def _journal_view(report, ledger, journal, training, now, prior_head):
+def _ballot_window(evidence, records):
+    """Keep the original rolling inputs private, including the oldest vote's seed."""
+    history, steps, _ = evidence
+    start = max(LOOKBACK-1, len(history)-CHART_BARS)
+    ballots = []
+    for i in range(start, len(history)):
+        if i not in records:
+            continue
+        issued, discussion = records[i]
+        meeting = steps[i-LOOKBACK+1]["meeting"]
+        ballots.append(dict(close_ms=history[i]["timestamp_ms"]+INTERVAL_MS,
+                            recorded_utc=issued.isoformat(), proposal=meeting["verdict"],
+                            review=meeting["review"], decision=discussion["decision"],
+                            reason=discussion["reason"], votes={
+                                v["agent"]:dict(decision=v["decision"],reason=v["reason"])
+                                for v in discussion["votes"]}))
+    return history[start-LOOKBACK+1:], ballots
+
+
+def _journal_view(report, ledger, journal, training, now, prior_head, *, with_chart):
     # Reuse the audited bars, receipt times and poll history in this read.
     with watch_inputs(journal, training, changed="VOTE_INPUT_CHANGED") as unchanged:
         evidence = report["_evidence"]
@@ -619,6 +640,8 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
             evidence, records, review["signal_skill"], scores["proposals"], scores["entry_reviews"])
         scores["signal_skill"] = review["signal_skill"]
         result = review["delayed"]
+        window = (_ballot_window(evidence, records)
+                  if with_chart and report["source"] == PROVIDERS["bybit"] else None)
         unchanged()
     view = {key:result[key] for key in (
         "first_signal_ms", "bars", "market_gaps", "missing_records", "awaiting_record",
@@ -629,7 +652,7 @@ def _journal_view(report, ledger, journal, training, now, prior_head):
                 scenarios=scenarios,
                 closed_cost_change={name:_closed_cost_change(scenarios["base"][name],scenarios["double_cost"][name])
                                     for name in ("rules","reviewed")})
-    return view, scores, key, (review["recorded"], review["head_sha256"])
+    return view, scores, key, window, (review["recorded"], review["head_sha256"])
 
 
 class ObservationLog:
@@ -692,11 +715,12 @@ class ObservationLog:
             if checked < max(latest, started) or (self.checked and checked < self.checked):
                 raise ValueError("OBSERVER_CLOCK_ROLLBACK")
             ledger = _ledger(result)
-            delayed = meeting_key = None
+            delayed = meeting_key = ballot_window = None
             if self.journal is not None:
                 try:
-                    delayed, forecasts, meeting_key, prefix.vote_head = _journal_view(
-                        result, ledger, self.journal, self.training, checked, prefix.vote_head)
+                    delayed, forecasts, meeting_key, ballot_window, prefix.vote_head = _journal_view(
+                        result, ledger, self.journal, self.training, checked, prefix.vote_head,
+                        with_chart=with_chart)
                 except Exception as exc:
                     # A missing or invalid journal cannot replace the pinned head.
                     logging.warning("Paper forecast review unavailable (%s)", type(exc).__name__)
@@ -734,10 +758,12 @@ class ObservationLog:
                 # A short ledger can already explain part of the chart, even
                 # before it has enough bars to supply prices. Exclude warm-up.
                 rows, _, receipts = result["_evidence"]
-                start = max(LOOKBACK - 1, len(rows) - 144)
+                start = max(LOOKBACK - 1, len(rows) - CHART_BARS)
                 recovered = [rows[i]["timestamp_ms"] + INTERVAL_MS
                              for i in range(start, len(rows)) if i not in receipts]
                 view["_receipt_window"] = (rows[start:], recovered)
+                if ballot_window:
+                    view["_ballot_window"] = ballot_window
             if (with_training and self.source == PROVIDERS["bybit"]
                     and (delayed is None or forecasts["status"] == "VERIFIED")):
                 # Keep the reconciled candles private. Forecasts and the paper
@@ -771,10 +797,15 @@ def observation_status(view, now, *, primary=None):
     result.pop("_chart", None)
     result.pop("_daily_rows", None)
     window = result.pop("_receipt_window", None)
+    ballot_window = result.pop("_ballot_window", None)
     if window and status == "CURRENT" and primary and primary["close_ms"] == view["close_ms"]:
         rows, recovered = window
         if rows == primary["bars"][-len(rows):]:
             result["chart_coverage"] = dict(bars=len(rows), recovered_close_ms=recovered)
+            if ballot_window and view["forecasts"]["status"] == "VERIFIED":
+                inputs, ballots = ballot_window
+                if inputs == primary["bars"][-len(inputs):]:
+                    result["chart_ballots"] = ballots
     key = result.pop("_meeting_key", None)
     scores = view.get("forecasts")
     if (key and status == "CURRENT" and scores and scores["status"] == "VERIFIED"

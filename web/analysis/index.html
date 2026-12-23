@@ -55,7 +55,10 @@
         </div>
         <div id="chart-coverage" hidden>
           <span id="chart-counts"></span>
-          <button id="jump-recovered" aria-controls="candle" hidden>복구 봉 보기</button>
+          <div>
+            <button id="jump-proposal" aria-controls="candle" title="최근 규칙 방향 제안부터 이전 제안으로 이동" hidden></button>
+            <button id="jump-recovered" aria-controls="candle" hidden>복구 봉 보기</button>
+          </div>
         </div>
         <div id="candle" hidden>
           <div class="row">
@@ -67,6 +70,7 @@
             </div>
           </div>
           <div id="candle-values" role="status" aria-atomic="true"></div>
+          <div id="candle-ballot" role="status" aria-atomic="true" hidden></div>
         </div>
         <div id="stats" class="stats"></div>
         <details id="studies">

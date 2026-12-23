@@ -4,6 +4,7 @@ const candle = document.querySelector('#candle')
 const earlier = document.querySelector('#earlier')
 const later = document.querySelector('#later')
 const jump = document.querySelector('#jump-recovered')
+const proposalButton = document.querySelector('#jump-proposal')
 const ctx = canvas.getContext('2d')
 let touch = false
 const UP = '#00aa8b', DOWN = '#ed5369'
@@ -124,6 +125,14 @@ function matchingDiagnostics({votes},check) {
   return sameList(limits.excluded_consensus,excluded)
 }
 
+function matchesConsensus(votes,proposal,veto,incomplete,decision,reason) {
+  const count=side=>votes.filter(v=>v.decision===side).length
+  const why=veto?'RISK_VETO':incomplete?'INCOMPLETE_EVIDENCE':
+    count('LONG') && count('SHORT')?'DISAGREEMENT':
+    proposal!=='WAIT' && count(proposal)>=2?'CONFIRMED':'NO_CONFIRMATION'
+  return reason===why && decision===(why==='CONFIRMED'?proposal:'WAIT')
+}
+
 function matchingDiscussion({votes,peer_reviews:reviews,decision,reason},meeting) {
   if (!Array.isArray(reviews) || reviews.length!==votes.length) return false
   const positions=side=>votes.filter(v=>v.decision===side).map(v=>v.agent)
@@ -134,12 +143,8 @@ function matchingDiscussion({votes,peer_reviews:reviews,decision,reason},meeting
     const opposed=abstain?[]:v.decision==='LONG'?shorts:longs
     if (row?.agent!==v.agent || !sameList(row.support,support) || !sameList(row.opposition,opposed)) return false
   }
-  const proposal=meeting.verdict
-  const why=meeting.analysis.commander.risk_veto?'RISK_VETO':
-    votes.some(v=>v.probabilities===null)?'INCOMPLETE_EVIDENCE':
-    longs.length && shorts.length?'DISAGREEMENT':
-    proposal!=='WAIT' && positions(proposal).length>=2?'CONFIRMED':'NO_CONFIRMATION'
-  return reason===why && decision===(why==='CONFIRMED'?proposal:'WAIT')
+  return matchesConsensus(votes,meeting.verdict,meeting.analysis.commander.risk_veto,
+    votes.some(v=>v.probabilities===null),decision,reason)
 }
 
 function meetingIssue(market,asof) {
@@ -244,20 +249,70 @@ export const number = (v, digits=2) => v.toLocaleString('en-US', {
 
 // A candle is indexed by its open. Ledger receipts use its close.
 const interval=300000
+const traders=['ATLAS','ORBIT','ECHO']
+const noEvidence=['MISSING_FEATURE','INSUFFICIENT_TRAINING']
+const choice={LONG:'상승',SHORT:'하락',WAIT:'관망'}
+const voteReason={NEUTRAL_CLASS:'중립 우세',WEAK_MARGIN:'확률·격차 부족',DIRECTIONAL:'방향 기준 충족',
+  MISSING_FEATURE:'입력 부족',INSUFFICIENT_TRAINING:'학습 부족'}
+const ruling={NO_CONSENSUS:'규칙 합의 부족',VOLUME_UNCONFIRMED:'거래량 확인 부족',VOLATILITY_VETO:'변동성 한도 초과'}
+const verdict={RISK_VETO:'위험 한도 초과',INCOMPLETE_EVIDENCE:'분석 근거 부족',DISAGREEMENT:'분석가 의견 충돌',
+  CONFIRMED:'두 명 이상 동의',NO_CONFIRMATION:'동의한 분석가 2명 미만'}
+
+// Reject the optional history independently of price, studies and the current meeting.
+export function validBallots(view,market) {
+  const {chart_ballots:list,chart_coverage:coverage,forecasts:f,close_ms:end}=view
+  if (!Array.isArray(list) || !coverage || !Number.isInteger(coverage.bars) || coverage.bars>144 ||
+      f?.status!=='VERIFIED' || f.used_for_book!==false ||
+      f.orders_enabled!==false || list.length>coverage.bars || !Array.isArray(coverage.recovered_close_ms)) return false
+  const latest=f.forecast_timing?.latest?.signal_ms+interval
+  const start=end-coverage.bars*interval
+  if (!Number.isSafeInteger(latest) || latest>end || (latest>start
+      ? list.at(-1)?.close_ms!==latest || list.at(-1)?.recorded_utc!==f.latest_record_utc : list.length)) return false
+  return list.every((row,i)=>{
+    const t=row?.close_ms, issued=Date.parse(row?.recorded_utc)
+    if (!Number.isSafeInteger(t) || t%interval!==0 || t<=(i?list[i-1].close_ms:start) || t>end ||
+        coverage.recovered_close_ms.includes(t) || typeof row.recorded_utc!=='string' ||
+        !(t<=issued && issued<t+interval && issued<=Date.parse(f.checked)) ||
+        !classes.includes(row.proposal) || (row.proposal==='WAIT'
+          ? !Object.hasOwn(ruling,row.review) : row.review!=='CONSENSUS')) return false
+    const votes=traders.map(name=>row.votes?.[name])
+    if (Object.keys(row.votes||{}).length!==3 || !votes.every(v=>classes.includes(v?.decision) &&
+        Object.hasOwn(voteReason,v.reason) && (v.decision!=='WAIT')===(v.reason==='DIRECTIONAL'))) return false
+    if (t===end && view.chart_review==='MATCHED') {
+      const panel=market.models
+      if (!panel || market.meeting.verdict!==row.proposal || market.meeting.review!==row.review ||
+          panel.decision!==row.decision || panel.reason!==row.reason ||
+          panel.votes.some(v=>v.decision!==row.votes[v.agent]?.decision || v.reason!==row.votes[v.agent]?.reason)) return false
+    }
+    return matchesConsensus(votes,row.proposal,row.review==='VOLATILITY_VETO',
+      votes.some(v=>noEvidence.includes(v.reason)),row.decision,row.reason)
+  })
+}
+
 export function coverageText(coverage, end, size) {
   const n=Math.min(size,coverage.bars)
   const gaps=coverage.recovered_close_ms.filter(t=>t>end-n*interval).length
   return '직접 관측 '+(n-gaps)+'개 · 복구 '+gaps+'개'+(n<size?' · 대조 전 '+(size-n)+'개':'')
 }
 
-let coverageKey, firstCovered=0, recovered=[]
-export function updateCoverage(coverage, end, repaint=true) {
+let coverageKey, firstCovered=0, recovered=[], proposals=[], ballots, conflict=false
+export function updateCoverage(view, end, repaint=true) {
   if (!rows.length || rows.at(-1).timestamp_ms+interval!==end) return
-  const key=JSON.stringify([coverage,end,length])
+  const coverage=view?.chart_coverage, records=view?.chart_ballots
+  const key=JSON.stringify([coverage,records,view?.chart_review,end,length])
   if (key===coverageKey) return
   coverageKey=key
   firstCovered=length-Math.min(length,coverage?.bars||0)
   recovered=(coverage?.recovered_close_ms||[]).map(t=>length-1-(end-t)/interval).filter(i=>i>=0)
+  conflict=view?.chart_review==='DIFFERENT'
+  ballots=records && new Map(records.map(r=>[r.close_ms,r]))
+  proposals=[]
+  for (const row of records||[]) {
+    const i=length-1-(end-row.close_ms)/interval
+    if (i>=0 && row.proposal!=='WAIT') proposals.push(i)
+  }
+  proposalButton.hidden=!proposals.length
+  proposalButton.textContent='규칙 제안 '+proposals.length+'건'
   document.querySelector('#chart-coverage').hidden=!coverage
   document.querySelector('#chart-counts').textContent=coverage?coverageText(coverage,end,length):''
   jump.hidden=!recovered.length
@@ -265,7 +320,7 @@ export function updateCoverage(coverage, end, repaint=true) {
   if (repaint) draw()
 }
 
-export function plot(market, hours, time, coverage) {
+export function plot(market, hours, time, view) {
   const {bars, studies} = market
   points = studies.points.slice(-hours*12)
   metrics = market.metrics
@@ -273,8 +328,25 @@ export function plot(market, hours, time, coverage) {
   rows = bars
   length = hours*12
   displayTime = time
-  updateCoverage(coverage,market.close_ms,false)
+  updateCoverage(view,market.close_ms,false)
   draw()
+}
+
+function selectedBallot(close, gap) {
+  if (selected<firstCovered) return []
+  if (gap) return ['사후 복구한 봉에는 AI 투표가 없습니다.']
+  if (!ballots) return []
+  const row=ballots.get(close)
+  if (!row) return [selected===length-1?'AI 기록 대기':'이 봉의 AI 기록 없음']
+  const why=row.reason==='NO_CONFIRMATION' && row.proposal==='WAIT'?ruling[row.review]:verdict[row.reason]
+  const recorded=displayTime(row.recorded_utc,true,true).slice(11)
+  const heading='규칙 '+choice[row.proposal]+' · AI '+choice[row.decision]+' · '+recorded+' 기록'
+  const note=selected===length-1 && conflict?'차트와 원장 불일치 · 원장 기준':why
+  if (!touch) return [heading,note,traders.map(n=>n+' '+choice[row.votes[n].decision]).join('  ')]
+  return [heading,note,...traders.map(name=>{
+    const v=row.votes[name]
+    return name+' · '+choice[v.decision]+' · '+voteReason[v.reason]
+  })]
 }
 
 function draw() {
@@ -368,6 +440,7 @@ function draw() {
     fields.push('RSI 14   '+number(point.rsi14),'ATR 14   '+number(point.atr14)+' USDT')
   }
   const gap=recovered.includes(selected)
+  const review=selectedBallot(b.timestamp_ms+interval,gap)
   if (firstCovered<length) {
     const source=selected<firstCovered?'대조 전':gap?'사후 복구':'직접 관측'
     fields.push(displayTime(b.timestamp_ms+interval,false)+' 마감 · '+source)
@@ -380,12 +453,19 @@ function draw() {
       if (firstCovered<length && index===fields.length-1) span.className=gap?'bar-source recovered':'bar-source'
       return span
     }))
+    const details=document.querySelector('#candle-ballot')
+    details.hidden=!review.length
+    details.replaceChildren(...review.map((text,i)=>{
+      const item=document.createElement(i===0?'b':'span')
+      item.textContent=text
+      return item
+    }))
     earlier.disabled=selected===0
     later.disabled=selected===length-1
   } else {
     tip.style.left = x(selected)>width/2 ? '0' : 'auto'
     tip.style.right = x(selected)>width/2 ? 'auto' : '0'
-    tip.textContent = [stamp+' 시가 기준', ...fields].join('\n')
+    tip.textContent = [stamp+' 시가 기준', ...fields,...review].join('\n')
   }
 }
 
@@ -405,16 +485,19 @@ canvas.onpointerleave = canvas.onblur = () => { if (!touch) select(null) }
 canvas.onpointercancel = () => select(null)
 earlier.onclick = () => select(selected-1,true)
 later.onclick = () => select(selected+1,true)
-jump.onclick = () => {
-  if (!recovered.length) return
+function cycle(indices) {
+  if (!indices.length) return
   // Start at the newest gap and wrap when the oldest has been reached.
-  const i=touch?recovered.indexOf(selected):-1
-  select(i>0?recovered[i-1]:recovered.at(-1),true)
+  const i=touch?indices.indexOf(selected):-1
+  select(i>0?indices[i-1]:indices.at(-1),true)
 }
+jump.onclick=()=>cycle(recovered)
+proposalButton.onclick=()=>cycle(proposals)
 document.querySelector('#dismiss').onclick = () => select(null)
 // Mobile WebKit can omit click on non-interactive text.
 document.addEventListener('pointerup',e=>{
-  if (touch && e.target!==canvas && !jump.contains(e.target) && !candle.contains(e.target)) select(null)
+  if (touch && e.target!==canvas && !jump.contains(e.target) && !proposalButton.contains(e.target) &&
+      !candle.contains(e.target)) select(null)
 })
 canvas.onkeydown = e => {
   if (e.key==='Escape') select(null)

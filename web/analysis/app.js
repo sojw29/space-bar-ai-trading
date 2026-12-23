@@ -1,4 +1,4 @@
-import {plot, number, chartIssue, updateCoverage, coverageText} from './chart.js'
+import {plot, number, chartIssue, updateCoverage, coverageText, validBallots} from './chart.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -58,7 +58,7 @@ function priceChart() {
     ['거래량 (BTC)',number(slice.reduce((s,r)=>s+r.volume,0))],
     ['MA 200',number(metrics.sma200)]
   ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('')
-  plot(data.market,hours,time,visibleObservations().bybit?.chart_coverage)
+  plot(data.market,hours,time,visibleObservations().bybit)
   indicatorPanel(data.market)
 }
 
@@ -1196,7 +1196,10 @@ function visibleObservations(now=viewTime()) {
     else if (status==='CURRENT' && !(now>=entry.close_ms && now<entry.close_ms+freshnessMs)) status='DELAYED'
     result[key]={...entry,status}
     if (status!=='CURRENT') delete result[key].chart_review
-    if (key!=='bybit' || !validChartCoverage(result[key])) delete result[key].chart_coverage
+    if (key!=='bybit' || !validChartCoverage(result[key])) {
+      delete result[key].chart_coverage
+      delete result[key].chart_ballots
+    }
   }
   return result
 }
@@ -2082,7 +2085,7 @@ function coverageRuns(d,compact=false) {
 let observationKey
 function observationHistory() {
   const observed=visibleObservations()
-  updateCoverage(observed.bybit?.chart_coverage,data.market.close_ms)
+  updateCoverage(observed.bybit,data.market.close_ms)
   const entries=Object.entries(observed)
   $('observation-panel').hidden=!entries.length
   if (!entries.length) return
@@ -2333,6 +2336,8 @@ async function refresh() {
         next.validated_edge!==false || next.symbol!=='BTCUSDT') throw Error()
     issue=chartIssue(next,data)
     if (issue) throw Error()
+    const book=next.observations?.bybit
+    if (book && !validBallots(book,next.market)) delete book.chart_ballots
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
     if (data?.trials_path===next.trials_path) {
       next.trials=data.trials

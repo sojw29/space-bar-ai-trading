@@ -1477,6 +1477,32 @@ price cannot create a missing forecast or extend a direct observation
 streak. These annotations do not change the analysis, model inputs,
 account snapshot, polling schedule or simulation.
 
+### Recorded votes at a selected close
+
+Select a candle to see the rule verdict and the AI review recorded for
+that close. **규칙 제안** cycles through recorded directional proposals
+in the visible time range, newest first. The number counts proposals
+with a verified AI record, including abstentions. It does not count
+orders or scored outcomes. Hover or use the arrow keys for a compact
+summary. Tap a candle or use the proposal button to open the individual
+ATLAS, ORBIT and ECHO ballots and reasons.
+
+The public Bybit observer reuses the verified journal read. It joins
+each vote to the original rule meeting by signal index and checks the
+chart against the entire input span, including the 54 earlier bars
+needed for the oldest 55-bar window. A price can still have a direct
+receipt when its historical vote cannot be verified. No prediction is
+made for a gap. The newest direct close can be waiting for a record.
+
+When verified, `observations.bybit.chart_ballots` contains at most 144
+chronological records. Each has a close time, original issue time,
+rule verdict and review, advisory decision and reason, and the three
+individual decisions and reasons. The browser checks ordering, recording
+windows, alignment with direct closes and the consensus rule. An invalid
+list is discarded separately from price data. The report JSON keeps the
+list at issue time. These records never enter the account snapshot or
+change the paper book.
+
 ## Optional OKX price comparison
 
 Use `--public --compare-okx` to compare the Bybit perpetual with
