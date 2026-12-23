@@ -1,4 +1,4 @@
-import {plot, number, chartIssue, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
+import {plot, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -166,13 +166,46 @@ function desktopWindow(history) {
   return '데스크톱 CSV · '+count(file.input_bars)+'개 봉 검증 · '+selected
 }
 
+// Session evidence is local to this tab. Do not pin a second report,
+// account data or the CSV as the reference for a live comparison.
+let lastLive
+function acceptChart(next) {
+  let evidence=null
+  if (lastLive) {
+    const previous_close_ms=lastLive.close_ms
+    if (next.status==='HISTORY') evidence={status:'CSV_FALLBACK',previous_close_ms}
+    else {
+      const shift=chartShift(next.market,lastLive)
+      const overlap_bars=Math.max(0,lastLive.bars.length-shift)
+      if (data.status==='HISTORY' || !overlap_bars) {
+        evidence={status:overlap_bars?'MATCHED':'NO_OVERLAP',previous_close_ms,overlap_bars}
+      } else if (!shift) evidence=data.chart_continuity
+    }
+  }
+  if (next.status!=='HISTORY') lastLive={close_ms:next.market.close_ms,bars:next.market.bars}
+  next.chart_continuity=evidence
+}
+
+function continuityText(record) {
+  if (!record) return ''
+  const stamp=time(record.previous_close_ms)+' '+$('zone').textContent
+  if (record.status==='CSV_FALLBACK') return '이 탭에서 마지막으로 확인한 Bybit 봉은 '+stamp+' 마감입니다. 현재 차트는 별도 CSV 자료입니다.'
+  const before='이 탭의 이전 Bybit 차트('+stamp+' 마감)와 '
+  return before+(record.status==='MATCHED'?'공통 봉 '+record.overlap_bars+'개 일치 · 시가·고가·저가·종가·거래량 대조':
+    '공통 봉이 없어 두 차트의 연속성을 확인할 수 없습니다.')
+}
+
 let qualityKey
 function quality() {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents)].join('/')
+  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity)].join('/')
   if (qualityKey===key) return
   qualityKey=key
+  const continuity=$('chart-continuity')
+  continuity.hidden=!data.chart_continuity
+  continuity.textContent=continuityText(data.chart_continuity)
+  continuity.classList.toggle('matched',data.chart_continuity?.status==='MATCHED')
   const records=chartIncidents(data.chart_incidents)
   const box=$('chart-incidents')
   box.hidden=!records.length
@@ -2345,7 +2378,9 @@ function health() {
   if (chartFault) alerts.push(chartFault+' 새 응답을 반영하지 않았습니다.')
   else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
-  if (data && !current) alerts.push(data.status==='HISTORY'?'CSV에 기록된 과거 시점의 분석입니다.':'마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
+  if (data?.chart_continuity?.status==='NO_OVERLAP') alerts.push(continuityText(data.chart_continuity))
+  if (data?.status==='HISTORY') alerts.push(continuityText(data.chart_continuity)||'CSV에 기록된 과거 시점의 분석입니다.')
+  else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
   if (data && !lost && !checking) {
     alerts.push(...marketWaitMessages(data,elapsedMs(),current))
     for (const issue of chartIncidents(data.chart_incidents)) {
@@ -2461,7 +2496,7 @@ async function refresh() {
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
     if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
         next.validated_edge!==false || next.symbol!=='BTCUSDT') throw Error()
-    issue=chartIssue(next,data)
+    issue=chartIssue(next,data,lastLive)
     if (issue) throw Error()
     const book=next.observations?.bybit
     const version=response.headers.get('X-Chart-Ballots')
@@ -2504,6 +2539,7 @@ async function refresh() {
       next.office!==data?.office || next.trials_path!==data?.trials_path ||
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
+    acceptChart(next)
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -2646,7 +2682,7 @@ function reportChanges(now) {
   const status=data.status==='CURRENT' && !currentBar(now)?'DELAYED':data.status
   if (status!==frozen.status || data.snapshot_id!==frozen.snapshot_id) changed.push('시세·분석')
   if (desktopWindow(data.history)!==desktopWindow(frozen.history)) changed.push('CSV 분석 범위')
-  const chartKey=view=>JSON.stringify([view.chart_incidents,Object.keys(venueLabel).map(venue=>{
+  const chartKey=view=>JSON.stringify([view.chart_incidents,view.chart_continuity,Object.keys(venueLabel).map(venue=>{
     const wait=view.market_waits?.[venue]
     return wait && [wait.source,wait.reason,wait.remaining_seconds===null,wait.local_blocker]
   })])
@@ -2722,7 +2758,7 @@ function showReport() {
       market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},trials:trials.map(t=>({...t,equity:undefined})),
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
-      chart_incidents:data.chart_incidents||{},
+      chart_incidents:data.chart_incidents||{},chart_continuity:data.chart_continuity,
       close:market.bars.at(-1).close,closes_6h:market.bars.slice(-73).map(b=>b.close),
       evaluation:data.evaluation, cost_impact:data.cost_impact, trial_digest:data.trials_path.split('/').at(-1),
       paper_only:true,orders_enabled:false,validated_edge:false}
@@ -2750,7 +2786,7 @@ function showReport() {
     '<h3>시장 요약</h3>'+stats([['종가 (USDT)',number(close)],['MA 20',number(m.sma20)],['MA 50',number(m.sma50)],['MA 200',number(m.sma200)]])+
     chart+'<p id="report-studies">'+studyLabel(market.studies.points.at(-1))+' · 확정봉 '+market.studies.lookback+'개 기준</p>'+
     '<p>직전 20개 봉 대비 거래량 '+(m.volume_ratio===null?'산출 불가':number(m.volume_ratio)+'배')+' · 실현 변동성 '+number(m.realized_volatility*100,3)+'% · '+(commander.risk_veto?'변동성 한도 초과':'변동성 한도 이내')+'</p>'+
-    '<p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
+    '<p id="report-continuity" hidden></p><p id="report-incidents" hidden></p><p id="report-waits" hidden></p><p id="report-news"></p><p id="report-feeds" hidden></p>'+
     '<div id="report-rules"><h3>규칙 기반 회의 결론 · '+decision[meeting.verdict]+'</h3><div class="vote-list">'+votes+'</div>'+
     '<p>상승 '+commander.long_votes+'표 · 하락 '+commander.short_votes+'표 · 관망 '+(agents.length-commander.long_votes-commander.short_votes)+'표. '+reason[meeting.review]+'</p>'+
     '<p id="report-rule-inputs">ECHO · '+notes.ECHO+'<br>PULSE · '+notes.PULSE+'</p></div>'+
@@ -2773,6 +2809,8 @@ function showReport() {
     '<p>다음 봉 시가 체결을 가정합니다. 기본 수수료 '+base.costs.fee_bps+'bp, 슬리피지 '+base.costs.slippage_bps+'bp, 호가 간격 '+base.costs.spread_bps+'bp를 적용했습니다. 미청산 잔량은 마지막 종가로 평가합니다.</p>'+
     '<p class="caution">과거 모의 결과이며 실거래 수익이 아닙니다. 전략의 수익성이 검증되지 않았습니다. 투자 권유나 미래 수익 보장을 제공하지 않습니다.</p></div>'
   appendModelRecord($('report-models'),market,frozen.observations.bybit)
+  $('report-continuity').hidden=!frozen.chart_continuity
+  $('report-continuity').textContent=continuityText(frozen.chart_continuity)
   const records=chartIncidents(frozen.chart_incidents)
   $('report-incidents').hidden=!records.length
   $('report-incidents').textContent=records.map(r=>'조회 당시 '+r.title+' · '+$('zone').textContent+'\n'+r.rows.map(pair=>pair.join(' ')).join(' · ')).join('\n')
