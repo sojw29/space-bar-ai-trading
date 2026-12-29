@@ -257,3 +257,11 @@ PHASE 5·8·9·10·11·13. [누적 Draft #1082](https://github.com/sojw29/space-
 - [역할](AGENT_CAPABILITIES.md) · [회의](MEETING_ENGINE.md) · [의결](DECISION_ENGINE.md) · [위험](RISK_MANAGEMENT.md) · [원장](PAPER_TRADING.md) · [실제 관측과 재생 범위](PERFORMANCE_REPORT.md) · [모바일 시험](MOBILE_QA.md) · [잔여 조건](RELEASE_CHECKLIST.md). 공통 상태와 검증 기준은 이 아홉 문서를 함께 사용한다.
 
 다음은 장기 보존과 삭제를 함께 검증하는 복구, 안건별 참석자 선정, 미확보 원자료 및 향후 독립 평가다. 7일 체험 보존 정책과 사용자 설정은 그대로다. 추가 결제 0원. 실주문, 자금 이동, 외부 배포와 main 병합은 수행하지 않았다.
+
+## 2026-12-30 KST · 목적별 추가 검토와 담당자 문답 · c75bfab
+
+PHASE 5·8·10·11·13. `work/research-organization`에서 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)를 이어 간다. 이전 `4a83171`의 GitHub 검사 137개가 통과했다. [분석 화면 640건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52634567503)과 [모의 원장 1,290건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52634564062)의 범위는 겹친다. 이번 변경의 검사는 [출시 점검표](RELEASE_CHECKLIST.md)에 분리했다.
+
+- [안건별 담당자](AGENT_CAPABILITIES.md)를 [회의록과 업무 지시](MEETING_ENGINE.md)에 연결했다. 연구 탭에서 **안건별 추가 검토**를 펴고 담당자 옆 업무를 고른 다음 **업무 지시**를 누른다. 원래 열다섯 명의 제출과 투표, [SHIELD의 권한](RISK_MANAGEMENT.md), [주문 제한](PAPER_TRADING.md)은 유지한다.
+- 변경 전 비공개 화면 파일과 08시 40분 공개 응답을 확인했다. Bybit 200봉과 OKX가 최신, 뉴스 일부, 거시 지표 수신, 체결 표본 없음이었다. 기존 7명 중 6명은 계산 완료, QUANT는 유보했다. 모델의 별도 검증 상태와 에이전트별 결과를 구분한다.
+- [모바일 검사](MOBILE_QA.md)와 [사후 평가](PERFORMANCE_REPORT.md)를 추가했다. 이전 기록 수정·외부 배포·실주문·main 병합·추가 결제는 없다. 다음 검증 대상은 권한과 만료를 지키는 장기 복구 및 실제 누락 자료의 재수집이다.

@@ -225,3 +225,22 @@ ATLAS·ORBIT·ECHO·PULSE·QUANT·APEX·COMMANDER의 기존 분석 규칙과 7�
 | 사용자 직접 소집 | ATLAS | 검증 가능·부분 관측·보류 인원과 저장된 검토 결론 |
 
 NOVA·WHALE·PULSE·QUANT·FLOW·DEVIL·SECRETARY도 기존 독립 계산과 질문 경로를 유지한다. 15명 전원이 서면 의견을 제출하며 근거 부족은 명시한다. 7인 ATLAS·ORBIT·ECHO·PULSE·QUANT·APEX·COMMANDER의 식별자·판정 규칙은 바꾸지 않았다.
+
+## 추가 검토 담당 선정 · c75bfab
+
+보고자, ATLAS, SHIELD에 더해 아래 담당자의 서면을 연결한다. 같은 예약에서 겹치는 이름은 한 번만 표시하고 관련 목적을 모두 남긴다. [서버 기준](../agents/analysis_meeting_purposes.py)과 [실제 업무 응답 검사](../tests/test_paper_room_purposes.py)를 함께 참조한다.
+
+| 회의 목적 | 추가 검토자 |
+|---|---|
+| 정기 시장 브리핑 | NOVA, PULSE, FLOW |
+| 신규 투자 후보 | CHART, FLOW, DEVIL |
+| 특정 종목 분석 | FLOW, QUANT, DEVIL |
+| 긴급 시장 대응 | FLOW, PULSE, WHALE, DEVIL |
+| 보유 포지션 검토 | FLOW, AUDITOR, DEVIL |
+| 손실 원인 분석 | AUDITOR, EXECUTOR, DEVIL |
+| 전략 개발 | QUANT, CHART, DEVIL |
+| 주간 성과 평가 | QUANT, MEMORY, SECRETARY |
+| 월간 투자위원회 | QUANT, MEMORY, NOVA, DEVIL |
+| 사용자 직접 소집 | SECRETARY, DEVIL, CHART |
+
+근거 누락, 부분 관측, 계산 오류이면 먼저 누락 자료 확인을 제안한다. 서면 근거가 충분하면 DEVIL은 반론을, ATLAS·SHIELD·EXECUTOR·STRATEGY는 무효 조건을 검토하고 나머지는 원본을 재계산한다. 이 업무는 해당 회차의 저장된 입력 범위에서 실행한다. 개인 포지션이 비어 있어도 관측용 원장에 대한 EXECUTOR의 검산은 유효할 수 있다.
