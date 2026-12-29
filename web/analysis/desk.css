@@ -183,12 +183,12 @@
 #audit-actions button{font-size:13px;padding:6px}
 #audit-actions :disabled{cursor:default}
 #audit-actions #audit-run:enabled{color:#092736;background:var(--signal);border-color:transparent}
-:is(#audit-archive,#audit-trades,#audit-orders){margin:12px 0;padding:12px;border-radius:10px;border:1px solid #365576;background:var(--card)}
-#archive-guide,#trade-guide,#order-guide{margin:4px 0 9px;line-height:1.6;word-break:keep-all}
-:is(#audit-archive,#audit-trades,#audit-orders) button{width:100%;padding:7px;color:#cce0ff}
-#team-audit :is(#archive-status,#trade-status,#order-status){margin:8px 0 0;color:var(--signal)}
-#team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export){margin-top:8px}
-#team-audit :is(#archive-status,#trade-status,#order-status)[data-error]{color:#ffce87}
+:is(#audit-archive,#audit-trades,#audit-orders,#history-panel){margin:12px 0;padding:12px;border-radius:10px;border:1px solid #365576;background:var(--card)}
+#archive-guide,#trade-guide,#order-guide,#history-guide{margin:4px 0 9px;line-height:1.6;word-break:keep-all}
+:is(#audit-archive,#audit-trades,#audit-orders,#history-panel) button{width:100%;padding:7px;color:#cce0ff}
+#team-audit :is(#archive-status,#trade-status,#order-status,#history-status){margin:8px 0 0;color:var(--signal)}
+#team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export,#history-refresh,#history-export,#history-close){margin-top:8px}
+#team-audit :is(#archive-status,#trade-status,#order-status,#history-status)[data-error]{color:#ffce87}
 :is(#trade-items,#order-items):not(:empty){margin-top:10px;font-variant-numeric:tabular-nums}
 :is(#trade-items,#order-items) strong{display:block;margin:6px 0}
 :is(#trade-items,#order-items) .gain{color:var(--signal)}
@@ -211,7 +211,15 @@
 #team-audit details summary{color:#b7d5ff}
 #team-audit #audit-breakdown{border-top:0;margin-bottom:6px}
 #audit-items{margin:6px 0}
-#audit-items>details[data-status=SCORED]>summary{color:var(--signal)}
+#history-panel{word-break:keep-all;font-variant-numeric:tabular-nums}
+#history-status small{display:block}
+#history-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
+#history-panel #history-close{color:var(--soft);background:transparent}
+#history-items:not(:empty){margin-top:10px}
+#history-items details{overflow-wrap:anywhere}
+#history-items details small{font-weight:400}
+.audit-move{display:inline-block;max-width:100%;overflow-wrap:anywhere}
+:is(#audit-items,#history-items)>details[data-status=SCORED]>summary{color:var(--signal)}
 .audit-row{padding:8px 10px;background:#0c192b;border-radius:9px;margin:6px 0}
 .audit-row .correct{color:var(--signal)}
 .audit-row .missed{color:#ffb3b9}

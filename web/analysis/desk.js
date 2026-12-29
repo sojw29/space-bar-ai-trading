@@ -174,7 +174,8 @@ function validPaper(book,version) {
 const exact=(obj,keys)=>obj && typeof obj==='object' && !Array.isArray(obj) &&
   Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
 const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
-function validAudit(audit,version) {
+const pageSize=30
+function validAudit(audit,version,complete=false) {
   const count=n=>Number.isSafeInteger(n) && n>=0
   const seq=n=>count(n) && n>0 && n<=version
   const stamp=n=>count(n) && n<=8640000000000000
@@ -184,7 +185,7 @@ function validAudit(audit,version) {
   if (!exact(audit,['items','total','scored','pending','statistics','paper_only','orders_enabled','used_for_book']) ||
       audit.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
       ![audit.total,audit.scored,audit.pending].every(count) || audit.scored+audit.pending>audit.total ||
-      !Array.isArray(audit.items) || audit.items.length!==Math.min(30,audit.total)) return false
+      !Array.isArray(audit.items) || audit.items.length!==(complete?audit.total:Math.min(pageSize,audit.total))) return false
   const stats=audit.statistics
   if (!exact(stats,['agents','windows','overlaps']) || !count(stats.windows) || !count(stats.overlaps) ||
       stats.overlaps>stats.windows || stats.windows>audit.scored || !Array.isArray(stats.agents) ||
@@ -241,6 +242,59 @@ const reportTime=ms=>reportClock(ms+kstOffset)+' KST ('+reportClock(ms)+' UTC)'
 function validReport(result,journal,key) {
   return Number.isFinite(journal.session_expires) && exact(result,['owner','version','paper_only','orders_enabled',key]) &&
     result.owner===journal.owner && result.version===journal.version && result.paper_only===true && result.orders_enabled===false
+}
+// Check the validated recent projection without relying on JSON property order.
+function sameAudit(a,b) {
+  return a===b || (a!==null && b!==null && typeof a==='object' && typeof b==='object' &&
+    Array.isArray(a)===Array.isArray(b) && Object.keys(a).length===Object.keys(b).length &&
+    Object.keys(a).every(k=>Object.hasOwn(b,k) && sameAudit(a[k],b[k])))
+}
+function validHistory(result,journal) {
+  if (!validReport(result,journal,'audit_history') || !exact(result.audit_history,['audit','asof_ms'])) return false
+  const {audit,asof_ms:asof}=result.audit_history, recent=journal.audit
+  if (!reportInstant(asof) || asof>=journal.session_expires*1000 || !validAudit(audit,journal.version,true) ||
+      audit.total>journal.version || !['total','scored','pending','statistics'].every(k=>sameAudit(audit[k],recent[k])))
+    return false
+  const subjects=new Map(audit.items.map(e=>[e.seq,e])), receipts=new Map(), windows=new Map()
+  let scored=0, pending=0, latest=asof
+  for (const [i,e] of audit.items.entries()) {
+    const head=recent.items[i]
+    // The same journal version may straddle a window close.
+    if (head && !sameAudit(e,head.status==='PENDING' && e.status==='READY'?{...head,status:'READY'}:head)) return false
+    if (!e.published_ms || e.published_ms>latest) return false
+    latest=e.published_ms
+    if (e.status==='INVALID') continue
+    if (e.close_ms%300000 || !reportInstant(e.end_ms) ||
+        (e.source==='CSV')!==(e.status==='ARCHIVE') ||
+        (e.source==='BYBIT' && (e.published_ms>=e.close_ms+300000)!==(e.status==='LATE'))) return false
+    if (e.status==='UNPINNED' && e.kind!=='SUBMIT') return false
+    if (['PENDING','READY'].includes(e.status)) {
+      if ((e.end_ms<=asof)!==(e.status==='READY')) return false
+      pending++
+    }
+    if (e.status!=='SCORED') continue
+    scored++
+    const prior=subjects.get(e.prior_seq), revision=e.kind==='REVISE'
+    if (e.recorded_ms>asof || subjects.has(e.audit_seq) || e.change_pct<=-100 ||
+        (receipts.has(e.audit_seq) && receipts.get(e.audit_seq)!==e.recorded_ms)) return false
+    receipts.set(e.audit_seq,e.recorded_ms)
+    if (revision || e.kind==='REVIEW') {
+      if (!prior || !['RESEARCH','REVISE'].includes(prior.kind) || prior.source!==e.source ||
+          (revision?prior.close_ms>=e.close_ms:prior.close_ms!==e.close_ms)) return false
+    } else if (e.prior_seq!==null) return false
+    const legacy=e.kind==='SUBMIT', members=legacy?names:researchers
+    if (e.rows.some((row,j)=>row.agent!==members[j] || !row.reference ||
+        (row.status!==(legacy?'COMPLETE':'OBSERVED') && row.direction!=='WAIT') ||
+        (row.previous!==null)!==revision ||
+        (revision && prior.status==='SCORED' && row.previous!==prior.rows[j].direction))) return false
+    const observed=windows.get(e.start_ms)
+    if (observed && (e.open!==observed.open || e.close!==observed.close)) return false
+    windows.set(e.start_ms,e)
+  }
+  const starts=[...windows.keys()].sort((a,b)=>a-b)
+  const overlaps=starts.filter((n,i)=>i && n<windows.get(starts[i-1]).end_ms).length
+  return scored===audit.scored && pending===audit.pending &&
+    windows.size===audit.statistics.windows && overlaps===audit.statistics.overlaps
 }
 function validArchive(result,journal) {
   const {version,audit}=journal, interval=300000
@@ -969,6 +1023,50 @@ export function createDesk({time,decision,refresh}) {
     $(prefix+'-export').hidden=true
   }
   const orderNotice=reviewNotice('order'),tradeNotice=reviewNotice('trade')
+  const historyButton=$('audit-history'), historyExport=$('history-export'), historyItems=$('history-items')
+  const previous=$('history-prev'), nextPage=$('history-next'), historyClose=$('history-close')
+  const historyMessage=reviewNotice('history')
+  let fullAudit=null, page=0
+  function historyNotice(message='',retry=false) {
+    fullAudit=null
+    page=0
+    historyMessage(message,retry)
+    $('history-nav').hidden=historyClose.hidden=true
+    previous.disabled=nextPage.disabled=true
+  }
+  function showPage(index,saved=false) {
+    if (!fullAudit) return
+    const {audit,asof_ms:asof}=fullAudit
+    const pages=Math.ceil(audit.total/pageSize), start=index*pageSize
+    if (index<0 || index>=pages) return
+    page=index
+    const status=$('history-status')
+    status.textContent='전체 '+audit.total+'건 · '+(index+1)+' / '+pages+'쪽'+(saved?' · JSON 저장 요청 완료':'')
+    add(status,'small',shortReport(asof)+' 기준')
+    previous.disabled=!index
+    nextPage.disabled=index+1>=pages
+    historyExport.hidden=historyClose.hidden=false
+    $('history-nav').hidden=pages<2
+    auditItems(audit.items.slice(start,start+pageSize),historyItems)
+  }
+  function showHistory(doc,download,version,index) {
+    if (!doc.audit.total) return historyNotice('감사 기록이 없습니다.')
+    fullAudit=doc
+    showPage(index,download)
+    if (download) saveJson(doc.audit,'space-bar-audit-all-v'+version+'.json')
+  }
+  historyClose.onclick=event=>{
+    if (!event.isTrusted || !fullAudit || archiveTask || !archiveAllowed()) return
+    historyNotice()
+    historyButton.focus()
+  }
+  previous.onclick=nextPage.onclick=async event=>{
+    if (!event.isTrusted || !fullAudit || archiveTask || !archiveAllowed() || event.currentTarget.disabled) return
+    const current=fullAudit, index=page, offset=event.currentTarget===previous?-1:1
+    if (!await signedIn() || archiveTask || current!==fullAudit || index!==page || !archiveAllowed()) return
+    showPage(index+offset)
+    $('history-status').scrollIntoView({block:'nearest'})
+  }
   const shortReport=n=>(reportClock(n+kstOffset).slice(0,19)+' KST').replaceAll(' ','\u00a0')
   const signalBlock=(r,at,format)=>['7인 상승 의견 · 30분 방향 평가',
     r.grade==='SCORED'?'평가 #'+r.audit_seq+' · 가격 변화 '+format(r.change_pct)+'%':auditStatuses[r.grade],
@@ -1097,16 +1195,18 @@ export function createDesk({time,decision,refresh}) {
     archiveNotice()
     tradeNotice()
     orderNotice()
+    historyNotice()
     archiveControls(true)
   }
   function archiveControls(disabled=!!archiveTask || !archiveAllowed()) {
+    historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
     archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=orderButton.disabled=orderExport.disabled=disabled
   }
   auditPanel.ontoggle=()=>{
     if (!auditPanel.open) resetArchive()
     else archiveControls()
   }
-  archiveRefresh.onclick=$('trade-refresh').onclick=$('order-refresh').onclick=event=>{
+  archiveRefresh.onclick=$('history-refresh').onclick=$('trade-refresh').onclick=$('order-refresh').onclick=event=>{
     if (event.isTrusted && !archiveTask && !event.currentTarget.hidden && archiveAllowed()) send('view')
   }
   function hideAudit() {
@@ -1147,12 +1247,11 @@ export function createDesk({time,decision,refresh}) {
       if (a.group==='TEAM') add(box,'p','같은 구간에서 의견 수정 후 개선 '+a.improved+'건 · 악화 '+a.worsened+'건')
     }
   }
-  function auditItems(audit) {
-    const items=$('audit-items')
+  function auditItems(rows,items=$('audit-items')) {
     items.replaceChildren()
-    if (!audit.items.length) add(items,'p','평가할 회의가 없습니다.')
+    if (!rows.length) add(items,'p','평가할 회의가 없습니다.')
     const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
-    for (const e of audit.items) {
+    for (const e of rows) {
       const box=add(items,'details')
       box.dataset.seq=e.seq
       box.dataset.status=e.status
@@ -1172,7 +1271,8 @@ export function createDesk({time,decision,refresh}) {
       add(box,'small','감사 #'+e.audit_seq+' · '+stamp(e.recorded_ms)+' 기록'+(e.prior_seq?' · 참조 #'+e.prior_seq:''))
       if (e.bridged) add(box,'small','관측 원장으로 연결한 봉 '+e.bridged+'개 · 간접 확인 '+e.indirect+'개')
       add(box,'p','기준가 '+display(e.reference_price)+' USDT · 당시 '+regimes[e.regime])
-      add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · '+display(e.change_pct)+'%')
+      const prices=add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · ')
+      add(prices,'span',display(e.change_pct)+'%','audit-move')
       if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
       for (const r of e.rows) {
         const row=add(box,'div',null,'audit-row')
@@ -1211,7 +1311,8 @@ export function createDesk({time,decision,refresh}) {
     auditZone=$('zone').textContent
     $('audit-status').textContent='평가 '+audit.scored+' · 대기 '+audit.pending
     auditStats(audit)
-    auditItems(audit)
+    auditItems(audit.items)
+    if (fullAudit) showPage(page)
   }
 
   function teamMetrics(parent,opinion) {
@@ -2116,23 +2217,26 @@ export function createDesk({time,decision,refresh}) {
   }
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
-  archiveButton.onclick=tradeButton.onclick=tradeExport.onclick=orderButton.onclick=orderExport.onclick=event=>{
+  for (const button of [archiveButton,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
   async function readReport(button,requested=null) {
     if (archiveTask || !archiveAllowed() || button.hidden || button.disabled) return
     const orders=button===orderButton || button===orderExport
     const trades=button===tradeButton || button===tradeExport
-    const download=button===tradeExport || button===orderExport
-    const action=orders?'order_review':trades?'trade_review':'archive'
+    const history=button===historyButton || button===historyExport
+    const download=button===tradeExport || button===orderExport || button===historyExport
+    const index=history && download?page:0
+    const action=orders?'order_review':trades?'trade_review':history?'audit_history':'archive'
     const notice=orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
-      trades?tradeNotice:archiveNotice
-    const verb=(trades || orders) && !download?'조회':'저장'
+      trades?tradeNotice:history?historyNotice:archiveNotice
+    const verb=button===archiveButton || download?'저장':'조회'
     const current=journal, task=new AbortController()
     const active=()=>archiveTask===task && journal===current && archiveAllowed()
     archiveTask=task
     archiveControls()
-    notice(orders?'모의 주문과 7인 제출 기록을 대조하고 있습니다.':trades?'모의 청산과 7인 제출 기록을 대조하고 있습니다.':'종료 회의와 평가 기록을 대조하고 있습니다.')
+    notice(history?'전체 감사 기록과 집계를 확인하고 있습니다.':orders?'모의 주문과 7인 제출 기록을 대조하고 있습니다.':
+      trades?'모의 청산과 7인 제출 기록을 대조하고 있습니다.':'종료 회의와 평가 기록을 대조하고 있습니다.')
     const timeout=setTimeout(()=>task.abort(),30000)
     try {
       if (!await signedIn() || !active() || task.signal.aborted) return
@@ -2155,9 +2259,11 @@ export function createDesk({time,decision,refresh}) {
       if (!response.ok) throw Error()
       const result=await response.json()
       if (!active()) return
-      if (!(orders?validOrders:trades?validTrades:validArchive)(result,current)) throw Error()
+      const validate=history?validHistory:orders?validOrders:trades?validTrades:validArchive
+      if (!validate(result,current)) throw Error()
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
+      if (history) return showHistory(result.audit_history,download,current.version,index)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)
       const doc=result.archive, count=doc.items.length

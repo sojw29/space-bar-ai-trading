@@ -2,6 +2,7 @@
 from datetime import timedelta
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -12,13 +13,14 @@ from playwright.sync_api import expect, sync_playwright
 from agents import analysis_audit, analysis_committee_archive
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_desk_store import DeskStore
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 
 
-def exercise(browser, mobile, folder):
+def exercise(browser, mobile, folder, capture=None):
     clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
                    clock=lambda: clock[0])
@@ -52,6 +54,126 @@ def exercise(browser, mobile, folder):
         items = q("#audit-items > details")
         save = q("#archive-save")
         archive_status = q("#archive-status")
+        history_button = q("#audit-history")
+        history_items = q("#history-items > details")
+        history_status = q("#history-status")
+        history_export = q("#history-export")
+
+        def read_history(current, button):
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "audit_history") as reply:
+                button.tap()
+            result = reply.value
+            assert result.ok and result.headers["cache-control"] == "no-store"
+            owner, version = current["owner"], current["version"]
+            assert result.request.post_data_json == dict(action="audit_history", owner=owner, expected=version)
+            body = result.json()
+            assert body["owner"] == owner and body["version"] == version
+            assert body["paper_only"] and not body["orders_enabled"]
+            document = body["audit_history"]
+            assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
+            return document["audit"]
+
+        def capture_history(name, node):
+            if capture:
+                assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
+                node.evaluate("""node=>{
+                    const body=document.getElementById('desk-body')
+                    body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top-8
+                }""")
+                page.screenshot(path=str(capture / f"{name}-{page.viewport_size['width']}.png"))
+
+        def check_history(earlier):
+            # Exercise the real account, commit and replay paths without 60 extra UI actions.
+            # Keep one frozen close: repeated submissions are not independent price windows.
+            session, = [c for c in page.context.cookies(base) if c["name"] == accounts.name]
+            cookie = accounts.name + "=" + session["value"]
+            store = DeskStore(accounts)
+            current, snapshot = earlier, app.report()
+            for _ in range(30):
+                for action in ("convene", "submit"):
+                    version = current["version"]
+                    body = dict(action=action, owner=earlier["owner"], expected=version, request_id=f"{version+1:032x}",
+                                agent="ALL", source="BYBIT", close_ms=snapshot["market"]["close_ms"])
+                    current = store.handle(cookie, body, lambda: snapshot)
+            recent = current["audit"]
+            assert (recent["total"], recent["pending"], recent["scored"]) == (36, 30, 6)
+            assert not current["paper"]["history"] and recent["statistics"] == earlier["audit"]["statistics"]
+            reopen()
+            expect(items).to_have_count(30)
+            expected = dict(recent, items=recent["items"] + earlier["audit"]["items"])
+            all_records = read_history(current, history_button)
+            assert all_records == expected
+            assert len({e["seq"] for e in all_records["items"]}) == 36
+            expect(history_status).to_contain_text("전체 36건")
+            expect(history_status).to_contain_text("1 / 2")
+            expect(history_items).to_have_count(30)
+            assert history_items.evaluate_all("a=>a.map(e=>+e.dataset.seq)") == [e["seq"] for e in recent["items"]]
+            expect(q("#history-prev")).to_be_disabled()
+            capture_history("recent", history_status)
+            q("#history-next").tap()
+            expect(history_status).to_contain_text("2 / 2")
+            expect(q("#history-next")).to_be_disabled()
+            expect(history_items).to_have_count(6)
+            for i, item in enumerate(earlier["audit"]["items"]):
+                box = history_items.nth(i)
+                expect(box).to_have_attribute("data-seq", str(item["seq"]))
+                expect(box).to_have_attribute("data-status", "SCORED")
+                expect(box.locator(".audit-row")).to_have_count(len(item["rows"]))
+            assert all_records["items"][-1]["kind"] == "SUBMIT"
+            expect(history_items.last.locator(".audit-row")).to_have_count(7)
+            expect(q("#history-items details .audit-row[data-agent=SHIELD]").first).to_be_attached()
+            capture_history("older", history_status)
+            history_items.last.locator("summary").tap()
+            expect(history_items.last).to_contain_text("시가")
+            expect(history_items.last.locator(".audit-row").first).to_be_visible()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("seven", history_items.last)
+            with page.expect_download() as download:
+                assert read_history(current, history_export) == expected
+            assert download.value.suggested_filename == f'space-bar-audit-all-v{current["version"]}.json'
+            raw = download.value.path().read_text(encoding="utf-8")
+            assert json.loads(raw) == expected
+            assert not any(key in raw for key in (current["owner"], "request_id", "meeting_id", "question", "bars"))
+            expect(history_status).to_contain_text("2 / 2")
+            q("#history-prev").tap()
+            expect(history_status).to_contain_text("1 / 2")
+            expect(history_items).to_have_count(30)
+            q("#history-close").tap()
+            expect(history_items).to_have_count(0)
+            expect(items).to_have_count(30)
+
+            # A bad old record must also invalidate an export from page one.
+            assert read_history(current, history_button) == expected
+            expect(history_export).to_be_enabled()
+            original = analysis_audit.audit_history
+
+            def tamper(events, now):
+                doc = original(events, now)
+                doc["audit"]["items"][-1]["rows"][0]["reference"] = '<img src=x onerror="window.injected=true">'
+                return doc
+
+            count = len(downloads)
+            with patch.object(analysis_audit, "audit_history", side_effect=tamper):
+                history_export.tap()
+                expect(history_status).to_contain_text("저장 실패")
+                expect(history_export).to_be_hidden()
+                expect(history_items).to_have_count(0)
+                expect(q("#history-nav")).to_be_hidden()
+                expect(q("#risk-stop")).to_be_enabled()
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "view") as view:
+                q("#history-refresh").tap()
+            assert view.value.json()["audit"] == recent
+            assert read_history(current, history_button) == expected
+            expect(history_items).to_have_count(30)
+            assert len(downloads) == count and not page.evaluate("window.injected")
+            page.evaluate("window.dispatchEvent(new Event('offline'))")
+            expect(panel).to_be_hidden()
+            expect(history_items).to_have_count(0)
+            expect(history_status).to_be_empty()
+            expect(history_export).to_be_hidden()
+            expect(q("#history-nav")).to_be_hidden()
 
         def export_summary(current, *, assessed):
             version = current["version"]
@@ -110,12 +232,19 @@ def exercise(browser, mobile, folder):
             opener.tap()
             team.tap()
             expect(panel).to_be_hidden()
+            expect(history_button).to_be_hidden()
             q("#desk-login").tap()
             page.get_by_text("체험 계정 생성", exact=True).tap()
             q("#account-body code").wait_for()
             q("#close-account").tap()
             opener.tap()
-            command("convene")
+            opened = command("convene")
+            team.tap()
+            q("#team-audit > summary").tap()
+            assert not read_history(opened, history_button)["items"]
+            expect(history_status).to_contain_text("감사 기록이 없습니다")
+            expect(history_export).to_be_hidden()
+            q("#desk-tabs [value=meeting]").tap()
             initial = command("submit")
             assert initial["team"] is None and initial["audit"]["pending"] == 1
             team.tap()
@@ -244,23 +373,28 @@ def exercise(browser, mobile, folder):
                 expect(run).to_be_disabled()
                 expect(q("#audit-export")).to_be_disabled()
                 expect(save).to_be_disabled()
+                expect(history_button).to_be_disabled()
                 expect(q("#risk-stop")).to_be_enabled()
                 expect(items).to_have_count(0)
                 q("#desk-close").tap()
+            check_history(final)
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop",
-                  "audit, revisions, overlap, stale, export, committee TXT, tamper OK")
+                  "audit, revisions, overlap, stale, committee TXT, 36 records, paging, full JSON, tamper and offline OK")
         finally:
             page.close()
             server.shutdown()
 
 
 if __name__ == "__main__":
+    capture = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    if capture:
+        capture.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw, patch("agents.analysis_app.fetch_public", side_effect=AssertionError):
         for engine, path, mobile in ((pw.chromium, "CHROMIUM_PATH", False), (pw.webkit, "WEBKIT_PATH", True)):
             browser = engine.launch(executable_path=os.environ.get(path))
             try:
                 with TemporaryDirectory() as folder:
-                    exercise(browser, mobile, Path(folder))
+                    exercise(browser, mobile, Path(folder), capture)
             finally:
                 browser.close()

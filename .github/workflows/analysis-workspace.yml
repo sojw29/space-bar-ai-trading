@@ -55,7 +55,7 @@ jobs:
             test_paper_room_risk_policy test_paper_room_risk_controls \
             test_paper_room_schedule_timing test_paper_room_schedule_reports \
             test_paper_room_schedule test_paper_room_schedule_races \
-            test_paper_room_audit_queue test_paper_room_catchup test_paper_room_catchup_races \
+            test_paper_room_audit_queue test_paper_room_audit_history test_paper_room_catchup test_paper_room_catchup_races \
             test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
             test_paper_room_rates test_paper_room_prints test_paper_room_sources test_paper_room_source_frame \
             test_paper_room_review_memory test_paper_room_committee_archive \

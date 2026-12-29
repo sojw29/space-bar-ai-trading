@@ -29,7 +29,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review", "order_review")
+EXPORTS = ("archive", "trade_review", "order_review", "audit_history")
 
 
 def _validate(body):
@@ -231,7 +231,7 @@ class DeskStore:
                 now = int(self.accounts.clock() * 1000)
                 key = body["action"]
                 render = {"archive": committees.archive, "trade_review": trades.review,
-                          "order_review": trades.order_review}
+                          "order_review": trades.order_review, "audit_history": audit.audit_history}
                 result = render[key](events, now)
                 self.journal.check_snapshot(cookie, owner, events, now)
                 return {key: result, "owner": owner, "version": len(events),

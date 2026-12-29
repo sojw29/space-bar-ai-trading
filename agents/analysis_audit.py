@@ -94,7 +94,7 @@ def recorded(events):
     return list(_verified(events)[2].values())
 
 
-def summary(events, now):
+def _summary(events, now, *, complete):
     by_seq, _, graded = _verified(events)
     total, pending, items = 0, 0, []
     for seq, event in reversed(by_seq.items()):
@@ -105,10 +105,29 @@ def summary(events, now):
         if item["status"] == "ELIGIBLE":
             pending += 1
             item["status"] = "READY" if item["end_ms"] <= now else "PENDING"
-        if len(items) < 30:
+        if complete or len(items) < 30:
             items.append(item)
     return dict(items=items, total=total, scored=len(graded), pending=pending,
                 statistics=statistics(graded.values()), paper_only=True, orders_enabled=False, used_for_book=False)
+
+
+def summary(events, now):
+    return _summary(events, now, complete=False)
+
+
+def audit_history(events, now):
+    """Project every subject from a verified owner snapshot, without fetching prices."""
+    try:
+        _check(type(now) is int and 0 < now < 2**53 and type(events) in (list, tuple))
+        last = 0
+        for seq, event in enumerate(events, 1):
+            stamp = event["created_ms"]
+            _check(type(event["seq"]) is int and event["seq"] == seq and type(stamp) is int
+                   and 0 < stamp <= now and last <= stamp)
+            last = stamp
+        return dict(asof_ms=now, audit=_summary(events, now, complete=True))
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
 
 
 def validated_market(report, now):

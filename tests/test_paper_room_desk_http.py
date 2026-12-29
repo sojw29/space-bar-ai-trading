@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from agents.analysis_accounts import Accounts, SESSION_TTL
+from agents import analysis_audit as audit
 from agents import analysis_committee_archive as committees
 from agents import analysis_trade_review as trades
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
@@ -128,7 +129,10 @@ class DeskHTTPTests(unittest.TestCase):
     def test_order_review_cannot_request_another_owner_or_supply_fills(self):
         self.check_report_access("order_review", "order_review", "ORDER_REVIEW_INVALID")
 
-    def check_report_access(self, action, renderer, error):
+    def test_audit_history_is_a_read_only_owner_snapshot_without_raw_questions(self):
+        self.check_report_access("audit_history", "audit_history", "AUDIT_MISMATCH", audit)
+
+    def check_report_access(self, action, renderer, error, module=trades):
         self.request(200, self.ask)
         body = dict(action=action, owner=self.owner, expected=1)
         other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
@@ -140,19 +144,22 @@ class DeskHTTPTests(unittest.TestCase):
         self.request(409, dict(body, expected=0))
         with patch.object(self, "report", side_effect=AssertionError):
             result = self.request(200, body)[0]
+        now = int(self.now*1000)
+        empty = (dict(asof_ms=now, audit=audit.summary([], now)) if module is audit else
+                 dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=[]))
         self.assertEqual(result, {"owner": self.owner, "version": 1, "paper_only": True, "orders_enabled": False,
-                                  action: dict(symbol="BTCUSDT", source="BYBIT", asof_ms=int(self.now*1000), items=[])})
-        with patch.object(trades, renderer, side_effect=ValueError(error)):
+                                  action: empty})
+        with patch.object(module, renderer, side_effect=ValueError(error)):
             self.assertEqual(self.request(400, body)[0], {"reason": error})
         self.assertEqual(self.request(200, body)[0], result)
 
-        original = getattr(trades, renderer)
+        original = getattr(module, renderer)
 
         def revoke(events, stamp):
             self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
             return original(events, stamp)
 
-        with patch.object(trades, renderer, side_effect=revoke):
+        with patch.object(module, renderer, side_effect=revoke):
             self.request(403, body)
 
     def test_archive_rechecks_revocation_and_clock_after_processing(self):
@@ -183,6 +190,9 @@ class DeskHTTPTests(unittest.TestCase):
     def test_order_review_yields_to_protective_stop_and_discards_stale_snapshot(self):
         self.check_concurrent_stop("order_review", trades)
 
+    def test_complete_audit_history_cannot_delay_stop_or_leak_old_results(self):
+        self.check_concurrent_stop("audit_history", audit)
+
     def check_concurrent_stop(self, action, module):
         body = dict(action=action, owner=self.owner, expected=0)
         original, started, release = getattr(module, action), Event(), Event()
@@ -196,7 +206,7 @@ class DeskHTTPTests(unittest.TestCase):
             saving = pool.submit(self.request, 409, body)
             try:
                 self.assertTrue(started.wait(2))
-                for task in ("order_review", "trade_review", "archive"):
+                for task in ("order_review", "trade_review", "archive", "audit_history"):
                     self.assertEqual(self.request(409, dict(body, action=task))[0], {"reason": "RESEARCH_BUSY"})
                 stopped, _ = self.request(200, dict(body, action="risk_stop", request_id="d"*32))
                 self.assertTrue(stopped["risk"]["halted"])
@@ -290,6 +300,12 @@ class DeskHTTPTests(unittest.TestCase):
         self.status = "CURRENT"
         saved, _ = self.request(200, body)
         self.assertEqual((saved["version"], saved["audit"]["scored"]), (3, 1))
+        inquiry = dict(action="audit_history", owner=self.owner, expected=3)
+        with patch.object(self, "report", side_effect=AssertionError):
+            doc, _ = self.request(200, inquiry)
+        self.assertEqual(doc["audit_history"], dict(asof_ms=int(self.now * 1000), audit=saved["audit"]))
+        self.assertNotIn("audit_bars", json.dumps(doc))
+        self.request(403, inquiry, headers=headers)
         self.assertEqual(self.request(200, body)[0], saved)
         self.request(409, dict(body, request_id="d"*32))
         anonymous, _ = self.request(200, method="GET", path="/api/analysis", headers={"Cookie": None})
