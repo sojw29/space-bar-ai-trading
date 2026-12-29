@@ -84,6 +84,11 @@ class MarketWaits:
                 reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
                 self._extend(venue, tick+delay, reason, "CHART")
 
+    def peers(self, until, reason, tick):
+        """Honor a Bybit provider wait learned by the supplementary reader."""
+        if until > tick:
+            self._extend("bybit", until, reason, "PEERS")
+
     def observed(self, venue, view, tick):
         incident = view["incident"]
         if not incident or incident["recovery"] != "PENDING":

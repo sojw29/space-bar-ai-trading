@@ -258,6 +258,33 @@ class ScheduleTests(TestCase):
             run, = self.view()["schedule"]["history"]
             self.assertEqual((run["attempts"], run["state"]), (1, "DONE"))
 
+    def test_peer_collection_gets_a_turn_when_btc_first_arrives_at_the_eighth_check(self):
+        with self.running():
+            self.now = self.save()["next_ms"]
+            cold = dict(status="HISTORY", pending=["bybit", "market"])
+            first = dict(self.source.data, peer_coverage=dict(collecting=True),
+                         pending=["bybit"], observations={"bybit":dict(status="PENDING")})
+            later = dict(self.source.data, peer_coverage=dict(collecting=False))
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[cold]*8 + [first, later]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 10)
+            self.assertEqual(self.view()["schedule"]["history"][0]["state"], "DONE")
+            shield = next(o for o in self.view()["team"]["opinions"] if o["agent"] == "SHIELD")
+            self.assertEqual(shield["status"], "OBSERVED")
+
+    def test_stalled_optional_comparison_has_bounded_grace_and_never_triggers_a_retry(self):
+        with self.running():
+            self.now = self.save()["next_ms"]
+            self.source.data["peer_coverage"] = dict(collecting=True)
+            wait = self.scheduler._stop.wait
+            with patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+            self.assertEqual(self.source.calls, 1+8)
+            run, = self.view()["schedule"]["history"]
+            self.assertEqual((run["attempts"], run["state"]), (1, "DONE"))
+
     def test_stalled_feed_has_one_grace_period_per_close_and_no_order_path(self):
         with self.running():
             self.now = self.save()["next_ms"]

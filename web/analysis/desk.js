@@ -308,6 +308,28 @@ function validStudy(team) {
 }
 
 const pick=(item,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(item,k)).map(k=>[k,item[k]]))
+const comparisons=['ETHUSDT','SOLUSDT']
+// Use only the immutable meeting projection. Current coverage is not evidence
+// for an older round, and raw venue bars never enter the minutes.
+function peerMetrics({agent,source,close_ms,asof_ms,metrics:{universe,peer}}) {
+  if (source!=='BYBIT') return {}
+  const when=n=>Number.isSafeInteger(n) && n>=close_ms && n<=asof_ms && n<8640000000000000-32400000
+  const keys=['source','symbol','volume_ratio','received_ms','provider_ms']
+  const volume=p=>p && Number.isFinite(p.volume_ratio) && p.volume_ratio>=0
+  if (agent==='FLOW' && volume(peer) && peer.source==='OKX' && peer.symbol==='BTCUSDT' &&
+      peer.provider_ms===null && when(peer.received_ms) && Number.isFinite(peer.price_diff_bps) &&
+      Number.isFinite(peer.close) && peer.close>0)
+    return {peer:pick(peer,[...keys,'close','price_diff_bps'])}
+  if (agent==='HUNTER' && Array.isArray(universe) && universe.length>=2 && universe.length<=3 &&
+      universe.every(p=>volume(p) && p.source==='BYBIT' && typeof p.reason==='string' &&
+        typeof p.candidate==='boolean' && Number.isInteger(p.rank) && p.rank>=1 && p.rank<=universe.length &&
+        [p.change5_pct,p.previous5_pct,p.relative_pct].every(Number.isFinite) &&
+        (p.symbol==='BTCUSDT'?p.received_ms===null && p.provider_ms===null:
+          comparisons.includes(p.symbol) && when(p.received_ms) && when(p.provider_ms))) &&
+      universe.some(p=>p.symbol==='BTCUSDT') && new Set(universe.map(p=>p.symbol)).size===universe.length)
+    return {universe:universe.map(p=>pick(p,[...keys,'rank','candidate','reason','change5_pct','previous5_pct','relative_pct']))}
+  return {}
+}
 function briefRecords({rounds,items}) {
   return {paper_only:true,orders_enabled:false,used_for_book:false,
     rounds:rounds.map(r=>pick(r,['seq','source','close_ms','round','remaining'])),
@@ -328,7 +350,7 @@ function minutes(team) {
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
-      metrics:pick(o.metrics,Object.keys(measures))
+      metrics:{...pick(o.metrics,Object.keys(measures)),...peerMetrics(o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -793,8 +815,45 @@ export function createDesk({time,decision,refresh}) {
       add(item,'dd',value==null?'미산출':Array.isArray(value)?value.map(format).join(' · ')||'없음':
         key.endsWith('_ms')?stamp(value):Object.hasOwn(riskCaps,key)?percent(value)+'%':format(value))
     }
-    for (const [key,value] of Object.entries(metrics)) entry(key,value)
+    for (const [key,value] of Object.entries(metrics)) {
+      if (key==='universe' || key==='peer') continue
+      const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
+      entry(key,value,origin)
+    }
     if (!list.childElementCount) list.remove()
+  }
+  function teamPeers(parent,opinion) {
+    if (!Object.hasOwn(opinion.metrics,'universe') && !Object.hasOwn(opinion.metrics,'peer')) return
+    const {universe,peer}=peerMetrics(opinion)
+    if (!universe && !peer) return add(parent,'p','저장된 비교 자료를 확인할 수 없습니다.','desk-limit')
+    const panel=add(parent,'div',null,'peer-report')
+    const signed=n=>(n>0?'+':'')+n.toFixed(4)
+    const multiple=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:4})
+    add(panel,'b',universe?'HUNTER · 5봉 변화율 순위':'FLOW · 거래소별 BTC 종가 비교')
+    add(panel,'small','회의 기록 · '+stamp(opinion.close_ms)+' 마감')
+    for (const p of universe || [peer]) {
+      const item=add(panel,'div',null,'peer-row')
+      item.dataset.symbol=p.symbol
+      item.dataset.source=p.source
+      const header=add(item,'div',null,'peer-heading')
+      add(header,'b',(universe?p.rank+'위 · ':'OKX · ')+p.symbol)
+      add(header,'strong',universe?signed(p.change5_pct)+'%':display(p.close)+' USDT')
+      if (universe) {
+        item.dataset.candidate=String(p.candidate)
+        add(item,'span',(p.symbol==='BTCUSDT'?'비교 기준':'BTC 대비 '+signed(p.relative_pct)+'%p')+
+          ' · 앞선 5봉 '+signed(p.previous5_pct)+'%')
+        add(item,'span','거래량 '+multiple(p.volume_ratio)+'배 · '+p.reason,'peer-reason')
+      } else {
+        if (Number.isFinite(opinion.metrics.close)) add(item,'span','BYBIT 종가 '+display(opinion.metrics.close)+' USDT')
+        add(item,'span','OKX 대비 BYBIT 종가 차이 '+signed(p.price_diff_bps)+' bp')
+        add(item,'span','OKX 거래량 '+multiple(p.volume_ratio)+'배')
+      }
+      add(item,'small',p.received_ms===null?'BYBIT · 기준 봉':
+        p.source+' 수신 · '+stamp(p.received_ms))
+      if (p.provider_ms!==null) add(item,'small','거래소 시각 · '+stamp(p.provider_ms))
+    }
+    add(panel,'small','거래량은 각 시장의 직전 20봉 평균 대비 배수입니다.'+
+      (universe?' 순위는 비교 자료가 있는 종목에 한합니다.':' 종가 차이로 실제 체결 가능성을 판단할 수 없습니다.'))
   }
   const roundSelect=$('brief-round'), agentSelect=$('brief-agent'), taskSelect=$('brief-task')
   const question=$('brief-question')
@@ -1004,6 +1063,7 @@ export function createDesk({time,decision,refresh}) {
       add(item,'p',r.task)
       add(item,'b',decision[r.direction]+' · '+r.summary,'desk-verdict')
       teamMetrics(item,r.metrics)
+      teamPeers(item,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],
         ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',r.missing]]) {
         if (!lines.length) continue
@@ -1123,6 +1183,15 @@ export function createDesk({time,decision,refresh}) {
     if (limited) add(meta,'span','Bybit 요청 제한 · '+(wait.remaining_seconds===null?
       '자동 요청 중지':'허용 시각 이후 접속 중 자동 재확인'),'desk-limit')
     if (team) {
+      const coverage=data.peer_coverage
+      if (journal && paperCurrent() && coverage?.close_ms===data.market.close_ms &&
+          Array.isArray(coverage.symbols) && typeof coverage.okx==='boolean') {
+        const peers=comparisons.filter(s=>coverage.symbols.includes(s))
+        if (coverage.okx) peers.push('OKX BTC')
+        const waiting=coverage.collecting===true
+        add(meta,'span',peers.length?'새 회의 비교 가능 · '+peers.join(' · ')+(waiting?' · 추가 자료 수집 중':''):
+          waiting?'이번 봉의 비교 자료를 수집하고 있습니다.':'이번 봉 비교 자료 미수신 · 새 회의는 BTC만 분석합니다.').id='team-coverage'
+      }
       if (triggeredStop()) add(meta,'span','이 회의의 위험 한도 초과로 자동 정지했습니다. 같은 회차의 근거를 검토할 수 있습니다.','desk-limit')
       else if (oldReport()) add(meta,'span','정책 적용 이후의 시장 자료를 기다립니다. 다시 확인을 눌러 갱신하세요.','desk-limit')
       if (saved) {
@@ -1271,7 +1340,7 @@ export function createDesk({time,decision,refresh}) {
         '아직 적용하지 않았습니다. 신규 개인 모의 진입을 막으려면 긴급 정지를 누르세요.'
       if (!journal.risk.halted) focus='risk-stop'
     } else {
-      message=route.view==='NO_MARKET'?'현재 분석은 BTCUSDT만 지원합니다. 종목 간 비교 자료가 없습니다.':
+      message=route.view==='NO_MARKET'?'신규 회의는 BTCUSDT만 지원합니다. 종목 간 비교는 연구 회차의 HUNTER에게 질문하세요.':
         route.view==='LOCKED'?'이 입력으로 주문하거나 자금과 위험 설정을 변경할 수 없습니다.':
         '연구원 한 명의 이름, 반대 의견, BTC 회의 소집 또는 신규 모의거래 중지를 입력하세요.'
     }

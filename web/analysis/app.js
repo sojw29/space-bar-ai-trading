@@ -2889,6 +2889,7 @@ async function refresh() {
     const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
     let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
+      if (data.peer_coverage?.collecting) delay=Math.min(delay,2500)
       const retry=data.refresh_retry_ms
       if (Array.isArray(data.refresh_deferred) && data.refresh_deferred.length &&
           Number.isSafeInteger(retry) && retry>0 && retry<=15000)

@@ -59,8 +59,6 @@ def route(question, *, provider: TopicClassifier | None = None):
     validate_text(question)
     q = question.strip().upper()
     text = "".join(q.split()).rstrip(".!。")
-    if "이더리움" in text or re.search(r"(?<![A-Z])ETH(?:USDT)?(?![A-Z])", q):
-        return dict(view="NO_MARKET")
     if re.fullmatch(r"(?:모든)?(?:신규)?모의(?:거래|매수|진입)(?:를|을)?(?:중지|정지|중단)(?:해줘|해|해주세요)?", text):
         return dict(view="STOP")
     if re.fullmatch(r"(?:비트코인|BTC(?:USDT)?)(?:의)?(?:긴급)?회의(?:를)?(?:소집|열어|소집해)(?:줘|주세요)?", text):
@@ -69,6 +67,13 @@ def route(question, *, provider: TopicClassifier | None = None):
     if any(key in text for key in ("출금", "입금", "실거래", "송금", "주문해", "매수해", "매도해",
                                     "정지해제", "한도변경", "거래재개", "정지풀어")):
         return dict(view="LOCKED")
+    other = ("이더리움" in text or "솔라나" in text
+             or re.search(r"(?<![A-Z])(?:ETH|SOL)(?:USDT)?(?![A-Z])", q))
+    # A saved BTC research round may include peer observations. These are
+    # never valid symbols for convening a committee or a simulated order.
+    if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
+                  or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
+        return dict(view="NO_MARKET")
     named = set(_ROLES.findall(q))
     if len(named) > 1:
         return dict(view="CHOOSE")
@@ -77,7 +82,8 @@ def route(question, *, provider: TopicClassifier | None = None):
     # their legacy ballots and research opinions into an extra vote.
     if name in NAMES and (name not in ROLES or "7인" in text or "V26" in text):
         return dict(view="LEGACY", agent=name)
-    agent = name or _topic(text, _TEAM) or _topic(text, _TOPICS)
+    peer = "HUNTER" if other or "상대강도" in text else "FLOW" if "OKX" in text else None
+    agent = name or _topic(text, _TEAM) or peer or _topic(text, _TOPICS)
     if agent:
         return _brief(agent, _topic(text, _TASKS) or "ASK")
     if provider is not None:

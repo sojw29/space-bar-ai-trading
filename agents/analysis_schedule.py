@@ -49,6 +49,7 @@ class Scheduler:
         self._lock = Lock()
         self._worker = None
         self._awaited_close = None
+        self._awaited_peers = None
         self._stop = Event()
         with self.accounts._writer() as (db, _):
             db.execute("""CREATE TABLE IF NOT EXISTS schedules(
@@ -235,6 +236,13 @@ class Scheduler:
             if not job.start <= earliest <= now <= self._now() < min(job.start+LEASE_MS, job.close+INTERVAL_MS):
                 raise ValueError("SCHEDULE_STALE")
 
+    def _refresh(self, job):
+        if self._stop.wait(1):
+            raise PermissionError()
+        with self._reader() as db:
+            self._authority(db, job)
+        return self.research.report()
+
     def _run(self, job):
         with self._reader() as db:
             window, _ = self._authority(db, job)
@@ -242,18 +250,25 @@ class Scheduler:
         # Never keep a SQLite writer open across a fetch or a specialist process.
         report = self.research.report()
         # A cold report starts the observer check and only then the chart.
-        # Give these asynchronous reads one short grace period per server
-        # and close, shared by all accounts. Research retains its rate limits.
+        # Once per server and close, poll primary readiness up to eight times.
+        # An optional ETH/SOL pass starts only after BTC arrives, possibly at
+        # the last poll. Give it a separate, equally bounded opportunity.
         if self._awaited_close != job.close:
             self._awaited_close = job.close
             for _ in range(8):
                 if report.get("status") == "CURRENT" or not {"bybit", "market"}.intersection(report.get("pending", ())):
                     break
-                if self._stop.wait(1):
-                    raise PermissionError()
-                with self._reader() as db:
-                    self._authority(db, job)
-                report = self.research.report()
+                report = self._refresh(job)
+        if (report.get("status") == "CURRENT" and "peer_coverage" in report
+                and self._awaited_peers != job.close):
+            self._awaited_peers = job.close
+            for _ in range(8):
+                coverage = report.get("peer_coverage", {})
+                waiting = report.get("observations", {}).get("bybit", {}).get("status") == "PENDING"
+                if (coverage.get("close_ms", job.close) != job.close
+                        or not (coverage.get("collecting") or waiting or "reference" in report.get("pending", ()))):
+                    break
+                report = self._refresh(job)
         if report.get("status") != "CURRENT" or report["market"]["close_ms"] != job.close:
             raise ValueError("SCHEDULE_WAIT")
         _market(report, dict(source="BYBIT", close_ms=job.close), clock=self.accounts.clock)

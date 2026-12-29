@@ -204,6 +204,17 @@
 #desk-team .OBSERVED{color:var(--signal)}
 #desk-team .INSUFFICIENT{color:#ffce87}
 #desk-team details>small{display:block;padding-bottom:9px}
+#team-coverage{color:#b7d5ff}
+#desk-team .peer-report{padding:11px 12px;margin-top:10px;border:1px solid #365576;background:#0c192b;border-radius:11px;
+  color:#d7e5f8;font-size:13px;word-break:keep-all;font-variant-numeric:tabular-nums}
+#desk-team .peer-report small,#desk-team .peer-row span{display:block;line-height:1.55}
+#desk-team .peer-row{border-top:1px solid var(--line);margin-top:8px;padding:9px 0 2px}
+#desk-team .peer-row:last-of-type{padding-bottom:9px;border-bottom:1px solid var(--line);margin-bottom:8px}
+#desk-team .peer-heading{display:flex;justify-content:space-between;align-items:baseline;gap:3px 8px;flex-wrap:wrap;
+  font-size:14px;color:#fff;margin-bottom:3px}
+#desk-team .peer-heading strong{color:#b7d5ff}
+#desk-team .peer-row[data-candidate=true] .peer-reason{color:var(--signal)}
+#desk-team .peer-row small:first-of-type{margin-top:4px}
 @media(max-width:540px),(max-height:500px){
   #research-desk .desk-top,#research-desk .desk-tools,#desk-body{padding-left:12px;padding-right:12px}
   #research-desk .desk-top{padding-top:9px}

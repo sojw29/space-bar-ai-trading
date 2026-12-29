@@ -29,6 +29,7 @@ from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
+from agents.analysis_peers import Peers
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests, headline_lists
 from agents.analysis_observers import ObservationLog, ballot_version, observation_status
@@ -294,14 +295,15 @@ def filter_comparison(folder, protocol_digest, capture_digest):
 class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
-    def __init__(self, history, *, public=False, compare_okx=False, training=None,
+    def __init__(self, history, *, public=False, compare_okx=False, compare_peers=False, training=None,
                  daily=False, evaluation=None, observers=None, clock=utc_now, filter_trial=None):
         if daily and training is None:
             raise ValueError("TRAINING_SEED_REQUIRED")
         self.daily = daily
-        if compare_okx and not public:
+        if (compare_okx or compare_peers) and not public:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
+        self.peers = Peers(clock) if compare_peers else None
         self.reference = None
         self.clock = clock
         self.public = public
@@ -742,6 +744,8 @@ class Research:
             # shared grace period on the first eligible report for this close.
             if tick >= self.audit_after and self.audit_until is None:
                 self.audit_until = tick + 5
+            if self.peers is not None:
+                self.market_waits.peers(*self.peers.wait, tick)
             waits = self.market_waits.report(tick)
             for key, interval in jobs:
                 if key == "market" and active:
@@ -796,6 +800,16 @@ class Research:
                     if not early:
                         self.next_attempt[key] = tick + interval
             comparison = self.comparison(active, reference_current)
+            extra = {}
+            if self.peers is not None:
+                # Prioritize the primary BTC collection and its rate limits.
+                self.peers.start(now, blocked=not active or "bybit" in waits)
+                if active:
+                    reference = self.reference if comparison["status"] == "PAIRED" else None
+                    collecting = self.peers.pending
+                    peers = self.peers.snapshot(now, self.latest, reference)
+                    extra = dict(peers=peers, peer_coverage=dict(close_ms=slot, collecting=collecting,
+                                 symbols=sorted(peers.get("universe", {})), okx="flow" in peers))
             observations = {}
             for venue in self.observers:
                 if venue in self.failed or venue in self.deferred:
@@ -826,7 +840,7 @@ class Research:
                         market_waits=waits, journal_refresh_ms=refresh,
                         chart_incidents={k:dict(v) for k,v in self.chart_incidents.items()},
                         market=self.latest or self.archive, news=news, news_health=news_health,
-                        comparison=comparison,
+                        comparison=comparison, **extra,
                         observations=observations,
                         history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
 
@@ -944,6 +958,9 @@ def _response_encoding(values, *, allow_gzip=True):
 
 def _analysis_response(report, requested):
     """Apply the conditional ballot transport to a fresh, public report."""
+    if "peers" in report:
+        # A poll exposes availability only, not the stored research inputs.
+        report = {k: v for k, v in report.items() if k != "peers"}
     observations = report["observations"]
     book = observations.get("bybit", {})
     version = None
@@ -1171,6 +1188,8 @@ def main():
     inputs.add_argument("--desktop-history", type=Path,
                         help="Offline BTC_5m.csv with epoch seconds. Validate all rows and use up to the latest 10000 bars")
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
+    parser.add_argument("--compare-peers", action="store_true",
+                        help="Compare Bybit ETH and SOL to BTC in private research, plus OKX when paired")
     parser.add_argument("--compare-okx", action="store_true",
                         help="Compare public BTC-USDT-SWAP closes without using them for decisions")
     parser.add_argument("--training-btc", type=Path,
@@ -1195,6 +1214,8 @@ def main():
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
     if args.desktop_history and args.public:
         parser.error("--desktop-history is offline only. Use --history with verified Bybit data for --public")
+    if args.compare_peers and not (args.public and args.sandbox_dir):
+        parser.error("--compare-peers requires --public and --sandbox-dir")
     if args.compare_okx and not args.public:
         parser.error("--compare-okx requires --public")
     if args.training_btc and not args.public:
@@ -1214,7 +1235,7 @@ def main():
         history, total = read_desktop_history(args.desktop_history, now=utc_now())
     else:
         history = read_history(args.history)
-    app = Research(history, public=args.public, compare_okx=args.compare_okx,
+    app = Research(history, public=args.public, compare_okx=args.compare_okx, compare_peers=args.compare_peers,
                    training=training, daily=args.daily_review,
                    observers=observers, filter_trial=args.filter_trial,
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)

@@ -1,0 +1,211 @@
+"""Authenticated peer comparisons at a frozen cutoff, with no network data provider."""
+import json
+from math import isclose
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest.mock import patch
+
+from playwright.sync_api import expect, sync_playwright
+
+from agents.analysis_accounts import Accounts
+from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_peers import valid
+from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room_advisors import history
+from test_paper_room_observation_log import observation
+from test_paper_room_observer import NOW, market
+
+
+def supplements(primary):
+    close = primary["close_ms"]
+
+    def peer(source, symbol, initial, slope, volume):
+        bars = []
+        for i, row in enumerate(primary["bars"][-21:]):
+            price = initial + slope * i
+            bars.append(dict(timestamp_ms=row["timestamp_ms"], open=price, high=price+.02,
+                             low=price-.02, close=price, volume=volume if i == 20 else 1000))
+        value = dict(source=source, symbol=symbol, received_ms=close+8000,
+                     provider_ms=close+7000 if source == "BYBIT" else None, bars=bars)
+        assert valid(value, source, symbol, close, int(NOW.timestamp()*1000))
+        return value
+
+    return dict(universe={"ETHUSDT": peer("BYBIT", "ETHUSDT", 200, 1, 1700),
+                          "SOLUSDT": peer("BYBIT", "SOLUSDT", 50, -.05, 900)},
+                flow=peer("OKX", "BTCUSDT", 98, .1, 1500))
+
+
+def exercise(browser, mobile, folder):
+    app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
+                   clock=lambda: NOW)
+    for key in app.next_attempt:
+        app.next_attempt[key] = float("inf")
+    with patch("agents.analysis_app.fetch_public", return_value=market()):
+        app.update("market")
+        app.update("bybit")
+    report = app.report()
+    primary = report["market"]
+    peers = supplements(primary)
+    pending = dict(symbols=[], okx=False, collecting=True, close_ms=primary["close_ms"])
+    coverage = dict(symbols=list(peers["universe"]), okx=True, collecting=False, close_ms=primary["close_ms"])
+    report.update(peers={}, peer_coverage=pending)
+    prompt = "이더리움과 비트코인을 비교해줘."
+
+    def change(rows):
+        return (rows[-1]["close"]/rows[-6]["close"] - 1) * 100
+
+    btc = change(primary["bars"])
+    eth = change(peers["universe"]["ETHUSDT"]["bars"])
+    okx = peers["flow"]["bars"][-1]["close"]
+    spread = (primary["bars"][-1]["close"]/okx - 1) * 10000
+
+    with patch.object(app, "report", return_value=report), WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        accounts = Accounts(folder / "private", base, clock=NOW.timestamp)
+        server.RequestHandlerClass = handler(app, accounts)
+        Thread(target=server.serve_forever, daemon=True).start()
+        page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
+                                has_touch=True, is_mobile=mobile)
+        page.set_default_timeout(15000)
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        q = page.locator
+        opener = q("#ballots [data-inspect=COMMANDER]")
+        hunter = q("#desk-team details[data-agent=HUNTER]")
+        flow = q("#desk-team details[data-agent=FLOW]")
+        latest = q("#brief-items > details").first
+
+        def command(selector, action):
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == action, timeout=32000) as res:
+                q(selector).tap()
+            response = res.value
+            assert response.ok, (action, response.status)
+            data = response.json()
+            assert data["paper_only"] and not data["orders_enabled"]
+            assert "peers" not in data and "peers" not in response.request.post_data_json
+            return data
+
+        def cards(rows):
+            hunter.locator("summary").tap()
+            expect(hunter.locator(".peer-row")).to_have_count(3)
+            for row in rows:
+                card = hunter.locator(f'.peer-row[data-symbol="{row["symbol"]}"]')
+                expect(card).to_contain_text(f'{row["rank"]}위')
+                expect(card).to_contain_text(f'{row["change5_pct"]:+.4f}%')
+                expect(card).to_contain_text(row["reason"])
+                expect(card).to_have_attribute("data-candidate", str(row["candidate"]).lower())
+                if row["symbol"] != "BTCUSDT":
+                    expect(card).to_contain_text("BYBIT 수신 · 2025-01-01 21:00:08 KST")
+                    expect(card).to_contain_text("거래소 시각 · 2025-01-01 21:00:07 KST")
+            expect(hunter).to_contain_text(f"BTC 대비 {eth-btc:+.4f}%p")
+            flow.locator("summary").tap()
+            card = flow.locator('.peer-row[data-source="OKX"]')
+            expect(card).to_contain_text(f"{okx:g} USDT")
+            expect(card).to_contain_text(f"OKX 대비 BYBIT 종가 차이 {spread:+.4f} bp")
+            expect(card).to_contain_text("OKX 거래량 1.5배")
+            expect(card).to_contain_text("OKX 수신 · 2025-01-01 21:00:08 KST")
+            expect(card).not_to_contain_text("거래소 시각")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+
+        try:
+            with page.expect_response(lambda r:r.url.endswith("/api/analysis")) as public:
+                page.goto(base+"/dashboard")
+            snapshot = public.value.json()
+            assert "peers" not in snapshot and snapshot["peer_coverage"] == pending
+            opener.tap()
+            q("#desk-login").tap()
+            page.get_by_text("체험 계정 생성", exact=True).tap()
+            q("#account-body code").wait_for()
+            q("#close-account").tap()
+            opener.tap()
+            q("#desk-question").fill("ETH 회의를 열어줘.")
+            unsupported = command("#desk-assist", "assist")
+            assert unsupported["suggestion"]["view"] == "NO_MARKET"
+            expect(q("#desk-notice")).to_contain_text("신규 회의는 BTCUSDT만 지원합니다")
+            q("#desk-question").fill(prompt)
+            routed = command("#desk-assist", "assist")
+            assert routed["suggestion"]["agent"] == "HUNTER" and routed["version"] == unsupported["version"]
+            expect(q("#team-coverage")).to_contain_text("비교 자료를 수집하고 있습니다")
+            # The pending poll must update this still-open desk without a new candle or a reload.
+            polls = []
+            page.on("response", lambda r: polls.append(r) if r.url.endswith("/api/analysis") else None)
+            report.update(peers=peers, peer_coverage=coverage)
+            expect(q("#team-coverage")).to_contain_text("ETHUSDT · SOLUSDT · OKX BTC", timeout=15000)
+            ready = polls[-1].json()
+            assert "peers" not in ready and ready["peer_coverage"] == coverage
+            first = command("#desk-research", "research")
+            rows = {o["agent"]:o for o in first["team"]["opinions"]}
+            assert all(rows[k]["status"] == "PARTIAL" and rows[k]["direction"] == "WAIT" for k in ("HUNTER", "FLOW"))
+            ranked = rows["HUNTER"]["metrics"]["universe"]
+            assert [p["symbol"] for p in ranked] == ["ETHUSDT", "BTCUSDT", "SOLUSDT"]
+            assert ranked[0]["candidate"] and not ranked[-1]["candidate"]
+            assert isclose(ranked[0]["change5_pct"], eth) and isclose(ranked[0]["relative_pct"], eth-btc)
+            assert isclose(rows["FLOW"]["metrics"]["peer"]["price_diff_bps"], spread)
+            cards(ranked)
+            # Withdraw every supplemental input. Replies and reloads must use the saved evidence.
+            report.update(peers={}, peer_coverage=dict(symbols=[], okx=False, close_ms=primary["close_ms"]))
+            expect(q("#brief-agent")).to_have_value("HUNTER")
+            expect(q("#brief-question")).to_have_value(prompt)
+            answer = command("#brief-send", "brief")
+            reply = answer["dialogue"]["items"][-1]["replies"][0]
+            assert reply["reference"] == rows["HUNTER"]["opinion_id"]
+            for fact in (f"ETHUSDT 5봉 {eth:+.4f}%", f"BTC 대비 {eth-btc:+.4f}%p", f"BTCUSDT 5봉 {btc:+.4f}%"):
+                expect(latest).to_contain_text(fact)
+            page.reload()
+            restored = command("#ballots [data-inspect=COMMANDER]", "view")
+            assert restored["team"] == first["team"] and restored["dialogue"] == answer["dialogue"]
+            q("#desk-tabs [value=team]").tap()
+            expect(q("#team-coverage")).to_contain_text("비교 자료 미수신")
+            cards(ranked)
+            q("#brief-open").tap()
+            expect(latest).to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
+            q("#brief-agent").select_option("FLOW")
+            q("#brief-question").fill("OKX 거래소와 종가 차이가 얼마야?")
+            flow_data = command("#brief-send", "brief")
+            flow_reply = flow_data["dialogue"]["items"][-1]["replies"][0]
+            assert flow_reply["reference"] == rows["FLOW"]["opinion_id"]
+            for evidence in rows["FLOW"]["evidence"]:
+                expect(latest).to_contain_text(evidence)
+            reviewed = command("#desk-review", "review")
+            assert any(e["target"] == "HUNTER" for e in reviewed["team"]["review"]["exchanges"])
+            assert reviewed["paper"] == first["paper"]
+            with page.expect_download() as out:
+                q("#team-export").tap()
+            minutes = json.loads(out.value.path().read_bytes())
+            metrics = {o["agent"]:o["metrics"] for o in minutes["opinions"]}
+            assert metrics["HUNTER"]["universe"] == ranked
+            assert metrics["FLOW"]["peer"] == rows["FLOW"]["metrics"]["peer"]
+            assert '"bars"' not in json.dumps(metrics)
+            no_peers = command("#desk-research", "research")
+            plain = {o["agent"]:o["metrics"] for o in no_peers["team"]["opinions"]}
+            assert "universe" not in plain["HUNTER"] and "peer" not in plain["FLOW"]
+            expect(q("#desk-team .peer-row")).to_have_count(0)
+            q("#brief-open").tap()
+            expect(q("#brief-round")).to_have_value(str(no_peers["team"]["seq"]))
+            q("#brief-agent").select_option("HUNTER")
+            q("#brief-question").fill(prompt)
+            command("#brief-send", "brief")
+            expect(latest).to_contain_text("검증된 비교 자료")
+            expect(latest).to_contain_text("순위에서 제외했습니다")
+            expect(latest).not_to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
+            assert not errors, errors
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "private HUNTER ranking, FLOW venue spread, cutoff replay, export and absent inputs OK")
+        finally:
+            page.close()
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw, patch("agents.analysis_app.fetch_public", side_effect=AssertionError), \
+            patch("agents.analysis_peers.Peers.start", return_value=None):
+        for engine, path, mobile in ((pw.chromium, "CHROMIUM_PATH", False), (pw.webkit, "WEBKIT_PATH", True)):
+            browser = engine.launch(executable_path=os.environ.get(path))
+            try:
+                with TemporaryDirectory() as folder:
+                    exercise(browser, mobile, Path(folder))
+            finally:
+                browser.close()

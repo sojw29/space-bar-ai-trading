@@ -55,6 +55,8 @@ jobs:
             test_paper_room_risk_policy test_paper_room_risk_controls \
             test_paper_room_schedule_timing test_paper_room_schedule_reports \
             test_paper_room_schedule test_paper_room_schedule_races \
+            test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
+            test_paper_room_instructions test_paper_room_team_answers \
             test_paper_room_restart test_paper_room_organization test_paper_room_committee_path
       - name: Install bindings for the bundled browsers and local scene
         run: |
@@ -76,3 +78,5 @@ jobs:
         run: python tests/analysis_research_browser.py
       - name: Session-bound research with the client closed and KST scheduling
         run: python tests/analysis_schedule_browser.py
+      - name: Private HUNTER and FLOW comparisons, questions and reload
+        run: python tests/analysis_peers_browser.py

@@ -152,6 +152,9 @@ def review(opinions):
         ("ATLAS", "SHIELD", "위험 한도에 따른 거부 사유와 재검토 조건은 무엇입니까?"),
     ):
         exchanges.extend(_exchange(rows, speaker, target, issue))
+    if "universe" in rows["HUNTER"]["metrics"]:
+        exchanges.extend(_exchange(rows, "ATLAS", "HUNTER",
+                                   "같은 시각의 종목별 상대 강도와 후보에서 제외할 조건을 확인해 주세요."))
     conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")
                   for condition in rows[name]["invalid_if"]]
     if decision in ("INSUFFICIENT", "HALTED"):

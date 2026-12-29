@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
 from agents.analysis_risk_policy import state as risk_state, trip
-from agents.analysis_team import Agent, canonical, calculate, frame, first_round, identity
+from agents.analysis_team import Agent, canonical, identity
+from agents.analysis_peer_frame import calculate, frame, first_round
 from agents.analysis_team_answers import answer as _answer
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES

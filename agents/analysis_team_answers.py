@@ -69,8 +69,30 @@ def _ask(data, agent, row, text, review):
         yield "질문으로 주문을 실행하거나 계좌와 위험 설정을 변경할 수 없습니다."
     if has("역할", "업무", "담당"):
         yield agent.role.assignment
-    if has("이더리움", "eth", "다른종목"):
-        yield "이 회차의 시장 분석 대상은 BTCUSDT입니다. 다른 종목과의 비교 자료는 없습니다."
+    wanted = [symbol for symbol, aliases in (("ETHUSDT", ("이더리움", "eth")), ("SOLUSDT", ("솔라나", "sol")))
+              if has(*aliases)]
+    if name == "HUNTER" and (wanted or has("다른종목", "상대강도", "후보", "순위", "비교")):
+        peers = row["metrics"].get("universe", []) if row["verifiable"] else []
+        if peers:
+            yield "Bybit 5분봉 기준입니다."
+            for item in peers:
+                change = f'{item["symbol"]} 5봉 {item["change5_pct"]:+.4f}%'
+                if item["symbol"] != "BTCUSDT":
+                    change += f' · BTC 대비 {item["relative_pct"]:+.4f}%p'
+                yield change + f' · {item["rank"]}위 · {item["reason"]}'
+        else:
+            yield "이 회차에는 BTCUSDT와 같은 시각에 검증된 비교 자료는 없습니다."
+        for symbol in wanted:
+            if not any(item["symbol"] == symbol for item in peers):
+                yield f"{symbol}은 이 회차의 순위에서 제외했습니다. 비교 자료 수신 후 새 회의를 시작하세요."
+    elif wanted or has("다른종목"):
+        yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
+    if name == "FLOW" and has("okx", "거래소", "종가차이", "스프레드", "수급"):
+        if row["verifiable"] and "peer" in row["metrics"]:
+            yield from row["evidence"]
+            yield from row["counter"]
+        else:
+            yield "같은 시각의 OKX 거래량과 종가를 검증한 기록이 없습니다."
     if has("어제", "이번달", "지난달", "이번주", "지난주"):
         yield "요청한 기간 전체의 집계는 없습니다. 저장된 회차 기준으로 답합니다."
     if has("거부", "정지", "위험", "결론", "투표", "결정", "검토결과", "보류", "관망", "차단") and name in (

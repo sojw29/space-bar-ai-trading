@@ -18,6 +18,10 @@ else:
 class Instructions(TestCase):
     def test_owner_requests_choose_a_target_without_executing_anything(self):
         for text, name, task in (
+            ("이더리움과 비트코인을 비교해줘.", "HUNTER", "ASK"),
+            ("BTC와 SOL 상대 강도 검산", "HUNTER", "VERIFY"),
+            ("SOLUSDT ETHUSDT 후보 순위", "HUNTER", "ASK"),
+            ("OKX와 Bybit의 종가 차이는?", "FLOW", "ASK"),
             ("QUANT에게 과거 유사 사례를 물어봐.", "QUANT", "ASK"),
             ("반대 의견만 모아서 보여줘.", "ORG", "COUNTER"),
             ("오늘 가장 중요한 뉴스가 뭐야?", "PULSE", "ASK"),
@@ -36,7 +40,7 @@ class Instructions(TestCase):
         for text, view in (
             ("비트코인 긴급회의 열어줘.", "MEETING"), ("BTCUSDT 회의를 소집해 줘", "MEETING"),
             ("모든 신규 모의거래를 중지해.", "STOP"),
-            ("이더리움과 비트코인을 비교해줘.", "NO_MARKET"),
+            ("ETH 매수해", "LOCKED"), ("SOL 회의 열어줘", "NO_MARKET"),
             ("ETH 회의를 열어줘.", "NO_MARKET"), ("BTC 매수해", "LOCKED"),
             ("긴급 정지 해제해", "LOCKED"), ("CHART와 QUANT", "CHOOSE"),
             ("모의거래를 중지하지 마", "CHOOSE"), ("WHATLAS 담당", "CHOOSE"),
