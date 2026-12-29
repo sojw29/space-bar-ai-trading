@@ -1,9 +1,11 @@
 """The optional receipts may change explanations, never paper execution."""
 from copy import copy, deepcopy
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 from unittest import TestCase
 from unittest.mock import Mock, PropertyMock, patch
+from urllib.error import HTTPError
 
 from agents import analysis_team as btc
 from agents import analysis_team_session as session
@@ -23,6 +25,7 @@ if __package__:
     from .test_paper_room import candles
     from .test_paper_room_observer import END, NOW, market
     from .test_paper_room_peer_frame import source
+    from .test_paper_room_seed import okx
     from .test_paper_room_sources import prints
     from .test_paper_room_team_controls import report
     from .test_paper_room_workspace import history, workspace_seed
@@ -30,6 +33,7 @@ else:
     from test_paper_room import candles
     from test_paper_room_observer import END, NOW, market
     from test_paper_room_peer_frame import source
+    from test_paper_room_seed import okx
     from test_paper_room_sources import prints
     from test_paper_room_team_controls import report
     from test_paper_room_workspace import history, workspace_seed
@@ -136,6 +140,46 @@ class DashboardSample(TestCase):
         self.worker.assert_called_once()
         self.primary.assert_not_called()
         self.assertEqual(self.app.next_attempt, deadlines)
+
+    def _late_limit(self, *args):
+        # The local audit misses its head start. A supplementary response
+        # arrives after admission but before the queued chart worker runs.
+        self.app.next_attempt.update(market=0, bybit=0)
+        self.assertEqual(self.dashboard(22000)["pending"], ["bybit"])
+        self.assertEqual(self.dashboard(27000)["pending"], ["bybit", "market"])
+        raise HTTPError("https://invalid.test", 429, "", {"Retry-After": "620"}, BytesIO())
+
+    def _check_queued_chart(self, reader):
+        self.assertEqual(reader.wait, (self.tick+620, "HTTP_RATE_LIMITED"))
+        job = self.primary.call_args.kwargs
+        self.assertEqual(job["args"], ("market",))
+        prior = self.app.latest
+        with patch("agents.analysis_app.fetch_public", return_value=market()) as fetch:
+            job["target"](*job["args"], **job["kwargs"])
+            fetch.assert_not_called()
+            self.assertIs(self.app.latest, prior)
+            self.assertNotIn("market", self.app.pending | self.app.failed)
+            self.app.compare_okx = True
+            fetch.return_value = okx(market()["result"]["list"][1:])
+            self.app.update("reference")
+            fetch.assert_called_once_with("BTCUSDT", "okx")
+            self.assertEqual(self.app.reference["close_ms"], END)
+
+    def test_queued_chart_honors_late_trade_page_rate_limit(self):
+        self.dashboard(2000)
+        job = self.worker.call_args.kwargs
+        self.fetch.side_effect = self._late_limit
+        job["target"](*job["args"])
+        self.fetch.assert_called_once_with("trades")
+        self._check_queued_chart(self.app.sources)
+
+    def test_queued_chart_honors_late_peer_rate_limit(self):
+        self.at(-16000)
+        with patch("agents.analysis_peers.fetch_public", side_effect=self._late_limit) as fetch, \
+                patch("agents.analysis_peers.monotonic", side_effect=lambda: self.tick):
+            self.app.peers._collect(END-300000, END-16000)
+        fetch.assert_called_once_with("ETHUSDT", "bybit")
+        self._check_queued_chart(self.app.peers)
 
     def test_dashboard_early_read_requires_opt_in_pair_and_explicit_poll(self):
         self.at(0)

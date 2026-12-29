@@ -403,14 +403,26 @@ class Research:
             return None
         return rows, received
 
+    def _merge_bybit_waits_locked(self, tick):
+        """Use the longest live deadline from both supplementary Bybit readers."""
+        for reader in (self.peers, self.sources):
+            if reader is not None:
+                self.market_waits.peers(*reader.wait, tick)
+
     def read_market(self, provider="bybit", *, before=None, book=None, local_only=False):
         before = before or self.clock()
         with self.lock:
             cached = self._observed_window_locked(provider, before)
             # Recheck admission here. A queued local job must never fall back
             # to HTTP, even if the receipt vanishes or the timer expires.
-            if not cached and (local_only or self.market_waits.active(provider, monotonic())):
-                return None, None
+            if not cached:
+                tick = monotonic()
+                # A trade or ETH/SOL worker can finish after report() queued
+                # the chart. Fold in that response before admitting HTTP.
+                if provider == "bybit":
+                    self._merge_bybit_waits_locked(tick)
+                if local_only or self.market_waits.active(provider, tick):
+                    return None, None
         if cached:
             bars, received = cached
         else:
@@ -743,8 +755,7 @@ class Research:
             # same Research lock used to start any subsequent peer worker.
             if self.peers.pending:
                 return
-            self.market_waits.peers(*self.peers.wait, tick)
-        self.market_waits.peers(*self.sources.wait, tick)
+        self._merge_bybit_waits_locked(tick)
         self.sources.prime(now, blocked=self.market_waits.active("bybit", tick))
 
     def _dashboard_sources_locked(self, now, slot, tick, book):
@@ -795,10 +806,7 @@ class Research:
             # shared grace period on the first eligible report for this close.
             if tick >= self.audit_after and self.audit_until is None:
                 self.audit_until = tick + 5
-            if self.peers is not None:
-                self.market_waits.peers(*self.peers.wait, tick)
-            if self.sources is not None:
-                self.market_waits.peers(*self.sources.wait, tick)
+            self._merge_bybit_waits_locked(tick)
             waits = self.market_waits.report(tick)
             for key, interval in jobs:
                 if key == "market" and active:
