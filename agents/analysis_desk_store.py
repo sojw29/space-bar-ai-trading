@@ -7,6 +7,7 @@ import sqlite3
 
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_store import REQUEST_ID, TeamStore
+from agents.analysis_team_session import research, summary
 from agents.paper_room_timing import slot_ms
 
 
@@ -21,13 +22,14 @@ def _validate(body):
     action = body["action"]
     if action == "view" and set(body) == {"action"}:
         return
-    if (action not in ACTIONS or set(body) != (FIELDS | {"question"} if action == "ask" else FIELDS)
+    if (action not in (*ACTIONS, "research", "review")
+            or set(body) != (FIELDS | {"question"} if action == "ask" else FIELDS)
             or type(body["owner"]) is not str or type(body["request_id"]) is not str
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0
             or type(body["close_ms"]) is not int or not 0 < body["close_ms"] < 2**53
             or body["source"] not in ("CSV", "BYBIT") or body["agent"] not in (*NAMES, "ALL")
-            or (action in ("convene", "submit") and body["agent"] != "ALL")):
+            or (action in ("convene", "submit", "research", "review") and body["agent"] != "ALL")):
         raise ValueError("DESK_REQUEST_INVALID")
     if action == "ask":
         question = body["question"]
@@ -163,7 +165,12 @@ class DeskStore:
             raise PermissionError()
         events = self.journal.read(cookie, owner)
         if body["action"] != "view" and not _retry(body, events):
-            data = _analyze(body, report(), _active(events))
+            snapshot = report()
+            if body["action"] in ("research", "review"):
+                _market(snapshot, body)
+                data = research(body, snapshot, events)
+            else:
+                data = _analyze(body, snapshot, _active(events))
             try:
                 event = self.journal.append(cookie, owner, expected=body["expected"],
                                             request_id=body["request_id"], kind=body["action"].upper(),
@@ -178,5 +185,5 @@ class DeskStore:
                 events.append(event)
         desk = [e for e in events if e["kind"] in KINDS]
         return dict(owner=owner, version=len(events), total=len(desk), events=desk[-30:],
-                    active=_active(desk), paper_only=True, orders_enabled=False,
+                    active=_active(desk), team=summary(events), paper_only=True, orders_enabled=False,
                     **self.accounts.session_window(expires, created))

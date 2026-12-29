@@ -1,0 +1,205 @@
+"""Read-only context analysts. No retrieval, execution or directional votes."""
+from collections import Counter
+from datetime import datetime, timezone
+import re
+
+from agents.analysis_news import headline_lists
+from agents.analysis_team import finding, unavailable
+from agents.analysis_team_controls import _check_book
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.news_event_clustering_v136 import cluster
+from agents.news_taxonomy_v128 import classify_article
+from agents.paper_room_news import FEEDS, MAX_AGE
+
+
+NAMES = ("PULSE", "NOVA", "WHALE", "SECRETARY", "MEMORY")
+
+
+def _coverage(obs):
+    """Classify headlines again, without trusting stored labels or displaying text."""
+    feed = obs["inputs"].get("news")
+    if obs["status"] != "CURRENT" or not isinstance(feed, list):
+        return None
+    cutoff = datetime.fromtimestamp(obs["asof_ms"] / 1000, timezone.utc)
+    articles = {}
+    for item in feed[:12]:
+        try:
+            uid, title = item["article_id"], item["title"]
+            published = datetime.fromisoformat(item["published_claim_utc"])
+            received = datetime.fromisoformat(item["observed_at_utc"])
+            if (not cutoff - MAX_AGE <= published <= received <= cutoff or item["source"] not in FEEDS
+                    or not re.fullmatch("[0-9a-f]{64}", uid) or uid in articles
+                    or not isinstance(title, str) or not title.strip() or len(title) > 500):
+                continue
+            labels = classify_article(dict(article_id=uid, title=title, topic="MACRO"))
+            if (item["categories"] != labels["categories"]
+                    or item["assets"] != labels["explicit_title_asset_mentions"]):
+                continue
+            articles[uid] = dict(article_id=uid, title=title, source=item["source"],
+                                 categories=labels["categories"], assets=labels["explicit_title_asset_mentions"],
+                                 received=received.astimezone(timezone.utc))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            continue
+    if not articles:
+        return None
+
+    # V136 uses URL equality and receipt time. RSS IDs already hash canonical
+    # URLs. The .invalid keys preserve equality only and are never fetched.
+    records = [dict(article_id=uid, title=row["title"], url="https://rss.invalid/"+uid,
+                    gdelt_seen_at_utc=row["received"].isoformat()) for uid, row in articles.items()]
+    groups = cluster({"version": "V127.0", "articles": records})["clusters"]
+    annotated, _ = headline_lists(list(articles.values()))
+    by_id = {a["article_id"]: a for a in annotated}
+    counts = Counter()
+    for group in groups:
+        members = [by_id[uid] for uid in group["article_ids"]]
+        tags = {tag for row in members for tag in row["categories"]}
+        counts.update(tags)
+        counts["security"] += "EXCHANGE_SECURITY" in tags or any(a.get("risk_mentions") for a in members)
+        counts["btc"] += any("BTC" in a["assets"] for a in members)
+        counts["macro"] += bool(tags & {"MONETARY_POLICY", "INFLATION"})
+    return dict(counts=counts, total=len(articles), groups=len(groups),
+                sources=sorted({row["source"] for row in annotated}),
+                macro_sources=sorted({row["source"] for row in annotated
+                                      if set(row["categories"]) & {"MONETARY_POLICY", "INFLATION"}}),
+                latest=max(row["received"] for row in annotated).isoformat())
+
+
+def _pulse(news):
+    if not news:
+        return unavailable("기준 시각까지 수신한 최근 24시간의 검증 가능한 RSS 제목")
+    n = news["counts"]
+    repeated = news["total"] - news["groups"]
+    return finding(
+        f'기사 {news["total"]}건 중 중복 후보 {repeated}건을 묶었습니다. BTC 언급은 {n["btc"]}개 묶음입니다.',
+        metrics=dict(source_count=len(news["sources"]), article_count=news["total"], cluster_count=news["groups"],
+                     potentially_repeated_articles=repeated, btc_mentions=n["btc"], etf_mentions=n["ETF"],
+                     security_mentions=n["security"], regulation_mentions=n["REGULATION"]),
+        evidence=[f'{", ".join(news["sources"])} · 마지막 수신 {news["latest"]}',
+                  f'60분 이내 같은 제목을 묶어 보안 {n["security"]}건, 규제 {n["REGULATION"]}건을 확인했습니다.'],
+        counter=["제목은 의문문이나 부인 보도일 수 있고 같은 사건도 제목이 다르면 별개로 남습니다."],
+        scenarios=["보안 관련 언급을 공식 공지와 우선 대조합니다." if n["security"] else
+                   "새 보도가 들어오면 기존 제목과 중복 여부를 다시 확인합니다."],
+        invalid_if=["제목 정정, 출처 변경 또는 24시간 집계 범위 이탈 시 재분류합니다."],
+        uncertainty="영문 제목의 단어만 확인했습니다. 사건의 진위, 심리와 가격 영향은 미확인입니다.",
+        family="NEWS")
+
+
+def _nova(news):
+    if not news or not news["counts"]["macro"]:
+        return unavailable("기준 시각 이전의 통화정책·물가 발표 자료 또는 관련 기사")
+    n = news["counts"]
+    scenarios = []
+    if n["MONETARY_POLICY"]:
+        scenarios.append("공식 금리 결정과 시장 예상치의 차이가 확인되면 긴축·완화 가능성을 비교합니다.")
+    if n["INFLATION"]:
+        scenarios.append("물가 발표치가 예상치를 웃돌면 금리 상승 위험을, 밑돌면 완화 가능성을 검토합니다.")
+    return finding(
+        f'거시경제 관련 제목 {n["macro"]}개 묶음의 발표 원문 확인이 필요합니다.',
+        metrics=dict(macro_clusters=n["macro"], monetary_policy=n["MONETARY_POLICY"], inflation=n["INFLATION"]),
+        evidence=[f'중복 후보를 묶은 제목 {news["groups"]}개에서 통화정책 {n["MONETARY_POLICY"]}건, '
+                  f'물가 {n["INFLATION"]}건을 분류했습니다. 두 분류는 겹칠 수 있습니다.',
+                  f'관련 기사 출처 · {", ".join(news["macro_sources"])}'],
+        counter=["기사 게시 시각과 공식 발표 시각은 다를 수 있습니다."], scenarios=scenarios,
+        invalid_if=["공식 발표나 정정 자료가 확인되면 기사 분류와 대조합니다."],
+        uncertainty="제목에서 금리·물가 수치나 시장 방향을 추정하지 않습니다.",
+        missing=["공식 발표 시각·실측치·발표 전 예상치"], family="NEWS", status="PARTIAL")
+
+
+def _ledger(obs):
+    book = obs["inputs"].get("ledger")
+    if obs["status"] != "CURRENT" or not isinstance(book, dict):
+        return None
+    try:
+        _check_book(book)
+    except (KeyError, ValueError, TypeError, ArithmeticError):
+        return None
+    return book
+
+
+def _secretary(obs, news):
+    book = _ledger(obs)
+    if not book and not news:
+        return unavailable("같은 마감 봉의 모의 원장 또는 수신 시각을 확인한 RSS")
+    metrics, evidence, missing, tasks = {}, [], [], []
+    if news:
+        metrics["cluster_count"] = news["groups"]
+        evidence.append(f'최근 24시간 수신분 중 {len(news["sources"])}개 매체의 제목 {news["groups"]}개 묶음을 검토했습니다.')
+        if news["counts"]["security"]:
+            tasks.append("보안 관련 기사와 공식 공지를 대조하세요.")
+    else:
+        missing.append("최근 RSS 수신 기록")
+        tasks.append("뉴스 수신 상태를 확인하세요.")
+    if book:
+        metrics.update(equity=book["equity"], quantity=book["quantity"],
+                       fills=book["buys"]+book["sells"], rejected=book["rejected"])
+        evidence.append(f'동일 기준 봉의 모의 원장에 매수 {book["buys"]}건, 매도 {book["sells"]}건, '
+                        f'거절 {book["rejected"]}건이 있습니다.')
+        if book["rejected"]:
+            tasks.append("모의 체결 거절 사유와 미결 상태를 대조하세요.")
+    else:
+        missing.append("같은 마감 봉과 대조된 모의 원장")
+        tasks.append("모의 원장의 마감 시각과 잔고를 확인하세요.")
+    return finding(" ".join(evidence), metrics=metrics, evidence=evidence, missing=missing,
+                   counter=["집계에 없는 사건이나 미수신 기록은 확인할 수 없습니다."],
+                   scenarios=tasks or ["다음 확정 봉에서 원장 변동과 새 기사를 검토하세요."],
+                   invalid_if=["수신 상태 또는 마감 봉이 달라지면 브리핑을 갱신합니다."],
+                   uncertainty="수신 자료만 집계하며 예약 업무의 실행 여부는 확인하지 않습니다.",
+                   family="BRIEFING", status="PARTIAL" if missing else "OBSERVED")
+
+
+def _memory(obs):
+    records = obs["inputs"].get("memory", [])
+    if not isinstance(records, list):
+        return unavailable("과거 기록의 형식을 검증할 수 없습니다.")
+    cutoff = min(obs["asof_ms"], obs["close_ms"])
+    usable = {}
+    for row in records:
+        if (not isinstance(row, dict)
+                or row.keys() != {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
+                or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
+                or row["kind"] not in ("CONVENE", "RUN", "ASK", "SUBMIT")
+                or row["decision"] not in (None, "LONG", "SHORT", "WAIT")
+                or not all(type(row[k]) is int and row[k] > 0 for k in ("seq", "close_ms", "created_ms"))
+                or row["close_ms"] % INTERVAL_MS or not row["close_ms"] <= row["created_ms"] < cutoff):
+            continue
+        if row["seq"] in usable and usable[row["seq"]] != row:
+            return unavailable("기록 순번이 충돌해 원장 재검증이 필요합니다.", error=True)
+        usable[row["seq"]] = row
+    if not usable:
+        return unavailable("기준 봉 마감 전에 생성된 동일 종목·출처의 과거 기록")
+    previous = sorted(usable.values(), key=lambda r: (r["created_ms"], r["seq"]))
+    submitted = [r for r in previous if r["kind"] == "SUBMIT" and r["decision"] is not None]
+    latest = (submitted or previous)[-1]
+    close_count = len({r["close_ms"] for r in previous})
+    close = datetime.fromtimestamp(latest["close_ms"]/1000, timezone.utc)
+    created = datetime.fromtimestamp(latest["created_ms"]/1000, timezone.utc)
+    evidence = [f'기록 {latest["seq"]}번 · {obs["source"]} {obs["symbol"]} · '
+                f'봉 마감 {close:%Y-%m-%d %H:%M} UTC · 기록 시각 {created:%Y-%m-%d %H:%M:%S} UTC']
+    if submitted:
+        label = {"LONG": "상승", "SHORT": "하락", "WAIT": "관망"}[latest["decision"]]
+        evidence.append(f'마지막으로 제출한 최종 의견은 {label}입니다.')
+    return finding(f'기존 기록 {len(previous)}건에서 서로 다른 마감 봉 {close_count}개를 확인했습니다.',
+                   metrics=dict(records=len(previous), closes=close_count, submissions=len(submitted),
+                                reference_seq=latest["seq"]), evidence=evidence,
+                   counter=["같은 봉의 반복 기록을 독립적인 판단으로 집계할 수 없습니다."],
+                   scenarios=["이전 제출 의견의 근거와 현재 자료를 대조하세요." if submitted else
+                              "최종 제출 기록을 확인한 뒤 이전 회의와 비교하세요."],
+                   invalid_if=["기록 출처나 기준 시각이 달라지면 조회 범위를 다시 확인합니다."],
+                   uncertainty="과거 의견만으로 이후 성과를 판단할 수 없습니다.", family="MEMORY")
+
+
+def analyze(obs):
+    name = obs["agent"]
+    if name == "WHALE":
+        return unavailable("출처·시각·이체량을 검증할 수 있는 온체인 자료")
+    if name == "MEMORY":
+        return _memory(obs)
+    news = _coverage(obs)
+    if name == "PULSE":
+        return _pulse(news)
+    if name == "NOVA":
+        return _nova(news)
+    if name == "SECRETARY":
+        return _secretary(obs, news)
+    raise ValueError("UNKNOWN_CONTEXT_AGENT")

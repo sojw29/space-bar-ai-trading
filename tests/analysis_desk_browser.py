@@ -115,12 +115,41 @@ def exercise(browser, base, mobile, *, online=False, capture=None):
     q("#desk-retry").tap()
     expect(q("#desk-run")).to_be_enabled()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")
+    q("#desk-tabs [value=team]").tap()
+    expect(q("#desk-research")).to_be_enabled()
+    expect(q("#desk-ask")).to_be_hidden()
+    with page.expect_response(lambda r:r.url.endswith("/api/desk"), timeout=32000) as response:
+        q("#desk-research").tap()
+    assert response.value.ok
+    team=response.value.json()["team"]
+    assert team["review"] is None and len(team["opinions"])==15
+    assert all(o["status"]!="ERROR" for o in team["opinions"])
+    expect(q("#desk-team details")).to_have_count(15)
+    expect(q("#desk-team")).to_contain_text("WHALE")
+    expect(q("#desk-team")).to_contain_text("SHIELD")
+    if capture:
+        page.screenshot(path=str(capture/"research.png"))
+    page.reload()
+    q("#ballots [data-inspect=COMMANDER]").tap()
+    q("#desk-tabs [value=team]").tap()
+    expect(q("#desk-review")).to_be_enabled()
+    with page.expect_response(lambda r:r.url.endswith("/api/desk")) as response:
+        q("#desk-review").tap()
+    assert response.value.ok
+    reviewed=response.value.json()["team"]
+    assert reviewed["opinions"]==team["opinions"]
+    verdict=reviewed["review"]
+    assert verdict["entry_blocked"] and not verdict["orders_enabled"]
+    expect(q("#team-conclusion")).to_contain_text(verdict["reason"])
+    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+    q("#desk-tabs [value=history]").tap()
+    expect(q("#desk-content")).to_contain_text("최종 의견 제출")
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#research-desk")).to_be_hidden()
     assert not q("#desk-content").inner_html()
     assert not errors,errors
     print("WebKit mobile" if mobile else "Chromium desktop",final["source"],final["close_ms"],
-          len(lines),"speeches,",final["rows"]["COMMANDER"]["result"],flush=True)
+          len(lines),"speeches,",final["rows"]["COMMANDER"]["result"],"research",verdict["decision"],flush=True)
     page.close()
 
 

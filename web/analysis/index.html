@@ -299,11 +299,13 @@
   </div>
   <div class="desk-tools">
     <select id="desk-name" aria-label="담당 분석가"></select>
+    <b id="desk-team-label" hidden>투자 연구팀 · 15명</b>
     <span id="desk-state" role="status"></span>
   </div>
   <div id="desk-tabs" role="group" aria-label="분석 보기">
     <button value="detail">상세</button><button value="compare">비교</button>
     <button value="meeting">회의</button><button value="history">기록</button>
+    <button value="team">연구</button>
   </div>
   <div id="desk-body">
     <div id="desk-meta"></div>
@@ -311,6 +313,8 @@
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
       <button id="desk-retry">다시 확인</button>
+      <button id="desk-research" hidden disabled>15명 독립 분석</button>
+      <button id="desk-review" hidden disabled>의견 검토</button>
       <button id="desk-run">개별 분석 실행</button><button id="desk-all">전체 분석 실행</button>
       <button id="desk-convene">회의 소집</button><button id="desk-submit">최종 의견 제출</button>
     </div>

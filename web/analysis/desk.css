@@ -29,6 +29,7 @@
 #desk-body{overflow:auto;overscroll-behavior:contain;padding:16px 20px calc(20px + var(--safe-bottom))}
 #desk-meta{display:grid;gap:2px}
 #desk-meta b{font-size:13px;color:#fff}
+#desk-meta .desk-limit{color:#ffce87}
 #research-desk p{line-height:1.65;color:#c9d7ec;font-size:13px;margin:6px 0}
 #research-desk p:empty{display:none}
 #research-desk #desk-notice{color:#ffce87}
@@ -55,6 +56,25 @@
 #desk-content .desk-line span,#desk-content .desk-compare span{display:block;color:#cad9eb;font-size:13px;font-weight:400;margin-top:3px}
 #desk-content .desk-line b,#desk-content .desk-speech b{color:#a3caff;font-size:13px}
 #desk-content .desk-compare{text-align:left;width:100%;display:block;background:var(--card);margin:8px 0}
+#research-desk #desk-tabs button{min-width:0;white-space:nowrap}
+#desk-controls :is(#desk-review,#desk-research):enabled{color:#092736;background:var(--signal);border-color:transparent}
+#desk-controls #desk-research:enabled:has(+ #desk-review:enabled){background:var(--card);border-color:#39506e;color:white}
+#desk-controls #desk-review:disabled{cursor:default}
+#team-conclusion{background:var(--card);border:1px solid #365576;border-radius:12px;padding:12px 14px;margin-bottom:8px}
+#team-conclusion h3{color:var(--signal);font-size:19px}
+#team-conclusion b{display:block;margin-top:14px;font-size:13px}
+#desk-content .team-subtitle{font-size:16px;margin-top:12px}
+#desk-team summary{display:grid;align-items:center;grid-template-columns:12px minmax(0,1fr) auto;gap:7px;list-style:none}
+#desk-team summary::-webkit-details-marker{display:none}
+#desk-team summary:before{content:"";width:6px;height:6px;border-right:2px solid;border-bottom:2px solid;transform:rotate(-45deg)}
+#desk-team details[open] summary:before{transform:rotate(45deg)}
+#desk-team summary b,#desk-team summary small{display:block}
+#desk-team summary b{color:#f2f6fc;letter-spacing:.03em}
+#desk-team summary span:last-child{font-size:12px;padding:3px 8px;background:var(--card);border-radius:6px}
+#desk-team .ERROR{color:#ffa2ab}
+#desk-team .OBSERVED{color:var(--signal)}
+#desk-team .INSUFFICIENT{color:#ffce87}
+#desk-team details>small{display:block;padding-bottom:9px}
 @media(max-width:540px),(max-height:500px){
   #research-desk .desk-top,#research-desk .desk-tools,#desk-body{padding-left:12px;padding-right:12px}
   #research-desk .desk-top{padding-top:9px}

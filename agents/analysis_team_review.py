@@ -1,0 +1,148 @@
+"""Read-only review of one complete, persisted first round.
+
+Opinion hashes identify records in the trusted journal. They cannot authenticate
+an externally supplied market feed. Freshness is relative to the original as-of,
+never the wall clock when a historical committee is read again.
+"""
+import re
+
+from agents.analysis_team import Agent, _validated, unavailable
+from agents.analysis_team_roles import ROLES
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+
+
+_HASH = re.compile(r"[0-9a-f]{64}")
+_COMMON = ("frame_id", "symbol", "source", "market_status", "close_ms", "asof_ms")
+_FINDING = set(unavailable("MISSING"))
+_FIELDS = _FINDING | set(_COMMON) | {"agent", "agent_id", "input_ids", "verifiable", "opinion_id"}
+
+
+def _validated_round(opinions):
+    """Finish checking the entire roster before exposing a peer to any agent."""
+    if not isinstance(opinions, list) or len(opinions) != len(ROLES):
+        raise ValueError("INCOMPLETE_ROSTER")
+    rows, shared = {}, {}
+    common = None
+    for row in opinions:
+        if not isinstance(row, dict) or set(row) != _FIELDS:
+            raise ValueError("INVALID_OPINION")
+        name = row["agent"]
+        if type(name) is not str or name not in ROLES or name in rows or row["agent_id"] != ROLES[name].id:
+            raise ValueError("INVALID_ROSTER")
+        Agent(name).review(row)  # recomputes the opinion ID
+        _validated({key: row[key] for key in _FINDING})
+        if type(row["close_ms"]) is not int or type(row["asof_ms"]) is not int:
+            raise ValueError("INVALID_REVIEW_CLOCK")
+        meta = tuple(row[key] for key in _COMMON)
+        if common is not None and common != meta:
+            raise ValueError("MIXED_FRAME")
+        common = meta
+        ids = row["input_ids"]
+        if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
+            raise ValueError("INVALID_INPUT_IDS")
+        for key, digest in ids.items():
+            if (type(digest) is not str or not _HASH.fullmatch(digest)
+                    or shared.setdefault(key, digest) != digest):
+                raise ValueError("INCONSISTENT_EVIDENCE")
+        supported = row["status"] in ("OBSERVED", "PARTIAL")
+        if row["verifiable"] is not supported or (supported and (not ids or row["family"] == "NONE")):
+            raise ValueError("INVALID_SUPPORT")
+        rows[name] = row
+    frame_id, symbol, source, state, close, asof = common
+    if (type(frame_id) is not str or not _HASH.fullmatch(frame_id) or symbol != "BTCUSDT"
+            or state not in ("CURRENT", "DELAYED", "HISTORY")
+            or source != ("CSV" if state == "HISTORY" else "BYBIT")
+            or close <= 0 or close % INTERVAL_MS or asof < close):
+        raise ValueError("INVALID_REVIEW_FRAME")
+    for name, row in rows.items():
+        if row["input_ids"].keys() != shared.keys() & set(ROLES[name].sources):
+            raise ValueError("INCONSISTENT_EVIDENCE")
+    return {name: rows[name] for name in ROLES}
+
+
+def _exchange(rows, speaker, target, issue):
+    """Each question and reply refers to the same original target opinion."""
+    own, other = rows[speaker], rows[target]
+    if not own["verifiable"] or not other["verifiable"]:
+        return []
+    asker = Agent(speaker)
+    if speaker == "DEVIL":
+        question = asker.challenge(other)
+        # DEVIL counts failures only among breakouts with a known next close.
+        challenge = f"{own['evidence'][-1]} {question['objections'][0]}"
+    else:
+        question = asker.question(other)
+        challenge = own["evidence"][0]
+    reply = Agent(target).respond(question, other)
+    text = f"{target}의 근거 · {question['subject'][0]} {challenge} {issue}"
+    answer = f"{reply['summary']} · {reply['evidence'][-1]} {reply['counter'][0]} {reply['invalid_if'][0]}"
+    return [
+        dict(speaker=speaker, target=target, reference=question["reference"], text=text),
+        dict(speaker=target, target=speaker, reference=reply["reference"], text=answer),
+    ]
+
+
+def _decision(rows, votes, conflicts):
+    risk, executor = rows["SHIELD"], rows["EXECUTOR"]
+    if risk["status"] == "ERROR":
+        return "HALTED", f"SHIELD 계산이 실패해 신규 모의 진입을 중지합니다. {risk['summary']}"
+    if risk["market_status"] != "CURRENT" or risk["asof_ms"] >= risk["close_ms"] + INTERVAL_MS:
+        return "INSUFFICIENT", "현재 기준 시각과 일치하는 확정봉과 위험 자료가 필요합니다."
+    if (risk["status"] != "OBSERVED" or risk["missing"] or risk["family"] != "RISK"
+            or set(risk["input_ids"]) != {"bars", "ledger", "risk"}):
+        return "INSUFFICIENT", f"SHIELD의 필수 근거를 확인할 수 없습니다. {risk['summary']}"
+    checks = risk["metrics"]
+    reasons = checks.get("reasons")
+    if (type(checks.get("veto")) is not bool or not isinstance(reasons, list)
+            or checks["veto"] != bool(reasons)):
+        return "HALTED", "SHIELD의 거부권과 위험 사유가 일치하지 않아 검토를 중지합니다."
+    if checks["veto"]:
+        stop = "DAILY_STOP" in reasons or "DRAWDOWN_HALT" in reasons
+        return ("HALTED" if stop else "RISK_LIMIT"), f"SHIELD 거부권 적용 · {risk['summary']}"
+    if executor["status"] == "ERROR":
+        return "HALTED", "모의 체결 비용 검증이 실패했습니다."
+    if executor["status"] != "OBSERVED" or executor["missing"]:
+        return "INSUFFICIENT", "같은 시각의 모의 잔고와 비용 검증이 필요합니다."
+    if executor["metrics"].get("entry_blocked") is not False or executor["metrics"].get("reasons") != []:
+        return "HALTED", "SHIELD와 EXECUTOR의 모의 진입 검토가 일치하지 않습니다."
+    unavailable_roles = [name for name in ("CHART", "ATLAS", "DEVIL") if not rows[name]["verifiable"]]
+    if unavailable_roles:
+        return "INSUFFICIENT", f"{', '.join(unavailable_roles)}의 검토 근거를 확인할 수 없습니다."
+    if conflicts:
+        return "MORE_ANALYSIS", "상승과 하락 의견이 충돌합니다. 표 수로 결정하지 않고 상반된 근거를 재검토합니다."
+    if any(v != "WAIT" for v in votes.values()):
+        return "MORE_ANALYSIS", "방향 의견이 있습니다. 같은 가격에서 나온 근거를 묶고 독립 검증과 비용 차감 결과를 요청합니다."
+    return "WAIT", "검증 가능한 방향 의견이 없어 다음 확정봉까지 관망합니다."
+
+
+def review(opinions):
+    """Summarize, never execute. Missing optional feeds remain explicit abstentions."""
+    rows = _validated_round(opinions)
+    votes, families, missing = {}, {}, {}
+    for name, row in rows.items():
+        votes[name] = Agent(name).vote(row)
+        if row["verifiable"]:
+            families.setdefault(row["family"], []).append(name)
+        if row["missing"]:
+            missing[name] = list(row["missing"])
+    sides = {direction: [name for name, vote in votes.items() if vote == direction]
+             for direction in ("LONG", "SHORT")}
+    conflicts = sides if all(sides.values()) else {}
+    decision, reason = _decision(rows, votes, conflicts)
+    exchanges = []
+    for speaker, target, issue in (
+        ("DEVIL", "CHART", "이 관측에서 추세와 돌파 판단이 무효가 되는 조건은 무엇입니까?"),
+        ("ATLAS", "FLOW", "거래량만으로 수급 방향까지 확인할 수 있습니까?"),
+        ("ATLAS", "SHIELD", "위험 한도에 따른 거부 사유와 재검토 조건은 무엇입니까?"),
+    ):
+        exchanges.extend(_exchange(rows, speaker, target, issue))
+    conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")
+                  for condition in rows[name]["invalid_if"]]
+    if decision in ("INSUFFICIENT", "HALTED"):
+        conditions.append("현재 확정봉, 모의 원장과 위험 검증이 모두 확인되면 다시 검토합니다.")
+    risk = rows["SHIELD"]
+    return dict(frame_id=risk["frame_id"], decision=decision, reason=reason,
+                invalid_if=list(dict.fromkeys(conditions)), votes=votes, families=families,
+                exchanges=exchanges, missing=missing, conflicts=conflicts,
+                shield_veto=risk["metrics"].get("veto") is not False or risk["status"] != "OBSERVED",
+                paper_only=True, orders_enabled=False, entry_blocked=True, used_for_book=False)

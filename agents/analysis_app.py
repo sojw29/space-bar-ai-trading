@@ -1084,11 +1084,14 @@ def handler(research, accounts=None, *, three_dir=None):
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
-                    "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID"
+                    "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID",
+                    "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH"
                 ):
                     return self.reply(400, json.dumps({"reason": str(exc)}).encode(), "application/json")
                 return self.reply(400)
-            except OverflowError:
+            except OverflowError as exc:
+                if self.path == "/api/desk" and str(exc) == "RESEARCH_BUSY":
+                    return self.reply(409, b'{"reason":"RESEARCH_BUSY"}', "application/json")
                 return self.reply(409)
             except (TimeoutError,sqlite3.Error):
                 return self.reply(503)
