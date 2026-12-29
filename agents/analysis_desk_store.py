@@ -5,6 +5,7 @@ from http.cookies import CookieError
 import re
 import sqlite3
 
+from agents import analysis_paper_session as personal
 from agents import analysis_risk_policy as risk
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_roles import ROLES
@@ -32,6 +33,9 @@ def _validate(body):
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0):
         raise ValueError("DESK_REQUEST_INVALID")
+    if action in personal.ACTIONS:
+        personal.validate(body, BASE_FIELDS)
+        return
     if action in risk.ACTIONS:
         if body.keys() != (BASE_FIELDS | {"limits"} if action == "risk_set" else BASE_FIELDS):
             raise ValueError("RISK_INVALID")
@@ -159,7 +163,8 @@ def _analyze(body, report, active):
 
 
 class DeskStore:
-    def __init__(self, accounts):
+    def __init__(self, accounts, *, history=None):
+        self.history = history
         self.accounts = accounts
         self.journal = TeamStore(accounts)
 
@@ -192,22 +197,29 @@ class DeskStore:
         if body["action"] != "view" and not _retry(body, events):
             # A pause, question about a saved opinion, or closure must work
             # during an upstream outage. No new evidence is accepted here.
-            snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS) else report()
+            check = None
+            snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS, "paper_cancel") else report()
             if body["action"] in RESEARCH:
                 _market(snapshot, body, clock=self.accounts.clock)
-            if body["action"] in risk.ACTIONS:
+            if body["action"] in personal.ACTIONS:
+                book = personal.Personal(events)
+                data = book.prepare(body, events, snapshot, int(self.accounts.clock()*1000), self.history)
+                check = book.validate_commit
+            elif body["action"] in risk.ACTIONS:
                 data = risk.change(body, events, report, self.accounts.clock)
             elif body["action"] in (*RESEARCH, *RECORDED):
                 data = research(body, snapshot, events)
             else:
                 data = _analyze(body, snapshot, _active(events))
+                if body["action"] == "submit":
+                    personal.attach_check(data, snapshot, events, int(self.accounts.clock()*1000))
             kind = body["action"].upper()
             if kind == "RISK_RESUME" and data.get("trip"):
                 kind = "RISK_TRIP"
             try:
                 event = self.journal.append(cookie, owner, expected=body["expected"],
                                             request_id=body["request_id"], kind=kind,
-                                            data=data)
+                                            data=data, check=check)
             except OverflowError:
                 # Simultaneous identical requests can have different report
                 # timestamps. Only the already committed command may win.
@@ -222,6 +234,7 @@ class DeskStore:
                 raise risk.ReleaseDenied([committed["data"]["trip"]], recorded=True)
         desk = [e for e in events if e["kind"] in KINDS]
         return dict(owner=owner, version=len(events), total=len(desk), events=desk[-30:],
+                    paper=personal.Personal(events).view(events, int(self.accounts.clock()*1000)),
                     active=_active(desk), team=summary(events), risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,
                     **self.accounts.session_window(expires, created))

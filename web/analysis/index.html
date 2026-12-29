@@ -319,7 +319,7 @@
       <p id="risk-note"></p>
       <details id="risk-panel">
         <summary>위험 한도와 변경 이력</summary>
-        <p>15명 연구팀의 신규 모의 진입 검토에만 적용합니다. 독립 관측 원장과 실제 주문에는 영향이 없습니다.</p>
+        <p>15명 연구팀의 위험 검토와 개인 모의 원장의 신규 진입에 적용합니다. 독립 관측 원장은 별도로 운용합니다.</p>
         <form id="risk-form" autocomplete="off">
           <small>단위는 %이며 0.01부터 각 기본 한도까지 입력할 수 있습니다.</small>
           <div id="risk-limits"></div>
@@ -329,6 +329,43 @@
         <ol id="risk-history"></ol>
       </details>
     </div>
+    <details id="team-paper" hidden>
+      <summary>개인 모의 원장 <span id="paper-status" role="status"></span></summary>
+      <small>BTC / USDT · 개인 연구 전용 · 수동 갱신</small>
+      <p>7인 회의의 상승 결론을 SHIELD와 EXECUTOR가 재검산합니다. 매수는 직접 요청해야 하며, 보호 매도는 원장 갱신 시 자동 예약될 수 있습니다.</p>
+      <div id="paper-proposal"></div>
+      <p id="paper-block" role="status"></p>
+      <div id="paper-buy-options">
+        <label for="paper-mode">모의 매수 방식</label>
+        <div class="paper-select">
+          <select id="paper-mode" disabled>
+            <option value="MARKET">시장가</option>
+            <option value="LIMIT">지정가 · 신호 종가 상한</option>
+          </select>
+        </div>
+        <button id="paper-buy" disabled>모의 매수 요청</button>
+      </div>
+      <div id="paper-pending"></div>
+      <div id="paper-manage">
+        <button id="paper-sync" disabled>모의 원장 갱신</button>
+        <button id="paper-cancel" disabled>잔여 주문 취소</button>
+        <button id="paper-sell" disabled>전량 모의 매도 · 시장가</button>
+      </div>
+      <p id="paper-guide"></p>
+      <details id="paper-terms">
+        <summary>수동 갱신과 보호 매도 조건</summary>
+        <p>주문 대기·보유 중에는 200봉 이내 갱신을 권장합니다. 그보다 긴 공백은 Bybit 공개 관측 원장에서 누락 구간을 검증할 수 있어야 복구됩니다.</p>
+        <p>갱신 중 일일 손실·낙폭 한도 도달, 평균 진입가 대비 −0.6% 또는 +1.8% 도달, 12봉 보유, 변동성 한도 초과, 하락 합의 중 하나라도 확인되면 전량 보호 매도를 예약합니다.</p>
+        <p>예약은 체결을 보장하지 않습니다. 후속 확정봉을 받은 뒤 원장을 다시 갱신해야 체결을 시뮬레이션합니다.</p>
+      </details>
+      <b id="paper-balance-title">모의 잔고 · USDT</b>
+      <small id="paper-asof"></small>
+      <dl id="paper-balance"></dl>
+      <b>최근 완료 성과 · 모의 전량 매도</b>
+      <div id="paper-performance"></div>
+      <b>최근 처리 이력 · 최대 30건</b>
+      <ol id="paper-history"></ol>
+    </details>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
       <button id="desk-retry">다시 확인</button>

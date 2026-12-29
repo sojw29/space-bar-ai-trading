@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 import json
+from math import isclose, isfinite
 from pathlib import Path
 import subprocess
 import sys
@@ -74,6 +75,67 @@ def _paper(report, close, asof):
     return inputs
 
 
+_EXIT_REASONS = ("USER_EXIT", "STOP", "TAKE", "TIME_LIMIT", "DAILY_STOP", "DRAWDOWN_HALT",
+                 "VOLATILITY_VETO", "OPPOSING_CONSENSUS")
+_TRADE_FIELDS = {"submission", "signal_ms", "opened_ms", "closed_ms", "reason",
+                 "gross", "net", "fees", "spread", "slippage"}
+
+
+def verified_outcome(submission, outcome, cutoff):
+    """Verify the compact journal projection again when reading a stored frame."""
+    if not isinstance(outcome, dict) or outcome.keys() != _TRADE_FIELDS | {"sync_seq", "created_ms"}:
+        return False
+    if (submission["kind"] != "SUBMIT" or submission["decision"] != "LONG"
+            or submission["source"] != "BYBIT" or submission["symbol"] != "BTCUSDT"
+            or outcome["reason"] not in _EXIT_REASONS
+            or not all(type(outcome[k]) is int and 0 < outcome[k] < 2**53 for k in
+                       ("submission", "sync_seq", "signal_ms", "opened_ms", "closed_ms", "created_ms"))
+            or not submission["seq"] == outcome["submission"] < outcome["sync_seq"]):
+        return False
+    signal, opened, closed = outcome["signal_ms"], outcome["opened_ms"], outcome["closed_ms"]
+    # One already-open candle is skipped on both sides. A later manual sync
+    # must never make the result visible before its actual journal commit.
+    if (any(stamp % INTERVAL_MS for stamp in (signal, opened, closed))
+            or not signal == submission["close_ms"] <= submission["created_ms"] < signal+INTERVAL_MS
+            or opened < signal + 2*INTERVAL_MS or closed < opened + 2*INTERVAL_MS
+            or not closed <= outcome["created_ms"] < cutoff):
+        return False
+    try:
+        if not all(type(outcome[k]) in (int, float) and isfinite(outcome[k])
+                   for k in ("gross", "net", "fees", "spread", "slippage")):
+            return False
+        costs = (outcome["fees"], outcome["spread"], outcome["slippage"])
+        return min(costs) >= 0 and isclose(outcome["gross"] - sum(costs), outcome["net"],
+                                          rel_tol=1e-12, abs_tol=1e-8)
+    except OverflowError:
+        return False
+
+
+def _attach_outcome(event, submitted, cutoff):
+    item = event["data"]
+    value = item.get("outcome")
+    if (not isinstance(value, dict) or value.keys() != _TRADE_FIELDS
+            or type(value["submission"]) is not int or value["submission"] not in submitted):
+        return
+    row = submitted[value["submission"]]
+    if row is None:
+        return
+    result = dict(value, sync_seq=event["seq"], created_ms=event["created_ms"])
+    if not verified_outcome(row, result, cutoff):
+        return
+    close, asof = item.get("close_ms"), item.get("asof_ms")
+    if (item.get("source") != row["source"] or item.get("symbol") != row["symbol"]
+            or type(close) is not int or close % INTERVAL_MS or type(asof) is not int
+            or not result["closed_ms"] <= close <= asof <= event["created_ms"] < close + INTERVAL_MS):
+        return
+    if "outcome" in row:
+        # Two settlements for the same submission cannot be independent.
+        row.pop("outcome")
+        submitted[row["seq"]] = None
+    else:
+        row["outcome"] = result
+
+
 def frame(report, *, events=(), policy=None):
     """Freeze server-validated BTC candles. No client data or analyst conclusions."""
     if (report["orders_enabled"] is not False or report["paper_only"] is not True
@@ -111,16 +173,26 @@ def frame(report, *, events=(), policy=None):
             inputs["risk"]["policy"] = policy
     # Project only a completed earlier committee's verdict for MEMORY. Never
     # disclose questions, identifiers of accounts, or a current peer's analysis.
-    memory = []
+    memory, submitted = [], {}
     for event in events:
-        if event["kind"] != "SUBMIT" or not 0 < event["created_ms"] < close:
+        if event["kind"] not in ("SUBMIT", "PAPER_SYNC") or type(event.get("created_ms")) is not int:
+            continue
+        if (not 0 < event["created_ms"] < close or type(event.get("seq")) is not int
+                or not isinstance(event.get("data"), dict)):
+            continue
+        if event["kind"] == "PAPER_SYNC":
+            _attach_outcome(event, submitted, min(close, asof))
             continue
         item = event["data"]
-        if (item["source"] == source and item["symbol"] == report["symbol"]
-                and 0 < item["close_ms"] <= event["created_ms"]):
+        if (item.get("source") == source and item.get("symbol") == report["symbol"]
+                and type(item.get("close_ms")) is int and 0 < item["close_ms"] <= event["created_ms"]
+                and isinstance(item.get("rows"), dict) and isinstance(item["rows"].get("COMMANDER"), dict)
+                and item["rows"]["COMMANDER"].get("decision") in ("LONG", "SHORT", "WAIT")):
             memory.append(dict(**_pick(event, "seq", "created_ms", "kind"),
                                **_pick(item, "symbol", "source", "close_ms"),
                                decision=item["rows"]["COMMANDER"]["decision"]))
+            if item.get("status") == "CURRENT":
+                submitted[event["seq"]] = memory[-1]
     if memory:
         inputs["memory"] = memory[-100:]
     frozen = dict(symbol=report["symbol"], source=source,

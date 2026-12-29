@@ -56,10 +56,19 @@ def _invalid():
     return sqlite3.DatabaseError("TEAM_HISTORY_INVALID")
 
 
-def _fits(seq, total, kind, raw):
+_PROTECTIVE = {"PAPER_CANCEL", "PAPER_SYNC", "PAPER_SELL"}
+
+
+def _fits(seq, total, kind, raw, previous_kind=None):
     # Existing accounts may already be at the normal cap. Allow exactly one
     # empty emergency latch beyond it, never analysis or a release.
+    # One bounded reserve for settling or reducing existing exposure. New
+    # entries, extra research and changing limits can never use that space.
+    if kind in _PROTECTIVE:
+        return seq <= MAX_EVENTS + 16 and total <= MAX_TOTAL_BYTES + MAX_EVENT_BYTES
     reserve = int(kind == "RISK_STOP" and raw == "{}")
+    if reserve and previous_kind in _PROTECTIVE:
+        return seq <= MAX_EVENTS + 17 and total <= MAX_TOTAL_BYTES + MAX_EVENT_BYTES + 2
     return seq <= MAX_EVENTS + reserve and total <= MAX_TOTAL_BYTES + 2 * reserve
 
 
@@ -119,7 +128,7 @@ class TeamStore:
             except (ValueError, OverflowError, RecursionError):
                 raise _invalid() from None
             total += size
-            if (canonical != raw or not _fits(seq, total, kind, raw)
+            if (canonical != raw or not _fits(seq, total, kind, raw, events[-1]["kind"] if events else None)
                     or digest != _digest(previous, seq, request_id, kind, stamp, raw)):
                 raise _invalid()
             events.append(dict(seq=seq, kind=kind, data=data, request_id=request_id,
@@ -142,7 +151,7 @@ class TeamStore:
             window, _ = self._authorize(db, cookie, owner)
             return self._verified(db, owner, window)[0]
 
-    def append(self, cookie, owner, *, expected: int, request_id: str, kind: str, data: dict):
+    def append(self, cookie, owner, *, expected: int, request_id: str, kind: str, data: dict, check=None):
         """Compare against the last observed seq. Exact retries return the original event."""
         with self.accounts._writer() as (db, _):
             window, session = self._authorize(db, cookie, owner)
@@ -158,7 +167,8 @@ class TeamStore:
                     return event
             if expected != len(events):
                 raise OverflowError("TEAM_VERSION_CONFLICT")
-            if not _fits(expected + 1, total + size, kind, raw):
+            prior_kind = events[-1]["kind"] if events else None
+            if not _fits(expected + 1, total + size, kind, raw, prior_kind):
                 raise OverflowError("TEAM_CAPACITY")
             # A blocked SQLite writer can cross a close while waiting. Never
             # release the latch using a clearance that has since expired.
@@ -167,6 +177,13 @@ class TeamStore:
                     and data["close_ms"] <= data["asof_ms"] <= now < data["close_ms"] + INTERVAL_MS):
                 raise ValueError("RISK_RESUME_BLOCKED")
             seq = expected + 1
+            if check is not None:
+                check(dict(seq=seq, kind=kind, data=json.loads(raw), created_ms=now))
+                # A large catch-up can cross a boundary even after the
+                # writer acquired its lock. Do not backdate a new intent.
+                finished = int(self.accounts.clock() * 1000)
+                if finished < now or finished // INTERVAL_MS != now // INTERVAL_MS:
+                    raise ValueError("PAPER_STALE")
             digest = _digest(previous, seq, request_id, kind, now, raw)
             db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)
                           VALUES(?,?,?,?,?,?,?)""", (owner, seq, kind, raw, request_id, now, digest))

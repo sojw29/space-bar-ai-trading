@@ -86,6 +86,38 @@
 #risk-set{width:100%}
 #risk-history{padding:0;list-style:none;margin:5px 0}
 #risk-history li{border-top:1px solid #365576;padding:8px 0}
+#team-paper{margin-top:10px;border:1px solid #365576;border-radius:12px;padding:0 12px;background:#14253b;font-size:13px}
+#team-paper summary{padding:13px 0;min-height:44px;cursor:pointer;font-weight:700}
+#paper-status{display:inline-block;margin-left:6px;color:var(--signal)}
+#team-paper #paper-block{color:#ffce87}
+#team-paper small{display:block}
+#paper-proposal,#paper-pending:not(:empty){margin:10px 0;padding:10px 12px;background:#0c192b;border-radius:9px}
+#paper-buy-options{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:12px 0}
+#paper-buy-options label{color:var(--soft)}
+.paper-select{position:relative}
+.paper-select:after{content:"";position:absolute;top:16px;right:15px;width:7px;height:7px;border:solid var(--soft);border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none}
+#paper-buy-options #paper-mode{appearance:none;-webkit-appearance:none;width:100%;min-width:0;font-size:16px;
+  padding:8px 34px 8px 10px;background:#0c192b;color:#eff7ff;border-color:#3d5877}
+#paper-buy-options #paper-mode:disabled{color:var(--soft);-webkit-text-fill-color:currentColor;opacity:1}
+#paper-manage{display:flex;gap:6px;flex-wrap:wrap}
+#paper-manage button{flex:auto;min-width:0}
+#team-paper button,#desk-content #paper-open{font-size:13px;padding:8px;cursor:pointer}
+#desk-content #paper-open{width:100%;margin:6px 0 10px;color:var(--signal)}
+#team-paper :disabled{cursor:default}
+#team-paper :is(#paper-buy,#paper-sync):enabled{background:var(--signal);color:#092736;border-color:transparent}
+#team-paper #paper-cancel{color:#ffb3b9}
+#team-paper #paper-terms summary,#paper-performance summary{color:#b7d5ff;padding:12px 0}
+#paper-balance-title{display:block;border-top:1px solid #365576;margin-top:8px;padding-top:14px}
+#paper-balance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;margin:8px 0 14px;background:var(--line);border-radius:9px;overflow:hidden}
+#paper-balance div{padding:9px;background:#0c192b}
+#paper-balance dd{margin:1px 0;font-weight:650;font-size:15px;font-variant-numeric:tabular-nums}
+#paper-performance{margin:8px 0 16px}
+#paper-performance .paper-result{background:#0c192b;border-radius:9px;padding:12px;margin-top:6px;font-variant-numeric:tabular-nums}
+#paper-performance strong{display:block;font-size:16px;line-height:1.5;margin:6px 0}
+#paper-performance .gain{color:var(--signal)}
+#paper-performance .loss{color:#ffb3b9}
+#paper-history{list-style:none;margin:8px 0;padding:0}
+#paper-history li{padding:8px 0;border-top:1px solid var(--line)}
 #team-conclusion{background:var(--card);border:1px solid #365576;border-radius:12px;padding:12px 14px;margin-bottom:8px}
 #team-conclusion h3{color:var(--signal);font-size:19px}
 #team-conclusion small{display:block}

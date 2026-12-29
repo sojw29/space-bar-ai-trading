@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import re
 
 from agents.analysis_news import headline_lists
-from agents.analysis_team import finding, unavailable
+from agents.analysis_team import finding, unavailable, verified_outcome
 from agents.analysis_team_controls import _check_book
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.news_event_clustering_v136 import cluster
@@ -153,16 +153,19 @@ def _memory(obs):
     if not isinstance(records, list):
         return unavailable("과거 기록의 형식을 검증할 수 없습니다.")
     cutoff = min(obs["asof_ms"], obs["close_ms"])
+    fields = {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
     usable = {}
     for row in records:
         if (not isinstance(row, dict)
-                or row.keys() != {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
+                or row.keys() not in (fields, fields | {"outcome"})
                 or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
                 or row["kind"] not in ("CONVENE", "RUN", "ASK", "SUBMIT")
                 or row["decision"] not in (None, "LONG", "SHORT", "WAIT")
                 or not all(type(row[k]) is int and row[k] > 0 for k in ("seq", "close_ms", "created_ms"))
                 or row["close_ms"] % INTERVAL_MS or not row["close_ms"] <= row["created_ms"] < cutoff):
             continue
+        if "outcome" in row and not verified_outcome(row, row["outcome"], cutoff):
+            row = {k: row[k] for k in fields}
         if row["seq"] in usable and usable[row["seq"]] != row:
             return unavailable("기록 순번이 충돌해 원장 재검증이 필요합니다.", error=True)
         usable[row["seq"]] = row
@@ -179,9 +182,25 @@ def _memory(obs):
     if submitted:
         label = {"LONG": "상승", "SHORT": "하락", "WAIT": "관망"}[latest["decision"]]
         evidence.append(f'마지막으로 제출한 최종 의견은 {label}입니다.')
-    return finding(f'기존 기록 {len(previous)}건에서 서로 다른 마감 봉 {close_count}개를 확인했습니다.',
-                   metrics=dict(records=len(previous), closes=close_count, submissions=len(submitted),
-                                reference_seq=latest["seq"]), evidence=evidence,
+    metrics = dict(records=len(previous), closes=close_count, submissions=len(submitted), reference_seq=latest["seq"])
+    summary = f'기존 기록 {len(previous)}건에서 서로 다른 마감 봉 {close_count}개를 확인했습니다.'
+    outcomes = [row["outcome"] for row in submitted if "outcome" in row]
+    if outcomes:
+        last = max(outcomes, key=lambda x: (x["closed_ms"], x["sync_seq"]))
+        cost = last["fees"] + last["spread"] + last["slippage"]
+        if last["gross"] < 0:
+            driver, why = "PRICE_LOSS", "가격 하락으로 비용 반영 전부터 손실이 났습니다."
+        elif last["net"] < 0:
+            driver, why = "COST_LOSS", "수수료와 가격 충격의 합계가 가격 변동 이익을 넘어 손실이 났습니다."
+        elif last["net"] > 0:
+            driver, why = "PRICE_GAIN", "가격 상승 이익이 비용을 넘었습니다."
+        else:
+            driver, why = "FLAT", "비용 반영 후 손익이 0입니다."
+        metrics.update(paper_outcomes=len(outcomes), paper_last=dict(last, cost=cost, driver=driver))
+        summary += f' 최근 개인 모의 청산은 회의 제출 {last["submission"]}번의 순손익 {last["net"]:+.8g} USDT입니다.'
+        evidence.append(f'회의 제출 {last["submission"]}번 · 개인 모의 청산 기록 {last["sync_seq"]}번 · '
+                        f'비용 전 {last["gross"]:+.8g}, 비용 {cost:.8g}, 비용 후 {last["net"]:+.8g} USDT. {why}')
+    return finding(summary, metrics=metrics, evidence=evidence,
                    counter=["같은 봉의 반복 기록을 독립적인 판단으로 집계할 수 없습니다."],
                    scenarios=["이전 제출 의견의 근거와 현재 자료를 대조하세요." if submitted else
                               "최종 제출 기록을 확인한 뒤 이전 회의와 비교하세요."],

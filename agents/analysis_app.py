@@ -331,6 +331,24 @@ class Research:
         self.audit_until = None
         self.review_rows = None
 
+    def paper_history(self, prior, bars):
+        """Only the reconciled local Bybit journal may bridge a private paper gap."""
+        with self.lock:
+            book = self.observations.get("bybit")
+            now = self.clock()
+        if (not self.public or not book or book.get("close_ms") != bars[-1]["timestamp_ms"] + INTERVAL_MS
+                or observation_status(book, now)["status"] != "CURRENT"):
+            return None
+        known = {b["timestamp_ms"]: b for b in prior}
+        joined, evidence = restore_history(book, now, known, self.history, bars)
+        if not evidence:
+            return None
+        bridge = [r for t, r in joined.items() if prior[-1]["timestamp_ms"] < t < bars[0]["timestamp_ms"]]
+        _, rows, direct = book["_daily_rows"]
+        indirect = sum(i not in direct for i, r in enumerate(rows)
+                       if prior[-1]["timestamp_ms"] < r["timestamp_ms"] < bars[0]["timestamp_ms"])
+        return bridge, indirect
+
     def observed_window(self, provider, now):
         with self.lock:
             return self._observed_window_locked(provider, now)
@@ -936,7 +954,7 @@ def desk_summary(report, archive_checked):
 
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
-    private = DeskStore(accounts) if accounts is not None else None
+    private = DeskStore(accounts, history=getattr(research, "paper_history", None)) if accounts else None
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.
     files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
@@ -1087,6 +1105,8 @@ def handler(research, accounts=None, *, three_dir=None):
                 return self.reply(400, content, "application/json")
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
+                    "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
+                    "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
                     "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID",
                     "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH", "RESEARCH_PAUSED",
