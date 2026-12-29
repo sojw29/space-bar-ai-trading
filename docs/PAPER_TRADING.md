@@ -88,3 +88,9 @@ python -m agents.paper_room_filter_trial restore "$d/plan.json" "$plan" "$d/prot
 ### 비교 종목과 모의 원장 분리
 
 ETHUSDT·SOLUSDT와 OKX 비교는 15인 연구 경로로만 들어간다. 기존 개인 원장과 모의 승인 경로의 거래 대상은 Bybit BTCUSDT로 고정된다. 회의 중 종목 비교, 질문, 재검산으로 신규 주문이나 체결이 생기지 않는다. 선등록 필터 시험에서 고정한 분석 모듈과 후보 함수도 변경하지 않았다.
+
+### 체결 관측과 모의 체결의 분리
+
+Bybit 공개 체결 표본은 WHALE과 FLOW의 비공개 연구 입력이다. 사용자 모의 주문이나 개인 원장의 체결로 기록하지 않는다. 가격과 체결량으로 모의 주문을 소급 체결하지도 않는다. EFFR와 SOFR는 NOVA의 거시 관측에만 사용한다. 개인 모의 체결 비용, SHIELD 한도와 기존 7인 회의의 주문 심사 경로는 그대로다.
+
+[통합 시험](../tests/test_paper_room_source_frame.py)과 [브라우저 시험](../tests/analysis_sources_browser.py)은 보조 자료가 있는 회의와 없는 회의의 원장 사용 여부, 주문 권한과 모의 내역을 대조한다.

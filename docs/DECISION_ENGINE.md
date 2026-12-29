@@ -144,3 +144,7 @@ PYTHONPATH=.:tests python -m unittest test_paper_room test_paper_room_advisors \
 ### 비교 자료의 판단 범위
 
 HUNTER의 종목 순위는 최근 5봉 가격 변화의 순서다. 후보 조건은 방향과 무관하다. FLOW의 종가 차이는 거래소 간 비교에만 사용한다. 두 역할은 기존 PRICE·VOLUME 근거 분류와 PARTIAL·WAIT를 유지한다. 새 입력으로 찬성표가 늘어나거나 SHIELD의 자료 요구가 완화되지 않는다. 기존 V26 투표와 사전 등록 필터는 별도 경로에서 원래 BTC 입력만 사용한다.
+
+### 보조 자료로 의결권이 늘어나지 않는지 확인
+
+NOVA의 공식 금리 관측은 `MACRO`로 분류한다. 같은 체결 표본을 받은 WHALE·FLOW는 `VOLUME`에 함께 묶고, 입력 식별자가 다르면 검토를 거부한다. 부분 자료의 방향은 모두 `WAIT`다. 표본의 큰 거래와 매수·매도 집계가 같은 방향을 가리켜도 투표 가중치는 늘지 않는다. [원본 비교 시험](../tests/test_paper_room_source_frame.py)에서 같은 BTC 봉과 원장에 대해 금리·체결 자료 추가 전후의 역할별 투표, 최종 결론, 거부권, 신규 진입 차단과 원장 사용 여부를 대조했다.

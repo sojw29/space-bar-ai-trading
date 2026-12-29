@@ -92,3 +92,7 @@ PYTHONPATH=.:tests python -m unittest test_paper_room_risk_controls test_paper_r
 ### 보조 시세가 늦거나 누락된 경우
 
 기존 Bybit BTCUSDT의 위험 원장과 조사 시점이 일치해야 한다. ETH·SOL 가격이나 OKX BTC 자료를 근거로 누락된 원장을 채우지 않는다. 보조 시세의 429와 공급자 대기 시간은 서버 내 Bybit 차트 수집에도 반영하며 로컬 검증 자료의 사용은 유지한다. 순위가 높아도 주문 권한은 부여되지 않는다. [시계·원본·역할 경계 검사](../tests/test_paper_room_peer_frame.py)와 [수집 오류 검사](../tests/test_paper_room_peers.py)를 분리했다.
+
+### 공개 금리와 체결 자료의 격리
+
+[수집기 경계 시험](../tests/test_paper_room_sources.py)에서 HTTP 429와 Bybit 제공자 요청 제한에 최소 한 봉의 대기를 적용했다. 503의 유효한 Retry-After도 준수한다. Bybit 체결과 BTC·ETH·SOL 비교는 서버 안에서 대기를 공유하고, 뉴욕 연은의 대기는 다른 공급원에 적용하지 않는다. 연결 실패·검증 실패·표본 없음·만료를 구분한다. `/api/analysis`는 수신 상태만 내보내며 개인 회의 입력과 체결 행을 반환하지 않는다. 자료가 없으면 해당 전문 역할은 확인한 사실만 보고한다. SHIELD의 필수 자료 누락과 위험 한도 초과 시 진입 차단은 유지한다.
