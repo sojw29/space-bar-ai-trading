@@ -79,10 +79,17 @@ def _track(orders, paper, event, meta, grades, now):
         current = orders[-1]
         history = [r for r in reversed(book["history"]) if r["seq"] == current["seq"]]
         _require(len(history) <= 4 and history[:len(current["history"])] == current["history"])
-        current["history"] = history
+        # A backfilled bar can precede the actual receipt by hours. Track the
+        # event that made this order state observable, not the latest query.
+        status = None
         if pending and pending["seq"] == current["seq"]:
+            status = "SETTLE_FIRST" if paper.cancel_due else pending["status"]
+        if status != current["status"] or current["history"] != history:
+            current.update(event_seq=event["seq"], recorded_ms=event["created_ms"])
+        current["history"] = history
+        if status:
             current["remaining"] = pending["remaining"]
-            current["status"] = "SETTLE_FIRST" if paper.cancel_due else pending["status"]
+            current["status"] = status
             return
         _require(history and history[-1]["status"] in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED"))
         current["status"] = history[-1]["status"]
@@ -94,6 +101,7 @@ def _track(orders, paper, event, meta, grades, now):
         _require(meta and pending["seq"] == event["seq"] and pending["created_ms"] == event["created_ms"])
         exit_reason = paper.exit_reason if pending["side"] == "SELL" else None
         orders.append(dict(pending, submission=meta["seq"], signal_ms=meta["close_ms"],
+                           event_seq=event["seq"], recorded_ms=event["created_ms"],
                            exit_reason=exit_reason, history=[], **_grade(meta, grades.get(meta["seq"]), now)))
 
 
@@ -182,6 +190,45 @@ def review(events, now):
 def order_review(events, now):
     """All simulated orders, including never-filled and still open orders."""
     try:
-        return _replay(events, now, include_orders=True)
+        result = _replay(events, now, include_orders=True)
+        for order in result["items"]:
+            del order["event_seq"], order["recorded_ms"]
+        return result
     except _ERRORS:
         raise ValueError("ORDER_REVIEW_INVALID") from None
+
+
+def entry_receipts(events, cutoff):
+    """Reconcile a strict journal prefix for research only. No raw fills leave this function."""
+    try:
+        prefix = []
+        for event in events:
+            _require(_positive(event["created_ms"]))
+            if event["created_ms"] >= cutoff:
+                break
+            prefix.append(event)
+        if not any(e["kind"] == "PAPER_BUY" for e in prefix):
+            return {}
+        orders = _replay(prefix, cutoff-1, include_orders=True)["items"]
+        receipts = {}
+        for order in orders:
+            if order["side"] != "BUY":
+                continue
+            submission = order["submission"]
+            _require(submission not in receipts)
+            history = order["history"]
+            last = history[-1] if history else None
+            detail = {k: order[k] for k in ("seq", "created_ms", "quantity", "remaining", "status",
+                                            "event_seq", "recorded_ms")}
+            # The last partial lot uses the engine's exact outstanding quantity.
+            # Summing the lots separately may overshoot that order by one ULP.
+            filled = order["quantity"] if order["status"] == "FILLED" else sum(r["quantity"] for r in history)
+            receipts[submission] = dict(detail, mode="MARKET" if order["limit"] is None else "LIMIT",
+                                        filled=filled,
+                                        fees=sum(r["fee"] for r in history),
+                                        reason=last["reason"] if last else None,
+                                        at_ms=last["at_ms"] if last else order["created_ms"])
+        return receipts
+    except _ERRORS:
+        # An unverified optional source must not block research or a protective exit.
+        return {}

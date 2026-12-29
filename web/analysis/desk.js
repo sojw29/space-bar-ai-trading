@@ -399,6 +399,38 @@ const activeOrder=r=>['OPEN','PARTIAL','SETTLE_FIRST'].includes(r.status)
 const totalOf=(order,key)=>order.history.reduce((sum,h)=>sum+h[key],0)
 const near=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b))
 
+// This is the buy as it was known before the meeting, never the current book.
+function priorEntry(opinion,roundSeq) {
+  const {entry_count:count,entry_last:r}=opinion.metrics
+  const fields=['seq','submission','signal_ms','created_ms','mode','status','quantity','filled','remaining',
+    'fees','reason','at_ms','event_seq','recorded_ms']
+  if (opinion.agent!=='MEMORY' || opinion.source!=='BYBIT' || opinion.verifiable!==true || !exact(r,fields) ||
+      ![count,r.seq,r.submission,r.event_seq].every(n=>Number.isSafeInteger(n) && n>0) ||
+      count>r.seq || r.submission>=r.seq || r.seq>r.event_seq || r.event_seq>=roundSeq ||
+      ![r.signal_ms,r.created_ms,r.at_ms,r.recorded_ms].every(reportInstant) ||
+      r.signal_ms%300000 || r.created_ms<r.signal_ms || r.created_ms>=r.signal_ms+300000 ||
+      r.at_ms<r.created_ms || r.at_ms>r.recorded_ms || r.at_ms>r.signal_ms+1200000 ||
+      r.recorded_ms>=Math.min(opinion.asof_ms,opinion.close_ms) ||
+      !['MARKET','LIMIT'].includes(r.mode) || !code(paperStatuses,r.status) ||
+      ![r.quantity,r.filled,r.remaining,r.fees].every(n=>Number.isFinite(n) && n>=0) ||
+      !r.quantity || r.filled>r.quantity || r.remaining>r.quantity ||
+      Math.abs(r.filled+r.remaining-r.quantity)>1e-12*r.quantity ||
+      (r.filled>0)!==(r.fees>0) || (r.filled && r.at_ms<r.signal_ms+600000) ||
+      (r.status==='FILLED')!==(r.remaining===0) || (r.status==='FILLED')!==(r.filled===r.quantity)) return null
+  if (r.status==='OPEN') return !r.filled && r.reason===null && r.at_ms===r.created_ms &&
+    r.recorded_ms===r.created_ms && r.event_seq===r.seq?r:null
+  if (r.event_seq===r.seq) return null
+  if (r.status==='SETTLE_FIRST') {
+    if (r.recorded_ms<Math.max(r.signal_ms+600000,r.at_ms+300000)) return null
+    if (!r.filled) return r.reason===null && r.at_ms===r.created_ms?r:null
+  }
+  if (r.status==='CANCELLED') return r.reason!=='USER_EXIT' && cancelReasons.includes(r.reason)?r:null
+  if (r.status==='EXPIRED') return r.reason==='TTL' && r.at_ms===r.signal_ms+1200000?r:null
+  if (r.at_ms%300000 || r.at_ms<r.signal_ms+600000) return null
+  if (r.status==='REJECTED') return ['EXPOSURE_REJECTED','DAILY_STOP','DRAWDOWN_HALT'].includes(r.reason)?r:null
+  return r.filled>0 && r.reason===r.mode?r:null
+}
+
 function validOrderHistory(r,asof) {
   if (!Array.isArray(r.history) || r.history.length>4) return false
   let previous=r.created_ms
@@ -685,9 +717,22 @@ function add(parent,tag,text,cls) {
   parent.append(node)
   return node
 }
+function speechText(parent,text) {
+  const body=add(parent,'p')
+  if (typeof text!=='string') return
+  // Keep the exact, searchable text while grouping each quantity with its unit.
+  const amount=/(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?/g
+  let start=0
+  for (const match of text.matchAll(amount)) {
+    body.append(text.slice(start,match.index))
+    add(body,'span',match[0],'answer-amount')
+    start=match.index+match[0].length
+  }
+  body.append(text.slice(start))
+}
 function answerText(parent,{answer,reference}) {
   const suffix='의견 ID '+reference
-  add(parent,'p',answer.endsWith(suffix)?answer.slice(0,-suffix.length).trimEnd():answer)
+  speechText(parent,answer.endsWith(suffix)?answer.slice(0,-suffix.length).trimEnd():answer)
   add(parent,'small','참조 의견 · '+reference.slice(0,12))
 }
 function id() {
@@ -1339,11 +1384,52 @@ export function createDesk({time,decision,refresh}) {
     }
     const values=Object.hasOwn(baseKeys,agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
-      if (key==='universe' || key==='peer') continue
+      if (key==='universe' || key==='peer' || key==='entry_last' || key==='entry_count') continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
     if (!list.childElementCount) list.remove()
+  }
+  function memoryEntry(parent,opinion,saved) {
+    const entry=priorEntry(opinion,saved.seq)
+    if (!entry) return
+    const panel=add(parent,'div',null,'source-report')
+    panel.id='memory-entry'
+    panel.dataset.status=entry.status
+    add(panel,'small','회의 전 모의 매수 '+opinion.metrics.entry_count+'건 중 마지막 기록')
+    add(panel,'b','매수 #'+entry.seq+' · 7인 제출 #'+entry.submission)
+    const partial=entry.filled>0 && entry.remaining>0 && !activeOrder(entry)
+    const result=entry.status==='FILLED'?'전량 체결':(partial?'부분 체결 후 잔량 ':'')+paperStatuses[entry.status]
+    add(panel,'strong',explainPaper(entry.mode)+' · '+result)
+    const stats=add(panel,'dl')
+    const row=(label,value)=>{
+      const pair=add(stats,'div')
+      add(pair,'dt',label)
+      add(pair,'dd',value)
+    }
+    const residual={CANCELLED:'취소 잔량',EXPIRED:'만료 잔량',REJECTED:'거절 잔량'}[entry.status]||'미체결 잔량'
+    row('주문 수량',display(entry.quantity)+' BTC')
+    row('체결 수량',display(entry.filled)+' BTC')
+    row(residual,display(entry.remaining)+' BTC')
+    row('매수 수수료',display(entry.fees)+' USDT')
+    if (entry.reason) row('처리 사유',explainPaper(entry.reason))
+    row('신호 봉 마감',stamp(entry.signal_ms))
+    row('매수 요청',stamp(entry.created_ms))
+    if (entry.reason) row('마지막 처리',stamp(entry.at_ms))
+    row('상태 기록 #'+entry.event_seq,stamp(entry.recorded_ms))
+    add(panel,'small','매수 주문의 처리 기록입니다. 이후 매도와 현재 보유량은 개인 모의 원장에서 확인하세요.')
+    if (!briefData) return
+    const ask=add(panel,'button','MEMORY에 질문 준비')
+    ask.id='memory-entry-ask'
+    ask.type='button'
+    ask.setAttribute('aria-controls','brief-form')
+    ask.setAttribute('aria-describedby','memory-entry-hint')
+    add(panel,'small','질문을 미리 채웁니다. 확인 후 직접 보내세요.').id='memory-entry-hint'
+    ask.onclick=event=>{
+      if (!event.isTrusted || !ask.isConnected || ask.disabled || study()?.seq!==saved.seq ||
+          briefData?.rounds[0]?.seq!==saved.seq || document.hidden || !dialog.open) return
+      openBrief({agent:'MEMORY',question:'이 회의 이전의 마지막 모의 매수 주문은 어떻게 처리됐어?'})
+    }
   }
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
@@ -1614,7 +1700,7 @@ export function createDesk({time,decision,refresh}) {
       for (const exchange of review.exchanges) {
         const speech=add(debate,'div',null,'desk-speech')
         add(speech,'b',exchange.speaker+' → '+exchange.target)
-        add(speech,'p',exchange.text)
+        speechText(speech,exchange.text)
         if (exchange.reference) add(speech,'small','참조 의견 · '+exchange.reference.slice(0,12))
       }
     }
@@ -1648,6 +1734,7 @@ export function createDesk({time,decision,refresh}) {
       add(heading,'span',findings[r.status],r.status)
       add(item,'p',r.task)
       add(item,'b',decision[r.direction]+' · '+r.summary,'desk-verdict')
+      if (r.agent==='MEMORY') memoryEntry(item,r,saved)
       teamMetrics(item,r)
       teamSources(item,r)
       teamPeers(item,r)
@@ -1860,6 +1947,8 @@ export function createDesk({time,decision,refresh}) {
       rendered=key
       drawContent()
     }
+    const ask=$('memory-entry-ask')
+    if (ask) ask.disabled=!!op || !!access || !saved || saved.paused || !briefData?.rounds[0]?.remaining
   }
   function choose(name,view) {
     draft=null

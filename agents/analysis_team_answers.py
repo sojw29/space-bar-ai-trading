@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import re
 
+from agents import analysis_entry_memory as entries
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
 from agents.analysis_team_roles import ROLES
@@ -277,6 +278,23 @@ def _reply(data, row, task, text, review, parent):
     agent = ResearchAgent(name) if "trades" in row["input_ids"] else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
+    if task == "ASK" and name == "MEMORY" and entries.query(text):
+        entry = row["metrics"].get("entry_last")
+        if row["status"] == "ERROR":
+            parts.append("저장된 주문 근거를 검증하지 못했습니다. 모의 주문 회고에서 원장을 다시 확인하세요.")
+        elif entry is None:
+            parts.append("이 회의가 참조한 기록에서 확인 가능한 개인 모의 매수 주문이 없습니다. "
+                         "전체 이력은 모의 주문 회고에서 확인하세요.")
+        else:
+            records = data.get("frame", {}).get("inputs", {}).get("memory", [])
+            if (not row["verifiable"] or row["input_ids"].get("memory") != identity(records)
+                    or not entries.matches(records, row)
+                    or entries.describe(entry) not in row["evidence"]):
+                raise ValueError("RESEARCH_REPLAY_MISMATCH")
+            parts.extend(("이 회의가 참조한 기록 중 기준 봉 마감 전 마지막 매수입니다.", entries.describe(entry),
+                          "미체결분에는 손익을 매기지 않습니다. 이후 상태는 모의 주문 회고에서 확인하세요."))
+        return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                    answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and personal_fill(text):
         parts.append("개인 모의 주문과 체결 여부는 연구 탭의 개인 모의 원장에서 확인하세요. "
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")

@@ -34,6 +34,13 @@ def frame(report, *, events=(), policy=None):
     if events:
         from agents.analysis_review_memory import attach
         attach(frozen, events)
+        retained = {r["seq"]: r for r in frozen["inputs"].get("memory", ())
+                    if r["kind"] == "SUBMIT" and r["decision"] == "LONG"}
+        if retained:
+            from agents.analysis_trade_review import entry_receipts
+            for seq, order in entry_receipts(events, min(frozen["close_ms"], frozen["asof_ms"])).items():
+                if seq in retained:
+                    retained[seq]["entry_order"] = order
     peers = peers if type(peers) is dict else {}
     close, asof = frozen["close_ms"], frozen["asof_ms"]
     previous = {}

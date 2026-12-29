@@ -7,6 +7,7 @@ adapter receives no account, transcript, market data or execution tools.
 import re
 from typing import Protocol
 
+from agents import analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_team_answers import CHANNELS, TASKS, personal_fill, meeting_query
 from agents.analysis_team_roles import ROLES
@@ -103,6 +104,8 @@ def route(question, *, provider: TopicClassifier | None = None):
     if name in NAMES and (name not in ROLES or "7인" in text or "V26" in text):
         return dict(view="LEGACY", agent=name)
     peer = "HUNTER" if other or "상대강도" in text else "FLOW" if "OKX" in text else None
+    if name in (None, "MEMORY") and entries.query(text):
+        return _brief("MEMORY", "ASK")
     # Public taker volume cannot establish the user's private order status.
     if personal_fill(text):
         return dict(view="PAPER")

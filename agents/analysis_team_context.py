@@ -149,6 +149,7 @@ def _secretary(obs, news):
 
 
 def _memory(obs):
+    from agents import analysis_entry_memory as entries
     from agents.analysis_audit_stats import coverage, valid_memory
     from agents.analysis_review_memory import describe, matches, valid as valid_review
 
@@ -159,6 +160,11 @@ def _memory(obs):
     fields = {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
     usable, audits, batches, reviews = {}, {}, {}, {}
     for row in records:
+        has_entry = isinstance(row, dict) and "entry_order" in row
+        if has_entry and (obs["status"] != "CURRENT" or not entries.valid(row, cutoff)
+                          or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
+                          or row.keys() - fields - {"entry_order", "outcome"}):
+            return unavailable("과거 매수 주문과 제출 기록이 일치하지 않습니다.", error=True)
         if isinstance(row, dict) and row.get("kind") == "REVIEW":
             if (obs["status"] != "CURRENT" or not valid_review(row, cutoff)
                     or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]):
@@ -177,7 +183,7 @@ def _memory(obs):
                 return unavailable("같은 회차의 평가 기록이 충돌해 재검증이 필요합니다.", error=True)
             continue
         if (not isinstance(row, dict)
-                or row.keys() not in (fields, fields | {"outcome"})
+                or row.keys() - fields - {"outcome", "entry_order"} or not fields <= row.keys()
                 or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
                 or row["kind"] not in ("CONVENE", "RUN", "ASK", "SUBMIT")
                 or row["decision"] not in (None, "LONG", "SHORT", "WAIT")
@@ -185,7 +191,14 @@ def _memory(obs):
                 or row["close_ms"] % INTERVAL_MS or not row["close_ms"] <= row["created_ms"] < cutoff):
             continue
         if "outcome" in row and not verified_outcome(row, row["outcome"], cutoff):
-            row = {k: row[k] for k in fields}
+            row = {k: v for k, v in row.items() if k != "outcome"}
+        if has_entry and "outcome" in row:
+            order, settlement = row["entry_order"], row["outcome"]
+            if (not order["filled"] or order["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST")
+                    or order["event_seq"] >= settlement["sync_seq"]
+                    or order["recorded_ms"] > settlement["created_ms"]
+                    or order["fees"] > settlement["fees"] + 1e-8):
+                return unavailable("매수 주문과 전량 청산 기록이 일치하지 않습니다.", error=True)
         if row["seq"] in usable and usable[row["seq"]] != row:
             return unavailable("기록 순번이 충돌해 원장 재검증이 필요합니다.", error=True)
         usable[row["seq"]] = row
@@ -232,6 +245,15 @@ def _memory(obs):
         metrics.update(details)
         evidence.extend(facts)
         summary += f' 종료한 15인 검토는 {len(reviews)}건입니다.'
+    buys = [dict(row["entry_order"], submission=row["seq"], signal_ms=row["close_ms"])
+            for row in submitted if "entry_order" in row]
+    if buys:
+        if len({r["seq"] for r in buys}) != len(buys) or any(r["seq"] in usable for r in buys):
+            return unavailable("매수 주문 번호가 다른 원장 기록과 충돌합니다.", error=True)
+        entry = max(buys, key=lambda r: r["seq"])
+        metrics.update(entry_count=len(buys), entry_last=entry)
+        evidence.append(entries.describe(entry))
+        summary += f' 기준 봉 마감 전 확인한 최근 모의 매수는 주문 #{entry["seq"]}입니다.'
     outcomes = [row["outcome"] for row in submitted if "outcome" in row]
     if outcomes:
         last = max(outcomes, key=lambda x: (x["closed_ms"], x["sync_seq"]))

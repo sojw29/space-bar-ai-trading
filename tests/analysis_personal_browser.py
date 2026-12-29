@@ -1,5 +1,6 @@
 """Exercise private paper requests with a real local observer and synthetic BTC bars."""
 from datetime import timedelta
+import json
 import os
 import sys
 from pathlib import Path
@@ -163,7 +164,7 @@ def exercise(browser, mobile, folder, capture=None):
                     if seq is not None:
                         expect(q("#order-export")).to_be_hidden()
 
-                def request(action):
+                def request(action, *, full=False):
                     selector = "#"+action.replace("_","-") if action.startswith(("paper_","risk_")) else "#desk-"+action
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"]==action, timeout=32000) as reply:
@@ -177,9 +178,106 @@ def exercise(browser, mobile, folder, capture=None):
                             fields.update(("submission","mode"))
                             assert result.request.post_data_json["mode"]==mode
                         assert set(result.request.post_data_json)==fields
-                    book = result.json()["paper"]
+                    response = result.json()
+                    book = response["paper"]
                     assert book["paper_only"] and not book["orders_enabled"]
-                    return book
+                    return response if full else book
+
+                def question_about_entry(research, order, event_seq):
+                    team = research["team"]
+                    opinion, = [r for r in team["opinions"] if r["agent"]=="MEMORY"]
+                    assert opinion["metrics"]["entry_count"]==1
+                    entry = opinion["metrics"]["entry_last"]
+                    for key in ("seq","submission","signal_ms","created_ms","status","quantity","remaining"):
+                        assert entry[key]==order[key]
+                    assert entry["mode"]==mode and entry["event_seq"]==event_seq
+                    assert entry["at_ms"]==order["history"][-1]["at_ms"]<=entry["recorded_ms"]<team["close_ms"]
+                    assert entry["filled"]==sum(f["quantity"] for f in order["history"])
+                    assert entry["fees"]==sum(f["fee"] for f in order["history"])
+                    assert all("entry_last" not in r["metrics"] for r in team["opinions"] if r!=opinion)
+                    card = q("#memory-entry")
+                    expect(card).to_have_attribute("data-status",entry["status"])
+                    reason = "관리자 긴급 정지" if mobile else "전량 체결"
+                    for text in ("매수 #3 · 7인 제출 #2",reason,"시장가","주문 수량","체결 수량","매수 수수료",
+                                 "취소 잔량" if mobile else "미체결 잔량"):
+                        expect(card).to_contain_text(text)
+                    if mobile:
+                        expect(card).to_contain_text("부분 체결 후 잔량 취소")
+                        expect(card).to_contain_text("0.25 BTC")
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("memory-entry",card)
+
+                    question = "이 회의 이전의 마지막 모의 매수 주문은 어떻게 처리됐어?"
+                    calls = []
+                    def monitor(req):
+                        if req.url.endswith("/api/desk"):
+                            calls.append(req.post_data_json["action"])
+                    page.on("request",monitor)
+                    try:
+                        q("#memory-entry-ask").tap()
+                        for key,value in (("round",str(team["seq"])),("agent","MEMORY"),
+                                          ("task","ASK"),("question",question)):
+                            expect(q("#brief-"+key)).to_have_value(value)
+                        assert not calls
+                        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                                  r.request.post_data_json["action"]=="brief") as reply:
+                            q("#brief-send").tap()
+                        assert reply.value.ok and reply.value.headers["cache-control"]=="no-store"
+                        saved = reply.value.json()
+                        assert saved["version"]==research["version"]+1
+                        assert saved["paper_only"] and not saved["orders_enabled"]
+                        assert all(saved[k]==research[k] for k in ("owner","team","events","paper","risk","audit"))
+                        item, = saved["dialogue"]["items"]
+                        assert item["round_seq"]==team["seq"] and item["seq"]==saved["version"]
+                        assert item["question"]==question and item["task"]=="ASK" and item["agent"]=="MEMORY"
+                        answer, = item["replies"]
+                        assert answer["reference"]==opinion["opinion_id"] and answer["agent"]=="MEMORY"
+                        rendered = q('#brief-items .brief-answer[data-agent=MEMORY]')
+                        for text in ("매수 #3","7인 제출 #2",reason,f'체결량 {entry["filled"]:.10g} BTC',
+                                     f'잔량 {entry["remaining"]:.10g} BTC',f'매수 수수료 {entry["fees"]:.10g} USDT',
+                                     f'기록 #{event_seq}',answer["reference"][:12]):
+                            expect(rendered).to_contain_text(text)
+                        expect(rendered).not_to_contain_text(answer["reference"])
+                        expect(rendered).not_to_contain_text(saved["owner"])
+                        screenshot("memory-answer",q("#brief-items details"))
+                        assert calls==["brief"]
+                    finally:
+                        page.remove_listener("request",monitor)
+                    return answer
+
+                def review_entry(research, reference):
+                    reviewed = request("review",full=True)
+                    assert reviewed["version"]==research["version"]+2  # One BRIEF and one REVIEW.
+                    assert reviewed["paper"]==research["paper"] and reviewed["risk"]==research["risk"]
+                    team = reviewed["team"]
+                    assert team["opinions"]==research["team"]["opinions"]
+                    result = team["review"]
+                    assert result["entry_blocked"] and not result["orders_enabled"] and not result["used_for_book"]
+                    scene = reviewed["scene"]
+                    assert scene["phase"]=="REVIEWED" and scene["seq"]==team["seq"]
+                    event, = [e for e in scene["entries"] if e["kind"]=="REVIEW"]
+                    assert event["seq"]==reviewed["version"]
+                    turns = result["exchanges"]
+                    i,j = [k for k,t in enumerate(turns) if t["reference"]==reference]
+                    assert j==i+1
+                    debate = q("#team-conclusion + details")
+                    debate.locator("summary").tap()
+                    for index,speaker,target in ((i,"AUDITOR","MEMORY"),(j,"MEMORY","AUDITOR")):
+                        assert event["turns"][index]==dict(speaker=speaker,target=target,reference=reference)
+                        speech = debate.locator(".desk-speech").nth(index)
+                        expect(speech).to_contain_text(speaker+" → "+target)
+                        expect(speech).to_contain_text(turns[index]["text"])
+                        expect(speech).to_contain_text("매수 #3")
+                        expect(speech).to_contain_text(reference[:12])
+                    expect(speech).to_contain_text("관리자 긴급 정지" if mobile else "전량 체결")
+                    screenshot("memory-exchange",debate.locator(".desk-speech").nth(i))
+                    with page.expect_download() as file:
+                        q("#team-export").tap()
+                    raw = file.value.path().read_text(encoding="utf-8")
+                    minutes = json.loads(raw)
+                    assert minutes["review"]["exchanges"]==turns and minutes["seq"]==team["seq"]
+                    assert minutes["paper_only"] and not minutes["orders_enabled"] and not minutes["used_for_book"]
+                    assert reviewed["owner"] not in raw and "request_id" not in raw
 
                 page.goto(base+"/dashboard")
                 open_team()
@@ -187,6 +285,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#trade-review")).to_be_hidden()
                 expect(q("#order-review")).to_be_hidden()
+                expect(q("#memory-entry")).to_have_count(0)
                 q("#desk-login").tap()
                 page.get_by_text("체험 계정 생성", exact=True).tap()
                 q("#account-body code").wait_for()
@@ -263,7 +362,8 @@ def exercise(browser, mobile, folder, capture=None):
                         q("#team-audit > summary").tap()
                         orders(stopped,buy)
                         expect(q("#order-items")).to_contain_text("변경 전 마감 봉 정산 필요")
-                    partial = request("paper_sync")
+                    first_sync = request("paper_sync",full=True)
+                    partial = first_sync["paper"]
                     assert partial["quantity"]==.25
                     assert partial["fees"]>0 and partial["spread"]>0 and partial["slippage"]>0
                     if mobile:
@@ -281,7 +381,8 @@ def exercise(browser, mobile, folder, capture=None):
                     screenshot("partial",q("#order-items details"))
                     advance(3)
                     reopen()
-                    filled = request("paper_sync")
+                    next_sync = request("paper_sync",full=True)
+                    filled = next_sync["paper"]
                     assert not filled["pending"]
                     if mobile:
                         assert filled["quantity"]==.25 and filled["cash"]==partial["cash"]
@@ -323,13 +424,19 @@ def exercise(browser, mobile, folder, capture=None):
                     advance(6)
                     reopen()
                     expect(result).to_be_visible()
-                    request("research")
+                    research = request("research",full=True)
                     memory = q('#desk-team details[data-agent="MEMORY"]')
                     memory.locator("summary").tap()
                     for text in ("유효한 개인 모의 성과 수", "최근 모의 성과", "손익 원인", "전량 매도 요청", "총비용"):
                         expect(memory.locator(".desk-values")).to_contain_text(text)
+                    answer = question_about_entry(research,settled["order_review"]["items"][-1],
+                                                  (first_sync if mobile else next_sync)["version"])
+                    review_entry(research,answer["reference"])
                     advance(7)
                     reopen()
+                    q("#brief-open").tap()
+                    expect(q("#brief-items .brief-answer")).to_contain_text(
+                        answer["answer"].removesuffix("의견 ID "+answer["reference"]).strip())
                     q("#team-audit > summary").tap()
                     expect(q("#trade-items")).to_be_empty()
                     expect(q("#order-items")).to_be_empty()
@@ -450,11 +557,13 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#order-status")).to_be_empty()
                 expect(q("#order-export")).to_be_hidden()
                 expect(q("#order-refresh")).to_be_hidden()
+                expect(q("#memory-entry")).to_have_count(0)
+                expect(q("#brief-items")).to_be_empty()
                 page.close()
                 assert not errors, errors
                 print("Personal paper", mode, "WebKit 320" if mobile else "Chromium 1320",
                       "order review, TXT, Korean lookup, offline",
-                      "cancel" if mode=="LIMIT" else "partial, settlement, scoring, tamper and recovery",
+                      "cancel" if mode=="LIMIT" else "partial, settlement, MEMORY, AUDITOR, minutes, scoring, tamper and recovery",
                       "PASS", flush=True)
         finally:
             server.shutdown()

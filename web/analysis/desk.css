@@ -95,6 +95,7 @@
 #brief-items .brief-answer b{color:#aad6ff}
 #brief-items .brief-answer .MATCH{color:var(--signal)}
 #brief-items .brief-answer .MISMATCH,#brief-items .brief-answer .UNAVAILABLE{color:#ffce87}
+#research-desk .answer-amount{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 #desk-team .brief-role{margin-bottom:10px;width:100%;color:var(--signal)}
 #desk-meta #team-round{color:var(--signal)}
 #team-risk{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:9px 12px;font-size:13px}
@@ -252,6 +253,12 @@
 #desk-team .source-report dl>div{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;
   justify-content:space-between;border-top:1px solid var(--line);padding:5px 0}
 #desk-team .source-report dd{font-size:14px;color:#b7d5ff;margin:0}
+#memory-entry b,#memory-entry strong{display:block;margin-top:4px}
+#memory-entry strong{color:var(--signal)}
+#memory-entry:is([data-status=CANCELLED],[data-status=REJECTED],[data-status=EXPIRED],[data-status=SETTLE_FIRST]) strong{color:#ffce87}
+#desk-team #memory-entry dd{font-size:13px;overflow-wrap:anywhere;max-width:100%}
+#desk-team #memory-entry-ask{width:100%;min-height:44px;padding:8px;font-size:13px;margin-top:10px;color:var(--signal)}
+#memory-entry-ask:disabled{cursor:default}
 #desk-team .peer-report small,#desk-team .peer-row span{display:block;line-height:1.55}
 #desk-team .peer-row{border-top:1px solid var(--line);margin-top:8px;padding:9px 0 2px}
 #desk-team .peer-row:last-of-type{padding-bottom:9px;border-bottom:1px solid var(--line);margin-bottom:8px}

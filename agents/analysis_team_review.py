@@ -6,6 +6,7 @@ never the wall clock when a historical committee is read again.
 """
 import re
 
+from agents import analysis_entry_memory as entries
 from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team import Agent, _validated, unavailable
 from agents.analysis_research_roles import ROLES
@@ -82,6 +83,32 @@ def _exchange(rows, speaker, target, issue):
         dict(speaker=speaker, target=target, reference=question["reference"], text=text),
         dict(speaker=target, target=speaker, reference=reply["reference"], text=answer),
     ]
+
+
+def _entry_exchange(rows):
+    """Question the private buy only after the whole roster has published."""
+    auditor, memory = rows["AUDITOR"], rows["MEMORY"]
+    entry = memory["metrics"].get("entry_last")
+    if not entry or not auditor["verifiable"] or not memory["verifiable"]:
+        return []
+    question = Agent("AUDITOR").question(memory)
+    reply = Agent("MEMORY").respond(question, memory)
+    fact = entries.describe(entry)
+    if fact not in reply["evidence"]:
+        raise ValueError("INCONSISTENT_EVIDENCE")
+    if entry["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST"):
+        issue = "어디까지 체결됐고 정산을 더 확인해야 할 수량은 얼마입니까?"
+        limit = "아직 확정되지 않은 잔량은 이후 모의 원장 동기화에서 확인해야 합니다."
+    elif entry["remaining"]:
+        issue = "왜 전량 체결되지 않았습니까? 체결분과 남은 수량을 구분해 주세요."
+        limit = "미체결 잔량은 매수 비용과 손익 계산에서 제외합니다."
+    else:
+        issue = "실제 모의 체결 수량과 매수 수수료를 확인해 주세요."
+        limit = "매수 수수료만으로 전량 청산 손익을 판단할 수 없습니다."
+    text = (f'관측 원장 기준으로 {auditor["evidence"][0]} '
+            f'개인 모의 매수 #{entry["seq"]}의 기록은 별도로 대조해야 합니다. {issue}')
+    return [dict(speaker="AUDITOR", target="MEMORY", reference=question["reference"], text=text),
+            dict(speaker="MEMORY", target="AUDITOR", reference=reply["reference"], text=f"{fact} {limit}")]
 
 
 def _decision(rows, votes, conflicts):
@@ -162,6 +189,7 @@ def review(opinions):
     if "prints" in rows["WHALE"]["metrics"]:
         exchanges.extend(_exchange(rows, "FLOW", "WHALE",
                                    "이 표본의 큰 체결을 특정 투자자의 매매나 자금 이동으로 볼 수 있습니까?"))
+    exchanges.extend(_entry_exchange(rows))
     conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")
                   for condition in rows[name]["invalid_if"]]
     if decision in ("INSUFFICIENT", "HALTED"):
