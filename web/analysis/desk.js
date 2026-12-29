@@ -30,13 +30,15 @@ const percent=bps=>(bps/100).toFixed(2)
 const storedActions=['consult','pause','resume','finish']
 const maxRounds=4, maxQuestions=12
 const auditKinds={SUBMIT:'7인 최종 의견',RESEARCH:'15인 독립 분석',REVISE:'15인 재분석',REVIEW:'15인 최종 검토'}
-const auditStatuses={PENDING:'마감 대기',READY:'평가 가능',ARCHIVE:'과거 자료',LATE:'발표 지연',
+const auditStatuses={PENDING:'마감 대기',READY:'구간 마감 · 평가 가능 여부 확인 필요',ARCHIVE:'과거 자료',LATE:'발표 지연',
   UNPINNED:'기준 미확정',INVALID:'검증 실패',SCORED:'평가 완료'}
 const auditGroups={V26:'7인',TEAM:'15인'}
 const regimes={UP:'상승장',DOWN:'하락장',RANGE:'횡보장'}
 const reasons={
   AUDIT_NOT_DUE:'지금 평가할 회의가 없습니다. 평가 종료 시각과 기존 결과를 확인하세요.',
   AUDIT_GAP:'평가 구간의 확정봉이 부족합니다. 누락 구간 복구 후 다시 평가하세요.',
+  DESK_PRICE_CONFLICT:'저장된 기록과 Bybit 확정봉이 달라 요청을 보류했습니다. 원래 시세가 복구되면 다시 시도하세요.',
+  AUDIT_CONFLICT:'시세 불일치로 평가를 보류했습니다. 저장된 기록과 같은 시각의 Bybit 확정봉을 대조하세요.',
   AUDIT_MISMATCH:'기준 자료와 감사 기록이 일치하지 않아 평가를 중단했습니다.',
   AUDIT_STALE:'최신 Bybit 시세를 확인한 뒤 다시 평가하세요.',
   SCHEDULE_INVALID:'예약 시각과 실행 조건을 확인하세요.',
@@ -1011,7 +1013,7 @@ export function createDesk({time,decision,refresh}) {
     }
   }
 
-  const auditPanel=$('team-audit')
+  const auditPanel=$('team-audit'), auditQueue=$('audit-queue')
   const floorRoot=$('private-floor')
   const room=createResearchFloor(floorRoot,{onSelect(name){
     const row=Array.from(content.querySelectorAll('#desk-team details[data-agent]')).find(n=>n.dataset.agent===name)
@@ -1236,7 +1238,10 @@ export function createDesk({time,decision,refresh}) {
     archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=orderButton.disabled=orderExport.disabled=disabled
   }
   auditPanel.ontoggle=()=>{
-    if (!auditPanel.open) resetArchive()
+    if (!auditPanel.open) {
+      resetArchive()
+      auditQueue.replaceChildren()
+    }
     else archiveControls()
   }
   archiveRefresh.onclick=$('history-refresh').onclick=$('trade-refresh').onclick=$('order-refresh').onclick=event=>{
@@ -1248,7 +1253,7 @@ export function createDesk({time,decision,refresh}) {
     auditPanel.hidden=true
     auditPanel.open=$('audit-breakdown').open=false
     auditData=null
-    for (const key of ['status','guide','statistics','agents','items']) $('audit-'+key).replaceChildren()
+    for (const key of ['status','guide','queue','statistics','agents','items']) $('audit-'+key).replaceChildren()
     $('audit-run').disabled=$('audit-export').disabled=true
   }
   function auditDue(audit) {
@@ -1258,6 +1263,28 @@ export function createDesk({time,decision,refresh}) {
   function auditAllowed() {
     return tab==='team' && !op && !access && !document.hidden && journal?.audit &&
       paperCurrent() && auditDue(journal.audit)
+  }
+  // This describes one manual attempt, never the persisted audit or its exports.
+  function showAuditQueue(payload,before,queue,rejection='') {
+    const after=journal?.audit
+    if (!after || tab!=='team' || !auditPanel.open || auditPanel.hidden || document.hidden ||
+        journal.owner!==payload.owner || journal.version!==payload.expected+(rejection?0:1)) return
+    if (rejection) auditQueue.textContent=reasons[rejection]
+    if (rejection==='AUDIT_GAP' || !exact(queue,['scored','missing','conflicts','remaining']) ||
+        !Object.values(queue).every(n=>Number.isSafeInteger(n) && n>=0 && n<=before.pending)) return
+    const {scored,missing,conflicts,remaining}=queue
+    if (after.total!==before.total || scored!==after.scored-before.scored || scored!==before.pending-after.pending ||
+        missing+conflicts+remaining>after.pending || !(missing || conflicts || remaining) ||
+        (rejection?scored || !conflicts || remaining:!scored || scored>24)) return
+    const counts=['이번 평가 '+scored+'건 저장']
+    if (missing) counts.push('확정봉 누락 '+missing+'건 보류')
+    if (conflicts) counts.push('시세 불일치 '+conflicts+'건 보류')
+    if (remaining) counts.push('다음 평가 '+remaining+'건 대기')
+    auditQueue.replaceChildren()
+    add(auditQueue,'b',counts.join(' · '))
+    if (missing) add(auditQueue,'small','누락된 확정봉이 복구되면 다시 평가하세요.')
+    if (conflicts) add(auditQueue,'small','저장된 기록과 같은 시각의 Bybit 확정봉을 대조하세요.')
+    if (remaining) add(auditQueue,'small','나머지 기록은 성과 평가를 다시 눌러 확인하세요.')
   }
   function auditStats(audit) {
     const stats=$('audit-statistics'), people=$('audit-agents')
@@ -1319,6 +1346,7 @@ export function createDesk({time,decision,refresh}) {
   }
   function drawAudit() {
     const audit=journal?.audit
+    if (op) auditQueue.replaceChildren()
     if (auditData && (op || auditData!==audit)) resetArchive()
     if (tab==='team' && journal?.audit_error==='AUDIT_MISMATCH') {
       if (auditData) hideAudit()
@@ -1336,7 +1364,7 @@ export function createDesk({time,decision,refresh}) {
     const due=auditDue(audit)
     $('audit-guide').textContent=!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
       !audit.pending?'새로 평가할 회의가 없습니다.':!paperCurrent()?'최신 Bybit 시세가 필요합니다.':
-      due?'성과 평가를 누르면 마감된 기록을 최대 24건까지 검증해 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
+      due?'마감된 구간도 시세 검증이 필요합니다. 성과 평가를 누르면 검증을 통과한 기록만 최대 24건 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
     const unchanged=auditData===audit && auditZone===$('zone').textContent
     auditData=audit
     archiveControls()
@@ -2066,6 +2094,7 @@ export function createDesk({time,decision,refresh}) {
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
     const auditing=action==='audit', scheduling=action==='schedule'
+    const priorAudit=auditing?journal?.audit:null
     const newRound=action==='research' || action==='revise', team=pinned || newRound || action==='review'
     const saved=study()
     const payload=scheduling?schedule.request(enabled,journal?.owner):{action}
@@ -2105,7 +2134,8 @@ export function createDesk({time,decision,refresh}) {
       if (!response.ok) {
         const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
         const reason=error?.reason
-        if ((personal || brief || auditing || scheduling) && [400,409].includes(response.status) && op?.controller===controller) {
+        const changed=reason==='DESK_PRICE_CONFLICT' && ['submit','research','revise'].includes(action)
+        if ((personal || brief || auditing || scheduling || changed) && [400,409].includes(response.status) && op?.controller===controller) {
           // Never repeat a write after a rejection or a version conflict.
           // Read the latest journal before allowing a new request.
           if (brief && reason==='DESK_QUESTION_PRIVATE') question.value=''
@@ -2114,6 +2144,10 @@ export function createDesk({time,decision,refresh}) {
           if (!journal || op || !dialog.open || payload.owner!==journal.owner) return
           message=Object.hasOwn(reasons,reason)?reasons[reason]:reasons[response.status]
           if (scheduling) schedule.notice(message)
+          else if (auditing && response.status===400 && ['AUDIT_CONFLICT','AUDIT_GAP'].includes(reason)) {
+            if (journal.version!==payload.expected) message=reasons[409]
+            else showAuditQueue(payload,priorAudit,error.audit_queue,reason)
+          }
           else $('desk-body').scrollTop=0
           draw()
           if (['PAPER_STALE','PAPER_CANCEL_LATE','PAPER_SETTLE_FIRST','AUDIT_STALE'].includes(reason)) refresh()
@@ -2175,6 +2209,7 @@ export function createDesk({time,decision,refresh}) {
       const remaining=result.session_remaining_ms-(performance.now()-started)
       if (remaining<=0) throw Error('403')
       journal=result
+      if (auditing && !auditFailed) showAuditQueue(payload,priorAudit,result.audit_queue)
       clearTimeout(expiry)
       expiry=setTimeout(close,remaining)
       if (scheduling) message=schedule.saved(result,payload,paperCurrent())

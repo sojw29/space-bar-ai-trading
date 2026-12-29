@@ -1,4 +1,5 @@
 """Exercise the private forward audit with a local synthetic Bybit observer."""
+from copy import deepcopy
 from datetime import timedelta
 import json
 import os
@@ -273,10 +274,45 @@ def exercise(browser, mobile, folder, capture=None):
             reopen()
             expect(run).to_be_enabled()
             before = app.report()["observations"]["bybit"]["ledger"]
+            # Change only a copy, at a timestamp shared by the three long
+            # research inputs but outside the V26 submission's 55 bars.
+            amended = deepcopy(app.report())
+            amended["market"]["bars"][80]["volume"] += 1
+            queue = q("#audit-queue")
+            with patch.object(app, "report", return_value=amended):
+                partial = command("audit", "#audit-run")
+                counts = dict(scored=1, missing=0, conflicts=3, remaining=0)
+                assert partial["audit_queue"] == counts
+                assert partial["audit"]["items"][-1]["kind"] == "SUBMIT"
+                assert partial["audit"]["items"][-1]["status"] == "SCORED"
+                expect(queue).to_contain_text("이번 평가 1건 저장")
+                expect(queue).to_contain_text("시세 불일치 3건 보류")
+                expect(queue).to_contain_text("Bybit 확정봉")
+                expect(q("#risk-stop")).to_be_enabled()
+                capture_history("conflict-partial", q("#audit-status"))
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "audit") as reply:
+                    run.tap()
+                assert reply.value.status == 400 and reply.value.json() == dict(
+                    reason="AUDIT_CONFLICT", audit_queue=dict(counts, scored=0))
+                expect(queue).to_contain_text("이번 평가 0건 저장")
+                expect(queue).to_contain_text("시세 불일치 3건 보류")
+                expect(q("#desk-notice")).to_contain_text("시세 불일치")
+                expect(q("#risk-stop")).to_be_enabled()
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                capture_history("conflict-held", q("#audit-status"))
+            reopen()
+            expect(queue).to_be_empty()
+            expect(q("#audit-items > details[data-status=READY]")).to_have_count(3)
             data = command("audit", "#audit-run")
             audit = data["audit"]
-            assert len(audits) == 2 and all(set(r) == {"action", "owner", "expected", "request_id"} for r in audits)
+            assert "audit_queue" not in data
+            expect(queue).to_be_empty()
+            capture_history("conflict-recovered", q("#audit-status"))
+            assert audit["items"][-1] == partial["audit"]["items"][-1]
+            assert len(audits) == 4 and all(set(r) == {"action", "owner", "expected", "request_id"} for r in audits)
             assert audits[0]["expected"] == audits[1]["expected"] == revised["version"]
+            assert audits[2]["expected"] == audits[3]["expected"] == partial["version"] == revised["version"]+1
             assert audit["scored"] == audit["total"] == 4 and not audit["pending"]
             assert not audit["used_for_book"] and not audit["orders_enabled"] and audit["paper_only"]
             stats = audit["statistics"]
@@ -310,14 +346,25 @@ def exercise(browser, mobile, folder, capture=None):
                 q("#audit-export").tap()
             doc = json.loads(download.value.path().read_bytes())
             assert doc == audit and data["owner"] not in json.dumps(doc)
-            assert len(audits) == 2
+            assert len(audits) == 4
 
             # An earlier scored review cannot stand in for the unreviewed revision.
-            command("finish", "#team-finish")
+            finished_revision = command("finish", "#team-finish")
             reopen()
             save.tap()
             expect(archive_status).to_contain_text("저장할 종료 회의가 없습니다")
-            command("research")
+            # Refuse a publication that would make the recovered chart
+            # conflict permanent. A rejection refreshes only the snapshot.
+            with patch.object(app, "report", return_value=amended):
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "research") as reply:
+                    q("#desk-research").tap()
+                assert reply.value.status == 400 and reply.value.json() == dict(reason="DESK_PRICE_CONFLICT")
+                expect(q("#desk-notice")).to_contain_text("원래 시세가 복구되면")
+                expect(q("#risk-stop")).to_be_enabled()
+                expect(queue).to_be_empty()
+            new_round = command("research")
+            assert new_round["version"] == finished_revision["version"] + 1
             command("review")
             finished = command("finish", "#team-finish")
             reopen()
@@ -380,7 +427,7 @@ def exercise(browser, mobile, folder, capture=None):
             check_history(final)
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop",
-                  "audit, revisions, overlap, stale, committee TXT, 36 records, paging, full JSON, tamper and offline OK")
+                  "audit, revisions, overlap, stale, conflict isolation and recovery, committee TXT, 36 records, paging, full JSON, tamper and offline OK")
         finally:
             page.close()
             server.shutdown()

@@ -3,6 +3,7 @@
 Only the server selects the window and prices. Keep the skipped bar for
 continuity and six full subsequent candles to reproduce each measurement.
 """
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from agents.analysis_audit_score import parse, score_parsed
@@ -31,21 +32,54 @@ def _merge(prices, bars):
         _check(prices.setdefault(bar["timestamp_ms"], bar) == bar)
 
 
-def _check_order_windows(events, records):
-    """Don't append a grade that would invalidate an existing order review.
+def _observe(prices, bars):
+    """Keep a disagreement local to its timestamp. Never choose a winner."""
+    for bar in bars:
+        stamp = bar["timestamp_ms"]
+        if prices.setdefault(stamp, bar) != bar:
+            prices[stamp] = None
 
-    A single open paper cycle always belongs to the last selected submission.
-    Compare only its skipped bar and six observation bars, including volume.
-    Never delay a protective sale or reinterpret previously committed fills.
+
+def _pin_orders(events, prices):
+    """An amended fill cannot be committed through a different ballot.
+
+    Pin only the publication bar and the six measured bars of each order.
+    A later sale is independent and never has to wait for an assessment.
     """
-    windows = {r["seq"]: {bar["timestamp_ms"]: bar for bar in r["bars"]} for r in records}
-    window = None
+    start, signals = None, {}
     for event in events:
-        if event["kind"] == "PAPER_BUY":
-            window = windows.get(event["data"]["submission"])
-        elif window and event["kind"] == "PAPER_SYNC":
-            for bar in event["data"]["bars"]:
-                _check(window.get(bar["timestamp_ms"], bar) == bar)
+        if event["kind"] == "SUBMIT":
+            signals[event["seq"]] = event["data"]
+        elif event["kind"] == "PAPER_BUY":
+            buy = event["data"]
+            _check(type(buy["submission"]) is int)
+            signal = signals[buy["submission"]]
+            start = signal["close_ms"]
+            _check(signal["source"] == "BYBIT" and start == buy["close_ms"]
+                   and signal.get("audit_bars", buy["bars"]) == buy["bars"])
+            _observe(prices, buy["bars"])
+        elif start is not None and event["kind"] == "PAPER_SYNC":
+            _observe(prices, (bar for bar in event["data"]["bars"]
+                              if start <= bar["timestamp_ms"] < start + 7*I))
+
+
+@dataclass(frozen=True)
+class AuditPlan:
+    receipt: dict
+    missing: int
+    conflicts: int
+    remaining: int
+
+    def counts(self):
+        return dict(scored=len(self.receipt["records"]), missing=self.missing,
+                    conflicts=self.conflicts, remaining=self.remaining)
+
+
+class AuditConflict(ValueError):
+    """Recoverable quote conflict only. No receipt was written."""
+    def __init__(self, missing, conflicts):
+        super().__init__("AUDIT_MISMATCH")
+        self.counts = dict(scored=0, missing=missing, conflicts=conflicts, remaining=0)
 
 
 def _receipt(event, by_seq, prices, results):
@@ -149,7 +183,7 @@ def validated_market(report, now):
 
 
 def _join(prior, chart, history):
-    """Require unchanged intersections or the reconciled local observer bridge."""
+    """Use a reconciled local observer bridge for gaps. The caller checks prices."""
     start = prior[-1]["timestamp_ms"] + I
     gap = chart[0]["timestamp_ms"] - start
     bridge, indirect = [], 0
@@ -161,21 +195,24 @@ def _join(prior, chart, history):
         _check(type(indirect) is int and 0 <= indirect <= len(bridge)
                and len(bridge)*I == gap and bridge[0]["timestamp_ms"] == start)
         validate_candles(bridge, now=_time(chart[0]["timestamp_ms"]), min_bars=1)
-    else:
-        known = {bar["timestamp_ms"]: bar for bar in prior}
-        _merge(known, chart)
     offset = max(0, -gap // I)
     return (bridge[:7] + chart[offset:offset+7])[:7], len(bridge), indirect
 
 
-def _due(by_seq, done, close):
+def _due(by_seq, done, close, *, prices=None):
     """Yield validated, mature subjects in journal order, without looking up prices."""
     for seq, event in by_seq.items():
         if seq in done or event["kind"] not in _SUBJECTS:
             continue
         parsed = parse(event, by_seq)
         meta = parsed[0]
-        if meta["status"] == "ELIGIBLE" and meta["end_ms"] <= close:
+        if meta["status"] != "ELIGIBLE":
+            continue
+        if prices is not None:
+            # A newer opinion may already have seen a bar an older score
+            # is about to pin. Do not wait until that opinion can be scored.
+            _observe(prices, parsed[1])
+        if meta["end_ms"] <= close:
             yield parsed
 
 
@@ -187,65 +224,121 @@ def has_due(events, close):
     return next(_due(by_seq, done, close), None) is not None
 
 
-def _prepare(events, report, now, history, *, count_remaining):
+def plan(events, report, now, history=None):
+    """Keep damaged receipts fatal and quarantine only ambiguous observations.
+
+    Index all published inputs before selecting up to 24 scores. A later subject
+    (including one beyond the cap) can supply a conflicting pinned candle.
+    This index is local to this attempt. Only complete scores enter the journal.
+    """
     close, stamp, chart = validated_market(report, now)
-    by_seq, prices, done = _verified(events)
-    _merge(prices, chart)
-    records, missing, remaining = [], 0, 0
-    due = _due(by_seq, done, close)
-    for parsed in due:
-        meta, prior = parsed[:2]
-        try:
+    by_seq, prices, done = _verified(events, before=now+1)
+    records, missing, conflicts, remaining = [], 0, 0, 0
+    try:
+        _observe(prices, chart)
+        _pin_orders(by_seq.values(), prices)
+        due = list(_due(by_seq, done, close, prices=prices))
+        selected = {}
+        for index, parsed in enumerate(due):
+            meta, prior = parsed[:2]
+            if any(prices[bar["timestamp_ms"]] is None for bar in prior):
+                conflicts += 1
+                continue
             joined = _join(prior, chart, history)
             if joined is None:
-                # An old gap must not starve a later, complete window.
                 missing += 1
                 continue
             bars, bridged, indirect = joined
-            _merge(prices, prior)
-            _merge(prices, bars)
+            if any(prices.get(bar["timestamp_ms"], bar) != bar for bar in bars):
+                conflicts += 1
+                continue
             outcome = score_parsed(parsed, bars[1:], now=_time(stamp))
-        except _ERRORS:
-            raise ValueError("AUDIT_MISMATCH") from None
-        records.append(dict(seq=meta["seq"], bars=bars, digest=identity(outcome), bridged=bridged, indirect=indirect))
-        if len(records) == _BATCH:
-            if count_remaining:
-                remaining = sum(1 for _ in due)
-            break
+            # A bridge contradicting another bridge in this very read
+            # indicates an inconsistent source, not a local amendment.
+            _merge(selected, bars)
+            records.append(dict(seq=meta["seq"], bars=bars, digest=identity(outcome),
+                                bridged=bridged, indirect=indirect))
+            if len(records) == _BATCH:
+                remaining = len(due) - index - 1
+                break
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
     if not records:
+        if conflicts:
+            raise AuditConflict(missing, conflicts)
         raise ValueError("AUDIT_GAP" if missing else "AUDIT_NOT_DUE")
-    _check_order_windows(by_seq.values(), records)
     receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
-    return receipt, missing, remaining
+    return AuditPlan(receipt, missing, conflicts, remaining)
 
 
 def prepare(events, report, now, history=None):
-    return _prepare(events, report, now, history, count_remaining=False)[0]
+    return plan(events, report, now, history).receipt
 
 
 def prepare_queue(events, report, now, history=None):
-    """Return the unchanged receipt, gaps encountered, and mature subjects left unpriced."""
-    return _prepare(events, report, now, history, count_remaining=True)
+    """Existing three-field API. Use plan() for separate conflict counts."""
+    batch = plan(events, report, now, history)
+    return batch.receipt, batch.missing, batch.remaining
+
+
+def _pin_published(event, prices):
+    # Reuse the authenticated inputs checked during planning, including
+    # previously graded and still immature ones. A REVIEW uses the frame of
+    # the original round. Never recompute old analyses under the writer lock.
+    if event["kind"] not in ("SUBMIT", "RESEARCH", "REVISE"):
+        return
+    data = event["data"]
+    if data.get("source") != "BYBIT" or event["created_ms"] >= data["close_ms"] + I:
+        return
+    prior = data.get("audit_bars", ()) if event["kind"] == "SUBMIT" else data["frame"]["inputs"]["bars"]
+    _observe(prices, prior)
+
+
+def _fixed_prices(events):
+    # Index authenticated server records without recalculating any signal.
+    # Committed receipts must still agree with one another unconditionally.
+    prices = {}
+    for event in events:
+        if event["kind"] == "AUDIT":
+            for entry in event["data"]["records"]:
+                _merge(prices, entry["bars"])
+    for event in events:
+        _pin_published(event, prices)
+    _pin_orders(events, prices)
+    return prices
+
+
+def conflicts_with_history(events, bars):
+    """Do not let a new opinion permanently pin a disputed candle.
+
+    Used before publication and new paper entry only. Never gate a stop,
+    cancellation, protective sale or settlement on the audit journal.
+    """
+    try:
+        prices = _fixed_prices(events)
+        return any(prices.get(bar["timestamp_ms"], bar) != bar for bar in bars)
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
 
 
 def verify_pending(events, data, stamp):
     """Recompute only the new batch against the authenticated, unchanged prefix."""
     try:
         _check(type(stamp) is int and 0 < stamp < 2**53)
-        by_seq, prices, done = {}, {}, {}
+        by_seq, done = {}, {}
         for seq, event in enumerate(events, 1):
             _check(type(event["seq"]) is int and event["seq"] == seq and event["created_ms"] <= stamp)
             by_seq[seq] = event
             if event["kind"] == "AUDIT":
                 for entry in event["data"]["records"]:
+                    _check(entry["seq"] not in done)
                     done[entry["seq"]] = None
-                    _merge(prices, entry["bars"])
+        prices = _fixed_prices(by_seq.values())
         _check(type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
         subjects = [record["seq"] for record in data["records"]]
         _check(subjects == sorted(subjects))
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
         _receipt(pending, by_seq, prices, done)
-        _check_order_windows(by_seq.values(), data["records"])
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 

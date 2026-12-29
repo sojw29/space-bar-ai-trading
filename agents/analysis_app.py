@@ -22,6 +22,7 @@ from time import monotonic
 from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_desk_evidence import inspect_market
+from agents.analysis_audit import AuditConflict
 from agents.analysis_desk_store import DeskStore
 from agents.analysis_risk_policy import ReleaseDenied
 from agents.analysis_schedule import Scheduler
@@ -1176,6 +1177,9 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 content = json.dumps(result,allow_nan=False,ensure_ascii=False).encode()
             except (PermissionError,CookieError):
                 return self.reply(403)
+            except AuditConflict as exc:
+                content = json.dumps(dict(reason="AUDIT_CONFLICT", audit_queue=exc.counts)).encode()
+                return self.reply(400, content, "application/json")
             except ReleaseDenied as exc:
                 content = json.dumps(dict(reason=str(exc), checks=exc.checks, recorded=exc.recorded)).encode()
                 return self.reply(400, content, "application/json")
@@ -1186,7 +1190,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                     "TRADE_REVIEW_INVALID", "ORDER_REVIEW_INVALID",
                     "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
                     "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
-                    "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
+                    "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED", "DESK_PRICE_CONFLICT",
                     "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_QUESTION_PRIVATE", "DESK_REPORT_INVALID",
                     "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH", "RESEARCH_PAUSED",
                     "RESEARCH_FINISHED", "RESEARCH_LIMIT", "RESEARCH_UNCHANGED",

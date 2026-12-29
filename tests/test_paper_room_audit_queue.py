@@ -172,3 +172,89 @@ class AuditQueueTests(TestCase):
         bars = candles(120)
         with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
             audit.prepare_queue(self.events, report(bars[60:]), self.now+58*I, lambda *_: (bars[56:60], 0))
+
+    def test_unmatured_input_prevents_early_conflicting_grade_and_recovers(self):
+        bars = candles(67)
+        original = fixture(bars[:55])[1]
+        later = dict(fixture(bars[:60])[1], seq=2)
+        events = [original, later]
+        amended = report(deepcopy(bars[:62]))
+        amended["market"]["bars"][56]["volume"] += .001
+        one = audit.prepare([original], amended, self.now)
+        # The later ballot has no outcome yet, but had already observed bar 56.
+        with patch.object(audit, "score_parsed", wraps=audit.score_parsed) as score:
+            with self.assertRaises(audit.AuditConflict) as failure:
+                audit.prepare(events, amended, self.now)
+            self.assertEqual(failure.exception.counts, dict(scored=0, conflicts=1, missing=0, remaining=0))
+            score.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            audit.verify_pending(events, one, self.now)
+        first = audit.prepare(events, self.market, self.now)
+        self.assertEqual([r["seq"] for r in first["records"]], [1])
+        _commit(events, first, self.now)
+        second = audit.prepare(events, report(bars), self.now+5*I)
+        self.assertEqual([r["seq"] for r in second["records"]], [2])
+        _commit(events, second, self.now+5*I)
+        self.assertEqual([r["seq"] for r in audit.recorded(events)], [1, 2])
+
+    def test_committed_prior_conflict_does_not_poison_unrelated_input(self):
+        bars = candles(130)
+        events = self.events
+        _commit(events, audit.prepare(events, self.market, self.now), self.now)
+        known = deepcopy(audit.recorded(events))
+        # Amend a published input of a previously scored meeting, outside
+        # both the seven recorded outcome candles and the later input.
+        events.append(dict(fixture(bars[68:123])[1], seq=5))
+        current = report(deepcopy(bars))
+        current["market"]["bars"][24]["high"] += .001
+        later = audit.plan(events, current, self.now+68*I)
+        self.assertEqual(later.counts(), dict(scored=1, conflicts=0, missing=0, remaining=0))
+        _commit(events, later.receipt, self.now+68*I)
+        self.assertEqual(audit.recorded(events)[:3], known)
+        # Existing receipts must still fail closed, even with disjoint windows.
+        events[3]["data"]["records"][0]["digest"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH") as failure:
+            audit.plan(events, current, self.now+68*I)
+        self.assertNotIsInstance(failure.exception, audit.AuditConflict)
+
+    def test_scheduled_commit_checks_older_graded_inputs_as_well_as_its_seven_bars(self):
+        bars = candles(70)
+        events = self.events
+        _commit(events, audit.prepare(events, self.market, self.now), self.now)
+        # A later saved input diverges only in the previously graded prior.
+        bars[22]["volume"] += 1
+        other = fixture(bars[:63])[1]
+        current = report(bars)
+        forged = audit.prepare([other], current, self.now+8*I)
+        events.append(dict(other, seq=5))
+        parsed = audit.parse(events[-1], {e["seq"]:e for e in events})
+        result = audit.score_parsed(parsed, bars[64:], now=audit._time(self.now+8*I))
+        forged["records"][0].update(seq=5, digest=audit.identity(result))
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            audit.verify_pending(events, forged, self.now+8*I)
+
+    def test_two_contradictory_bridges_reject_the_batch_without_picking_a_winner(self):
+        bars = candles(120)
+        market = report(bars[60:])
+        amended = deepcopy(bars[55:60])
+        amended[1]["volume"] += .001
+        history = Mock(side_effect=[(bars[55:60], 0), (amended, 0)])
+        before = deepcopy(self.events)
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH") as failure:
+            audit.plan(self.events, market, self.now+58*I, history)
+        self.assertNotIsInstance(failure.exception, audit.AuditConflict)
+        self.assertEqual(self.events, before)
+
+    def test_consider_evidence_beyond_the_first_twenty_four_before_pricing(self):
+        bars = candles(67)
+        later = fixture(bars[:60])[1]
+        events = [dict(self.events[0], seq=i) for i in range(1, 25)] + [dict(later, seq=25)]
+        market = report(deepcopy(bars))
+        market["market"]["bars"][56]["high"] += .01
+        with self.assertRaises(audit.AuditConflict) as error:
+            audit.plan(events, market, self.now+5*I)
+        self.assertEqual(error.exception.counts, dict(scored=0, conflicts=25, missing=0, remaining=0))
+        batch = audit.plan(events, report(bars), self.now+5*I)
+        self.assertEqual(batch.counts(), dict(scored=24, conflicts=0, missing=0, remaining=1))
+        _commit(events, batch.receipt, self.now+5*I)
+        self.assertEqual(audit.prepare(events, report(bars), self.now+5*I)["records"][0]["seq"], 25)

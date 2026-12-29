@@ -61,6 +61,12 @@ class _Claim:
     candidates: list
 
 
+def _deferrals(counts):
+    labels = (("missing", "과거 시세 누락", "보류"), ("conflicts", "시세 불일치", "보류"),
+              ("remaining", "처리 한도에 따라", "대기"))
+    return " · ".join(f"{label} {counts[key]}건 {state}" for key, label, state in labels if counts[key])
+
+
 class Scheduler:
     def __init__(self, desk, research):
         self.desk, self.research = desk, research
@@ -313,7 +319,9 @@ class Scheduler:
             # Only prior matured observations. Today's results never enter the
             # independently frozen opinions of this meeting.
             try:
-                receipt, missing, remaining = audit.prepare_queue(events, report, now, self.desk.history)
+                assessment = audit.plan(events, report, now, self.desk.history)
+            except audit.AuditConflict as exc:
+                notice = _deferrals(exc.counts) + " · 저장된 기록과 Bybit 확정봉을 대조하세요."
             except ValueError as exc:
                 if str(exc) == "AUDIT_GAP":
                     notice = "과거 시세 누락으로 평가를 보류했습니다."
@@ -324,12 +332,9 @@ class Scheduler:
             else:
                 if catchup:
                     topics = [*topics, "audit"] if batch else ["audit"]
-                batch.append(("AUDIT", receipt))
-                notice = f"이전 의견 {len(receipt['records'])}건 사후 평가"
-                if missing:
-                    notice += f" · 과거 시세 누락 {missing}건 보류"
-                if remaining:
-                    notice += f" · 처리 한도에 따라 {remaining}건 대기"
+                batch.append(("AUDIT", assessment.receipt))
+                counts = assessment.counts()
+                notice = " · ".join(filter(None, (f"이전 의견 {counts['scored']}건 사후 평가", _deferrals(counts))))
             if notice:
                 message = " · ".join(filter(None, (message, notice)))
             if catchup and not batch:

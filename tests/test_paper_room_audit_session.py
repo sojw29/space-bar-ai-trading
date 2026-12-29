@@ -174,11 +174,35 @@ class AuditSessionTests(unittest.TestCase):
         self.at(62)
         self.send("audit")
         self.data["market"]["bars"][-1]["close"] += .03
-        self.submit()
+        self.send("convene")
+        with self.assertRaisesRegex(ValueError, "^DESK_PRICE_CONFLICT$"):
+            self.send("submit")
+        # Recreate a submission already saved by an older server. It must
+        # still be refused at audit time after the bar leaves the live chart.
+        with patch.object(audit, "conflicts_with_history", return_value=False):
+            self.send("submit")
         self.at(117, size=55)
         with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
             self.send("audit")
         self.assertEqual(self.view()["audit"]["scored"], 1)
+
+    def test_conflicting_research_input_cannot_lock_an_earlier_assessment(self):
+        self.submit()
+        self.at(61)
+        self.data["market"]["bars"][30]["volume"] += .001
+        before = self.events()
+        with patch("agents.analysis_team_session.first_round", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "^DESK_PRICE_CONFLICT$"):
+                self.send("research")
+        self.assertEqual(self.events(), before)
+        self.assertTrue(self.send("risk_stop")["risk"]["halted"])
+        self.at(62)
+        graded = self.send("audit")
+        self.assertEqual((graded["audit"]["scored"], graded["audit"]["pending"]), (1, 0))
+        self.assertTrue(graded["risk"]["halted"])
+        self.restart()
+        self.assertEqual(self.view()["audit"], graded["audit"])
+        self.assertTrue(self.send("research")["risk"]["halted"])
 
     def test_corrupt_result_never_unlocks_book_or_hides_protective_stop(self):
         self.submit()

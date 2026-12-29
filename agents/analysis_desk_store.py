@@ -244,21 +244,35 @@ class DeskStore:
                 raise OverflowError("TEAM_VERSION_CONFLICT")
             return dict(suggestion=instructions.route(body["question"], provider=self.classifier),
                         owner=owner, version=len(events), paper_only=True, orders_enabled=False)
+        diagnostics = {}
         if body["action"] != "view" and not _retry(body, events):
             # A pause, question about a saved opinion, or closure must work
             # during an upstream outage. No new evidence is accepted here.
             check = None
             snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS, "paper_cancel", "brief") else report()
             if body["action"] in RESEARCH:
-                _market(snapshot, body, clock=self.accounts.clock)
+                market = _market(snapshot, body, clock=self.accounts.clock)
+                if (body["action"] in ("research", "revise") and snapshot["status"] == "CURRENT"
+                        and audit.conflicts_with_history(events, market["bars"])):
+                    raise ValueError("DESK_PRICE_CONFLICT")
             if body["action"] == "audit":
-                data = audit.prepare(events, snapshot, int(self.accounts.clock()*1000), self.history)
+                now = int(self.accounts.clock()*1000)
+                try:
+                    plan = audit.plan(events, snapshot, now, self.history)
+                except audit.AuditConflict:
+                    self.journal.check_snapshot(cookie, owner, events, now)
+                    raise
+                data = plan.receipt
+                if plan.missing or plan.conflicts or plan.remaining:
+                    diagnostics["audit_queue"] = plan.counts()
                 check = audit.validate_commit
             elif body["action"] == "brief":
                 data = dialogue.prepare(body, events)
             elif body["action"] in personal.ACTIONS:
                 book = personal.Personal(events)
                 data = book.prepare(body, events, snapshot, int(self.accounts.clock()*1000), self.history)
+                if body["action"] == "paper_buy" and audit.conflicts_with_history(events, data["bars"]):
+                    raise ValueError("DESK_PRICE_CONFLICT")
                 check = book.validate_commit
             elif body["action"] in risk.ACTIONS:
                 data = risk.change(body, events, report, self.accounts.clock)
@@ -270,6 +284,8 @@ class DeskStore:
                     personal.attach_check(data, snapshot, events, int(self.accounts.clock()*1000))
                     bars = snapshot["market"]["bars"]
                     if data["status"] == "CURRENT" and len(bars) >= LOOKBACK:
+                        if audit.conflicts_with_history(events, bars[-LOOKBACK:]):
+                            raise ValueError("DESK_PRICE_CONFLICT")
                         data["audit_bars"] = deepcopy(bars[-LOOKBACK:])
             kind = body["action"].upper()
             if kind == "RISK_RESUME" and data.get("trip"):
@@ -279,6 +295,7 @@ class DeskStore:
                                             request_id=body["request_id"], kind=kind,
                                             data=data, check=check)
             except OverflowError:
+                diagnostics.clear()
                 # Simultaneous identical requests can have different report
                 # timestamps. Only the already committed command may win.
                 events = self.journal.read(cookie, owner)
@@ -318,4 +335,4 @@ class DeskStore:
                     active=_active(desk), team=team, dialogue=dialogue.summary(events),
                     risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,
-                    **self.accounts.session_window(expires, created))
+                    **diagnostics, **self.accounts.session_window(expires, created))

@@ -193,11 +193,18 @@ class PersonalSessionTests(unittest.TestCase):
         self.data["status"] = "HISTORY"
         self.assertEqual(self.submit()["reason"],"HISTORY")
         self.blocked("paper_buy","PAPER_STALE")
+        # A volume spike cannot retroactively turn the saved WAIT into a
+        # LONG. Keep the original candle and use the next close instead.
         self.at(55)
+        self.send("convene")
+        self.blocked("submit", "DESK_PRICE_CONFLICT")
+        self.bars[54]["volume"] = 1000.
+        self.bars[55]["volume"] = 2000.
+        self.at(56)
         self.data.pop("observations")
         self.assertEqual(self.submit()["reason"],"MISSING_LEDGER")
         self.blocked("paper_buy")
-        self.at(55)
+        self.at(56)
         self.assertTrue(self.submit()["eligible"])
         self.send("convene")
         self.blocked("paper_buy")

@@ -148,6 +148,133 @@ class CatchUpTests(ScheduleFixture):
             self.assertEqual(saved["audit"], expected["audit"])
             self.assertEqual(saved["schedule"]["history"][0]["state"], "SKIPPED")
 
+    def test_amended_prior_does_not_starve_disjoint_window_or_retry_in_same_slot(self):
+        # Pinned input and observation bars are [145,206] and [207,268].
+        self.submit()
+        self.submit(62)
+        self.advance(69)
+        self.source.data["market"]["bars"][190-69]["volume"] += 1
+        original = self.events()
+        with self.running():
+            self.start(dict(self.config(), audit=True))
+            before = self.view()
+            self.scheduler.tick()
+            partial = self.view()
+            run = partial["schedule"]["history"][0]
+            self.assertEqual(run["state"], "DONE", run["message"])
+            self.assertEqual((run["topics"], run["audit_seq"]), (["audit"], 5))
+            self.assertIsNone(run["seq"])
+            self.assertIn("시세 불일치로 회의 보류", run["message"])
+            self.assertIn("이전 의견 1건 사후 평가", run["message"])
+            self.assertIn("시세 불일치 1건 보류", run["message"])
+            self.assertNotIn("시세 누락", run["message"])
+            recent, held = partial["audit"]["items"]
+            self.assertEqual((recent["seq"], recent["audit_seq"], held["seq"], held["status"]),
+                             (4, 5, 2, "READY"))
+            saved = self.events()
+            self.assertEqual(saved[:-1], original)
+            self.assertEqual([r["seq"] for r in saved[-1]["data"]["records"]], [4])
+            self.advance(70)
+            self.source.data["market"]["bars"][190-70]["volume"] += 1
+            self.scheduler.tick()
+            skipped = self.view()
+            run = skipped["schedule"]["history"][0]
+            self.assertEqual((run["state"], run["attempts"], run["seq"]), ("SKIPPED", 1, None))
+            self.assertNotIn("audit_seq", run)
+            self.assertIn("시세 불일치 1건 보류", run["message"])
+            self.assertEqual(skipped["audit"], partial["audit"])
+            self.now += RETRY_MS
+            with patch.object(self.source, "report", side_effect=AssertionError):
+                self.scheduler.tick()
+            self.assertEqual(self.events(), saved)
+            self.advance(71)
+            self.scheduler.tick()
+            recovered = self.view()
+            self.assertEqual((recovered["audit"]["scored"], recovered["audit"]["pending"]), (2, 0))
+            self.assertEqual(recovered["audit"]["items"][0], recent)
+            self.assertEqual(recovered["audit"]["items"][1]["audit_seq"], 6)
+            self.assertEqual(self.events()[:-1], saved)
+            self.assertEqual([r["seq"] for r in self.events()[-1]["data"]["records"]], [2])
+            self.advance(72)
+            self.scheduler.tick()
+            self.assertEqual(self.view()["version"], 6)
+            for result in (partial, skipped, recovered):
+                self.assertIsNone(result["audit_error"])
+                self.assertFalse(result["orders_enabled"])
+                for key in ("paper", "risk", "team", "events"):
+                    self.assertEqual(result[key], before[key])
+
+    def test_missing_and_conflicting_prices_are_reported_separately(self):
+        for step in (0, 20, 82):
+            self.submit(step)
+        self.advance(89)
+        # Bar 200 is missing for #2. Bar 215 disagrees only with #4.
+        self.source.data = report(candles(289)[201:])
+        self.source.data["market"]["bars"][215-201]["volume"] += 1
+        with self.running():
+            self.start()
+            self.scheduler.tick()
+            status = self.view()
+            run = status["schedule"]["history"][0]
+            self.assertEqual(run["state"], "DONE", run["message"])
+            self.assertEqual(run["audit_seq"], 7)
+            for message in ("시세 누락 1건 보류", "시세 불일치 1건 보류"):
+                self.assertIn(message, run["message"])
+            self.assertEqual([r["seq"] for r in self.events()[-1]["data"]["records"]], [6])
+            self.advance(90)
+            self.scheduler.tick()
+            self.assertEqual([r["seq"] for r in self.events()[-1]["data"]["records"]], [2, 4])
+            self.assertEqual(self.view()["audit"]["scored"], 3)
+
+    def test_disputed_chart_is_never_pinned_by_a_meeting_before_or_after_grading(self):
+        self.submit()
+        original = self.events()
+        with self.running():
+            for revision, step in enumerate((6, 7)):
+                self.advance(step)
+                self.source.data["market"]["bars"][190-step]["volume"] += 1
+                self.start(dict(self.config(), audit=True), revision)
+                self.scheduler.tick()
+                result = self.view()
+                run = result["schedule"]["history"][0]
+                self.assertEqual((run["state"], run["attempts"], run["seq"]), ("SKIPPED", 1, None))
+                self.assertNotIn("audit_seq", run)
+                self.assertIn("시세 불일치로 회의 보류", run["message"])
+                self.assertEqual(result["audit"]["items"][0]["status"], "PENDING" if step == 6 else "READY")
+                self.assertEqual(self.events(), original)
+            # No conflicting new research frame can prevent subsequent recovery.
+            self.advance(8)
+            self.scheduler.tick()
+            saved = self.events()
+            self.assertEqual(saved[:-1], original)
+            self.assertEqual([r["seq"] for r in saved[-1]["data"]["records"]], [2])
+            self.assertEqual(self.view()["audit"]["scored"], 1)
+            # A later report amends an already assessed observation, outside
+            # the submission's original 55-bar input. No subjects remain due.
+            self.advance(9)
+            self.source.data["market"]["bars"][205-9]["volume"] += 1
+            self.start(dict(self.config(), audit=True), 2)
+            self.scheduler.tick()
+            run = self.view()["schedule"]["history"][0]
+            self.assertEqual(run["state"], "SKIPPED")
+            self.assertIn("시세 불일치로 회의 보류", run["message"])
+            self.assertEqual(self.events(), saved)
+
+    def test_blocked_meeting_without_audit_grant_cannot_grade_a_disjoint_window(self):
+        self.submit()
+        self.submit(62)
+        self.advance(69)
+        self.source.data["market"]["bars"][190-69]["volume"] += 1
+        original = self.events()
+        with self.running():
+            self.start(self.config())
+            self.scheduler.tick()
+            run = self.view()["schedule"]["history"][0]
+            self.assertEqual(run["state"], "SKIPPED")
+            self.assertIn("시세 불일치로 회의 보류", run["message"])
+            self.assertNotIn("audit_seq", run)
+            self.assertEqual(self.events(), original)
+
     def test_lost_market_and_unavailable_history_then_observer_recovery(self):
         self.submit()
         self.submit(53)

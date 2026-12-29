@@ -3,6 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import patch
 
+from agents import analysis_audit as audit
 from agents.analysis_audit import prepare, prepare_queue, recorded, verify_pending
 from agents.analysis_paper_session import Personal
 from agents.analysis_team import canonical
@@ -10,8 +11,12 @@ from agents.analysis_trade_review import order_review, review
 
 if __package__:
     from .test_paper_room_trade_review import _Tape
+    from .test_paper_room import candles
+    from .test_paper_room_audit_score import fixture
 else:
     from test_paper_room_trade_review import _Tape
+    from test_paper_room import candles
+    from test_paper_room_audit_score import fixture
 
 
 class OrderWindowTests(TestCase):
@@ -93,8 +98,65 @@ class OrderWindowTests(TestCase):
         own, independent = revised["records"]
         self.assertEqual((own["seq"], independent["seq"]), (1, other))
         self.assert_conflict(t, dict(revised, records=[own]))
-        # A second ballot at the very same time never owned this buy.
-        verify_pending(t.events, dict(revised, records=[independent]), t.now)
+        # The other ballot never owned the buy. It must still not pin the
+        # disputed price via a forged subset of a scheduled receipt.
+        self.assert_conflict(t, dict(revised, records=[independent]))
+        t.bars[56]["volume"] -= 1
+        t.at(62)
+        clean = prepare(t.events, t.market, t.now)
+        verify_pending(t.events, dict(clean, records=clean["records"][1:]), t.now)
+        t.append("AUDIT", dict(clean, records=clean["records"][1:]))
+        self.assertEqual(t.items()[0]["grade"], "READY")
+        self.assertEqual(recorded(t.events)[0]["seq"], other)
+
+    def test_shared_fill_cannot_pin_the_wrong_volume_through_another_submission(self):
+        t = _Tape()
+        t.bars = candles(124)
+        t.buy()
+        other = t.submit()
+        t.exit()
+        # The later submission has 55 separate inputs and its own 7-bar window.
+        t.at(117)
+        newer = fixture(t.bars[62:117])[1]
+        independent = t.append("SUBMIT", newer["data"])
+        t.bars[56]["volume"] += 1
+        t.at(124)
+        before, equity = canonical(t.events), Personal(t.events).book.snapshot()
+        first = prepare(t.events, t.market, t.now)
+        self.assertEqual([r["seq"] for r in first["records"]], [independent])
+        self.assertEqual(prepare_queue(t.events, t.market, t.now), (first, 0, 0))
+        self.assertEqual(audit.plan(t.events, t.market, t.now).counts(),
+                         dict(scored=1, conflicts=2, missing=0, remaining=0))
+        self.assertEqual(canonical(t.events), before)
+        verify_pending(t.events, first, t.now)
+        t.append("AUDIT", first)
+        with self.assertRaisesRegex(audit.AuditConflict, "^AUDIT_MISMATCH$") as failure:
+            prepare(t.events, t.market, t.now)
+        self.assertEqual(failure.exception.counts, dict(scored=0, conflicts=2, missing=0, remaining=0))
+        self.assertEqual(t.items()[0]["grade"], "READY")
+        t.bars[56]["volume"] -= 1
+        t.at(124)
+        recovery = prepare(t.events, t.market, t.now)
+        self.assertEqual([r["seq"] for r in recovery["records"]], [1, other])
+        verify_pending(t.events, recovery, t.now)
+        t.append("AUDIT", recovery)
+        self.assertEqual(t.items()[0]["grade"], "SCORED")
+        self.assertEqual([row["seq"] for row in recorded(t.events)], [independent, 1, other])
+        self.assertEqual(Personal(t.events).book.snapshot(), equity)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_NOT_DUE$"):
+            prepare(t.events, t.market, t.now)
+
+    def test_bad_order_link_remains_a_hard_failure_even_for_a_valid_chart(self):
+        t = _Tape()
+        t.buy()
+        t.exit()
+        t.at(62)
+        for change in (dict(submission=True), dict(submission=3), dict(close_ms=t.close)):
+            damaged = deepcopy(t.events)
+            damaged[1]["data"].update(change)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$") as failure:
+                prepare(damaged, t.market, t.now)
+            self.assertNotIsInstance(failure.exception, audit.AuditConflict)
 
     def test_audit_first_then_amendment_keeps_protective_exit_available(self):
         t = _Tape()

@@ -41,6 +41,7 @@ class DeskHTTPTests(unittest.TestCase):
         data, headers = self.request(200, {"action": "create"}, path="/api/sandbox")
         self.cookie = headers["Set-Cookie"].split(";")[0]
         self.owner = data["id"]
+        self.code = data["code"]
         self.ask = dict(action="ask", owner=self.owner, expected=0, request_id="a"*32,
                         agent="ATLAS", source="CSV", close_ms=self.market["close_ms"],
                         question="나만의 질문 721104, 추세 판단 근거는?")
@@ -314,6 +315,101 @@ class DeskHTTPTests(unittest.TestCase):
         separate, _ = self.request(200, dict(action="view"), headers=headers)
         self.assertEqual(separate["owner"], other["id"])
         self.assertFalse(separate["audit"]["items"])
+
+    def _current(self, bars):
+        self.status, self.source = "CURRENT", "BYBIT"
+        self.market = market_view(bars)
+        self.now = self.market["close_ms"]/1000 + 2
+
+    def _submissions(self, *lengths):
+        for index, length in enumerate(lengths):
+            self._current(candles(length))
+            for expected, action in enumerate(("convene", "submit"), 2*index):
+                self.request(200, dict(action=action, agent="ALL", source=self.source, owner=self.owner,
+                                       close_ms=self.market["close_ms"], expected=expected,
+                                       request_id=f"{expected:032x}"))
+
+    def test_manual_audit_omits_amended_window_and_reports_only_the_current_attempt(self):
+        self._submissions(200, 262)
+        self._current(candles(269))
+        # The two meetings pin [145,206] and [207,268], including the skipped bars.
+        self.market["bars"][190-69]["volume"] += 1
+        body = dict(action="audit", owner=self.owner, expected=4, request_id="b"*32)
+        before, _ = self.request(200, dict(action="view"))
+        for extra in (dict(audit_queue={}), dict(conflicts=0), dict(skip=[2])):
+            self.assertIsNone(self.request(400, dict(body, **extra))[0])
+        saved, _ = self.request(200, body)
+        self.assertEqual(saved.pop("audit_queue"), dict(scored=1, missing=0, conflicts=1, remaining=0))
+        self.assertEqual((saved["version"], saved["audit"]["pending"]), (5, 1))
+        recent, pending = saved["audit"]["items"]
+        self.assertEqual((recent["seq"], recent["audit_seq"], pending["seq"], pending["status"]),
+                         (4, 5, 2, "READY"))
+        with patch.object(self, "report", side_effect=AssertionError):
+            self.assertEqual(self.request(200, dict(action="view"))[0], saved)
+            self.assertEqual(self.request(200, body)[0], saved)
+        again = dict(body, expected=5, request_id="c"*32)
+        denied, _ = self.request(400, again)
+        self.assertEqual(denied, dict(reason="AUDIT_CONFLICT",
+                                     audit_queue=dict(scored=0, missing=0, conflicts=1, remaining=0)))
+        self.assertEqual(self.request(200, dict(action="view"))[0], saved)
+        self._current(candles(270))
+        recovered, _ = self.request(200, again)
+        self.assertNotIn("audit_queue", recovered)
+        self.assertEqual((recovered["version"], recovered["audit"]["scored"]), (6, 2))
+        self.assertEqual(recovered["audit"]["items"][0], recent)
+        self.assertEqual(recovered["audit"]["items"][1]["audit_seq"], 6)
+        self.assertEqual(self.request(200, again)[0], recovered)
+        done = dict(body, expected=6, request_id="d"*32)
+        self.assertEqual(self.request(400, done)[0], dict(reason="AUDIT_NOT_DUE"))
+        for result in (saved, recovered):
+            self.assertTrue(result["paper_only"])
+            self.assertFalse(result["orders_enabled"])
+            for key in ("paper", "risk", "events", "team"):
+                self.assertEqual(result[key], before[key])
+
+    def test_manual_audit_counts_gaps_and_conflicts_without_leaking_prices_or_committing_empty_batches(self):
+        self._submissions(200, 220)
+        # A complete 200-bar chart no longer covers bar 200. Renew the expired
+        # synthetic login rather than moving its clock or extending the TTL.
+        self._current(candles(401))
+        login, headers = self.request(200, dict(action="login", code=self.code), path="/api/sandbox")
+        self.assertEqual(login["id"], self.owner)
+        self.cookie = headers["Set-Cookie"].split(";")[0]
+        self.market["bars"][215-201]["volume"] += 1
+        body = dict(action="audit", owner=self.owner, expected=4, request_id="e"*32)
+        before, _ = self.request(200, dict(action="view"))
+        _, other = self.accounts.handle({"action": "create"}, "", None)
+        self.request(403, body, headers={"Cookie": other.split(";")[0]})
+        self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_CONFLICT",
+                          audit_queue=dict(scored=0, missing=1, conflicts=1, remaining=0)))
+        self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        self._current(candles(402))
+        partial, _ = self.request(200, body)
+        self.assertEqual(partial["audit_queue"], dict(scored=1, missing=1, conflicts=0, remaining=0))
+        self.assertEqual(partial["audit"]["items"][0]["seq"], 4)
+        again = dict(body, expected=5, request_id="f"*32)
+        self.assertEqual(self.request(400, again)[0], dict(reason="AUDIT_GAP"))
+        self._current(candles(403))
+        self.scheduler.desk.history = lambda prior, chart: (candles(203)[200:], 0)
+        clean, _ = self.request(200, again)
+        self.assertNotIn("audit_queue", clean)
+        self.assertEqual((clean["version"], clean["audit"]["scored"]), (6, 2))
+        self.assertEqual([r["audit_seq"] for r in clean["audit"]["items"]], [5, 6])
+        self.assertEqual(clean["paper"], before["paper"])
+
+    def test_manual_audit_reports_only_unprocessed_tail_at_batch_limit(self):
+        self._submissions(*([200]*25))
+        self._current(candles(207))
+        body = dict(action="audit", owner=self.owner, expected=50, request_id="a"*32)
+        first, _ = self.request(200, body)
+        self.assertEqual(first.pop("audit_queue"), dict(scored=24, missing=0, conflicts=0, remaining=1))
+        self.assertEqual(first["audit"]["items"][0]["status"], "READY")
+        self.assertEqual(self.request(200, body)[0], first)
+        final, _ = self.request(200, dict(body, expected=51, request_id="b"*32))
+        self.assertNotIn("audit_queue", final)
+        self.assertEqual((final["audit"]["scored"], final["audit"]["pending"]), (25, 0))
+        self.assertEqual([r["audit_seq"] for r in final["audit"]["items"]], [52]+[51]*24)
+        self.assertEqual(final["paper"], first["paper"])
 
     def test_no_session_invalid_origin_and_duplicate_session_tokens(self):
         other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]

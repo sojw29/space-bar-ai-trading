@@ -180,6 +180,9 @@
 #paper-history{list-style:none;margin:8px 0;padding:0}
 #paper-history li{padding:8px 0;border-top:1px solid var(--line)}
 #team-audit small{display:block}
+#team-audit #audit-queue:not(:empty){border-left:3px solid #ffce87;padding:8px 10px;background:#18293f;word-break:keep-all;font-size:13px}
+#audit-queue b{color:#ffdcad;font-variant-numeric:tabular-nums}
+#team-audit #audit-queue small{margin-top:4px;color:#d6e5f7}
 #audit-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:10px 0}
 #audit-actions button{font-size:13px;padding:6px}
 #audit-actions :disabled{cursor:default}

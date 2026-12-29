@@ -7,7 +7,7 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_DOWN
 from math import fsum
 
-from agents.analysis_audit import recorded, validated_market
+from agents.analysis_audit import conflicts_with_history, recorded, validated_market
 from agents.analysis_audit_stats import statistics
 from agents.analysis_desk_store import _active
 from agents.analysis_paper_session import Personal
@@ -115,6 +115,9 @@ def prepare(config, candidates, report, events, now_ms):
         if "positions" in candidates and config["positions"]:
             reasons.append("개인 모의 보유 없음")
         return [], " · ".join(reasons) or "실행 조건 없음", []
+
+    if conflicts_with_history(events, bars):
+        return topics, "시세 불일치로 회의 보류 · 저장된 기록과 Bybit 확정봉을 대조하세요.", []
 
     lines = [f"KST {_kst(close):%m/%d %H:%M} · BTC {price:.2f} USDT · {change}"]
     if "movement" in topics:

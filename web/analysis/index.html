@@ -372,8 +372,9 @@
       <summary>회의 성과 감사 <span id="audit-status" role="status"></span></summary>
       <small>BTC / USDT · 7인 최종 의견과 15인 연구 기록</small>
       <p id="audit-guide" role="status"></p>
+      <div id="audit-queue" role="status" aria-atomic="true"></div>
       <div id="audit-actions">
-        <button id="audit-run" disabled>성과 평가</button>
+        <button id="audit-run" aria-describedby="audit-guide audit-queue" disabled>성과 평가</button>
         <button id="audit-export" disabled>감사 JSON 저장</button>
       </div>
       <div id="history-panel">
