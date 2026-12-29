@@ -15,6 +15,56 @@ else:
     from test_paper_room_trial import page, stamp
 
 
+class RegisteredFilterTests(unittest.TestCase):
+    # Independent byte digests from def7daa. Each protocol in turn pins its plan.
+    root = Path(__file__).resolve().parents[1]/"docs"/"paper_room_trials"/"filters"
+    pins = {
+        "historical-2026-11": "48d70c34e03218e81e4748217f470468190fa56b5966ac06229ca8c3d2eba6ca",
+        "forward-2027-01": "2fc607d06c77ce9ee48285ee8a4a5afdea38784047ce6ec7d52bae99fae99101",
+    }
+
+    def test_original_protocols_plans_and_all_31_sources(self):
+        for name, digest in self.pins.items():
+            with self.subTest(registration=name):
+                folder = self.root/name
+                saved = trial._read(folder/"protocol.json", digest, 32768)
+                plan = trial._read(folder/"plan.json", saved["plan_sha256"], 32768)
+                sources = {**plan["source_sha256"], **saved["additional_source_sha256"]}
+                self.assertEqual(len(sources), 31)
+                for module, expected in sources.items():
+                    raw = Path(trial.__file__).with_name(module+".py").read_bytes()
+                    self.assertEqual(sha256(raw).hexdigest(), expected, module)
+                with patch.object(trial, "_now_ms", return_value=saved["registered_ms"]):
+                    rebuilt = filters._protocol(plan, saved["plan_sha256"], saved["registered_ms"])
+                self.assertEqual(trial._json(rebuilt), trial._json(saved))
+
+    def test_substituted_edited_or_crlf_protocol_is_rejected(self):
+        name = "forward-2027-01"
+        swapped = self.root/"historical-2026-11"/"protocol.json"
+        with self.assertRaisesRegex(ValueError, "ARTIFACT_DIGEST_MISMATCH"):
+            trial._read(swapped, self.pins[name], 32768)
+        raw = (self.root/name/"protocol.json").read_bytes()
+        edited = raw.replace(b'"entry_offset": 2', b'"entry_offset": 1', 1)
+        self.assertEqual(sum(a != b for a, b in zip(raw, edited, strict=True)), 1)
+        with TemporaryDirectory() as tmp:
+            copy = Path(tmp)/"protocol.json"
+            for variant in (edited, raw.replace(b"\n", b"\r\n")):
+                copy.write_bytes(variant)
+                with self.assertRaisesRegex(ValueError, "ARTIFACT_DIGEST_MISMATCH"):
+                    trial._read(copy, self.pins[name], 32768)
+
+    def test_registered_forward_trial_rejects_one_ms_early_before_capture_access(self):
+        name = "forward-2027-01"
+        plan, protocol = self.root/name/"plan.json", self.root/name/"protocol.json"
+        saved = trial._read(protocol, self.pins[name], 32768)
+        parent = trial._read(plan, saved["plan_sha256"], 32768)
+        with patch.object(trial, "_now_ms", return_value=parent["end_exclusive_ms"]-1), \
+                patch.object(trial, "_read", wraps=trial._read) as read:
+            with self.assertRaisesRegex(ValueError, "TRIAL_NOT_FINISHED"):
+                filters.score(plan, saved["plan_sha256"], protocol, self.pins[name], object(), None)
+        self.assertEqual({call.args[0] for call in read.call_args_list}, {plan, protocol})
+
+
 class FilterTrialTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
