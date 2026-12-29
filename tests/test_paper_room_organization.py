@@ -118,10 +118,21 @@ class OrganizationTests(unittest.TestCase):
         self.assertAlmostEqual(book["cash"], INITIAL_EQUITY + trip["net"])
         self.assertEqual((book["quantity"], book["pending"]), (0, None))
 
+        def trade_review():
+            body = dict(action="trade_review", owner=self.owner, expected=self.version)
+            result = self.desk.handle(self.cookie, body, None)
+            self.assertEqual(result["version"], self.version)
+            item, = result["trade_review"]["items"]
+            self.assertEqual({k: item[k] for k in trip}, trip)
+            self.assertEqual(item["sync_seq"], settled["version"])
+            return item
+
+        self.assertEqual(trade_review()["grade"], "PENDING")
         self.at(61)
         with self.assertRaisesRegex(ValueError, "AUDIT_NOT_DUE"):
             self.send("audit")
         self.at(62)
+        self.assertEqual(trade_review()["grade"], "READY")
         scored = self.send("audit")
         self.assertFalse(scored["audit"]["used_for_book"])
         self.assertEqual(scored["audit"]["statistics"]["windows"], 1)
@@ -137,6 +148,12 @@ class OrganizationTests(unittest.TestCase):
         self.assertEqual(outcomes[chair["version"]]["decision"], decision["decision"])
         v26 = outcomes[signal["seq"]]
         self.assertGreater(v26["change_pct"], 0)
+        result = trade_review()
+        self.assertEqual(result["grade"], "SCORED")
+        for field in ("audit_seq", "start_ms", "end_ms", "change_pct"):
+            self.assertEqual(result[field], v26[field])
+        self.assertLess(result["closed_ms"], result["end_ms"])
+        self.assertLess(result["net"], 0)
         for item, name in ((outcomes[initial["seq"]], "CHART"), (v26, "COMMANDER")):
             row, = [r for r in item["rows"] if r["agent"] == name]
             self.assertEqual(row["direction"], "LONG")

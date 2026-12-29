@@ -13,6 +13,7 @@ from agents import analysis_paper_session as personal
 from agents import analysis_risk_policy as risk
 from agents import analysis_team_dialogue as dialogue
 from agents import analysis_team_instructions as instructions
+from agents import analysis_trade_review as trades
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
@@ -28,6 +29,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
+EXPORTS = ("archive", "trade_review")
 
 
 def _validate(body):
@@ -38,7 +40,7 @@ def _validate(body):
         return
     if action in ("ask", "consult", "brief", "assist") and "question" in body:
         instructions.validate_text(body["question"])
-    if action in ("assist", "archive"):
+    if action in ("assist", *EXPORTS):
         fields = {"action", "owner", "expected"}
         if action == "assist":
             fields.add("question")
@@ -216,7 +218,7 @@ class DeskStore:
         owner, expires, created = self._session(cookie)
         if body.get("owner", owner) != owner:
             raise PermissionError()
-        if body["action"] == "archive":
+        if body["action"] in EXPORTS:
             # Limit full-journal scans without occupying the research worker,
             # a write transaction, or the protective actions' execution path.
             self.accounts.session_window(expires, created)
@@ -227,10 +229,11 @@ class DeskStore:
                 if body["expected"] != len(events):
                     raise OverflowError("TEAM_VERSION_CONFLICT")
                 now = int(self.accounts.clock() * 1000)
-                archive = committees.archive(events, now)
+                key = body["action"]
+                result = committees.archive(events, now) if key == "archive" else trades.review(events, now)
                 self.journal.check_snapshot(cookie, owner, events, now)
-                return dict(archive=archive, owner=owner, version=len(events),
-                            paper_only=True, orders_enabled=False)
+                return {key: result, "owner": owner, "version": len(events),
+                        "paper_only": True, "orders_enabled": False}
             finally:
                 self._export_slot.release()
         events = self.journal.read(cookie, owner)

@@ -236,13 +236,17 @@ function validAudit(audit,version) {
 }
 
 const kstOffset=9*60*60*1000
+const reportClock=ms=>new Date(ms).toISOString().replace('T',' ').replace('Z','')
+const reportTime=ms=>reportClock(ms+kstOffset)+' KST ('+reportClock(ms)+' UTC)'
+function validReport(result,journal,key) {
+  return Number.isFinite(journal.session_expires) && exact(result,['owner','version','paper_only','orders_enabled',key]) &&
+    result.owner===journal.owner && result.version===journal.version && result.paper_only===true && result.orders_enabled===false
+}
 function validArchive(result,journal) {
-  const {version,owner,audit}=journal, interval=300000
+  const {version,audit}=journal, interval=300000
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=version
   const stamp=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
-  if (!Number.isFinite(journal.session_expires) || !exact(result,['owner','version','paper_only','orders_enabled','archive']) ||
-      result.owner!==owner || result.version!==version || result.paper_only!==true || result.orders_enabled!==false)
-    return false
+  if (!validReport(result,journal,'archive')) return false
   const doc=result.archive
   if (!exact(doc,['format','asof_ms','total','items']) || doc.format!=='SPACE_BAR_COMMITTEE_V1' ||
       !stamp(doc.asof_ms) || doc.asof_ms>=journal.session_expires*1000 || !Number.isSafeInteger(doc.total) ||
@@ -283,10 +287,50 @@ function validArchive(result,journal) {
   return !Array.from(assessments.keys()).some(n=>meetings.has(n))
 }
 
+const tradeReasons=['USER_EXIT','STOP','TAKE','TIME_LIMIT','DAILY_STOP','DRAWDOWN_HALT','VOLATILITY_VETO','OPPOSING_CONSENSUS']
+const tradeCost=r=>r.fees+r.spread+r.slippage
+const tradeCause=r=>r.gross<0?'가격 하락 손실':r.net<0?'비용 손실':r.net>0?'비용 차감 후 이익':'손익 없음'
+function validTrades(result,journal) {
+  if (!validReport(result,journal,'trade_review') || !validPaper(journal.paper,journal.version)) return false
+  const doc=result.trade_review, interval=300000, recent=journal.paper.closed
+  const seq=n=>Number.isSafeInteger(n) && n>0 && n<=journal.version
+  const ms=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
+  if (!exact(doc,['symbol','source','asof_ms','items']) || doc.symbol!=='BTCUSDT' || doc.source!=='BYBIT' ||
+      !ms(doc.asof_ms) || doc.asof_ms>=journal.session_expires*1000 || !Array.isArray(doc.items) ||
+      doc.items.length>journal.audit.total || Math.min(30,doc.items.length)!==recent.length) return false
+  const fields=['submission','signal_ms','opened_ms','closed_ms','reason','gross','net','fees','spread','slippage']
+  const grades=['audit_seq','start_ms','end_ms','change_pct']
+  const seen=new Set()
+  return doc.items.every((r,i)=>{
+    const prior=doc.items[i-1]
+    if (!exact(r,[...fields,'sync_seq','created_ms','grade',...grades]) ||
+        !seq(r.submission) || !seq(r.sync_seq) || r.sync_seq<=r.submission || seen.has(r.submission) ||
+        (prior && (r.sync_seq>=prior.sync_seq || r.created_ms>prior.created_ms || r.closed_ms>=prior.opened_ms)) ||
+        ![r.signal_ms,r.opened_ms,r.closed_ms].every(n=>ms(n) && n%interval===0) ||
+        r.opened_ms<r.signal_ms+2*interval || r.closed_ms<r.opened_ms+2*interval || !ms(r.created_ms) ||
+        r.created_ms<r.closed_ms || r.created_ms>doc.asof_ms || !tradeReasons.includes(r.reason) ||
+        ![r.fees,r.spread,r.slippage].every(n=>Number.isFinite(n) && n>=0) ||
+        ![r.gross,r.net,tradeCost(r)].every(Number.isFinite) ||
+        Math.abs(r.gross-tradeCost(r)-r.net)>Math.max(1e-8,Math.abs(r.net)*1e-12) ||
+        (recent[i] && fields.some(k=>r[k]!==recent[i][k]))) return false
+    seen.add(r.submission)
+    const subject=journal.audit.items.find(e=>e.seq===r.submission)
+    if (subject && (subject.kind!=='SUBMIT' || subject.source!=='BYBIT' || subject.decision!=='LONG' ||
+        subject.close_ms!==r.signal_ms || (subject.status==='SCORED')!==(r.grade==='SCORED') ||
+        (subject.status==='UNPINNED')!==(r.grade==='UNPINNED'))) return false
+    if (r.grade==='UNPINNED') return grades.every(k=>r[k]===null)
+    if (![r.start_ms,r.end_ms].every(ms) || r.start_ms!==r.signal_ms+interval ||
+        r.end_ms!==r.start_ms+6*interval) return false
+    if (r.grade==='SCORED') return seq(r.audit_seq) && r.audit_seq>r.submission && r.audit_seq!==r.sync_seq &&
+      r.end_ms<=doc.asof_ms && Number.isFinite(r.change_pct) && r.change_pct>-100 &&
+      (!subject || grades.every(k=>subject[k]===r[k]))
+    return r.audit_seq===null && r.change_pct===null && r.grade===(r.end_ms>doc.asof_ms?'PENDING':'READY')
+  })
+}
+
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
 function archiveText(doc) {
-  const clock=ms=>new Date(ms).toISOString().replace('T',' ').replace('Z','')
-  const at=ms=>clock(ms+kstOffset)+' KST ('+clock(ms)+' UTC)'
+  const at=reportTime
   const count=doc.items.length
   const lines=['SPACE BAR · 15인 종료 회의 보관본','Bybit BTCUSDT · 5분봉 · 내 계정 전 기간 · 최근 종료순',
     '조회 기준 '+at(doc.asof_ms),'전체 회의 '+doc.total+'건 · 수록 '+count+'건 · 제외 '+(doc.total-count)+'건',
@@ -814,6 +858,65 @@ export function createDesk({time,decision,refresh}) {
     archiveStatus.toggleAttribute('data-error',retry)
     archiveRefresh.hidden=!retry
   }
+  const tradeItems=$('trade-items'),tradeButton=$('trade-review'),tradeExport=$('trade-export')
+  function tradeNotice(message='',retry=false) {
+    $('trade-status').textContent=message
+    $('trade-status').toggleAttribute('data-error',retry)
+    $('trade-refresh').hidden=!retry
+    tradeItems.replaceChildren()
+    tradeExport.hidden=true
+  }
+  function showTrades(doc,download,version) {
+    const count=doc.items.length
+    if (!count) return tradeNotice('전량 청산한 모의 거래가 없습니다. 미체결·취소·보유 중인 주문은 제외합니다.')
+    const summary='전량 청산 '+count+'건 · 가격 하락 손실 '+doc.items.filter(r=>r.gross<0).length+
+      '건 · 비용 손실 '+doc.items.filter(r=>r.gross>=0 && r.net<0).length+'건'
+    tradeNotice(summary+(download?' · TXT 저장 요청 완료':''))
+    const short=n=>(reportClock(n+kstOffset).slice(0,19)+' KST').replaceAll(' ','\u00a0')
+    const report=['SPACE BAR · 개인 모의 청산 회고','Bybit BTCUSDT · 내 계정 전 기간 · 최근 정산순',
+      '조회 기준 '+reportTime(doc.asof_ms),summary,
+      '7인 상승 의견 제출 다음 5분 경계부터 6개 확정봉의 첫 시가와 마지막 종가를 비교합니다.',
+      '30분 가격 변화율과 실제 모의 체결의 보유 기간 및 비용 차감 손익은 별개입니다.',
+      '전량 청산된 모의 거래만 수록합니다. 개인 보관용 평문이며 계정과 원장을 복원할 수 없습니다.']
+    add(tradeItems,'small','조회 기준 · '+short(doc.asof_ms))
+    for (const [i,r] of doc.items.entries()) {
+      const title='7인 제출 #'+r.submission+' · 정산 #'+r.sync_seq
+      const card=add(tradeItems,'details')
+      card.dataset.grade=r.grade
+      card.open=i===0
+      add(card,'summary',title)
+      const cost=tradeCost(r), cause=tradeCause(r)
+      const category=r.net<0?'loss':r.net>0?'gain':''
+      const lines=(at,format)=>[
+        ['개인 모의 체결 · '+cause,
+          '순손익 '+format(r.net)+' USDT',
+          ['비용 전 손익',format(r.gross)+' USDT'],['총비용',format(cost)+' USDT'],
+          ['수수료',format(r.fees)+' USDT'],['스프레드',format(r.spread)+' USDT'],['슬리피지',format(r.slippage)+' USDT'],
+          '청산 이유 · '+explainPaper(r.reason),
+          ['첫 매수 체결',at(r.opened_ms)],['전량 매도 체결',at(r.closed_ms)],['정산 기록',at(r.created_ms)]],
+        ['7인 상승 의견 · 30분 방향 평가',
+          r.grade==='SCORED'?'평가 #'+r.audit_seq+' · 가격 변화 '+format(r.change_pct)+'%':auditStatuses[r.grade],
+          ['신호 봉 마감',at(r.signal_ms)],
+          ...(r.grade==='UNPINNED'?['당시 기준봉을 확인할 수 없어 가격 변화를 계산하지 않습니다.']:
+            [['평가 시작',at(r.start_ms)],['평가 종료',at(r.end_ms)],'6개 확정봉의 시가 대비 종가입니다. 체결 손익과 구분하세요.'])]
+      ]
+      for (const [j,[label,value,...notes]] of lines(short,display).entries()) {
+        const block=add(card,'section')
+        add(block,'b',label)
+        add(block,'strong',value,j===0?category:'')
+        for (const note of notes) {
+          const line=add(block,'small')
+          if (Array.isArray(note)) {
+            line.className='trade-pair'
+            for (const part of note) add(line,'span',part)
+          } else line.textContent=note
+        }
+      }
+      if (download) report.push('',title,...lines(reportTime,String).flat().map(n=>Array.isArray(n)?n.join(' '):n))
+    }
+    tradeExport.hidden=false
+    if (download) saveFile(report.join('\r\n')+'\r\n','text/plain;charset=utf-8','space-bar-trades-v'+version+'.txt')
+  }
   function archiveAllowed() {
     return tab==='team' && !op && !access && dialog.open && !document.hidden && data.sandbox &&
       !auditPanel.hidden && auditPanel.open && journal?.audit && journal.audit===auditData
@@ -822,14 +925,18 @@ export function createDesk({time,decision,refresh}) {
     archiveTask?.abort()
     archiveTask=null
     archiveNotice()
-    archiveButton.disabled=true
+    tradeNotice()
+    archiveControls(true)
+  }
+  function archiveControls(disabled=!!archiveTask || !archiveAllowed()) {
+    archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=disabled
   }
   auditPanel.ontoggle=()=>{
     if (!auditPanel.open) resetArchive()
-    else archiveButton.disabled=!!archiveTask || !archiveAllowed()
+    else archiveControls()
   }
-  archiveRefresh.onclick=event=>{
-    if (event.isTrusted && !archiveTask && !archiveRefresh.hidden && archiveAllowed()) send('view')
+  archiveRefresh.onclick=$('trade-refresh').onclick=event=>{
+    if (event.isTrusted && !archiveTask && !event.currentTarget.hidden && archiveAllowed()) send('view')
   }
   function hideAudit() {
     if (auditPanel.hidden) return
@@ -928,7 +1035,7 @@ export function createDesk({time,decision,refresh}) {
       due?'성과 평가를 누르면 마감된 기록을 최대 24건까지 검증해 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
     const unchanged=auditData===audit && auditZone===$('zone').textContent
     auditData=audit
-    archiveButton.disabled=!!archiveTask || !archiveAllowed()
+    archiveControls()
     if (unchanged) return
     auditZone=$('zone').textContent
     $('audit-status').textContent='평가 '+audit.scored+' · 대기 '+audit.pending
@@ -1826,38 +1933,43 @@ export function createDesk({time,decision,refresh}) {
   }
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
-  archiveButton.onclick=async event=>{
+  archiveButton.onclick=tradeButton.onclick=tradeExport.onclick=async event=>{
     if (!event.isTrusted || archiveTask || !archiveAllowed()) return
+    const trades=event.currentTarget!==archiveButton, download=event.currentTarget===tradeExport
+    if (download && tradeExport.hidden) return
+    const action=trades?'trade_review':'archive', notice=trades?tradeNotice:archiveNotice
+    const verb=trades && !download?'조회':'저장'
     const current=journal, task=new AbortController()
     const active=()=>archiveTask===task && journal===current && archiveAllowed()
     archiveTask=task
-    archiveButton.disabled=true
-    archiveNotice('종료 회의와 평가 기록을 대조하고 있습니다.')
+    archiveControls()
+    notice(trades?'모의 청산과 7인 제출 기록을 대조하고 있습니다.':'종료 회의와 평가 기록을 대조하고 있습니다.')
     const timeout=setTimeout(()=>task.abort(),30000)
     try {
       if (!await signedIn() || !active() || task.signal.aborted) return
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:task.signal,
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'archive',owner:current.owner,expected:current.version})})
+        body:JSON.stringify({action,owner:current.owner,expected:current.version})})
       if (!active()) return
       if (response.status===403 || response.status===401) return close()
       if (response.status===409 || response.status===400) {
         const body=await response.text()
         if (!active()) return
         if (response.status===409 && !body.trim())
-          return archiveNotice('저장 중단 · 개인 기록이 변경되었습니다. 새로고침 후 다시 저장하세요.',true)
+          return notice(verb+' 중단 · 개인 기록이 변경되었습니다. 새로고침 후 다시 시도하세요.',true)
         const reason=JSON.parse(body)?.reason
         if (response.status===409 && reason==='RESEARCH_BUSY')
-          return archiveNotice('저장 중단 · 다른 조회가 진행 중입니다. 잠시 후 다시 시도하세요.',true)
-        if (response.status===400 && reason==='AUDIT_MISMATCH')
-          return archiveNotice('저장 중단 · 서버의 회의 및 평가 기록 검증에 실패했습니다. 개인 기록을 새로고침하세요.',true)
+          return notice(verb+' 중단 · 다른 조회가 진행 중입니다. 잠시 후 다시 시도하세요.',true)
+        if (response.status===400 && ['TRADE_REVIEW_INVALID','AUDIT_MISMATCH'].includes(reason))
+          return notice(verb+' 중단 · 서버의 '+(trades?'청산 및 평가':'회의 및 평가')+' 기록 검증에 실패했습니다. 개인 기록을 새로고침하세요.',true)
       }
       if (!response.ok) throw Error()
       const result=await response.json()
       if (!active()) return
-      if (!validArchive(result,current)) throw Error()
+      if (!(trades?validTrades:validArchive)(result,current)) throw Error()
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
+      if (trades) return showTrades(result.trade_review,download,current.version)
       const doc=result.archive, count=doc.items.length
       if (!count) {
         archiveNotice('저장할 종료 회의가 없습니다. '+(doc.total?'전체 '+doc.total+'건 제외 · '+archiveScope:
@@ -1867,12 +1979,12 @@ export function createDesk({time,decision,refresh}) {
       saveFile(archiveText(doc),'text/plain;charset=utf-8','space-bar-committee-v'+current.version+'.txt')
       archiveNotice('종료 회의 '+count+'건 · 제외 '+(doc.total-count)+'건 · TXT 저장 요청 완료')
     } catch {
-      if (active()) archiveNotice('저장 실패 · 연결과 기록을 확인할 수 없습니다. 개인 기록을 새로고침한 뒤 다시 시도하세요.',true)
+      if (active()) notice(verb+' 실패 · 연결과 기록을 확인할 수 없습니다. 개인 기록을 새로고침한 뒤 다시 시도하세요.',true)
     } finally {
       clearTimeout(timeout)
       if (archiveTask===task) {
         archiveTask=null
-        archiveButton.disabled=!archiveAllowed()
+        archiveControls()
       }
     }
   }

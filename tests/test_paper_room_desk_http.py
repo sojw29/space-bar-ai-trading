@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents import analysis_committee_archive as committees
+from agents import analysis_trade_review as trades
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_schedule_timing import DEFAULTS
@@ -121,6 +122,33 @@ class DeskHTTPTests(unittest.TestCase):
             db.execute("UPDATE team_events SET data='{}'")
         self.request(503, body)
 
+    def test_trade_review_uses_same_owner_and_snapshot_checks_without_disclosing_inputs(self):
+        self.request(200, self.ask)
+        body = dict(action="trade_review", owner=self.owner, expected=1)
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        for headers in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://invalid.example"}):
+            self.request(403, body, headers=headers)
+        for more in (dict(request_id="b"*32), dict(expected=True), dict(items=[]), dict(submission=1)):
+            self.request(400, dict(body, **more))
+        self.request(409, dict(body, expected=0))
+        with patch.object(self, "report", side_effect=AssertionError):
+            result = self.request(200, body)[0]
+        self.assertEqual(result, dict(owner=self.owner, version=1, paper_only=True, orders_enabled=False,
+                                      trade_review=dict(symbol="BTCUSDT", source="BYBIT",
+                                                        asof_ms=int(self.now*1000), items=[])))
+        with patch.object(trades, "review", side_effect=ValueError("TRADE_REVIEW_INVALID")):
+            self.assertEqual(self.request(400, body)[0], {"reason": "TRADE_REVIEW_INVALID"})
+        self.assertEqual(self.request(200, body)[0], result)
+
+        original = trades.review
+
+        def revoke(events, stamp):
+            self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+            return original(events, stamp)
+
+        with patch.object(trades, "review", side_effect=revoke):
+            self.request(403, body)
+
     def test_archive_rechecks_revocation_and_clock_after_processing(self):
         body = dict(action="archive", owner=self.owner, expected=0)
         original, now = committees.archive, self.now
@@ -157,6 +185,8 @@ class DeskHTTPTests(unittest.TestCase):
             try:
                 self.assertTrue(started.wait(2))
                 self.assertEqual(self.request(409, body)[0], {"reason": "RESEARCH_BUSY"})
+                self.assertEqual(self.request(409, dict(body, action="trade_review"))[0],
+                                 {"reason": "RESEARCH_BUSY"})
                 stopped, _ = self.request(200, dict(body, action="risk_stop", request_id="d"*32))
                 self.assertTrue(stopped["risk"]["halted"])
                 self.assertFalse(saving.done())

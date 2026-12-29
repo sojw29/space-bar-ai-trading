@@ -10,7 +10,7 @@ from agents import analysis_audit as audit
 from agents import analysis_schedule_timing as timing
 from agents.analysis_accounts import ACCOUNT_TTL
 from agents.analysis_sources import EARLY_START_MS, EARLY_END_MS
-from agents.analysis_desk_store import _market
+from agents.analysis_desk_store import EXPORTS, _market
 from agents.analysis_schedule_reports import prepare
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
@@ -156,7 +156,7 @@ class Scheduler:
             self._configure(cookie, body)
             body = {"action": "view"}
         result = self.desk.handle(cookie, body, self.research.report)
-        if body["action"] not in ("assist", "archive"):
+        if body["action"] not in ("assist", *EXPORTS):
             status = self.view(cookie, result["owner"])
             if any((h["seq"] and h["seq"]+2 > result["version"]) or
                    h.get("audit_seq", 0) > result["version"] for h in status["history"]):

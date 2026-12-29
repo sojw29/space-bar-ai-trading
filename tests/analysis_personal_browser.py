@@ -1,6 +1,7 @@
 """Exercise private paper requests with a real local observer and synthetic BTC bars."""
 from datetime import timedelta
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from agents import analysis_trade_review
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -17,7 +19,7 @@ from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, END, market
 
 
-def exercise(browser, mobile, folder):
+def exercise(browser, mobile, folder, capture=None):
     clock = [NOW]
     paths = observation(folder, "bybit")
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": paths}, clock=lambda: clock[0])
@@ -65,6 +67,18 @@ def exercise(browser, mobile, folder):
                     q("#team-paper > summary").tap()
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
+                def review(button="review"):
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="trade_review") as reply:
+                        q("#trade-"+button).tap()
+                    res = reply.value
+                    assert res.ok and res.headers["cache-control"]=="no-store"
+                    body = res.json()
+                    assert res.request.post_data_json == dict(action="trade_review",owner=body["owner"],
+                                                             expected=body["version"])
+                    assert body["paper_only"] and not body["orders_enabled"]
+                    return body
+
                 def request(action):
                     selector = "#"+action.replace("_","-") if action.startswith(("paper_","risk_")) else "#desk-"+action
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
@@ -87,6 +101,7 @@ def exercise(browser, mobile, folder):
                 open_team()
                 expect(q("#desk-login")).to_be_visible()
                 expect(q("#team-paper")).to_be_hidden()
+                expect(q("#trade-review")).to_be_hidden()
                 q("#desk-login").tap()
                 page.get_by_text("체험 계정 생성", exact=True).tap()
                 q("#account-body code").wait_for()
@@ -123,6 +138,10 @@ def exercise(browser, mobile, folder):
                     assert not cancelled["closed"]
                     expect(q("#paper-history")).to_contain_text("취소")
                     expect(q("#paper-buy")).to_be_disabled()
+                    q("#team-audit > summary").tap()
+                    assert not review()["trade_review"]["items"]
+                    expect(q("#trade-status")).to_contain_text("거래가 없습니다")
+                    expect(q("#trade-export")).to_be_hidden()
                 else:
                     advance(1)
                     advance(2)
@@ -178,6 +197,10 @@ def exercise(browser, mobile, folder):
                         expect(result).to_contain_text(text)
                     displayed = float(result.locator("strong").inner_text().split()[1].replace(",",""))
                     assert abs(displayed-outcome["net"]) < 1e-7
+                    q("#team-audit > summary").tap()
+                    pending_review, = review()["trade_review"]["items"]
+                    assert pending_review["grade"]=="PENDING" and pending_review["change_pct"] is None
+                    expect(q("#trade-items")).to_contain_text("마감 대기")
                     advance(6)
                     reopen()
                     expect(result).to_be_visible()
@@ -186,12 +209,73 @@ def exercise(browser, mobile, folder):
                     memory.locator("summary").tap()
                     for text in ("유효한 개인 모의 성과 수", "최근 모의 성과", "손익 원인", "전량 매도 요청", "총비용"):
                         expect(memory.locator(".desk-values")).to_contain_text(text)
+                    advance(7)
+                    reopen()
+                    q("#team-audit > summary").tap()
+                    expect(q("#trade-items")).to_be_empty()
+                    ready = review()
+                    expect(q("#trade-items")).to_contain_text("평가 가능")
+                    assert ready["trade_review"]["items"][0]["grade"]=="READY"
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="audit") as audited:
+                        q("#audit-run").tap()
+                    saved = audited.value.json()
+                    assert saved["version"]==ready["version"]+1 and saved["paper"]==closed
+                    expect(q("#trade-items")).to_be_empty()
+                    scored = review()
+                    assert scored["version"]==saved["version"]
+                    row, = scored["trade_review"]["items"]
+                    assert row["grade"]=="SCORED" and row["audit_seq"]==saved["version"]
+                    assert all(row[k]==v for k,v in outcome.items())
+                    item = q("#trade-items details")
+                    expect(item).to_have_attribute("data-grade","SCORED")
+                    driver = ("가격 하락 손실" if row["gross"]<0 else "비용 손실" if row["net"]<0
+                              else "비용 차감 후 이익" if row["net"]>0 else "손익 없음")
+                    for text in (driver,"전량 매도 요청","수수료","스프레드","슬리피지","30분 방향 평가",
+                                 "7인 제출 #"+str(row["submission"]),"평가 #"+str(row["audit_seq"])):
+                        expect(item).to_contain_text(text)
+                    assert abs(float(item.locator("strong").first.inner_text().split()[1].replace(",",""))-row["net"])<1e-7
+                    values = item.locator(".trade-pair span:last-child")
+                    expect(values).to_have_count(11)
+                    assert values.evaluate_all("""nodes=>nodes.every(el=>
+                        el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight)+1
+                        && el.scrollWidth<=el.clientWidth+1)""")
+                    if capture:
+                        assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
+                        q("#trade-status").evaluate("""node=>{
+                            const body=document.getElementById('desk-body')
+                            body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top-8
+                        }""")
+                        page.screenshot(path=str(capture / f"review-{page.viewport_size['width']}.png"))
+                        if mobile:
+                            item.locator("section").last.evaluate("el=>el.scrollIntoView({block:'end'})")
+                            page.screenshot(path=str(capture / "direction-320.png"))
+                    with page.expect_download() as file:
+                        assert review("export")==scored
+                    txt = file.value.path().read_text(encoding="utf-8")
+                    assert scored["owner"] not in txt and "15인" not in txt and "request_id" not in txt
+                    assert str(row["net"])+" USDT" in txt and str(row["change_pct"])+"%" in txt
+                    original = analysis_trade_review.review
+                    def damage(events,now):
+                        value = original(events,now)
+                        value["items"][0]["net"]+=1
+                        return value
+                    with patch.object(analysis_trade_review,"review",side_effect=damage):
+                        review()
+                        expect(q("#trade-status")).to_contain_text("조회 실패")
+                        expect(q("#trade-items")).to_be_empty()
+                        expect(q("#trade-export")).to_be_hidden()
+                    assert review()==scored
+                    expect(item).to_be_visible()
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)
                 expect(q("#paper-balance dd")).to_have_count(0)
                 expect(q("#paper-performance")).to_be_empty()
+                expect(q("#trade-items")).to_be_empty()
+                expect(q("#trade-status")).to_be_empty()
+                expect(q("#trade-export")).to_be_hidden()
                 page.close()
                 assert not errors, errors
                 print("Personal paper", mode, "mobile" if mobile else "desktop", "PASS", flush=True)
@@ -200,11 +284,14 @@ def exercise(browser, mobile, folder):
 
 
 if __name__ == "__main__":
+    capture = Path(sys.argv[1]) if len(sys.argv)>1 else None
+    if capture:
+        capture.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as pw, patch("agents.analysis_app.fetch_public", side_effect=AssertionError):
         for engine, path, mobile in ((pw.chromium, "CHROMIUM_PATH", False), (pw.webkit, "WEBKIT_PATH", True)):
             browser = engine.launch(executable_path=os.environ.get(path))
             try:
                 with TemporaryDirectory() as folder:
-                    exercise(browser, mobile, Path(folder))
+                    exercise(browser, mobile, Path(folder), capture)
             finally:
                 browser.close()
