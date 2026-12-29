@@ -94,3 +94,18 @@ WebKit에서 별도 루프백 서버의 **실제 Bybit 20시 55분 KST 마감 �
 로컬 모바일 WebKit에서 기존 회전 30회, 가로 폭 851px을 유지한 채 좌우 안전 영역만 59px에서 44px로 바꾸는 검사를 포함해 5회 더 반복했다. 선택한 봉과 제어 요소, 실제 픽셀 크기, 페이지 오류 검사를 유지했다.
 
 동일 수정에서 Chromium 데스크톱과 모바일 WebKit으로 기존 7인 회의, 저장한 회의의 새로고침과 회전, 15인 재투표 및 회의록 내보내기, 위험 한도와 정지 복구, CSV 재개 차단 검사를 통과했다.
+
+## PHASE 7 · 개인 모의 원장
+
+- [브라우저 검사](../tests/analysis_personal_browser.py)는 격리된 시험 계정과 합성 봉을 사용했다. Chromium 1320×880과 WebKit 320×688에서 지정가 접수·취소, 시장가 부분 체결, 정지 직전 체결 보전, 잔여 취소, 전량 보호 매도, 손익 표시, 다음 회의의 MEMORY와 오프라인 개인정보 제거를 확인했다. 데스크톱은 잔여 매수까지 체결했다. 모바일에서는 첫 체결 봉이 끝난 후 정지했다.
+- 별도 390×844 모바일 WebKit에서 [10월 실제 보관 봉](PERFORMANCE_REPORT.md)을 시간순으로 재생했다. 3D를 켜지 않고 7인 최종 의견 → 매수 요청 → 새로고침 → 정산 → 매도 → 정산 → 재접속 → 다음 15인 회의까지 수행했다. 제출·체결·손실과 회의 인용을 대조했다. 실물 iPhone은 검증하지 않았다.
+- [기존 데스크](../tests/analysis_desk_browser.py)와 [소프트웨어 WebGL](../tests/analysis_office_browser.py)도 별도 검사했다. 추가 모의 실행 중에도 공개 관측 원장은 별도로 유지된다.
+
+저장소에서 개인 원장 전용 테스트를 실행한다. 브라우저는 기존 Playwright와 로컬 실행 환경이 필요하다.
+
+```sh
+PYTHONPATH=.:tests python -m unittest discover -s tests -p 'test_paper_room_personal*.py'
+PYTHONPATH=.:tests python tests/analysis_personal_browser.py
+```
+
+별도 Chromium 320px 시험에서는 시험 계정의 노출 상한을 1%로 낮췄다. 7인 상승 결론 제출 후 SHIELD_VETO와 EXPOSURE_REJECTED가 화면의 공개 관측 원장 진입 비용 초과 사유와 일치했다. 모의 매수 버튼은 비활성 상태였다.
