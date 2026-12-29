@@ -231,3 +231,9 @@
 ## MEMORY가 답하는 회의 번호와 종료일 · ffd887a
 
 [번호와 한국 시각](../tests/test_paper_room_review_memory.py), [7인 제출과의 분리](../tests/test_paper_room_organization.py), [질문 경로와 한국어 조사](../tests/test_paper_room_instructions.py) 포함 13개 모듈 129건 통과. 직전 196건과 겹치므로 합산하지 않는다. 전체 보유 기간이나 모든 회의 유형을 검증하지 않아 11·12번은 계속 보류한다. 출시 조건 **13/20**.
+
+## 예약 회의와 과거 회의의 가격 평가 · 51857ee
+
+- `fec924f`에서 GitHub 검사 [V26](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52627939390)과 [모의 원장 회귀](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52627940285)가 동일한 날짜 시험에서 실패했다. 다른 워크플로 135개가 통과했다. 기존 시험은 오늘의 미종료 안건을 어제 회의로 인용하도록 요구했다.
+- `e06bf13`에서 [기존 평가 검사](../tests/test_paper_room_audit_stats.py)의 번호·6봉·적중 보류·투표 가중치 검사를 유지했다. 실제 종료 다음 날과 아직 종료하지 않은 경우를 분리하고 평가 시작·종료 시각을 명시했다. 관련 36건 통과.
+- `51857ee`의 [예약](../tests/test_paper_room_schedule.py)과 [이전 평가](../tests/test_paper_room_catchup.py), 두 경합 모듈에서 55건 통과. 회의·기억·저널·접근제어 등 15개 모듈의 별도 회귀 171건과 중복이 있어 합산하지 않는다. [모바일 확인](MOBILE_QA.md)도 수행했다. 모든 유형의 운영 실적은 미확인으로 11번을 포함한 기존 7개 조건을 열어 둔다. **13/20**.
