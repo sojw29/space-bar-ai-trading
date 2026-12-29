@@ -267,7 +267,21 @@ class ScheduleTests(TestCase):
                 records = self.desk.journal.read(self.cookie, self.owner)
                 last = next(e for e in reversed(records) if e["kind"] == "RESEARCH")
                 memory = last["data"]["frame"]["inputs"].get("memory", [])
-                self.assertEqual(bool(memory), step == 8)
+                # Prior conclusions may be remembered before an assessment.
+                # The six-bar outcome must still appear no earlier than step 8.
+                audits = [m for m in memory if m["kind"] == "AUDIT"]
+                reviews = [m for m in memory if m["kind"] == "REVIEW"]
+                self.assertEqual(len(memory), len(reviews) + len(audits))
+                self.assertEqual(len(reviews), revision)
+                self.assertEqual(len(audits), 2 if step == 8 else 0)
+                self.assertTrue(all(m["finished_ms"] < self.close and "change_pct" not in m for m in reviews))
+                self.assertTrue(all(m["created_ms"] < self.close for m in audits))
+                if step == 8:
+                    self.assertEqual({m["subject_seq"] for m in audits}, {1, 2})
+                else:
+                    opinion = next(o for o in last["data"]["opinions"] if o["agent"] == "MEMORY")
+                    self.assertIsNone(opinion["metrics"]["committee_last"]["audit_seq"])
+                    self.assertNotIn("audit_last", opinion["metrics"])
                 self.assertEqual(desk["paper"]["history"], [])
                 self.assertFalse(any(e["kind"].startswith("PAPER_") for e in records))
 

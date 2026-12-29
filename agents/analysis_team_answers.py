@@ -79,7 +79,7 @@ def _committee(data, row, text):
     if target["audit_seq"] is None:
         yield "이 검토에 연결된 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
     else:
-        yield (f'연결된 평가 {target["audit_seq"]}번에서 이후 6개 확정봉의 BTC 가격은 '
+        yield (f'연결된 평가 기록 {target["audit_seq"]}번에서 이후 6개 확정봉의 BTC 가격은 '
                f'{target["change_pct"]:+.5g}% 변했습니다. 방향 예측이나 개인 매매 손익으로 집계하지 않습니다.')
 
 
