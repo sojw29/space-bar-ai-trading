@@ -1085,7 +1085,8 @@ def handler(research, accounts=None, *, three_dir=None):
                 if self.path == "/api/desk" and str(exc) in (
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
                     "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID",
-                    "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH"
+                    "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH", "RESEARCH_PAUSED",
+                    "RESEARCH_FINISHED", "RESEARCH_LIMIT", "RESEARCH_UNCHANGED"
                 ):
                     return self.reply(400, json.dumps({"reason": str(exc)}).encode(), "application/json")
                 return self.reply(400)

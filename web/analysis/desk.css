@@ -36,11 +36,11 @@
 #desk-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:7px;margin:12px 0}
 #desk-controls button{padding:8px 4px;font-size:13px}
 #desk-controls button:last-child:not([hidden]):nth-child(odd),#desk-controls #desk-convene:not([hidden]){grid-column:1/-1}
-#desk-controls :is(#desk-convene,#desk-submit),#desk-ask button{color:#092736;background:var(--signal);border-color:transparent}
-#desk-ask label{color:var(--soft);font-size:12px}
-#desk-ask div{display:flex;gap:6px;margin:5px 0}
-#desk-ask input{font-weight:400;background:#0a1729;flex:1;min-width:0;font-size:16px}
-#desk-ask input::placeholder{color:#a7b9d2}
+#desk-controls :is(#desk-convene,#desk-submit),:is(#desk-ask,#team-ask) button{color:#092736;background:var(--signal);border-color:transparent}
+:is(#desk-ask,#team-ask) label{color:var(--soft);font-size:12px}
+:is(#desk-ask,#team-ask) div{display:flex;gap:6px;margin:5px 0;align-items:center}
+:is(#desk-ask,#team-ask) input{font-weight:400;background:#0a1729;flex:1;min-width:0;font-size:16px}
+:is(#desk-ask,#team-ask) input::placeholder{color:#a7b9d2}
 #research-desk #desk-answer{padding:12px;border-radius:9px;background:var(--card)}
 #desk-content{margin-top:15px;border-top:1px solid var(--line);padding-top:14px}
 #desk-content details{border-bottom:1px solid var(--line);padding:5px 0}
@@ -57,9 +57,19 @@
 #desk-content .desk-line b,#desk-content .desk-speech b{color:#a3caff;font-size:13px}
 #desk-content .desk-compare{text-align:left;width:100%;display:block;background:var(--card);margin:8px 0}
 #research-desk #desk-tabs button{min-width:0;white-space:nowrap}
-#desk-controls :is(#desk-review,#desk-research):enabled{color:#092736;background:var(--signal);border-color:transparent}
-#desk-controls #desk-research:enabled:has(+ #desk-review:enabled){background:var(--card);border-color:#39506e;color:white}
-#desk-controls #desk-review:disabled{cursor:default}
+#desk-controls :is(#desk-review,#team-revise):enabled,#desk-controls #desk-research:enabled:has(+ #desk-review:disabled + #team-revise:disabled){color:#092736;background:var(--signal);border-color:transparent}
+#desk-controls :disabled,#team-session :disabled{cursor:default}
+#team-actions{display:grid;grid-template-columns:1fr 1fr 1.5fr;gap:6px;margin:-5px 0 12px}
+#team-actions button{min-width:0;font-size:13px;padding:6px 2px;background:var(--card)}
+#team-actions #team-export:only-of-type,#team-actions #team-finish[hidden]+#team-export{grid-column:1/-1}
+#team-actions #team-finish{color:#ffb3b9}
+#team-ask select{min-width:0;max-width:55%;font-size:16px}
+#team-ask label{margin-left:auto;text-align:right}
+#team-count{display:inline-block;color:var(--signal)}
+#team-questions .desk-speech{border-left:2px solid #365576;padding-left:10px}
+#team-questions .desk-speech small{display:block;margin:5px 0}
+#team-questions{margin-bottom:14px}
+#desk-meta #team-round{color:var(--signal)}
 #team-conclusion{background:var(--card);border:1px solid #365576;border-radius:12px;padding:12px 14px;margin-bottom:8px}
 #team-conclusion h3{color:var(--signal);font-size:19px}
 #team-conclusion b{display:block;margin-top:14px;font-size:13px}

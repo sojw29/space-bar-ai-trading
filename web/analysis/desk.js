@@ -3,9 +3,16 @@
 const $=id=>document.getElementById(id)
 const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
 const labels={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
-const actions={CONVENE:'회의 소집',RUN:'분석 실행',ASK:'질문',SUBMIT:'최종 의견 제출',RESEARCH:'15명 독립 분석',REVIEW:'의견 검토'}
+const actions={CONVENE:'회의 소집',RUN:'분석 실행',ASK:'질문',SUBMIT:'최종 의견 제출',RESEARCH:'15명 독립 분석',
+  REVIEW:'의견 검토',REVISE:'새 봉 재분석',CONSULT:'담당자 답변',PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료'}
+const storedActions=['consult','pause','resume','finish']
+const maxRounds=4, maxQuestions=12
 const reasons={
   RESEARCH_REQUIRED:'같은 기준 봉의 독립 분석을 먼저 실행하세요.',
+  RESEARCH_PAUSED:'일시정지한 회의입니다. 기록을 확인하고 회의를 재개하세요.',
+  RESEARCH_FINISHED:'이미 종료한 회의입니다. 최신 기록을 확인하세요.',
+  RESEARCH_LIMIT:'한 회의에서 4차 검토와 질문 12건까지 가능합니다.',
+  RESEARCH_UNCHANGED:'회의 상태와 새 확정봉을 확인한 뒤 다시 요청하세요.',
   RESEARCH_REPLAY_MISMATCH:'저장된 의견을 재현할 수 없습니다. 기준 자료를 확인하고 다시 분석하세요.',
   RESEARCH_BUSY:'다른 분석을 처리 중입니다. 잠시 후 기록을 다시 확인하세요.',
   DESK_MEETING_OPEN:'이미 소집된 회의입니다. 기록을 다시 확인하세요.',
@@ -65,7 +72,18 @@ for (const [key,label] of [['15m','15분'],['1h','1시간'],['4h','4시간']]) {
 
 function validStudy(team) {
   if (!Number.isSafeInteger(team.seq) || team.seq<1 || !Array.isArray(team.opinions) ||
-      team.opinions.length!==researchers.length) return false
+      team.opinions.length!==researchers.length || !['BYBIT','CSV'].includes(team.source) ||
+      !Number.isSafeInteger(team.close_ms) || !Number.isSafeInteger(team.round) ||
+      team.round<1 || team.round>maxRounds || typeof team.finished!=='boolean' ||
+      typeof team.paused!=='boolean' || (team.paused && team.finished) ||
+      !Array.isArray(team.questions) || team.questions.length>maxQuestions ||
+      !Array.isArray(team.revisions) || (team.round===1 ? team.previous_seq!==null :
+        !Number.isSafeInteger(team.previous_seq) || team.previous_seq<1 || team.previous_seq>=team.seq)) return false
+  const current=r=>team.opinions.find(o=>o.agent===r.agent)?.opinion_id
+  if (!team.questions.every(q=>researchers.includes(q.agent) && typeof q.question==='string' &&
+      typeof q.answer==='string' && typeof q.reference==='string' && Number.isSafeInteger(q.created_ms)) ||
+      !team.revisions.every(r=>researchers.includes(r.agent) && current(r)===r.current &&
+        typeof r.previous==='string' && r.previous!==r.current && Array.isArray(r.reasons))) return false
   const agents=new Set(team.opinions.map(r=>r?.agent))
   return researchers.every(name=>agents.has(name)) && team.opinions.every(r=>
     r.source===team.source && r.close_ms===team.close_ms && r.frame_id===team.opinions[0].frame_id &&
@@ -76,6 +94,32 @@ function validStudy(team) {
       team.review.frame_id===team.opinions[0].frame_id && team.review.paper_only===true &&
       team.review.orders_enabled===false && team.review.used_for_book===false &&
       Array.isArray(team.review.invalid_if) && Array.isArray(team.review.exchanges)))
+}
+
+// Export only the documented research fields. The journal also contains
+// account and session metadata which must never enter a downloaded file.
+function minutes(team) {
+  const pick=(item,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(item,k)).map(k=>[k,item[k]]))
+  const {review,opinions}=team
+  return {
+    paper_only:true,orders_enabled:false,used_for_book:false,
+    ...pick(team,['seq','previous_seq','source','close_ms','asof','round','paused','finished']),
+    opinions:opinions.map(o=>({
+      ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
+        'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
+        'invalid_if','uncertainty','missing']),
+      metrics:pick(o.metrics,Object.keys(measures))
+    })),
+    questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
+    revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
+    review:review && {
+      ...pick(review,['frame_id','decision','reason','invalid_if','shield_veto','paper_only','orders_enabled',
+        'entry_blocked','used_for_book']),
+      votes:pick(review.votes,researchers),missing:pick(review.missing,researchers),
+      families:pick(review.families,opinions.map(o=>o.family)),conflicts:pick(review.conflicts,['LONG','SHORT']),
+      exchanges:review.exchanges.map(e=>pick(e,['speaker','target','reference','text']))
+    }
+  }
 }
 
 function add(parent,tag,text,cls) {
@@ -94,10 +138,11 @@ export function createDesk({time,decision,refresh}) {
   const stamp=value=>value?time(value,true,true)+' '+$('zone').textContent:'확인 대기'
   const text=(key,value)=>{$('desk-'+key).textContent=value}
   for (const name of names) add(select,'option',name).value=name
+  for (const name of researchers) add($('team-agent'),'option',name).value=name
   let data, health, journal, op, expiry, tab, message='', access='', rendered
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
-  const study=()=>matches(journal?.team)?journal.team:null
+  const study=()=>journal?.team
   const active=()=>matches(journal?.active)
   const recent=()=>journal?.events.slice().reverse()||[]
   const row=()=>data?.desk?.rows[select.value]
@@ -115,11 +160,33 @@ export function createDesk({time,decision,refresh}) {
       return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
     if (op?.writing) return ['분석 진행 중','서버에서 같은 기준 봉으로 계산하고 있습니다.']
     if (op) return ['분석 대기','개인 기록을 확인하고 있습니다.']
-    if (tab==='team') return [study()?.review?'검토 완료':study()?'최초 의견 저장':'연구 대기','']
+    if (tab==='team') {
+      const saved=study()
+      return [!saved?'연구 대기':saved.finished?'회의 종료':saved.paused?'일시정지':
+        saved.review?'검토 완료':saved.round>1?'수정 의견 저장':'최초 의견 저장','']
+    }
     return [labels[row().status],row().status==='INSUFFICIENT'?row().invalid_if:'']
   }
   function canWrite(status) {
-    return journal && !op && (tab==='team'?['연구 대기','최초 의견 저장','검토 완료']:['분석 완료','판단 유보']).includes(status)
+    return journal && !op && ['분석 완료','판단 유보'].includes(status)
+  }
+  function teamAllowed(action) {
+    if (tab!=='team' || !journal || op || access || health.lost || document.hidden) return false
+    const saved=study()
+    if (action==='export') return !!saved
+    if (storedActions.includes(action)) {
+      if (!saved || saved.finished) return false
+      if (action==='finish') return true
+      if (action==='resume') return saved.paused
+      return !saved.paused && (action!=='consult' || saved.questions.length<maxQuestions)
+    }
+    // Only commands that recalculate market evidence require a fresh bar.
+    if (saved?.paused || displayState()[1]) return false
+    if (action==='research') return true
+    if (!saved || saved.finished) return false
+    if (action==='review') return matches(saved) && !saved.review
+    return action==='revise' && !!saved.review && saved.round<maxRounds &&
+      saved.source===source() && saved.close_ms<data.market.close_ms
   }
 
   function teamMetrics(parent,metrics) {
@@ -144,18 +211,36 @@ export function createDesk({time,decision,refresh}) {
     const saved=study()
     if (!saved) {
       add(content,'b','15개 역할의 독립 분석과 교차 검토')
-      if (journal?.team) add(content,'p','이전 연구는 기준 봉이나 출처가 달라 현재 검토에서 제외했습니다.')
       add(content,'p','같은 기준 시각의 자료를 역할별로 계산합니다. 최초 의견을 저장하면 반론과 위험 검토를 확인할 수 있습니다.')
       add(content,'p','규칙 기반 연구입니다. 자료가 부족한 역할은 판단을 보류합니다.')
       return
     }
     const {opinions,review}=saved
+    if (saved.questions.length) {
+      const asked=add(content,'div')
+      asked.id='team-questions'
+      add(asked,'b','직접 질문 · '+saved.questions.length+'건')
+      for (const q of saved.questions) {
+        const reply=add(asked,'div',null,'desk-speech')
+        const current=opinions.some(o=>o.agent===q.agent && o.opinion_id===q.reference)
+        add(reply,'small',stamp(q.created_ms)+' · '+(current?'이번 회차':'이전 회차'))
+        add(reply,'b',q.agent+' · '+q.question)
+        const citation='의견 ID '+q.reference
+        add(reply,'p',q.answer.endsWith(citation)?q.answer.slice(0,-citation.length):q.answer)
+        add(reply,'small','참조 의견 · '+q.reference.slice(0,12))
+      }
+    }
     if (review) {
       const result=add(content,'div')
       result.id='team-conclusion'
-      add(result,'small','의견 검토 결과')
+      add(result,'small',saved.round+'차 의견 검토 결과 · '+stamp(saved.close_ms)+' 마감')
       add(result,'h3',conclusions[review.decision])
       add(result,'p',review.reason)
+      add(result,'b','방향 투표 · 주문 권한 없음')
+      for (const direction of ['LONG','SHORT','WAIT']) {
+        const group=researchers.filter(name=>review.votes[name]===direction)
+        if (group.length) add(result,'p',decision[direction]+' '+group.length+'명 · '+group.join(', '))
+      }
       add(result,'b','재검토 조건')
       for (const condition of review.invalid_if) add(result,'p',condition)
       const debate=add(content,'details')
@@ -167,7 +252,19 @@ export function createDesk({time,decision,refresh}) {
         if (exchange.reference) add(speech,'small','참조 의견 · '+exchange.reference.slice(0,12))
       }
     }
-    add(content,'h3','최초 의견 · '+opinions.length+'명','team-subtitle')
+    if (saved.previous_seq) {
+      const changes=add(content,'div')
+      changes.id='team-revisions'
+      add(changes,'h3','이전 의견과 비교 · 기록 '+saved.previous_seq+'번 → '+saved.seq+'번','team-subtitle')
+      add(changes,'p','검증 가능한 새 근거가 있는 '+saved.revisions.length+'명의 판단을 비교합니다.')
+      for (const r of saved.revisions) {
+        const item=add(changes,'details')
+        add(item,'summary',r.agent+' · '+decision[r.old]+' → '+decision[r.new]+(r.old===r.new?' 유지':' 변경'))
+        for (const reason of r.reasons) add(item,'p',reason)
+        add(item,'small','참조 의견 · '+r.previous.slice(0,12)+' → '+r.current.slice(0,12))
+      }
+    }
+    add(content,'h3',(saved.round===1?'최초 의견':saved.round+'차 독립 의견')+' · '+opinions.length+'명','team-subtitle')
     const counts=Object.entries(findings).map(([status,label])=>{
       const n=opinions.filter(r=>r.status===status).length
       return n?label+' '+n+'명':''
@@ -288,7 +385,18 @@ export function createDesk({time,decision,refresh}) {
     if (limited) add(meta,'span','Bybit 요청 제한 · '+(wait.remaining_seconds===null?
       '자동 요청 중지':'허용 시각 이후 접속 중 자동 재확인'),'desk-limit')
     if (team) {
-      if (saved) add(meta,'span','분석 기준 '+stamp(saved.opinions[0].asof_ms)+' · 기록 '+saved.seq+'번')
+      if (saved) {
+        add(meta,'span',saved.round+'차 회의 · 기록 '+saved.seq+'번 · 분석 기준 '+stamp(saved.opinions[0].asof_ms)).id='team-round'
+        if (!matches(saved)) {
+          const newer=saved.source===source() && saved.close_ms<data.market.close_ms
+          const nextStep=saved.finished?'종료된 회의입니다.':!saved.review || !newer || saved.round>=maxRounds?
+            '현재 봉의 검토는 새 회의로 시작하세요.':'재분석하면 새 봉을 적용합니다.'
+          add(meta,'span','이전 자료 · '+saved.source+' '+stamp(saved.close_ms)+' 마감 기준입니다. '+nextStep,'desk-limit').id='team-stale'
+        } else if (!saved.finished && saved.review) {
+          add(meta,'span',saved.round>=maxRounds?'4차 검토 완료 · 다음 분석은 새 회의로 시작하세요.':
+            '같은 출처의 다음 확정봉부터 재분석과 재투표가 가능합니다.')
+        }
+      }
       add(meta,'span','연구 전용 · 주문과 모의 원장 변경은 없습니다.')
     } else {
       add(meta,'span','마지막 분석 '+stamp(latest?.created_ms || data.desk?.checked))
@@ -312,10 +420,19 @@ export function createDesk({time,decision,refresh}) {
       b.disabled=locked || team
     }
     $('desk-research').hidden=$('desk-review').hidden=!team || !journal
-    $('desk-research').disabled=!team || locked
-    $('desk-review').disabled=!team || locked || !saved || !!saved.review
-    text('research',saved?'15명 재분석':'15명 독립 분석')
-    text('review',saved?.review?'검토 완료':'의견 검토')
+    $('desk-research').disabled=!teamAllowed('research')
+    $('desk-review').disabled=!teamAllowed('review')
+    text('research',saved?'새 회의 시작':'15명 독립 분석')
+    text('review',saved?.review?'검토 완료':saved?.round>1?'재투표':'의견 검토')
+    $('team-session').hidden=!team || !saved
+    $('team-revise').hidden=!team || !saved?.review || saved.finished
+    $('team-pause').hidden=!!saved?.paused || !!saved?.finished
+    $('team-resume').hidden=!saved?.paused
+    $('team-finish').hidden=$('team-ask').hidden=!!saved?.finished
+    for (const action of ['pause','resume','finish','revise','export'])
+      $('team-'+action).disabled=!teamAllowed(action)
+    for (const input of $('team-ask').elements) input.disabled=!teamAllowed('consult')
+    $('team-count').textContent=saved?saved.questions.length+'/'+maxQuestions:''
     text('run',active()?'추가 분석':latest?'재분석 요청':'개별 분석 실행')
     $('desk-ask').hidden=!journal || !['detail','meeting'].includes(tab)
     $('desk-ask').querySelector('button').disabled=locked
@@ -338,6 +455,7 @@ export function createDesk({time,decision,refresh}) {
     tab=view
     message=''
     $('desk-question').value=''
+    $('team-question').value=''
     $('desk-body').scrollTop=0
     draw()
   }
@@ -349,6 +467,10 @@ export function createDesk({time,decision,refresh}) {
     rendered=null
     message=access=''
     $('desk-question').value=''
+    $('team-question').value=''
+    $('team-agent').selectedIndex=0
+    $('team-session').hidden=true
+    $('team-count').textContent=''
     for (const key of ['answer','notice','meta','content','state']) text(key,'')
   }
   function close() {
@@ -357,14 +479,16 @@ export function createDesk({time,decision,refresh}) {
   }
   async function send(action,agent) {
     if (op || !dialog.open || !data.sandbox || document.hidden) return
-    const writing=action!=='view', team=action==='research' || action==='review'
+    const writing=action!=='view', pinned=storedActions.includes(action)
+    const newRound=action==='research' || action==='revise', team=pinned || newRound || action==='review'
+    const saved=study()
     const payload={action}
     if (writing) {
-      if (!canWrite(displayState()[0]) || team!==(tab==='team')) return
-      if (action==='review' && (!study() || study().review)) return
+      if (team?!teamAllowed(action):!canWrite(displayState()[0])) return
       Object.assign(payload,{agent,owner:journal.owner,expected:journal.version,request_id:id(),
-        source:source(),close_ms:data.market.close_ms})
+        source:pinned?saved.source:source(),close_ms:pinned?saved.close_ms:data.market.close_ms})
       if (action==='ask') payload.question=$('desk-question').value.trim()
+      if (action==='consult') payload.question=$('team-question').value.trim()
     }
     const controller=new AbortController()
     op={controller,writing}
@@ -386,9 +510,14 @@ export function createDesk({time,decision,refresh}) {
           !Number.isSafeInteger(result.version) || !Number.isSafeInteger(result.session_remaining_ms) ||
           (writing && (payload.owner!==result.owner || result.version<=payload.expected))) throw Error('503')
       if (result.team!=null && !validStudy(result.team)) throw Error('503')
-      if (team && (!result.team || result.team.close_ms!==payload.close_ms || result.team.source!==payload.source ||
-            (action==='research' && (result.team.seq!==payload.expected+1 || result.team.review)) ||
-            (action==='review' && (result.team.seq!==journal.team?.seq || !result.team.review)))) throw Error('503')
+      const next=result.team
+      if (team && (!next || next.close_ms!==payload.close_ms || next.source!==payload.source ||
+            next.seq!==(newRound?payload.expected+1:saved.seq) || (newRound && next.review) ||
+            (action==='revise' && (next.previous_seq!==saved.seq || next.round!==saved.round+1)) ||
+            (action==='review' && !next.review) || (action==='pause' && !next.paused) ||
+            (action==='resume' && next.paused) || (action==='finish' && !next.finished) ||
+            (action==='consult' && (next.questions.length!==saved.questions.length+1 ||
+              next.questions.at(-1).agent!==agent || next.questions.at(-1).question!==payload.question)))) throw Error('503')
       const remaining=result.session_remaining_ms-(performance.now()-started)
       if (remaining<=0) throw Error('403')
       journal=result
@@ -396,9 +525,10 @@ export function createDesk({time,decision,refresh}) {
       expiry=setTimeout(close,remaining)
       if (writing) {
         message=actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
-        if (!matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
+        if (!pinned && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
           ' 기준 봉이 바뀌었습니다. 이전 결과는 기록에서 확인하세요.'
         if (action==='ask') $('desk-question').value=''
+        if (newRound || action==='consult' || action==='finish') $('team-question').value=''
         if (action==='submit') select.value='COMMANDER'
         if (['convene','submit'].includes(action)) tab='meeting'
         if (action==='run' && tab!=='meeting') tab=agent==='ALL'?'compare':'detail'
@@ -407,6 +537,7 @@ export function createDesk({time,decision,refresh}) {
     } catch (error) {
       if (op?.controller!==controller) return
       journal=null
+      $('team-question').value=''
       access=error.message==='403'?'login':reasons[error.message]?'error':'offline'
       message=reasons[error.message] || (access==='offline'?'저장 여부는 기록을 다시 확인하세요.':'')
       if (error.message==='DESK_MARKET_CHANGED') refresh()
@@ -434,6 +565,8 @@ export function createDesk({time,decision,refresh}) {
   $('desk-submit').onclick=()=>send('submit','ALL')
   $('desk-research').onclick=()=>send('research','ALL')
   $('desk-review').onclick=()=>send('review','ALL')
+  for (const action of ['pause','resume','finish','revise']) $('team-'+action).onclick=()=>send(action,'ALL')
+  $('team-ask').onsubmit=e=>{e.preventDefault();send('consult',$('team-agent').value)}
   $('desk-ask').onsubmit=e=>{e.preventDefault();send('ask',select.value)}
   $('desk-login').onclick=()=>{close();$('profile').click()}
   $('desk-retry').onclick=()=>{refresh();send('view')}
@@ -441,8 +574,8 @@ export function createDesk({time,decision,refresh}) {
   window.addEventListener('pagehide',close)
   window.addEventListener('offline',()=>{clear();access='offline';draw()})
   // A login on another device revokes this cookie without a local broadcast.
-  setInterval(async()=>{
-    if (!dialog.open || !journal || document.hidden || op) return
+  async function signedIn() {
+    if (!dialog.open || !journal || document.hidden || op) return false
     const current=journal
     const controller=new AbortController()
     const timer=setTimeout(()=>controller.abort(),6000)
@@ -451,10 +584,23 @@ export function createDesk({time,decision,refresh}) {
         headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check_session',account:current.owner})})
       const check=await response.json()
       if (!response.ok || check.signed_in!==true || check.session_expires!==current.session_expires) throw Error()
+      return journal===current && dialog.open && !op && !document.hidden
     } catch {
       if (journal===current) close()
     } finally {clearTimeout(timer)}
-  },30000)
+  }
+  setInterval(signedIn,30000)
+  $('team-export').onclick=async()=>{
+    if (!teamAllowed('export') || !await signedIn() || !teamAllowed('export')) return
+    const doc=minutes(study())
+    const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}))
+    const link=add(document.body,'a')
+    link.href=url
+    link.download='space-bar-btc-'+doc.close_ms+'-round-'+doc.round+'.json'
+    link.click()
+    link.remove()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
   try {
     const changes=new BroadcastChannel('space-bar-trial')
     changes.onmessage=event=>{if (event.data==='reset') close()}

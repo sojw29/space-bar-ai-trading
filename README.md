@@ -11,6 +11,10 @@
 계정 생성 7일 후 만료된다. [회의 절차](docs/MEETING_ENGINE.md)와
 [검증 현황](docs/MASTER_PROGRESS.md)을 참고한다. 이 명령은 주문을 만들지 않는다.
 
+**연구 → 15명 독립 분석 → 의견 검토**에서 별도 연구 회의를 시작한다. 담당자를 골라
+근거를 묻거나 회의를 일시정지할 수 있다. 다음 확정봉이 들어오면 **새 봉 재분석 → 재투표**로
+변경 사유를 비교한다. **회의록 JSON 저장**은 현재 회차와 질문을 개인 기기에 저장한다.
+
 A local-first, read-only multi-agent crypto market **research prototype** with historical BTC 5-minute candles, a browser dashboard, and an optional Three.js 3D research office. **Not a live trading bot**: no broker orders, private exchange accounts, or demonstrated investment returns.
 
 ## Easy start on Windows (V58)

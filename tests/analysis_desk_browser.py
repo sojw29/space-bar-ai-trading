@@ -1,4 +1,5 @@
 """Exercise the private legacy analyst desk with real HTTP, cookies and SQLite."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 
 
-def exercise(browser, base, mobile, *, online=False, capture=None):
+def exercise(browser, base, mobile, *, online=False, capture=None, advance=None):
     page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
                             has_touch=True, is_mobile=mobile)
     errors = []
@@ -142,6 +143,8 @@ def exercise(browser, base, mobile, *, online=False, capture=None):
     assert verdict["entry_blocked"] and not verdict["orders_enabled"]
     expect(q("#team-conclusion")).to_contain_text(verdict["reason"])
     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+    if advance:
+        intervene(page, reviewed, advance, capture)
     q("#desk-tabs [value=history]").tap()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
@@ -153,8 +156,135 @@ def exercise(browser, base, mobile, *, online=False, capture=None):
     page.close()
 
 
+def intervene(page, reviewed, advance, capture):
+    """Exercise controls across a reload and a later closed candle on the same server."""
+    q = page.locator
+
+    def command(selector, action):
+        with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"] == action, timeout=32000) as response:
+            q(selector).tap()
+        assert response.value.ok, (action, response.value.status, response.value.text()[:80])
+        expect(q("#desk-notice")).to_contain_text("저장했습니다")
+        return response.value.json()["team"]
+
+    def reopen():
+        page.reload()
+        q("#ballots [data-inspect=COMMANDER]").tap()
+        q("#desk-tabs [value=team]").tap()
+
+    q("#team-agent").select_option("CHART")
+    question = "추세 판단의 반대 근거는?"
+    q("#team-question").fill(question)
+    asked = command("#team-ask button", "consult")
+    original = next(o for o in reviewed["opinions"] if o["agent"] == "CHART")
+    reply = asked["questions"][-1]
+    assert reply["agent"] == "CHART" and reply["reference"] == original["opinion_id"]
+    assert original["counter"][0] in reply["answer"]
+    expect(q("#team-questions .desk-speech").last).to_contain_text(question)
+    assert command("#team-pause", "pause")["paused"]
+    advance()
+    reopen()
+    expect(q("#team-stale")).to_be_visible()
+    expect(q("#team-resume")).to_be_enabled()
+    expect(q("#desk-review")).to_be_disabled()
+    resumed = command("#team-resume", "resume")
+    assert not resumed["paused"] and resumed["opinions"] == reviewed["opinions"]
+    assert resumed["questions"] == asked["questions"]
+    revised = command("#team-revise", "revise")
+    assert revised["round"] == 2 and revised["previous_seq"] == reviewed["seq"]
+    assert revised["close_ms"] > reviewed["close_ms"] and revised["review"] is None
+    change = next(r for r in revised["revisions"] if r["agent"] == "CHART")
+    assert change["previous"] == original["opinion_id"] and change["current"] != change["previous"]
+    expect(q("#team-revisions details")).to_have_count(len(revised["revisions"]))
+    expect(q("#team-conclusion")).to_have_count(0)
+    voted = command("#desk-review", "review")
+    assert voted["review"]["frame_id"] != reviewed["review"]["frame_id"]
+    assert voted["review"]["entry_blocked"] and not voted["review"]["orders_enabled"]
+    if capture:
+        page.screenshot(path=str(capture/"revised.png"))
+    assert command("#team-finish", "finish")["finished"]
+    reopen()
+    expect(q("#team-export")).to_be_enabled()
+    with page.expect_download() as out:
+        q("#team-export").tap()
+    raw = out.value.path().read_bytes()
+    minutes = json.loads(raw)
+    assert minutes["paper_only"] and not minutes["orders_enabled"]
+    assert minutes["review"] == voted["review"] and minutes["questions"] == asked["questions"]
+    assert minutes["revisions"] == revised["revisions"]
+    for key in ("owner", "request_id", "session", "frame", "cookie", "digest"):
+        assert json.dumps(key).encode() not in raw
+    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+    print("Research: question, pause, resume, revision, vote, finish, export", len(revised["revisions"]),
+          "linked opinions", reviewed["close_ms"], voted["close_ms"], flush=True)
+
+
+def check_trial_outage(browser, base, mobile):
+    """A missing or corrupt backtest must not hide valid analyst evidence."""
+    # Keep interception on the page after first load as well. WebKit may
+    # otherwise send the retry through the newly installed service worker.
+    page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
+                            has_touch=True, is_mobile=mobile, service_workers="block")
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(15000)
+    q = page.locator
+    mode = "missing"
+
+    def intercept(route):
+        if mode == "missing":
+            route.fulfill(status=404, body="")
+        elif mode == "corrupt":
+            # Whitespace keeps the real JSON parseable but changes its digest.
+            response = route.fetch()
+            assert response.ok
+            route.fulfill(status=200, content_type="application/json", body=response.body()+b" ")
+        else:
+            route.continue_()
+
+    page.route("**/api/trials/*", intercept)
+    try:
+        page.goto(base + "/dashboard")
+        expect(q("#notice")).to_contain_text("백테스트 자료 수신 실패", timeout=15000)
+        q("#agents details").first.locator("summary").tap()
+        q("#agents .inspect").first.tap()
+        expect(q("#desk-content .desk-values")).to_contain_text("20봉 이동평균")
+        expect(q("#desk-content .desk-values dd").first).to_be_visible()
+        q("#desk-close").tap()
+        for attempt in ("missing", "corrupt"):
+            if attempt == "corrupt":
+                mode = attempt
+                q("#refresh").tap()
+                expect(q("#notice")).to_contain_text("백테스트 자료 검증 실패")
+            q('nav [href="#test"]').tap()
+            expect(q("#test")).to_be_visible()
+            expect(q("#trial")).not_to_contain_text("비용 차감 수익률")
+            expect(q("#trial svg, #fills tbody tr, #cost-impact table")).to_have_count(0)
+            q("#export").tap()
+            expect(q("#report")).to_be_visible()
+            expect(q("#report-trials")).to_have_count(0)
+            for button in ("json", "reissue", "print"):
+                expect(q("#"+button)).to_be_disabled()
+        mode = "restored"
+        q("#refresh").tap()
+        expect(q("#report-trials")).to_contain_text("과거 전략 검증")
+        expect(q("#json")).to_be_enabled()
+        expect(q("#reissue")).to_be_enabled()
+        expect(q("#notice")).not_to_contain_text("백테스트 자료")
+        q('nav [href="#test"]').tap()
+        expect(q("#trial")).to_contain_text("비용 차감 수익률")
+        expect(q("#trial svg")).to_be_visible()
+        assert not errors, errors
+        print("Trial recovery: 404, digest mismatch, restored", "mobile" if mobile else "desktop", flush=True)
+    finally:
+        page.close()
+
+
 def run():
-    research = Research(history(TRAIN_BARS))
+    samples = history(TRAIN_BARS+1)
+    research = Research(samples[:-1])
+    later = Research(samples)
     with TemporaryDirectory() as folder, sync_playwright() as pw:
         with WorkspaceServer(("127.0.0.1",0),handler(research)) as server:
             base=f"http://127.0.0.1:{server.server_port}"
@@ -162,10 +292,15 @@ def run():
             server.RequestHandlerClass=handler(research,accounts)
             Thread(target=server.serve_forever,daemon=True).start()
             try:
+                def advance():
+                    server.RequestHandlerClass=handler(later,accounts)
+
                 for mobile,engine,path in ((False,pw.chromium,"CHROMIUM_PATH"),(True,pw.webkit,"WEBKIT_PATH")):
+                    server.RequestHandlerClass=handler(research,accounts)
                     browser=engine.launch(executable_path=os.environ.get(path))
                     try:
-                        exercise(browser,base,mobile)
+                        check_trial_outage(browser,base,mobile)
+                        exercise(browser,base,mobile,advance=advance)
                     finally:
                         browser.close()
             finally:

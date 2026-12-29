@@ -6,12 +6,15 @@ import re
 import sqlite3
 
 from agents.analysis_desk_evidence import NAMES, discussion, run
+from agents.analysis_team_roles import ROLES
 from agents.analysis_team_store import REQUEST_ID, TeamStore
 from agents.analysis_team_session import research, summary
 from agents.paper_room_timing import slot_ms
 
 
 ACTIONS = ("run", "ask", "convene", "submit")
+RESEARCH = ("research", "review", "revise")
+RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 FIELDS = {"action", "owner", "expected", "request_id", "agent", "close_ms", "source"}
 
@@ -22,16 +25,24 @@ def _validate(body):
     action = body["action"]
     if action == "view" and set(body) == {"action"}:
         return
-    if (action not in (*ACTIONS, "research", "review")
-            or set(body) != (FIELDS | {"question"} if action == "ask" else FIELDS)
+    question_action = action in ("ask", "consult")
+    if (action not in (*ACTIONS, *RESEARCH, *RECORDED)
+            or set(body) != (FIELDS | {"question"} if question_action else FIELDS)
             or type(body["owner"]) is not str or type(body["request_id"]) is not str
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0
             or type(body["close_ms"]) is not int or not 0 < body["close_ms"] < 2**53
-            or body["source"] not in ("CSV", "BYBIT") or body["agent"] not in (*NAMES, "ALL")
-            or (action in ("convene", "submit", "research", "review") and body["agent"] != "ALL")):
+            or body["source"] not in ("CSV", "BYBIT") or type(body["agent"]) is not str):
         raise ValueError("DESK_REQUEST_INVALID")
-    if action == "ask":
+    if action == "consult":
+        allowed = ROLES
+    elif action in ("run", "ask"):
+        allowed = (*NAMES, "ALL")
+    else:
+        allowed = ("ALL",)
+    if body["agent"] not in allowed:
+        raise ValueError("DESK_REQUEST_INVALID")
+    if question_action:
         question = body["question"]
         if (body["agent"] == "ALL" or type(question) is not str or not question.strip()
                 or len(question) > 80 or not question.isprintable() or "<" in question or ">" in question):
@@ -62,7 +73,7 @@ def _retry(body, events):
     return False
 
 
-def _market(report, body):
+def _market(report, body, *, clock=None):
     if type(report) is not dict or report.get("status") not in ("CURRENT", "HISTORY", "DELAYED"):
         raise ValueError("DESK_REPORT_INVALID")
     if report["status"] == "DELAYED":
@@ -82,8 +93,11 @@ def _market(report, body):
     if source != body["source"] or market["close_ms"] != body["close_ms"]:
         raise ValueError("DESK_MARKET_CHANGED")
     try:
-        slot = slot_ms(datetime.fromisoformat(report["asof"]))
-    except (ValueError, OverflowError):
+        stamp = datetime.fromisoformat(report["asof"])
+        if stamp.utcoffset() is None or (clock is not None and stamp.timestamp() > clock()):
+            raise ValueError("DESK_REPORT_INVALID")
+        slot = slot_ms(stamp)
+    except (ValueError, OverflowError, OSError):
         raise ValueError("DESK_REPORT_INVALID") from None
     if slot < market["close_ms"] or (not history and (source != "BYBIT" or slot != market["close_ms"])):
         raise ValueError("DESK_REPORT_INVALID")
@@ -165,9 +179,12 @@ class DeskStore:
             raise PermissionError()
         events = self.journal.read(cookie, owner)
         if body["action"] != "view" and not _retry(body, events):
-            snapshot = report()
-            if body["action"] in ("research", "review"):
-                _market(snapshot, body)
+            # A pause, question about a saved opinion, or closure must work
+            # during an upstream outage. No new evidence is accepted here.
+            snapshot = None if body["action"] in RECORDED else report()
+            if body["action"] in RESEARCH:
+                _market(snapshot, body, clock=self.accounts.clock)
+            if body["action"] in (*RESEARCH, *RECORDED):
                 data = research(body, snapshot, events)
             else:
                 data = _analyze(body, snapshot, _active(events))

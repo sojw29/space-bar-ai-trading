@@ -1137,6 +1137,13 @@ function impactTable(trials,impact,report=false) {
 
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
+  for (const id of ['costs','dip-filter','cost-impact','folds']) $(id).hidden=!data.trials
+  if (!data.trials) {
+    for (const id of ['summary','trial']) $(id).textContent=data.trialIssue
+    for (const id of ['drawdown','fills','fill-count','cost-impact','folds']) $(id).replaceChildren()
+    $('review-dip').hidden=true
+    return
+  }
   const base = data.trials[0], r = base.summary
   if (page==='test') {
     $('cost-impact').innerHTML='<h2>거래 비용 영향</h2>'+impactTable(data.trials,data.cost_impact)
@@ -2504,6 +2511,7 @@ function health() {
   else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (storageNotice) alerts.push(storageNotice)
+  if (data?.trialIssue) alerts.push(data.trialIssue)
   if (data?.chart_continuity?.status==='NO_OVERLAP') alerts.push(continuityText(data.chart_continuity))
   if (data?.status==='HISTORY') alerts.push(continuityText(data.chart_continuity)||'CSV에 기록된 과거 시점의 분석입니다.')
   else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
@@ -2533,7 +2541,7 @@ function health() {
   if (data && page==='meeting') updateModelWindow(document.querySelector('#model-review .model-window'))
   if (data && (page==='home' || page==='news')) news()
   showNotices('notice',alerts)
-  $('reissue').disabled=!data || lost || checking
+  $('reissue').disabled=!data?.trials || lost || checking
   if (page==='report' && frozen) reportState()
   if (page==='office' && office) office.availability(!checking && !lost && (current || data?.status==='HISTORY'))
 }
@@ -2610,6 +2618,40 @@ function interrupt(offline) {
 }
 
 let ballotVersion
+// A missing historical simulation cannot invalidate independently verified
+// market data. Only cache results after checking their content and cost pair.
+async function loadTrials(next,signal,started) {
+  if (data?.trials && data.trials_path===next.trials_path) {
+    next.trials=data.trials
+    next.cost_impact=data.cost_impact
+    return
+  }
+  const controller=new AbortController()
+  const stop=()=>controller.abort()
+  signal.addEventListener('abort',stop,{once:true})
+  // Leave time for the chart's own verification inside its ten-second deadline.
+  const timeout=setTimeout(stop,Math.max(0,Math.min(5000,8500-(performance.now()-started))))
+  let received=false
+  try {
+    const response=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
+    if (!response.ok) throw Error()
+    const bytes=await response.arrayBuffer()
+    received=true
+    if (!next.trials_path.endsWith(await digestHex(bytes))) throw Error()
+    const trials=JSON.parse(new TextDecoder().decode(bytes))
+    if (!Array.isArray(trials) || trials.length!==2) throw Error()
+    next.cost_impact=costImpact(trials)
+    next.trials=trials
+  } catch {
+    signal.throwIfAborted()
+    next.trialIssue=(received?'백테스트 자료 검증 실패':'백테스트 자료 수신 실패')+
+      ' · 과거 전략 결과와 새 시장 보고서는 보류합니다. 새로고침으로 다시 확인하세요.'
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort',stop)
+  }
+}
+
 async function refresh() {
   if (request || document.hidden) return
   clearTimeout(timer)
@@ -2644,19 +2686,11 @@ async function refresh() {
       if (!validGaps(book)) delete book.chart_gaps
     }
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
-    if (data?.trials_path===next.trials_path) {
-      next.trials=data.trials
-      next.cost_impact=data.cost_impact
-    }
-    else {
-      const trials=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
-      if (!trials.ok) throw Error()
-      const bytes=await trials.arrayBuffer()
-      const hex=await digestHex(bytes)
-      if (!next.trials_path.endsWith(hex)) throw Error()
-      next.trials=JSON.parse(new TextDecoder().decode(bytes))
-      next.cost_impact=costImpact(next.trials)
-    }
+    // These fields belong to the validated secondary response only.
+    delete next.trials
+    delete next.cost_impact
+    delete next.trialIssue
+    await loadTrials(next,controller.signal,started)
     const hashes=await chartHashes(next)
     issue=reloadIssue(next,hashes)
     if (issue) throw Error()
@@ -2676,6 +2710,7 @@ async function refresh() {
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
     acceptChart(next,hashes)
+    const trialChange=next.trialIssue!==data?.trialIssue
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -2684,7 +2719,12 @@ async function refresh() {
         .catch(()=>{accountModule=null})
     }
     if (changed) render()
-    else health()
+    else {
+      health()
+      // Preserve an open analyst, question or chart while retrying the CSV.
+      if (trialChange && (page==='home' || page==='test')) backtest()
+      if (trialChange && page==='report' && !frozen) showReport()
+    }
   } catch {
     if (request!==controller) return
     chartFault=issue
@@ -2715,6 +2755,7 @@ async function refresh() {
           delay=Math.min(delay,wait.remaining_seconds*1000)
       }
     }
+    if (!lost && data.trialIssue) delay=Math.min(delay,30000)
     timer=setTimeout(refresh,delay)
   }
 }
@@ -2735,8 +2776,9 @@ choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
 choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
 choose('costs', (_,i)=>{stress=i;backtest()})
-$('dip-only').onchange=()=>trialFills(data.trials[stress])
+$('dip-only').onchange=()=>{if (data?.trials) trialFills(data.trials[stress])}
 $('review-dip').onclick=()=>{
+  if (!data?.trials) return
   $('dip-only').checked=true
   trialFills(data.trials[stress])
   $('dip-only').focus({preventScroll:true})
@@ -2800,7 +2842,7 @@ $('refresh').onclick=refresh
 // or a refreshed headline collection into a report being read or printed.
 let frozen=null
 function savableAnalysis() {
-  if (!data || lost || checking || (data.status==='CURRENT' && !currentBar())) return null
+  if (!data?.trials || lost || checking || (data.status==='CURRENT' && !currentBar())) return null
   if (page==='report' && (!frozen || frozen.snapshot_id!==data.snapshot_id || frozen.status!==data.status)) return null
   return data
 }
@@ -2892,6 +2934,13 @@ function reportTrials(trials,history,impact) {
 }
 
 function showReport() {
+  const unavailable=!frozen && !data.trials
+  $('print').disabled=$('json').disabled=unavailable
+  if (unavailable) {
+    $('report-state').hidden=true
+    $('sheet').textContent=data.trialIssue
+    return
+  }
   if (!frozen) {
     const {history,market,source,status,asof,trials}=data
     const now=viewTime()

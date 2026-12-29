@@ -9,10 +9,12 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
 from agents.analysis_desk_evidence import NAMES
+from agents.analysis_team import first_round, calculate
 if __package__:
     from .test_paper_room import candles
 else:
@@ -166,3 +168,44 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertEqual(analysis["desk"]["status"], "READY")
         for secret in (self.ask["question"], self.owner, self.cookie, "TEAM_HISTORY", str(self.accounts.path)):
             self.assertNotIn(secret, self.access.getvalue())
+
+    def test_stored_research_uses_its_original_source_and_account_during_outage(self):
+        def body(action, expected, **fields):
+            base = dict(action=action, expected=expected, agent="ALL", source="CSV",
+                        owner=self.owner, close_ms=self.market["close_ms"], request_id=f"{expected:032x}")
+            return dict(base, **fields)
+
+        with patch("agents.analysis_team_session.first_round", lambda f: first_round(f, calculate)):
+            first, _ = self.request(200, body("research", 0))
+        question = body("consult", 1, agent="CHART", question="특정 질문 831 · 판단 반대 근거는?")
+        reference = next(o for o in first["team"]["opinions"] if o["agent"] == "CHART")
+        other, token = self.accounts.handle({"action": "create"}, "", None)
+        cookie = {"Cookie": token.split(";")[0]}
+        with patch.object(self, "report", side_effect=TimeoutError) as unavailable:
+            self.request(403, question, headers=cookie)
+            self.request(400, dict(question, agent="COMMANDER"))
+            self.request(400, dict(question, agent="SHIELD", veto=False))
+            self.request(400, dict(question, source="BYBIT"))
+            self.request(400, dict(question, question="<script>"))
+            asked, _ = self.request(200, question)
+            self.assertEqual(asked, self.request(200, question)[0])
+            reply = asked["team"]["questions"][0]
+            self.assertEqual(reply["reference"], reference["opinion_id"])
+            self.assertIn(reference["counter"][0], reply["answer"])
+            self.assertTrue(self.request(200, body("pause", 2))[0]["team"]["paused"])
+            blocked, _ = self.request(400, body("consult", 3, agent="SHIELD", question="거부 이유"))
+            self.assertEqual(blocked["reason"], "RESEARCH_PAUSED")
+            self.assertFalse(self.request(200, body("resume", 3))[0]["team"]["paused"])
+            unavailable.assert_not_called()
+            self.request(503, body("review", 4))
+            ended, _ = self.request(200, body("finish", 4))
+            self.assertTrue(ended["team"]["finished"])
+            self.assertIsNone(ended["team"]["review"])
+            self.assertEqual(ended["team"]["opinions"], first["team"]["opinions"])
+            self.assertEqual(ended["version"], 5)
+        public = self.request(200, method="GET", path="/api/analysis")[0]
+        private = self.request(200, {"action": "view"}, headers=cookie)[0]
+        self.assertEqual(private["owner"], other["id"])
+        self.assertIsNone(private["team"])
+        self.assertNotIn(question["question"], json.dumps([public, private], ensure_ascii=False))
+        self.assertNotIn(question["question"], self.access.getvalue())

@@ -49,7 +49,8 @@ jobs:
             test_paper_room_team_store test_paper_room_desk_evidence \
             test_paper_room_desk_store test_paper_room_desk_http \
             test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
-            test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review
+            test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review \
+            test_paper_room_team_session test_paper_room_team_intervention
       - name: Install bindings for the bundled browsers and local scene
         run: |
           python -m pip install playwright==1.62.0
