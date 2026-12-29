@@ -819,4 +819,14 @@ document.querySelector('#type').onclick = e => {
   e.currentTarget.ariaLabel = line ? '캔들 차트로 변경' : '선 차트로 변경'
   draw()
 }
-new ResizeObserver(draw).observe(canvas)
+// Drawing updates the canvas backing size and the surrounding indicator
+// labels. Never write these during ResizeObserver's layout delivery loop.
+// Coalesce orientation changes and read the final CSS size in draw().
+let resizeFrame=null
+new ResizeObserver(()=>{
+  if (resizeFrame!==null) return
+  resizeFrame=requestAnimationFrame(()=>{
+    resizeFrame=null
+    draw()
+  })
+}).observe(canvas)

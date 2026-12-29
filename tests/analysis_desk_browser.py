@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
+from analysis_viewport_browser import resize
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
@@ -105,9 +106,16 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-content details").first).to_contain_text(final["rows"]["COMMANDER"]["evidence"])
     if mobile:
         for width,height in ((844,390),(320,688),(390,844)):
-            page.set_viewport_size({"width":width,"height":height})
+            resize(page, {"width":width,"height":height})
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
-            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            # The market chart remains mounted under the modal. Check the
+            # backing store after layout, not just the new viewport bounds.
+            assert q("#home canvas").evaluate("""c=>{
+                const scale=Math.min(devicePixelRatio||1,2)
+                return c.clientWidth>0 && c.clientHeight>0 &&
+                       c.width===Math.floor(c.clientWidth*scale) &&
+                       c.height===Math.floor(c.clientHeight*scale)
+            }""")
     page.evaluate("window.dispatchEvent(new Event('offline'))")
     expect(q("#desk-state")).to_have_text("서버 연결 실패")
     expect(q("#desk-run")).to_be_hidden()
