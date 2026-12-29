@@ -29,7 +29,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review")
+EXPORTS = ("archive", "trade_review", "order_review")
 
 
 def _validate(body):
@@ -230,7 +230,9 @@ class DeskStore:
                     raise OverflowError("TEAM_VERSION_CONFLICT")
                 now = int(self.accounts.clock() * 1000)
                 key = body["action"]
-                result = committees.archive(events, now) if key == "archive" else trades.review(events, now)
+                render = {"archive": committees.archive, "trade_review": trades.review,
+                          "order_review": trades.order_review}
+                result = render[key](events, now)
                 self.journal.check_snapshot(cookie, owner, events, now)
                 return {key: result, "owner": owner, "version": len(events),
                         "paper_only": True, "orders_enabled": False}

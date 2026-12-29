@@ -1182,7 +1182,8 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
                     "SCHEDULE_INVALID", "SCHEDULE_OFFLINE",
-                    "AUDIT_STALE", "AUDIT_MISMATCH", "AUDIT_GAP", "AUDIT_NOT_DUE", "TRADE_REVIEW_INVALID",
+                    "AUDIT_STALE", "AUDIT_MISMATCH", "AUDIT_GAP", "AUDIT_NOT_DUE",
+                    "TRADE_REVIEW_INVALID", "ORDER_REVIEW_INVALID",
                     "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
                     "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",

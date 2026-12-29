@@ -123,30 +123,36 @@ class DeskHTTPTests(unittest.TestCase):
         self.request(503, body)
 
     def test_trade_review_uses_same_owner_and_snapshot_checks_without_disclosing_inputs(self):
+        self.check_report_access("trade_review", "review", "TRADE_REVIEW_INVALID")
+
+    def test_order_review_cannot_request_another_owner_or_supply_fills(self):
+        self.check_report_access("order_review", "order_review", "ORDER_REVIEW_INVALID")
+
+    def check_report_access(self, action, renderer, error):
         self.request(200, self.ask)
-        body = dict(action="trade_review", owner=self.owner, expected=1)
+        body = dict(action=action, owner=self.owner, expected=1)
         other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
         for headers in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://invalid.example"}):
             self.request(403, body, headers=headers)
-        for more in (dict(request_id="b"*32), dict(expected=True), dict(items=[]), dict(submission=1)):
+        for more in (dict(request_id="b"*32), dict(expected=True), dict(items=[]), dict(submission=1),
+                     dict(history=[]), dict(remaining=0), dict(grade="SCORED")):
             self.request(400, dict(body, **more))
         self.request(409, dict(body, expected=0))
         with patch.object(self, "report", side_effect=AssertionError):
             result = self.request(200, body)[0]
-        self.assertEqual(result, dict(owner=self.owner, version=1, paper_only=True, orders_enabled=False,
-                                      trade_review=dict(symbol="BTCUSDT", source="BYBIT",
-                                                        asof_ms=int(self.now*1000), items=[])))
-        with patch.object(trades, "review", side_effect=ValueError("TRADE_REVIEW_INVALID")):
-            self.assertEqual(self.request(400, body)[0], {"reason": "TRADE_REVIEW_INVALID"})
+        self.assertEqual(result, {"owner": self.owner, "version": 1, "paper_only": True, "orders_enabled": False,
+                                  action: dict(symbol="BTCUSDT", source="BYBIT", asof_ms=int(self.now*1000), items=[])})
+        with patch.object(trades, renderer, side_effect=ValueError(error)):
+            self.assertEqual(self.request(400, body)[0], {"reason": error})
         self.assertEqual(self.request(200, body)[0], result)
 
-        original = trades.review
+        original = getattr(trades, renderer)
 
         def revoke(events, stamp):
             self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
             return original(events, stamp)
 
-        with patch.object(trades, "review", side_effect=revoke):
+        with patch.object(trades, renderer, side_effect=revoke):
             self.request(403, body)
 
     def test_archive_rechecks_revocation_and_clock_after_processing(self):
@@ -172,21 +178,26 @@ class DeskHTTPTests(unittest.TestCase):
         self.request(403, body)
 
     def test_archive_does_not_block_protective_stop_or_return_an_outdated_record(self):
-        body = dict(action="archive", owner=self.owner, expected=0)
-        original, started, release = committees.archive, Event(), Event()
+        self.check_concurrent_stop("archive", committees)
+
+    def test_order_review_yields_to_protective_stop_and_discards_stale_snapshot(self):
+        self.check_concurrent_stop("order_review", trades)
+
+    def check_concurrent_stop(self, action, module):
+        body = dict(action=action, owner=self.owner, expected=0)
+        original, started, release = getattr(module, action), Event(), Event()
 
         def replay(events, stamp):
             started.set()
             release.wait(4)
             return original(events, stamp)
 
-        with patch.object(committees, "archive", side_effect=replay), ThreadPoolExecutor(1) as pool:
+        with patch.object(module, action, side_effect=replay), ThreadPoolExecutor(1) as pool:
             saving = pool.submit(self.request, 409, body)
             try:
                 self.assertTrue(started.wait(2))
-                self.assertEqual(self.request(409, body)[0], {"reason": "RESEARCH_BUSY"})
-                self.assertEqual(self.request(409, dict(body, action="trade_review"))[0],
-                                 {"reason": "RESEARCH_BUSY"})
+                for task in ("order_review", "trade_review", "archive"):
+                    self.assertEqual(self.request(409, dict(body, action=task))[0], {"reason": "RESEARCH_BUSY"})
                 stopped, _ = self.request(200, dict(body, action="risk_stop", request_id="d"*32))
                 self.assertTrue(stopped["risk"]["halted"])
                 self.assertFalse(saving.done())
@@ -408,6 +419,12 @@ class DeskHTTPTests(unittest.TestCase):
             self.assertEqual(result["suggestion"], {"view": "STOP"})
             self.assertFalse(result["orders_enabled"])
             self.assertTrue(result["paper_only"])
+            with patch.object(trades, "order_review", side_effect=AssertionError):
+                lookup = dict(payload, question="내 주문 3번은 왜 취소됐어?")
+                answer, _ = self.request(200, lookup)
+                self.assertEqual(answer["suggestion"], {"view": "ORDERS", "seq": 3})
+                self.assertNotIn("order_review", answer)
+                self.request(403, lookup, headers={"Cookie": None})
             self.request(409, dict(payload, expected=1))
             self.request(400, dict(payload, task="VERIFY"))
             self.request(403, payload, headers={"Cookie": None})

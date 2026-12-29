@@ -183,19 +183,28 @@
 #audit-actions button{font-size:13px;padding:6px}
 #audit-actions :disabled{cursor:default}
 #audit-actions #audit-run:enabled{color:#092736;background:var(--signal);border-color:transparent}
-:is(#audit-archive,#audit-trades){margin:12px 0;padding:12px;border-radius:10px;border:1px solid #365576;background:var(--card)}
-#archive-guide,#trade-guide{margin:4px 0 9px;line-height:1.6;word-break:keep-all}
-:is(#audit-archive,#audit-trades) button{width:100%;padding:7px;color:#cce0ff}
-#team-audit :is(#archive-status,#trade-status){margin:8px 0 0;color:var(--signal)}
-#team-audit :is(#archive-refresh,#trade-refresh,#trade-export){margin-top:8px}
-#team-audit :is(#archive-status,#trade-status)[data-error]{color:#ffce87}
-#trade-items:not(:empty){margin-top:10px;font-variant-numeric:tabular-nums}
-#trade-items strong{display:block;margin:6px 0}
-#trade-items .gain{color:var(--signal)}
-#trade-items .loss{color:#ffb3b9}
-#trade-items section{padding:9px 10px;background:#0c192b;border-color:#365576;border-radius:8px;margin-bottom:6px;word-break:keep-all}
-#trade-items small.trade-pair{display:flex;flex-wrap:wrap;gap:0 5px;justify-content:space-between}
-#trade-items .trade-pair span+span{color:#d6e5f7}
+:is(#audit-archive,#audit-trades,#audit-orders){margin:12px 0;padding:12px;border-radius:10px;border:1px solid #365576;background:var(--card)}
+#archive-guide,#trade-guide,#order-guide{margin:4px 0 9px;line-height:1.6;word-break:keep-all}
+:is(#audit-archive,#audit-trades,#audit-orders) button{width:100%;padding:7px;color:#cce0ff}
+#team-audit :is(#archive-status,#trade-status,#order-status){margin:8px 0 0;color:var(--signal)}
+#team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export){margin-top:8px}
+#team-audit :is(#archive-status,#trade-status,#order-status)[data-error]{color:#ffce87}
+:is(#trade-items,#order-items):not(:empty){margin-top:10px;font-variant-numeric:tabular-nums}
+:is(#trade-items,#order-items) strong{display:block;margin:6px 0}
+:is(#trade-items,#order-items) .gain{color:var(--signal)}
+:is(#trade-items,#order-items) .loss{color:#ffb3b9}
+:is(#trade-items,#order-items) section{padding:9px 10px;background:#0c192b;border-color:#365576;border-radius:8px;margin-bottom:6px;word-break:keep-all}
+:is(#trade-items,#order-items) small.trade-pair{display:flex;flex-wrap:wrap;gap:0 5px;justify-content:space-between}
+:is(#trade-items,#order-items) .trade-pair span+span{color:#d6e5f7}
+#order-items,#order-status{word-break:keep-all}
+#order-items section b{color:#ccdef5}
+#order-items section strong{color:#edf5ff}
+#order-items section:first-of-type strong{color:var(--signal)}
+#order-items details:is([data-status=CANCELLED],[data-status=EXPIRED],[data-status=REJECTED],[data-status=SETTLE_FIRST]) section:first-of-type strong{color:#ffce87}
+#order-items section .trade-pair{margin:3px 0}
+#order-items section .trade-pair span:last-child{max-width:100%;overflow-wrap:anywhere}
+#order-items section small+small:not(.trade-pair){margin-top:8px}
+#order-items section small:not(.trade-pair)+.trade-pair{padding-top:5px;border-top:1px solid var(--line)}
 #audit-statistics,#team-audit details[open]>div{font-variant-numeric:tabular-nums}
 #audit-statistics{background:#0c192b;border-radius:9px;padding:10px 12px}
 #team-audit details{border-top:1px solid var(--line);padding-bottom:4px}

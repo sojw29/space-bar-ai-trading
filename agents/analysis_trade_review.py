@@ -5,7 +5,7 @@ owner's actual close-to-close fills have different clocks and units.
 """
 from agents.analysis_audit import recorded
 from agents.analysis_audit_score import parse
-from agents.analysis_paper_session import Personal
+from agents.analysis_paper_session import KINDS, Personal, _proposal
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical, verified_outcome
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -46,12 +46,8 @@ def _entry(event, submission, indexed):
     return meta
 
 
-def _item(meta, event, assessment, now):
-    outcome = dict(event["data"]["outcome"], sync_seq=event["seq"], created_ms=event["created_ms"])
-    owner_signal = dict(meta, symbol="BTCUSDT", created_ms=meta["published_ms"])
-    _require(verified_outcome(owner_signal, outcome, now+1)
-             and outcome["closed_ms"] <= event["data"]["close_ms"])
-    result = dict(outcome, grade="UNPINNED", audit_seq=None, start_ms=None, end_ms=None, change_pct=None)
+def _grade(meta, assessment, now):
+    result = dict(grade="UNPINNED", audit_seq=None, start_ms=None, end_ms=None, change_pct=None)
     if meta["status"] == "ELIGIBLE":
         result.update(start_ms=meta["start_ms"], end_ms=meta["end_ms"],
                       grade="READY" if meta["end_ms"] <= now else "PENDING")
@@ -62,49 +58,130 @@ def _item(meta, event, assessment, now):
     return result
 
 
+def _item(meta, event, assessment, now):
+    outcome = dict(event["data"]["outcome"], sync_seq=event["seq"], created_ms=event["created_ms"])
+    owner_signal = dict(meta, symbol="BTCUSDT", created_ms=meta["published_ms"])
+    _require(verified_outcome(owner_signal, outcome, now+1)
+             and outcome["closed_ms"] <= event["data"]["close_ms"])
+    return dict(outcome, **_grade(meta, assessment, now))
+
+
+def _track(orders, paper, event, meta, grades, now):
+    """Read each order at its own transition, before the 30-row display rolls over.
+
+    The sole pending order can fill on at most three closes and can record
+    a cancellation/expiry at the same instant as a partial fill. One sync
+    may also issue the next protective sale, with a different order ID.
+    """
+    book = paper.book.snapshot()
+    pending = book["pending"]
+    if orders and orders[-1]["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST"):
+        current = orders[-1]
+        history = [r for r in reversed(book["history"]) if r["seq"] == current["seq"]]
+        _require(len(history) <= 4 and history[:len(current["history"])] == current["history"])
+        current["history"] = history
+        if pending and pending["seq"] == current["seq"]:
+            current["remaining"] = pending["remaining"]
+            current["status"] = "SETTLE_FIRST" if paper.cancel_due else pending["status"]
+            return
+        _require(history and history[-1]["status"] in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED"))
+        current["status"] = history[-1]["status"]
+        current["remaining"] = max(0., current["quantity"] - sum(r["quantity"] for r in history))
+        if current["status"] == "FILLED":
+            _require(current["remaining"] <= 1e-12)
+            current["remaining"] = 0.
+    if pending:
+        _require(meta and pending["seq"] == event["seq"] and pending["created_ms"] == event["created_ms"])
+        exit_reason = paper.exit_reason if pending["side"] == "SELL" else None
+        orders.append(dict(pending, submission=meta["seq"], signal_ms=meta["close_ms"],
+                           exit_reason=exit_reason, history=[], **_grade(meta, grades.get(meta["seq"]), now)))
+
+
+def _check_paper(event, prefix, paper):
+    data, kind = event["data"], event["kind"]
+    if kind == "PAPER_CANCEL":
+        # Re-derive the permitted order number and deadline from the ledger.
+        expected = paper.prepare(dict(action="paper_cancel"), prefix, None, event["created_ms"])
+        _require(canonical(data) == canonical(expected))
+        return
+    close = data["close_ms"]
+    _require(data["symbol"] == "BTCUSDT" and data["source"] == "BYBIT"
+             and _positive(close) and close % I == 0 and _positive(data["asof_ms"])
+             and close <= data["asof_ms"] <= event["created_ms"] < close+I
+             and canonical(data["policy"]) == canonical(state(prefix)))
+    snapshot = paper.book.snapshot()
+    pending = snapshot["pending"]
+    if kind == "PAPER_BUY":
+        # A replay must honor the same-slot veto, the exact selected ballot
+        # and the one-entry limit even for a subsequently cancelled order.
+        proposal = _proposal(prefix, snapshot, data["policy"], event["created_ms"])
+        _require(proposal and proposal["eligible"] and proposal["seq"] == data["submission"])
+    elif kind == "PAPER_SELL":
+        _require(not pending and snapshot["close_ms"] == close and snapshot["quantity"] > 0)
+    elif kind == "PAPER_SYNC":
+        _require((pending or snapshot["quantity"] > 0)
+                 and data.get("guard") in (None, "DAILY_STOP", "DRAWDOWN_HALT")
+                 and (not data.get("guard") or (pending and pending["side"] == "BUY"))
+                 and data["bars"][-1]["timestamp_ms"] + I == close)
+
+
+def _replay(events, now, *, include_orders):
+    _require(type(events) in (list, tuple) and _positive(now))
+    indexed, last = {}, 0
+    for seq, event in enumerate(events, 1):
+        stamp = event["created_ms"]
+        _require(_positive(event["seq"]) and seq == event["seq"] and _positive(stamp)
+                 and last <= stamp <= now)
+        indexed[seq], last = event, stamp
+
+    grades = {r["seq"]: r for r in recorded(events) if r["kind"] == "SUBMIT"}
+    windows = {r["seq"]: r["bars"] for e in events if e["kind"] == "AUDIT"
+               for r in e["data"]["records"] if r["seq"] in grades}
+    paper = Personal([])
+    orders, settlements = [], []
+    active = None
+    for event in events:
+        kind, data = event["kind"], event["data"]
+        if kind in KINDS:
+            _check_paper(event, events[:event["seq"]-1], paper)
+            if kind == "PAPER_BUY":
+                active = _entry(event, indexed[data["submission"]], indexed)
+                prices = {b["timestamp_ms"]: b for b in windows.get(active["seq"], ())}
+            elif kind == "PAPER_SYNC":
+                _require(active)
+                for bar in data["bars"]:
+                    _require(prices.get(bar["timestamp_ms"], bar) == bar)
+        # Policy changes and SHIELD decisions can cancel a buy even when
+        # there was no order command. Replay every event exactly once.
+        paper.apply(event)
+        if include_orders:
+            _track(orders, paper, event, active, grades, now)
+        if kind == "PAPER_SYNC" and data["outcome"] is not None:
+            settlements.append(_item(active, event, grades.get(active["seq"]), now))
+            active = None
+    if include_orders:
+        closed = {r["submission"]: r["sync_seq"] for r in settlements}
+        for row in orders:
+            row["settled_seq"] = closed.get(row["submission"])
+    return dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now,
+                items=(orders if include_orders else settlements)[::-1])
+
+
+_ERRORS = (LookupError, ValueError, TypeError, AttributeError, ArithmeticError,
+           OSError, RecursionError, StopIteration)
+
+
 def review(events, now):
     """Include every verified settlement as of now, newest journal commit first."""
     try:
-        _require(type(events) in (list, tuple) and _positive(now))
-        indexed, last = {}, 0
-        for seq, event in enumerate(events, 1):
-            stamp = event["created_ms"]
-            _require(_positive(event["seq"]) and seq == event["seq"] and _positive(stamp)
-                     and last <= stamp <= now)
-            indexed[seq], last = event, stamp
-
-        # Reconcile every fill, cost and settlement digest. Personal.closed
-        # only retains 30 rows and cannot be used as the historical record.
-        Personal(events)
-        grades = {r["seq"]: r for r in recorded(events) if r["kind"] == "SUBMIT"}
-        windows = {r["seq"]: r["bars"] for e in events if e["kind"] == "AUDIT"
-                   for r in e["data"]["records"] if r["seq"] in grades}
-        items, used = [], set()
-        submission = active = None
-        for event in events:
-            kind, data = event["kind"], event["data"]
-            if kind in ("SUBMIT", "CONVENE"):
-                submission = event if kind == "SUBMIT" else None
-            if kind not in ("PAPER_BUY", "PAPER_SYNC", "PAPER_SELL"):
-                continue
-            close = data["close_ms"]
-            _require(data["symbol"] == "BTCUSDT" and data["source"] == "BYBIT"
-                     and _positive(close) and close % I == 0 and _positive(data["asof_ms"])
-                     and close <= data["asof_ms"] <= event["created_ms"] < close+I
-                     and canonical(data["policy"]) == canonical(state(events[:event["seq"]-1])))
-            if kind == "PAPER_BUY":
-                active = _entry(event, submission, indexed)
-                _require(close not in used)
-                used.add(close)
-                prices = {b["timestamp_ms"]: b for b in windows.get(active["seq"], ())}
-            elif kind == "PAPER_SYNC":
-                _require(active and data["bars"][-1]["timestamp_ms"]+I == close)
-                for bar in data["bars"]:
-                    _require(prices.get(bar["timestamp_ms"], bar) == bar)
-                if data["outcome"] is not None:
-                    items.append(_item(active, event, grades.get(active["seq"]), now))
-                    active = None
-        return dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=items[::-1])
-    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, IndexError,
-            OSError, RecursionError, StopIteration):
+        return _replay(events, now, include_orders=False)
+    except _ERRORS:
         raise ValueError("TRADE_REVIEW_INVALID") from None
+
+
+def order_review(events, now):
+    """All simulated orders, including never-filled and still open orders."""
+    try:
+        return _replay(events, now, include_orders=True)
+    except _ERRORS:
+        raise ValueError("ORDER_REVIEW_INVALID") from None

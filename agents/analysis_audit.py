@@ -31,6 +31,23 @@ def _merge(prices, bars):
         _check(prices.setdefault(bar["timestamp_ms"], bar) == bar)
 
 
+def _check_order_windows(events, records):
+    """Don't append a grade that would invalidate an existing order review.
+
+    A single open paper cycle always belongs to the last selected submission.
+    Compare only its skipped bar and six observation bars, including volume.
+    Never delay a protective sale or reinterpret previously committed fills.
+    """
+    windows = {r["seq"]: {bar["timestamp_ms"]: bar for bar in r["bars"]} for r in records}
+    window = None
+    for event in events:
+        if event["kind"] == "PAPER_BUY":
+            window = windows.get(event["data"]["submission"])
+        elif window and event["kind"] == "PAPER_SYNC":
+            for bar in event["data"]["bars"]:
+                _check(window.get(bar["timestamp_ms"], bar) == bar)
+
+
 def _receipt(event, by_seq, prices, results):
     data, stamp = event["data"], event["created_ms"]
     _check(data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
@@ -178,6 +195,7 @@ def _prepare(events, report, now, history, *, count_remaining):
             break
     if not records:
         raise ValueError("AUDIT_GAP" if missing else "AUDIT_NOT_DUE")
+    _check_order_windows(by_seq.values(), records)
     receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
     return receipt, missing, remaining
 
@@ -208,6 +226,7 @@ def verify_pending(events, data, stamp):
         _check(subjects == sorted(subjects))
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
         _receipt(pending, by_seq, prices, done)
+        _check_order_windows(by_seq.values(), data["records"])
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 

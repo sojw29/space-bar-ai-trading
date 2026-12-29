@@ -90,6 +90,22 @@ class Instructions(TestCase):
             expected = "BRIEF" if name in ("ATLAS", "QUANT", "PULSE") else "LEGACY"
             self.assertEqual(route(f"{name}의 근거는?")["view"], expected)
 
+    def test_order_lookup_is_an_explicit_read_only_request_for_one_number_or_history(self):
+        provider = Mock()
+        for question, seq in (("모의 주문 회고 보여줘.", None), ("내 주문 이력을 확인해줘", None),
+                              ("내 주문 3번은 왜 취소됐어?", 3), ("주문 #1", 1),
+                              ("모의 매도 주문 22번의 남은 수량 알려줘", 22),
+                              ("개인 모의 주문 번호 #999번 만료 사유", 999)):
+            with self.subTest(question=question):
+                self.assertEqual(route(question, provider=provider), dict(view="ORDERS", seq=seq))
+        provider.classify.assert_not_called()
+        for question in ("주문 1번 취소해줘", "주문 #3 매도해", "주문 3번을 취소하고 새 주문해",
+                         "주문 2번과 3번", "주문 0번", "주문 1.2번", "주문 #001", "주문 -1번",
+                         "주문 1번에 대한 뉴스", "ETH 주문 2번", "주문 회고를 파일로 저장"):
+            self.assertNotEqual(route(question)["view"], "ORDERS")
+        provider.classify.return_value = {"view": "ORDERS", "seq": 3}
+        self.assertEqual(route("자료를 찾아줘", provider=provider), dict(view="CHOOSE"))
+
     def test_optional_classifier_has_no_account_context_or_command_authority(self):
         classifier = Mock()
         text = "이 숫자는 뭐지?"

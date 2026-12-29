@@ -67,17 +67,101 @@ def exercise(browser, mobile, folder, capture=None):
                     q("#team-paper > summary").tap()
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
-                def review(button="review"):
+                def screenshot(name, anchor):
+                    if capture:
+                        assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
+                        anchor.evaluate("""node=>{
+                            const body=document.getElementById('desk-body')
+                            body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top-8
+                        }""")
+                        page.screenshot(path=str(capture / f"{name}-{page.viewport_size['width']}.png"))
+
+                def review(button="review", *, kind="trade"):
+                    action = kind+"_review"
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
-                                              r.request.post_data_json["action"]=="trade_review") as reply:
-                        q("#trade-"+button).tap()
+                                              r.request.post_data_json["action"]==action) as reply:
+                        q("#"+kind+"-"+button).tap()
                     res = reply.value
                     assert res.ok and res.headers["cache-control"]=="no-store"
                     body = res.json()
-                    assert res.request.post_data_json == dict(action="trade_review",owner=body["owner"],
+                    assert res.request.post_data_json == dict(action=action,owner=body["owner"],
                                                              expected=body["version"])
                     assert body["paper_only"] and not body["orders_enabled"]
                     return body
+
+                def orders(book, *requests, grade="PENDING"):
+                    body = review(kind="order")
+                    report = body["order_review"]
+                    assert report["source"]=="BYBIT" and report["symbol"]=="BTCUSDT"
+                    assert report["asof_ms"]==int(clock[0].timestamp()*1000)
+                    rows = report["items"]
+                    cards = q("#order-items details")
+                    expect(cards).to_have_count(len(requests))
+                    for i,(row,order) in enumerate(zip(rows,requests,strict=True)):
+                        assert all(row[k]==order[k] for k in order if k not in ("status","remaining"))
+                        history = [r for r in reversed(book["history"]) if r["seq"]==order["seq"]]
+                        assert row["history"]==history and row["grade"]==grade
+                        assert row["submission"]==submitted["proposal"]["seq"]
+                        assert abs(row["quantity"]-sum(r["quantity"] for r in history)-row["remaining"])<1e-10
+                        expected = (book["pending"]["status"] if book["pending"] and
+                                    book["pending"]["seq"]==row["seq"] else history[-1]["status"])
+                        assert row["status"]==expected
+                        card = cards.nth(i)
+                        expect(card).to_have_attribute("data-grade",grade)
+                        expect(card).to_have_attribute("data-status",expected)
+                        expect(card).to_have_attribute("data-side",order["side"])
+                        label = "매수" if order["side"]=="BUY" else "매도"
+                        expect(card.locator("summary")).to_contain_text(
+                            f'{label} #{order["seq"]} · 7인 제출 #{row["submission"]}')
+                    if rows:
+                        expect(q("#order-status")).to_contain_text(f"모의 주문 {len(rows)}건")
+                        expect(q("#order-export")).to_be_enabled()
+                        assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    return body
+
+                def export_orders(current):
+                    with page.expect_download() as download:
+                        assert review("export",kind="order")==current
+                    assert download.value.suggested_filename==f'space-bar-orders-v{current["version"]}.txt'
+                    text = download.value.path().read_text(encoding="utf-8")
+                    for private in (current["owner"],"request_id","meeting_id","frame_id"):
+                        assert private not in text
+                    for row in current["order_review"]["items"]:
+                        assert f'주문 수량 {row["quantity"]} BTC' in text
+                        assert f'7인 제출 #{row["submission"]}' in text
+                        for fill in row["history"]:
+                            if fill["quantity"]:
+                                assert f'체결가 {fill["price"]} USDT' in text
+                                assert f'수수료 {fill["fee"]} USDT' in text
+                    return text
+
+                def ask_orders(question, current, seq):
+                    q("#desk-tabs [value=detail]").tap()
+                    expect(q("#order-items")).to_be_empty()
+                    q("#desk-question").fill(question)
+                    # A lookup must not submit an order, persist the question or
+                    # forward its text to the journal export.
+                    calls = []
+                    def record(response):
+                        if response.url.endswith("/api/desk"):
+                            calls.append(response)
+                    page.on("response",record)
+                    try:
+                        q("#desk-assist").tap()
+                        expect(q("#order-status")).to_contain_text(
+                            f"주문 #{seq}" if seq is not None else "모의 주문 2건")
+                        expect(q("#order-review")).to_be_enabled()
+                    finally:
+                        page.remove_listener("response",record)
+                    route, response = calls
+                    fields = dict(owner=current["owner"],expected=current["version"])
+                    assert route.request.post_data_json==dict(action="assist",question=question,**fields)
+                    assert route.json()["suggestion"]==dict(view="ORDERS",seq=seq)
+                    assert response.request.post_data_json==dict(action="order_review",**fields)
+                    assert response.json()==current
+                    expect(q("#team-audit")).to_have_js_property("open",True)
+                    if seq is not None:
+                        expect(q("#order-export")).to_be_hidden()
 
                 def request(action):
                     selector = "#"+action.replace("_","-") if action.startswith(("paper_","risk_")) else "#desk-"+action
@@ -102,6 +186,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#desk-login")).to_be_visible()
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#trade-review")).to_be_hidden()
+                expect(q("#order-review")).to_be_hidden()
                 q("#desk-login").tap()
                 page.get_by_text("체험 계정 생성", exact=True).tap()
                 q("#account-body code").wait_for()
@@ -118,6 +203,12 @@ def exercise(browser, mobile, folder, capture=None):
                 assert submitted["pending"] is None and not submitted["history"]
                 q("#paper-open").tap()
                 expect(q("#paper-proposal")).to_contain_text("비용 포함 예상액")
+                if mode=="LIMIT":
+                    q("#team-audit > summary").tap()
+                    assert not orders(submitted)["order_review"]["items"]
+                    expect(q("#order-status")).to_contain_text("모의 주문이 없습니다")
+                    expect(q("#order-export")).to_be_hidden()
+                    q("#team-audit > summary").tap()
                 expect(q("#paper-performance")).to_contain_text("전량 매도까지 완료한 모의 거래가 없습니다.")
                 q("#paper-terms summary").tap()
                 expect(q("#paper-terms")).to_contain_text("200봉 이내 갱신을 권장합니다.")
@@ -132,16 +223,30 @@ def exercise(browser, mobile, folder, capture=None):
                 reopen()
                 expect(q("#paper-pending")).to_contain_text("체결 대기")
                 assert app.report()["observations"]["bybit"]["ledger"]==initial
+                buy = pending["pending"]
                 if mode=="LIMIT":
+                    q("#team-audit > summary").tap()
+                    placed, = orders(pending,buy)["order_review"]["items"]
+                    assert not placed["history"] and placed["settled_seq"] is None
+                    expect(q("#order-items")).to_contain_text("미체결 잔량")
                     cancelled = request("paper_cancel")
                     assert not cancelled["pending"] and cancelled["cash"]==submitted["cash"]
                     assert not cancelled["closed"]
                     expect(q("#paper-history")).to_contain_text("취소")
                     expect(q("#paper-buy")).to_be_disabled()
-                    q("#team-audit > summary").tap()
+                    expect(q("#order-items")).to_be_empty()
                     assert not review()["trade_review"]["items"]
                     expect(q("#trade-status")).to_contain_text("거래가 없습니다")
                     expect(q("#trade-export")).to_be_hidden()
+                    report = orders(cancelled,buy)
+                    expect(q("#order-items")).to_contain_text("사용자 취소")
+                    assert report["order_review"]["items"][0]["settled_seq"] is None
+                    screenshot("cancel",q("#order-items details"))
+                    exported = export_orders(report)
+                    assert "사용자 취소" in exported and f'취소 잔량 {buy["quantity"]} BTC' in exported
+                    ask_orders("내 주문 3번은 왜 취소됐어?",report,buy["seq"])
+                    expect(q("#order-items")).to_contain_text("사용자 취소")
+                    expect(q("#order-items")).to_contain_text("취소 잔량")
                 else:
                     advance(1)
                     advance(2)
@@ -155,6 +260,9 @@ def exercise(browser, mobile, folder, capture=None):
                         expect(q("#paper-pending")).to_contain_text("변경 전 마감 봉 정산 필요")
                         expect(q("#paper-cancel")).to_be_disabled()
                         expect(q("#paper-sync")).to_be_enabled()
+                        q("#team-audit > summary").tap()
+                        orders(stopped,buy)
+                        expect(q("#order-items")).to_contain_text("변경 전 마감 봉 정산 필요")
                     partial = request("paper_sync")
                     assert partial["quantity"]==.25
                     assert partial["fees"]>0 and partial["spread"]>0 and partial["slippage"]>0
@@ -164,6 +272,13 @@ def exercise(browser, mobile, folder, capture=None):
                     else:
                         assert partial["pending"]["status"]=="PARTIAL"
                         expect(q("#paper-pending")).to_contain_text("부분 체결")
+                    if not mobile:
+                        q("#team-audit > summary").tap()
+                    in_progress, = orders(partial,buy)["order_review"]["items"]
+                    assert in_progress["settled_seq"] is None
+                    expect(q("#order-items")).to_contain_text("부분 체결")
+                    expect(q("#order-items")).to_contain_text("관리자 긴급 정지" if mobile else "미체결 잔량")
+                    screenshot("partial",q("#order-items details"))
                     advance(3)
                     reopen()
                     filled = request("paper_sync")
@@ -201,6 +316,10 @@ def exercise(browser, mobile, folder, capture=None):
                     pending_review, = review()["trade_review"]["items"]
                     assert pending_review["grade"]=="PENDING" and pending_review["change_pct"] is None
                     expect(q("#trade-items")).to_contain_text("마감 대기")
+                    sale = sell["pending"]
+                    settled = orders(closed,sale,buy)
+                    for order in settled["order_review"]["items"]:
+                        assert order["settled_seq"]==settled["version"] and order["change_pct"] is None
                     advance(6)
                     reopen()
                     expect(result).to_be_visible()
@@ -213,15 +332,18 @@ def exercise(browser, mobile, folder, capture=None):
                     reopen()
                     q("#team-audit > summary").tap()
                     expect(q("#trade-items")).to_be_empty()
+                    expect(q("#order-items")).to_be_empty()
                     ready = review()
                     expect(q("#trade-items")).to_contain_text("평가 가능")
                     assert ready["trade_review"]["items"][0]["grade"]=="READY"
+                    assert orders(closed,sale,buy,grade="READY")["version"]==ready["version"]
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"]=="audit") as audited:
                         q("#audit-run").tap()
                     saved = audited.value.json()
                     assert saved["version"]==ready["version"]+1 and saved["paper"]==closed
                     expect(q("#trade-items")).to_be_empty()
+                    expect(q("#order-items")).to_be_empty()
                     scored = review()
                     assert scored["version"]==saved["version"]
                     row, = scored["trade_review"]["items"]
@@ -240,16 +362,10 @@ def exercise(browser, mobile, folder, capture=None):
                     assert values.evaluate_all("""nodes=>nodes.every(el=>
                         el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight)+1
                         && el.scrollWidth<=el.clientWidth+1)""")
-                    if capture:
-                        assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
-                        q("#trade-status").evaluate("""node=>{
-                            const body=document.getElementById('desk-body')
-                            body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top-8
-                        }""")
-                        page.screenshot(path=str(capture / f"review-{page.viewport_size['width']}.png"))
-                        if mobile:
-                            item.locator("section").last.evaluate("el=>el.scrollIntoView({block:'end'})")
-                            page.screenshot(path=str(capture / "direction-320.png"))
+                    screenshot("review",q("#trade-status"))
+                    if capture and mobile:
+                        item.locator("section").last.evaluate("el=>el.scrollIntoView({block:'end'})")
+                        page.screenshot(path=str(capture / "direction-320.png"))
                     with page.expect_download() as file:
                         assert review("export")==scored
                     txt = file.value.path().read_text(encoding="utf-8")
@@ -268,6 +384,60 @@ def exercise(browser, mobile, folder, capture=None):
                     assert review()==scored
                     expect(item).to_be_visible()
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    report = orders(closed,sale,buy,grade="SCORED")
+                    assert report["version"]==saved["version"]
+                    for order in report["order_review"]["items"]:
+                        assert order["settled_seq"]==row["sync_seq"]
+                        assert all(order[k]==row[k] for k in ("audit_seq","change_pct","start_ms","end_ms"))
+                    cards = q("#order-items details")
+                    expect(cards.first).to_contain_text("전량 매도 요청")
+                    cards.last.locator("summary").tap()
+                    for text in ("부분 체결",f'전량 청산 · 정산 #{row["sync_seq"]}',f'평가 #{row["audit_seq"]}'):
+                        expect(cards.last).to_contain_text(text)
+                    assert cards.locator(".trade-pair span:last-child").evaluate_all(
+                        "nodes=>nodes.length>0 && nodes.every(n=>n.scrollWidth<=n.clientWidth+1)")
+                    screenshot("orders",q("#order-status"))
+                    screenshot("buy",cards.last)
+                    text = export_orders(report)
+                    assert str(row["change_pct"])+"%" in text and "부분 체결" in text
+                    assert ("관리자 긴급 정지" in text)==mobile
+                    # Reject tampered evidence and a stale version on the fresh export read.
+                    original_orders = analysis_trade_review.order_review
+                    def invalid_history(events,now):
+                        data = original_orders(events,now)
+                        data["items"][-1]["history"][0]["quantity"]+=1
+                        return data
+                    downloads = []
+                    page.on("download",lambda file: downloads.append(file))
+                    for error,notice in ((invalid_history,"저장 실패"),
+                                         (OverflowError("TEAM_VERSION_CONFLICT"),"개인 기록이 변경"),
+                                         (OverflowError("RESEARCH_BUSY"),"다른 조회가 진행 중"),
+                                         (ValueError("ORDER_REVIEW_INVALID"),"기록 검증에 실패")):
+                        with patch.object(analysis_trade_review,"order_review",side_effect=error):
+                            q("#order-export").tap()
+                            expect(q("#order-status")).to_contain_text(notice)
+                            expect(q("#order-items")).to_be_empty()
+                            expect(q("#order-export")).to_be_hidden()
+                        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                                  r.request.post_data_json["action"]=="view") as refresh:
+                            q("#order-refresh").tap()
+                        assert refresh.value.json()["paper"]==closed
+                        assert review(kind="order")==report
+                        expect(cards).to_have_count(2)
+                    ask_orders("내 주문 3번 체결량",report,buy["seq"])
+                    expect(cards).to_have_count(1)
+                    expect(cards).to_have_attribute("data-seq",str(buy["seq"]))
+                    expect(cards).to_have_js_property("open",True)
+                    expect(cards).to_contain_text("부분 체결")
+                    expect(cards).to_contain_text("0.25 BTC")
+                    screenshot("lookup",q("#order-status"))
+                    ask_orders("내 주문 99번은 왜 취소됐어?",report,99)
+                    expect(q("#order-status")).to_contain_text("찾을 수 없습니다")
+                    expect(q("#order-items")).to_be_empty()
+                    ask_orders("모의 주문 회고 보여줘",report,None)
+                    expect(cards).to_have_count(2)
+                    expect(q("#order-export")).to_be_visible()
+                    assert not downloads
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)
@@ -276,9 +446,16 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#trade-items")).to_be_empty()
                 expect(q("#trade-status")).to_be_empty()
                 expect(q("#trade-export")).to_be_hidden()
+                expect(q("#order-items")).to_be_empty()
+                expect(q("#order-status")).to_be_empty()
+                expect(q("#order-export")).to_be_hidden()
+                expect(q("#order-refresh")).to_be_hidden()
                 page.close()
                 assert not errors, errors
-                print("Personal paper", mode, "mobile" if mobile else "desktop", "PASS", flush=True)
+                print("Personal paper", mode, "WebKit 320" if mobile else "Chromium 1320",
+                      "order review, TXT, Korean lookup, offline",
+                      "cancel" if mode=="LIMIT" else "partial, settlement, scoring, tamper and recovery",
+                      "PASS", flush=True)
         finally:
             server.shutdown()
 

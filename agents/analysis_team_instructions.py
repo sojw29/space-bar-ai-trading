@@ -57,6 +57,20 @@ def _brief(agent, task):
     return dict(view="BRIEF", agent=agent, task=task)
 
 
+def _order_lookup(text):
+    """Only an explicit private lookup, never interpret an order instruction."""
+    subject = r"(?:내|내가낸|내가요청한|개인)?(?:모의)?(?:매수|매도)?주문"
+    show = r"(?:보여줘|보여주세요|확인|확인해줘|알려줘|알려주세요|설명해줘)?"
+    if re.fullmatch(subject + r"(?:회고|이력|처리내역)(?:를|을)?" + show, text):
+        return dict(view="ORDERS", seq=None)
+    query = re.fullmatch(subject + r"(?:번호)?#?([1-9][0-9]{0,8})(?:번)?(?:은|는|이|가|의)?"
+                         r"(?:(?:왜)?(?:취소|만료|거절|부분체결|체결)(?:됐어|됐나요|됐지|사유|이유)|"
+                         r"상태|수수료|잔량|남은수량|체결량|체결가|체결내역|이력|회고)?(?:를|을)?" + show, text)
+    if query:
+        return dict(view="ORDERS", seq=int(query[1]))
+    return None
+
+
 def route(question, *, provider: TopicClassifier | None = None):
     """Return a navigation suggestion. This function cannot submit a command."""
     validate_text(question)
@@ -77,6 +91,9 @@ def route(question, *, provider: TopicClassifier | None = None):
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
                   or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
         return dict(view="NO_MARKET")
+    lookup = _order_lookup(text.rstrip("?？"))
+    if lookup:
+        return lookup
     named = set(_ROLES.findall(q))
     if len(named) > 1:
         return dict(view="CHOOSE")

@@ -58,7 +58,8 @@ jobs:
             test_paper_room_audit_queue test_paper_room_catchup test_paper_room_catchup_races \
             test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
             test_paper_room_rates test_paper_room_prints test_paper_room_sources test_paper_room_source_frame \
-            test_paper_room_review_memory test_paper_room_committee_archive test_paper_room_trade_review \
+            test_paper_room_review_memory test_paper_room_committee_archive \
+            test_paper_room_trade_review test_paper_room_order_review test_paper_room_order_window \
             test_paper_room_instructions test_paper_room_team_answers \
             test_paper_room_restart test_paper_room_organization test_paper_room_committee_path
       - name: Install bindings for the bundled browsers and local scene
