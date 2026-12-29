@@ -62,3 +62,19 @@ PYTHONPATH=.:tests python -m unittest test_paper_room_delayed test_paper_room_ba
 - **연구 → 개인 모의 원장**은 본인이 요청한 주문과 실제 모의 체결, 비용, 현금, 보유량을 보여준다. 체결 조건과 위험 한도는 이전과 같다.
 - **연구 → 회의 성과 감사**는 제출 이후 고정된 30분 동안의 가격 변화를 기록한다. 유보와 미진입도 남긴다. 기준 시각, 시가, 종가, 출처, 참조 번호를 확인할 수 있다. 개인 매매와 기간이 다를 수 있으며 체결·비용을 가정하지 않는다.
 - 두 동작은 독립적으로 요청한다. 평가해도 미체결 잔량과 보유 수량, 실현 손익, SHIELD 정책은 바뀌지 않는다. 모의 원장 갱신도 평가를 자동 실행하지 않는다. 계좌 인증, 실제 주문 및 송금 경로는 없다.
+
+### 필터 연구의 재현과 보고서 복구
+
+`def7daa`의 [코드](../agents/paper_room_filter_trial.py)로 [등록된 구간](paper_room_trials/filters)을 검증한다. 11월 보관 묶음에서 세 파일을 같은 디렉터리에 둔다. `plan.json`과 `protocol.json`은 저장소와 동일하며 `archive.json`은 당시 응답을 보관한 파일이다. 같은 기간을 다시 다운로드하면 응답 시각과 파일 해시가 달라질 수 있다. 원본 파일을 덮어쓰지 않는다.
+
+```sh
+d=november
+plan=b57152424b1b88e6e0835c1023e35fa89a111e0df2519bbcf3c1fc98088190df
+protocol=48d70c34e03218e81e4748217f470468190fa56b5966ac06229ca8c3d2eba6ca
+archive=89ba6a6fadf5ef349fd74b8ddc0b8649c80b5db1ba8efd6954f6c1e3adee04f6
+report=812d9c5faeefbefce84678cacc93e11509e01bcc878ffa76d3041efca07de341
+python -m agents.paper_room_filter_trial score "$d/plan.json" "$plan" "$d/protocol.json" "$protocol" "$d/archive.json" "$archive" review.json
+python -m agents.paper_room_filter_trial restore "$d/plan.json" "$plan" "$d/protocol.json" "$protocol" "$d/archive.json" "$archive" review.json "$report" restored.json
+```
+
+심사 미달은 보고서를 작성하고 종료 코드 2를 돌려준다. `restore`는 입력·코드·보고서 해시와 재계산 결과까지 일치할 때만 새 경로에 복구한다. 원장과 운용 전략을 바꾸지 않는다. 기존 분석 서버 실행 옵션에 `--filter-trial "$d" "$protocol" "$archive"`를 더하면 시작할 때 재계산한 집계가 **백테스트 → V26 필터 검증**에 표시된다. 개별 가격 원본이나 계정 정보를 브라우저에 보내지 않는다. 별도 묶음이 없거나 검증에 실패해도 기존 CSV 분석은 유지된다.
