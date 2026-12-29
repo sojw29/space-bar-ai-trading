@@ -1135,8 +1135,154 @@ function impactTable(trials,impact,report=false) {
     '비용 전 손익은 각 조건의 체결과 미청산 평가액을 유지하고 순손익에 총비용을 더해 계산합니다.</p>'
 }
 
+// This optional comparison has its own registered window, source and cash
+// model. A malformed attachment must not disable the existing CSV backtest.
+const filterScenarios={base:'기본 비용',double_cost:'비용 2배'}
+const filterArms={rules:'V26',filtered:'필터'}
+function validFilterStudy(result) {
+  const study=result.comparison, week=7*86400000
+  const safe=r=>r.paper_only===true && ['used_for_book','orders_enabled','weights_changed','strategy_approved',
+    'live_trading_approved','independent_oos_verified','validated_edge'].every(k=>r[k]===false)
+  const integer=n=>Number.isSafeInteger(n) && n>=0
+  const near=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b)<1e-7
+  if (result.version!=='PAPER_FILTER_RESULT_1' || study?.version!=='PAPER_FILTER_STUDY_1' ||
+      !safe(result) || !safe(study) || result.observed_forecasts!==false || study.candidate!=='filtered' ||
+      result.source!=='BYBIT_USDT_PERPETUAL_5M' || result.symbol!=='BTCUSDT' ||
+      !['HISTORICAL','FUTURE_TEST_WINDOW'].includes(result.timing) ||
+      !['BLOCKED','REVIEW_REQUIRED'].includes(result.parent_screen) ||
+      !integer(result.test_start_ms) || result.test_start_ms%86400000!==0 ||
+      result.end_exclusive_ms!==result.test_start_ms+3*week || !integer(result.captured_ms) ||
+      result.captured_ms<result.end_exclusive_ms || result.captured_ms>8640000000000000 ||
+      !['plan','protocol','input','capture'].every(key=>typeof result[key+'_sha256']==='string' &&
+        /^[a-f0-9]{64}$/.test(result[key+'_sha256'])) ||
+      !Array.isArray(study.folds) || study.folds.length!==3 || !Array.isArray(study.failures) ||
+      study.minimum_total_per_scenario!==100 || study.minimum_trades_per_fold!==30 ||
+      study.timing.interval_ms!==300000 || study.timing.entry_offset_bars!==2 ||
+      study.timing.exit_offset_bars!==8 || study.timing.price!=='OPEN' ||
+      !Number.isFinite(study.initial_equity_per_case) || study.initial_equity_per_case<=0 ||
+      !Number.isFinite(study.allocation) || study.allocation<=0 || study.allocation>1 ||
+      study.screen!==result.screen || result.screen!==(study.failures.length?'BLOCKED':'REVIEW_REQUIRED')) return false
+  const {folds,totals}=study
+  const reasons=['LOW_SAMPLE','LOW_TOTAL_SAMPLE','NONPOSITIVE_RESULT','NO_COMPLETE_COMPARISON',
+    'NO_INCREMENTAL_RETURN','ENTRY_CAPACITY_REJECTED','ENTRY_PARTIAL_REJECTED','EXIT_CAPACITY_REJECTED',
+    'EXIT_PARTIAL_REJECTED','EXPOSURE_REJECTED']
+  if (study.failures.length>16 || !study.failures.every(f=>[null,1,2,3].includes(f.fold) &&
+      Object.keys(filterScenarios).includes(f.scenario) && Object.keys(filterArms).includes(f.arm) &&
+      Array.isArray(f.reasons) && f.reasons.length && f.reasons.every(k=>reasons.includes(k)))) return false
+  if (!folds.every((f,i)=>f.index===i+1 && f.test_first_ms===result.test_start_ms+i*week &&
+      f.test_last_ms===f.test_first_ms+week-300000 && integer(f.opportunities) && integer(f.selected) &&
+      f.selected<=f.opportunities && !Object.hasOwn(f,'cases'))) return false
+  for (const scenario of Object.keys(filterScenarios)) {
+    for (const pair of [...folds,totals]) {
+      const {rules,filtered}=pair[scenario]
+      if (rules.opportunities!==filtered.opportunities || rules.selected!==rules.opportunities ||
+          (pair!==totals && (pair.selected!==filtered.selected || pair.opportunities!==rules.opportunities))) return false
+      for (const arm of Object.keys(filterArms)) {
+        const row=pair[scenario][arm], n=row.closed_trades
+        if (![row.opportunities,row.selected,row.skipped,row.rejected,n].every(integer) ||
+            row.selected+row.skipped!==row.opportunities || row.rejected+n!==row.selected ||
+            ![row.fees_usdt,row.spread_usdt,row.slippage_usdt].every(v=>Number.isFinite(v) && v>=0) ||
+            !near(row.fees_usdt+row.spread_usdt+row.slippage_usdt,row.cost_usdt) ||
+            ![row.gross_usdt,row.net_usdt,row.cost_usdt].every(Number.isFinite) || row.cost_usdt<0 ||
+            !near(row.gross_usdt-row.cost_usdt,row.net_usdt) ||
+            (n?!near(row.mean_net_usdt,row.net_usdt/n):row.mean_net_usdt!==null || row.net_usdt!==0)) return false
+        if (pair===totals && !['opportunities','selected','closed_trades','rejected','net_usdt','cost_usdt'].every(
+          key=>near(row[key],folds.reduce((sum,f)=>sum+f[scenario][arm][key],0)))) return false
+        if (study.screen==='REVIEW_REQUIRED' && (row.rejected || n<(pair===totals?100:30) ||
+            row.net_usdt<=0 || filtered.net_usdt<=rules.net_usdt)) return false
+      }
+    }
+  }
+  return true
+}
+
+let displayedFilterStudy
+function filterStudy(result) {
+  const panel=$('filter-study')
+  if (result && displayedFilterStudy===result && !panel.hidden) return
+  displayedFilterStudy=null
+  panel.hidden=true
+  panel.replaceChildren()
+  if (!result) return
+  const add=(parent,tag,text)=>{
+    const node=document.createElement(tag)
+    if (text!=null) node.textContent=text
+    parent.append(node)
+    return node
+  }
+  const utc=ms=>new Date(ms).toISOString().slice(0,10)
+  const cash=value=>value==null?'—':(value>0?'+':'')+number(value)
+  function compare(parent,scope,label) {
+    const pair=add(parent,'div')
+    pair.className='filter-pair'
+    for (const [scenario,title] of Object.entries(filterScenarios)) {
+      const card=add(pair,'article'), report=scope[scenario]
+      card.dataset.scenario=scenario
+      add(card,'h3',title+' · USDT')
+      const table=add(card,'table')
+      table.setAttribute('aria-label',label+' '+title+' 비용 차감 후 손익')
+      const head=add(add(table,'thead'),'tr')
+      for (const text of ['구분','청산','건당 손익','총손익']) add(head,'th',text).scope='col'
+      const rows=add(table,'tbody')
+      for (const [arm,name] of Object.entries(filterArms)) {
+        const r=report[arm], tr=add(rows,'tr')
+        tr.dataset.arm=arm
+        add(tr,'th',name).scope='row'
+        add(tr,'td',count(r.closed_trades)+'건')
+        for (const v of [r.mean_net_usdt,r.net_usdt]) add(tr,'td',cash(v)).className=tone(v)
+      }
+      const {rules,filtered}=report
+      add(card,'p','공통 기회 '+count(rules.opportunities)+'건 · 필터 선택 '+count(filtered.selected)+'건 · 제외 '+count(filtered.skipped)+'건')
+      add(card,'p','체결 거절 · V26 '+count(rules.rejected)+'건 / 필터 '+count(filtered.rejected)+'건')
+    }
+    return pair
+  }
+  try {
+    if (!validFilterStudy(result)) return
+    const study=result.comparison, heading=add(panel,'div')
+    heading.className='row'
+    add(heading,'h2','V26 필터 검증')
+    const state=add(heading,'b',study.screen==='BLOCKED'?'검증 기준 미달':'추가 검토 필요')
+    state.id='filter-state'
+    state.className='fold-state'
+    state.dataset.screen=study.screen
+    const timing=result.timing==='HISTORICAL'?'과거 구간 재생':'미래 구간 사전 등록 후 재생'
+    add(panel,'p',timing+' · Bybit BTC/USDT 무기한 · UTC '+utc(result.test_start_ms)+' ~ '+
+      utc(result.end_exclusive_ms)+' 미포함').id='filter-period'
+    add(panel,'p','V26 상승 기회 중 CHART와 ORBIT가 모두 상승이고 HUNTER 후보의 최근 5봉 변화율이 양수인 경우만 선택합니다. '+
+      '같은 가격·거래량 정보를 사용하므로 세 신호를 독립 근거로 셀 수 없습니다.')
+    add(panel,'p','3주 합계 · 수수료, 스프레드, 슬리피지를 뺀 손익입니다. 건당 손익은 청산 건수로 나눕니다.')
+    compare(panel,study.totals,'3주 전체').id='filter-comparison'
+    const pairs=scope=>Object.keys(filterScenarios).map(s=>scope[s])
+    const scopes=[...study.folds,study.totals].flatMap(pairs)
+    const short=(scope,min)=>pairs(scope).some(p=>p.rules.closed_trades<min || p.filtered.closed_trades<min)
+    const warnings=['두 비용 조건에서 V26과 필터 모두 매주 30건 이상, 전체 100건 이상의 청산이 필요합니다.']
+    if (study.folds.some(f=>short(f,30)) || short(study.totals,100)) warnings.push('표본이 부족한 구간이 있습니다.')
+    if (scopes.some(p=>p.rules.net_usdt<=0 || p.filtered.net_usdt<=0)) warnings.push('순손익이 0 이하인 구간이 있습니다.')
+    if (scopes.some(p=>p.rules.rejected || p.filtered.rejected))
+      warnings.push('거절 건은 손익에서 제외해 상대 성과 판정을 보류합니다.')
+    else if (scopes.some(p=>p.filtered.net_usdt<=p.rules.net_usdt)) warnings.push('필터가 V26보다 개선되지 않은 구간이 있습니다.')
+    add(panel,'p',warnings.join(' ')).id='filter-warnings'
+    const folds=add(panel,'div')
+    folds.id='filter-folds'
+    for (const fold of study.folds) {
+      const item=add(folds,'details'), label=fold.index+'주차'
+      add(item,'summary',label+' · '+utc(fold.test_first_ms)+' ~ '+utc(fold.test_last_ms)+' UTC')
+      compare(item,fold,label)
+    }
+    add(panel,'p','각 기회는 '+number(study.initial_equity_per_case,0)+' USDT에서 '+number(study.allocation*100,0)+
+      '%를 새로 배정합니다. 신호 봉에서 두 봉 뒤 시가로 진입하고 여덟 봉 뒤 시가로 청산합니다. 연속 운용 수익률은 산출하지 않습니다.')
+    add(panel,'p','새로운 독립 자료에서의 성과와 수익성은 아직 검증하지 않았습니다. 자동 승격, 원장 반영, 실제 주문은 없습니다.')
+    displayedFilterStudy=result
+    panel.hidden=false
+  } catch {
+    panel.replaceChildren()
+  }
+}
+
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
+  if (page==='test' || !data.trials) filterStudy(data.trials?.[0]?.filter_study)
   for (const id of ['costs','dip-filter','cost-impact','folds']) $(id).hidden=!data.trials
   if (!data.trials) {
     for (const id of ['summary','trial']) $(id).textContent=data.trialIssue

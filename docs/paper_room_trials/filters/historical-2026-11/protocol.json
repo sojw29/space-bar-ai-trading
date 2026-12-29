@@ -1,0 +1,49 @@
+{
+  "additional_source_sha256": {
+    "analysis_risk_policy": "33e1ba53b96f6ed04a39c1e1553c760854f15ea490526cdc44ea25d2f4d57719",
+    "analysis_team": "1e10451e1f75f0031e0ae84c8e8855ed437c0fd193e9f3524b01bddbfe554563",
+    "analysis_team_roles": "9dc87403b45319662bd31f3e982d354dec963eee68ff63da88eacc361708fb01",
+    "analysis_team_signals": "986e0c867c72476f466aee1cc5ca6660094ec6733aa7cc9e9bf98e6fcebbb3fd",
+    "atlas": "abfb77ae0826d07e754bdb4e4eb3e4478b1a9c131711f3ad41a95515a16395c4",
+    "paper_room_daily": "10bff1799571742693c322395693ae547803ed99ff14e359329cc510e56f6834",
+    "paper_room_filter_study": "da2712a2f62b070480f02ef5a66e1f99bb05645da7857721e73783d0babfc6f2",
+    "paper_room_filter_trial": "fd284649dba51e571dda9da752d469589b5c0326ec50d78469e2fdae9ad5fd51",
+    "paper_room_minutes": "b085e82f24af3601349779dc182d542a3b433721506cd5752c61d69310f1e896",
+    "paper_room_rule_evidence": "52a23d95d0ce30c51d48d9512c6303a5ee810f72c87e140038cd136edfe78187",
+    "tester": "9ee602ca824dcafa6ac8511f62db1d2ecb6c2474b2836f73da6257023c840d9a"
+  },
+  "baseline": "V26_LONG",
+  "entry_offset": 2,
+  "exit_offset": 8,
+  "filters": [
+    "CHART_LONG",
+    "HUNTER_POSITIVE_CANDIDATE",
+    "ORBIT_LONG"
+  ],
+  "independent_oos_verified": false,
+  "live_trading_approved": false,
+  "minimum_per_fold": 30,
+  "minimum_total": 100,
+  "orders_enabled": false,
+  "paper_only": true,
+  "plan_sha256": "b57152424b1b88e6e0835c1023e35fa89a111e0df2519bbcf3c1fc98088190df",
+  "price": "OPEN",
+  "registered_ms": 1798555964982,
+  "require_complete_pairs": true,
+  "require_improvement_each_fold": true,
+  "require_positive_both_arms": true,
+  "reserve_skipped_windows": true,
+  "reset_cash_per_pair": true,
+  "scenarios": [
+    "base",
+    "double_cost"
+  ],
+  "shared_opportunities": true,
+  "strategy_approved": false,
+  "timing": "HISTORICAL",
+  "used_for_book": false,
+  "validated_edge": false,
+  "version": "PAPER_FILTER_TRIAL_1",
+  "volume_lag_bars": 2,
+  "weights_changed": false
+}

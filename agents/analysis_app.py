@@ -267,11 +267,28 @@ def compare_venues(primary, reference):
     return pair
 
 
+def filter_comparison(folder, protocol_digest, capture_digest):
+    """Reproduce a server-selected study once. Never publish raw pages or local paths."""
+    from agents import paper_room_filter_trial as filters
+    from agents import paper_room_trial as trial
+
+    folder = Path(folder)
+    protocol = folder / "protocol.json"
+    plan_digest = trial._read(protocol, protocol_digest, 32768)["plan_sha256"]
+    result = filters.score(folder / "plan.json", plan_digest, protocol, protocol_digest,
+                           folder / "archive.json", capture_digest)
+    comparison = result["comparison"]
+    del comparison["limitations"]
+    for fold in comparison["folds"]:
+        del fold["cases"]
+    return result
+
+
 class Research:
     """Publish complete immutable reports. No request can supply a URL, file or model."""
 
     def __init__(self, history, *, public=False, compare_okx=False, training=None,
-                 daily=False, evaluation=None, observers=None, clock=utc_now):
+                 daily=False, evaluation=None, observers=None, clock=utc_now, filter_trial=None):
         if daily and training is None:
             raise ValueError("TRAINING_SEED_REQUIRED")
         self.daily = daily
@@ -306,6 +323,11 @@ class Research:
         except ValueError as exc:
             logging.warning("Unavailable chronological screen (%s)",type(exc).__name__)
             self.trials[0]["research"] = None
+        if filter_trial is not None:
+            try:
+                self.trials[0]["filter_study"] = filter_comparison(*filter_trial)
+            except (ValueError, OSError, LookupError, TypeError, ArithmeticError, RecursionError) as exc:
+                logging.warning("Unavailable filter comparison (%s)", type(exc).__name__)
         self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
         self.trial_path = "/api/trials/" + sha256(self.trial_bytes).hexdigest()
         self.latest = None
@@ -1144,6 +1166,8 @@ def main():
                         help="Separate recent Bybit BTCUSDT five-minute CSV for local model review")
     parser.add_argument("--evaluation-btc", type=Path,
                         help="Offline historical evaluation on a separate BTCUSDT 5m CSV (2031+ bars)")
+    parser.add_argument("--filter-trial", nargs=3, metavar=("DIRECTORY", "PROTOCOL_SHA256", "CAPTURE_SHA256"),
+                        help="Reproduce an offline BTCUSDT filter study before serving its aggregate diagnostics")
     parser.add_argument("--daily-review", action="store_true",
                         help="Refit from overlapping Bybit windows in memory every 288 closed bars")
     for venue in ("bybit", "okx"):
@@ -1181,7 +1205,7 @@ def main():
         history = read_history(args.history)
     app = Research(history, public=args.public, compare_okx=args.compare_okx,
                    training=training, daily=args.daily_review,
-                   observers=observers,
+                   observers=observers, filter_trial=args.filter_trial,
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
     if args.desktop_history:
         app.quality["desktop"] = dict(input_bars=total, excluded_bars=total-len(history), timestamp_unit="seconds")
