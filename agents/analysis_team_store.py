@@ -183,7 +183,7 @@ class TeamStore:
                 # writer acquired its lock. Do not backdate a new intent.
                 finished = int(self.accounts.clock() * 1000)
                 if finished < now or finished // INTERVAL_MS != now // INTERVAL_MS:
-                    raise ValueError("PAPER_STALE")
+                    raise ValueError("AUDIT_STALE" if kind == "AUDIT" else "PAPER_STALE")
             digest = _digest(previous, seq, request_id, kind, now, raw)
             db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)
                           VALUES(?,?,?,?,?,?,?)""", (owner, seq, kind, raw, request_id, now, digest))

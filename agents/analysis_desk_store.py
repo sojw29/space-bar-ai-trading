@@ -1,10 +1,12 @@
 """Authenticated, rule-based desk commands for the seven paper-room analysts."""
 from contextlib import closing
+from copy import deepcopy
 from datetime import datetime
 from http.cookies import CookieError
 import re
 import sqlite3
 
+from agents import analysis_audit as audit
 from agents import analysis_paper_session as personal
 from agents import analysis_risk_policy as risk
 from agents import analysis_team_dialogue as dialogue
@@ -13,6 +15,7 @@ from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_store import REQUEST_ID, TeamStore
 from agents.analysis_team_session import research, summary
+from agents.paper_room import LOOKBACK
 from agents.paper_room_timing import slot_ms
 
 
@@ -43,6 +46,8 @@ def _validate(body):
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0):
         raise ValueError("DESK_REQUEST_INVALID")
+    if action == "audit" and body.keys() == BASE_FIELDS:
+        return
     if action == "brief":
         dialogue.validate(body, BASE_FIELDS)
         return
@@ -217,7 +222,10 @@ class DeskStore:
             snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS, "paper_cancel", "brief") else report()
             if body["action"] in RESEARCH:
                 _market(snapshot, body, clock=self.accounts.clock)
-            if body["action"] == "brief":
+            if body["action"] == "audit":
+                data = audit.prepare(events, snapshot, int(self.accounts.clock()*1000), self.history)
+                check = audit.validate_commit
+            elif body["action"] == "brief":
                 data = dialogue.prepare(body, events)
             elif body["action"] in personal.ACTIONS:
                 book = personal.Personal(events)
@@ -231,6 +239,9 @@ class DeskStore:
                 data = _analyze(body, snapshot, _active(events))
                 if body["action"] == "submit":
                     personal.attach_check(data, snapshot, events, int(self.accounts.clock()*1000))
+                    bars = snapshot["market"]["bars"]
+                    if data["status"] == "CURRENT" and len(bars) >= LOOKBACK:
+                        data["audit_bars"] = deepcopy(bars[-LOOKBACK:])
             kind = body["action"].upper()
             if kind == "RISK_RESUME" and data.get("trip"):
                 kind = "RISK_TRIP"
@@ -251,8 +262,20 @@ class DeskStore:
             if committed["kind"] == "RISK_TRIP":
                 raise risk.ReleaseDenied([committed["data"]["trip"]], recorded=True)
         desk = [e for e in events if e["kind"] in KINDS]
-        return dict(owner=owner, version=len(events), total=len(desk), events=desk[-30:],
-                    paper=personal.Personal(events).view(events, int(self.accounts.clock()*1000)),
+        visible = [dict(e, data={k: v for k, v in e["data"].items() if k != "audit_bars"})
+                   for e in desk[-30:]]
+        now = int(self.accounts.clock()*1000)
+        # A failed audit replay must not hide a committed pause, protective
+        # exit or emergency stop. Never display unverified results.
+        try:
+            assessment = audit.summary(events, now)
+        except ValueError as exc:
+            if str(exc) != "AUDIT_MISMATCH":
+                raise
+            assessment = None
+        return dict(owner=owner, version=len(events), total=len(desk), events=visible,
+                    paper=personal.Personal(events).view(events, now), audit=assessment,
+                    audit_error="AUDIT_MISMATCH" if assessment is None else None,
                     active=_active(desk), team=summary(events), dialogue=dialogue.summary(events),
                     risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,

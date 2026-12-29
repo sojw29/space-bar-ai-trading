@@ -7,7 +7,7 @@ const actions={CONVENE:'회의 소집',RUN:'분석 실행',ASK:'질문',SUBMIT:'
   REVIEW:'의견 검토',REVISE:'새 봉 재분석',CONSULT:'담당자 답변',PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료',
   RISK_SET:'위험 한도 변경',RISK_STOP:'SHIELD 긴급 정지',RISK_RESUME:'SHIELD 검증 후 재개',
   PAPER_BUY:'개인 모의 매수 요청',PAPER_SELL:'개인 모의 매도 요청',PAPER_SYNC:'개인 모의 원장 갱신',
-  PAPER_CANCEL:'잔여 모의 주문 취소',BRIEF:'연구팀 업무·질문'}
+  PAPER_CANCEL:'잔여 모의 주문 취소',BRIEF:'연구팀 업무·질문',AUDIT:'회의 성과 평가'}
 const paperActions=['paper_buy','paper_sell','paper_sync','paper_cancel']
 const paperStatuses={OPEN:'체결 대기',PARTIAL:'부분 체결',FILLED:'체결',CANCELLED:'취소',REJECTED:'거절',
   EXPIRED:'기한 만료',SETTLE_FIRST:'변경 전 마감 봉 정산 필요'}
@@ -26,7 +26,16 @@ const riskLabels={daily_bps:'일일 손실',drawdown_bps:'최대 낙폭',volatil
 const percent=bps=>(bps/100).toFixed(2)
 const storedActions=['consult','pause','resume','finish']
 const maxRounds=4, maxQuestions=12
+const auditKinds={SUBMIT:'7인 최종 의견',RESEARCH:'15인 독립 분석',REVISE:'15인 재분석',REVIEW:'15인 최종 검토'}
+const auditStatuses={PENDING:'마감 대기',READY:'평가 가능',ARCHIVE:'과거 자료',LATE:'발표 지연',
+  UNPINNED:'기준 미확정',INVALID:'검증 실패',SCORED:'평가 완료'}
+const auditGroups={V26:'7인',TEAM:'15인'}
+const regimes={UP:'상승장',DOWN:'하락장',RANGE:'횡보장'}
 const reasons={
+  AUDIT_NOT_DUE:'지금 평가할 회의가 없습니다. 평가 종료 시각과 기존 결과를 확인하세요.',
+  AUDIT_GAP:'평가 구간의 확정봉이 부족합니다. 누락 구간 복구 후 다시 평가하세요.',
+  AUDIT_MISMATCH:'기준 자료와 감사 기록이 일치하지 않아 평가를 중단했습니다.',
+  AUDIT_STALE:'최신 Bybit 시세를 확인한 뒤 다시 평가하세요.',
   PAPER_BLOCKED:'모의 진입 차단 · 최근 의견과 위험 한도를 확인하세요.',
   PAPER_STALE:'모의 기준 자료가 변경되었습니다. 최근 확정봉과 회의 결과를 확인하세요.',
   PAPER_CANCEL_LATE:'체결 가능 봉이 마감되었습니다. 모의 원장을 먼저 갱신하세요.',
@@ -105,6 +114,9 @@ const measures={
   brier:'브라이어 점수',frequency_brier:'빈도 기준',difference:'점수 차이',fees_paid:'누적 수수료',
   costs_paid:'누적 비용',rejected:'체결 거절',fills:'모의 체결',records:'기록 수',closes:'마감 봉 수',
   paper_outcomes:'유효한 개인 모의 성과 수',paper_last:'최근 모의 성과',submission:'7인 최종 의견 번호',
+  audit_count:'사후 평가 건수',audit_windows:'고유 평가 구간',audit_overlaps:'겹친 평가 구간',audit_last:'최근 사후 평가',
+  seq:'원본 번호',kind:'기록 유형',audit_seq:'평가 번호',recorded_ms:'평가 시각',source:'자료 출처',
+  close_ms:'기준 봉 마감',decision:'결론',regime:'시장 국면',start_ms:'평가 시작',end_ms:'평가 종료',change_pct:'가격 변화 (%)',
   signal_ms:'신호 봉 마감',opened_ms:'첫 매수 체결',closed_ms:'전량 매도 체결',created_ms:'기록 시각',
   gross:'비용 전 손익 (USDT)',net:'순손익 (USDT)',fees:'수수료 (USDT)',reason:'청산 이유',
   sync_seq:'갱신 번호',driver:'손익 원인',
@@ -147,6 +159,71 @@ function validPaper(book,version) {
       (!q.eligible || [q.price,q.quantity,q.estimate].every(positive))) &&
     book.history.every(h=>seq(h.seq) && instant(h.at_ms) && typeof h.status==='string' &&
       [h.quantity,h.price,h.fee].every(v=>Number.isFinite(v) && v>=0))
+}
+
+// This projection is also the downloadable document. Reject extra fields at
+// every level so that session details and raw evidence cannot enter a file.
+function validAudit(audit,version) {
+  const exact=(obj,keys)=>obj && Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
+  const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
+  const count=n=>Number.isSafeInteger(n) && n>=0
+  const seq=n=>count(n) && n>0 && n<=version
+  const stamp=n=>count(n) && n<=8640000000000000
+  const price=n=>Number.isFinite(n) && n>0
+  const sides=['LONG','SHORT','WAIT']
+  const correct=(side,change)=>!side || side==='WAIT'?null:side==='LONG'?change>0:change<0
+  if (!exact(audit,['items','total','scored','pending','statistics','paper_only','orders_enabled','used_for_book']) ||
+      audit.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
+      ![audit.total,audit.scored,audit.pending].every(count) || audit.scored+audit.pending>audit.total ||
+      !Array.isArray(audit.items) || audit.items.length!==Math.min(30,audit.total)) return false
+  const stats=audit.statistics
+  if (!exact(stats,['agents','windows','overlaps']) || !count(stats.windows) || !count(stats.overlaps) ||
+      stats.overlaps>stats.windows || stats.windows>audit.scored || !Array.isArray(stats.agents) ||
+      stats.agents.length>names.length+researchers.length) return false
+  const totals=['samples','hits','misses','abstained','duplicates','improved','worsened']
+  const seen=new Set()
+  for (const a of stats.agents) {
+    if (!exact(a,['group','agent','regimes',...totals]) || !code(auditGroups,a.group) ||
+        !(a.group==='V26'?names:researchers).includes(a.agent) || seen.has(a.group+a.agent) ||
+        !totals.every(k=>count(a[k])) || a.hits+a.misses!==a.samples || a.samples+a.abstained>stats.windows ||
+        a.improved>a.hits || a.worsened>a.misses ||
+        !exact(a.regimes,Object.keys(regimes)) || !Object.values(a.regimes).every(r=>
+          exact(r,['samples','hits']) && count(r.samples) && count(r.hits) && r.hits<=r.samples)) return false
+    for (const k of ['samples','hits'])
+      if (Object.values(a.regimes).reduce((sum,r)=>sum+r[k],0)!==a[k]) return false
+    seen.add(a.group+a.agent)
+  }
+  const meta=['seq','kind','source','close_ms','published_ms','start_ms','end_ms','decision','status']
+  const score=['open','close','change_pct','reference_price','rows','prior_seq','regime','audit_seq','recorded_ms',
+    'bridged','indirect']
+  return audit.items.every((item,i)=>{
+    const scored=item?.status==='SCORED'
+    if (!exact(item,scored?[...meta,...score]:meta) || !seq(item.seq) || i && item.seq>=audit.items[i-1].seq ||
+        !code(auditStatuses,item.status) || !code(auditKinds,item.kind) ||
+        ![item.close_ms,item.published_ms].every(stamp)) return false
+    if (item.status==='INVALID') return ['UNKNOWN','CSV','BYBIT'].includes(item.source) && item.decision==='UNKNOWN' &&
+      [item.start_ms,item.end_ms].every(n=>n===null || stamp(n))
+    if (!['CSV','BYBIT'].includes(item.source) || !item.close_ms || item.published_ms<item.close_ms ||
+        item.start_ms!==(Math.floor(item.published_ms/300000)+1)*300000 || item.end_ms!==item.start_ms+1800000 ||
+        !(item.kind==='SUBMIT'?sides.includes(item.decision):item.kind==='REVIEW'?
+          code(conclusions,item.decision):item.decision==='OPINIONS')) return false
+    if (!scored) return true
+    const legacy=item.kind==='SUBMIT', members=legacy?names:item.kind==='REVIEW'?[]:researchers
+    if (item.source!=='BYBIT' || !seq(item.audit_seq) || item.audit_seq<=item.seq ||
+        !count(item.bridged) || !count(item.indirect) || item.indirect>item.bridged ||
+        !stamp(item.recorded_ms) || item.recorded_ms<item.end_ms ||
+        (item.prior_seq!==null && (!seq(item.prior_seq) || item.prior_seq>=item.seq)) ||
+        !code(regimes,item.regime) || ![item.open,item.close,item.reference_price].every(price) ||
+        !Number.isFinite(item.change_pct) || Math.abs((item.close/item.open-1)*100-item.change_pct)>1e-8 ||
+        !Array.isArray(item.rows) || item.rows.length!==members.length ||
+        new Set(item.rows.map(r=>r?.agent)).size!==members.length) return false
+    return item.rows.every(r=>exact(r,['agent','status','direction','hit','reference','previous','previous_hit']) &&
+      members.includes(r.agent) && code(legacy?labels:findings,r.status) &&
+      (r.reference===null || typeof r.reference==='string' && /^[a-f0-9]{64}$/.test(r.reference)) &&
+      sides.includes(r.direction) &&
+      (r.previous===null || sides.includes(r.previous)) && r.hit===correct(r.direction,item.change_pct) &&
+      r.previous_hit===correct(r.previous,item.change_pct))
+  })
 }
 
 function validRisk(risk,version) {
@@ -557,6 +634,109 @@ export function createDesk({time,decision,refresh}) {
     }
   }
 
+  const auditPanel=$('team-audit')
+  let auditData=null, auditZone=''
+  function hideAudit() {
+    if (auditPanel.hidden) return
+    auditPanel.hidden=true
+    auditPanel.open=$('audit-breakdown').open=false
+    auditData=null
+    for (const key of ['status','guide','statistics','agents','items']) $('audit-'+key).replaceChildren()
+    $('audit-run').disabled=$('audit-export').disabled=true
+  }
+  function auditDue(audit) {
+    const visible=audit.items.filter(r=>['PENDING','READY'].includes(r.status))
+    return visible.some(r=>r.end_ms<=data.market.close_ms) || audit.pending>visible.length
+  }
+  function auditAllowed() {
+    return tab==='team' && !op && !access && !document.hidden && journal?.audit &&
+      paperCurrent() && auditDue(journal.audit)
+  }
+  function auditStats(audit) {
+    const stats=$('audit-statistics'), people=$('audit-agents')
+    const {agents,windows,overlaps}=audit.statistics
+    stats.replaceChildren()
+    add(stats,'b','전체 '+audit.total+'건 · 평가 '+audit.scored+'건 · 대기 '+audit.pending+'건')
+    add(stats,'p','고유 평가 구간 '+windows+'개 · 이전 구간과 겹침 '+overlaps+'개')
+    add(stats,'small','게시 다음 5분 경계부터 6개 확정봉의 시가 대비 종가를 비교합니다. '+
+      '구간이 겹치면 결과가 독립적이지 않습니다. 비용과 체결을 반영한 거래 손익이 아닙니다.')
+    const ratio=r=>r.samples?r.hits+'/'+r.samples+' ('+(100*r.hits/r.samples).toFixed(1)+'%)':'방향 표본 없음'
+    people.replaceChildren()
+    $('audit-breakdown').hidden=!agents.length
+    for (const a of agents) {
+      const box=add(people,'details')
+      box.dataset.agent=a.agent
+      box.dataset.group=a.group
+      add(box,'summary',auditGroups[a.group]+' · '+a.agent+' · '+ratio(a))
+      add(box,'p','적중 '+a.hits+' · 오판 '+a.misses+' · 유보 '+a.abstained+' · 중복 '+a.duplicates)
+      for (const [k,label] of Object.entries(regimes)) add(box,'small',label+' · '+ratio(a.regimes[k]))
+      if (a.group==='TEAM') add(box,'p','같은 구간에서 의견 수정 후 개선 '+a.improved+'건 · 악화 '+a.worsened+'건')
+    }
+  }
+  function auditItems(audit) {
+    const items=$('audit-items')
+    items.replaceChildren()
+    if (!audit.items.length) add(items,'p','평가할 회의가 없습니다.')
+    const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
+    for (const e of audit.items) {
+      const box=add(items,'details')
+      box.dataset.seq=e.seq
+      box.dataset.status=e.status
+      const title=add(box,'summary','#'+e.seq+' · '+auditKinds[e.kind]+' · '+auditStatuses[e.status])
+      add(title,'small',e.source+' · '+stamp(e.published_ms)+' 게시')
+      if (e.status==='INVALID') continue
+      const opinion=e.decision==='OPINIONS'?'개별 의견':conclusions[e.decision] || decision[e.decision]
+      add(box,'b',opinion+' · '+stamp(e.close_ms)+' 기준')
+      const unavailable={ARCHIVE:'과거 자료는 사후 평가에서 제외합니다.',LATE:'다음 봉 마감 후 발표된 기록입니다.',
+        UNPINNED:'당시 기준봉을 재현할 수 없어 제외합니다.'}
+      if (unavailable[e.status]) {
+        add(box,'p',unavailable[e.status])
+        continue
+      }
+      add(box,'p','평가 구간 · '+stamp(e.start_ms)+' ~ '+stamp(e.end_ms))
+      if (e.status!=='SCORED') continue
+      add(box,'small','감사 #'+e.audit_seq+' · '+stamp(e.recorded_ms)+' 기록'+(e.prior_seq?' · 참조 #'+e.prior_seq:''))
+      if (e.bridged) add(box,'small','관측 원장으로 연결한 봉 '+e.bridged+'개 · 간접 확인 '+e.indirect+'개')
+      add(box,'p','기준가 '+display(e.reference_price)+' USDT · 당시 '+regimes[e.regime])
+      add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · '+display(e.change_pct)+'%')
+      if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
+      for (const r of e.rows) {
+        const row=add(box,'div',null,'audit-row')
+        row.dataset.agent=r.agent
+        add(row,'b',r.agent+' · '+decision[r.direction]+' · '+hit(r.hit),
+          r.hit===null?'':r.hit?'correct':'missed')
+        if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+hit(r.previous_hit))
+        add(row,'small',(findings[r.status]||labels[r.status])+(r.reference?' · 참조 '+r.reference.slice(0,12):''))
+      }
+    }
+  }
+  function drawAudit() {
+    const audit=journal?.audit
+    if (tab==='team' && journal?.audit_error==='AUDIT_MISMATCH') {
+      if (auditData) hideAudit()
+      auditPanel.hidden=false
+      $('audit-run').disabled=$('audit-export').disabled=$('audit-breakdown').hidden=true
+      $('audit-status').textContent='기록 검증 실패'
+      $('audit-guide').textContent=reasons.AUDIT_MISMATCH
+      $('audit-statistics').textContent='기존 결과 확인과 JSON 저장을 중지했습니다.'
+      return
+    }
+    if (tab!=='team' || !audit) return hideAudit()
+    auditPanel.hidden=false
+    $('audit-run').disabled=!auditAllowed()
+    $('audit-export').disabled=!!op || !audit.total
+    const due=auditDue(audit)
+    $('audit-guide').textContent=!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
+      !audit.pending?'새로 평가할 회의가 없습니다.':!paperCurrent()?'최신 Bybit 시세가 필요합니다.':
+      due?'성과 평가를 누르면 마감된 기록을 최대 24건까지 검증해 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
+    if (auditData===audit && auditZone===$('zone').textContent) return
+    auditData=audit
+    auditZone=$('zone').textContent
+    $('audit-status').textContent='평가 '+audit.scored+' · 대기 '+audit.pending
+    auditStats(audit)
+    auditItems(audit)
+  }
+
   function teamMetrics(parent,metrics) {
     const list=add(parent,'dl',null,'desk-values')
     function entry(key,value,prefix='') {
@@ -569,6 +749,11 @@ export function createDesk({time,decision,refresh}) {
       add(item,'dt',label)
       const format=v=>typeof v==='boolean'?(v?'예':'아니요'):
         typeof v==='string' && key==='reason'?explainPaper(v):
+        key==='kind' && Object.hasOwn(auditKinds,v)?auditKinds[v]:
+        key==='regime' && Object.hasOwn(regimes,v)?regimes[v]:
+        key==='decision' && v==='OPINIONS'?'개별 의견':
+        key==='decision' && Object.hasOwn(conclusions,v)?conclusions[v]:
+        key==='decision' && Object.hasOwn(decision,v)?decision[v]:
         typeof v==='string' && Object.hasOwn(issues,v)?issues[v]:display(v)
       add(item,'dd',value==null?'미산출':Array.isArray(value)?value.map(format).join(' · ')||'없음':
         key.endsWith('_ms')?stamp(value):Object.hasOwn(riskCaps,key)?percent(value)+'%':format(value))
@@ -937,6 +1122,7 @@ export function createDesk({time,decision,refresh}) {
     text('notice',[why,message,prompt].filter(Boolean).join(' '))
     drawRisk()
     drawPaper()
+    drawAudit()
     $('desk-login').hidden=access!=='login'
     $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
     $('desk-retry').disabled=!!op
@@ -1005,6 +1191,7 @@ export function createDesk({time,decision,refresh}) {
     $('team-count').textContent=''
     hideRisk()
     hidePaper()
+    hideAudit()
     clearBrief()
     for (const key of ['answer','notice','meta','content','state']) text(key,'')
   }
@@ -1086,11 +1273,12 @@ export function createDesk({time,decision,refresh}) {
     if (op || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
+    const auditing=action==='audit'
     const newRound=action==='research' || action==='revise', team=pinned || newRound || action==='review'
     const saved=study()
     const payload={action}
     if (writing) {
-      const allowed=brief?briefEnabled(briefRound()):personal?paper.open && paperAllowed(action):
+      const allowed=auditing?auditPanel.open && auditAllowed():brief?briefEnabled(briefRound()):personal?paper.open && paperAllowed(action):
         policy?riskAllowed(action):team?teamAllowed(action):canWrite(displayState()[0])
       if (!allowed) return
       Object.assign(payload,{owner:journal.owner,expected:journal.version,request_id:id()})
@@ -1107,7 +1295,7 @@ export function createDesk({time,decision,refresh}) {
           return
         }
       }
-      if (!policy && !personal && !brief) Object.assign(payload,{agent,source:pinned?saved.source:source(),
+      if (!policy && !personal && !brief && !auditing) Object.assign(payload,{agent,source:pinned?saved.source:source(),
         close_ms:pinned?saved.close_ms:data.market.close_ms})
       if (action==='ask') payload.question=$('desk-question').value.trim()
       if (action==='consult') payload.question=$('team-question').value.trim()
@@ -1117,14 +1305,14 @@ export function createDesk({time,decision,refresh}) {
     access=message=''
     draw()
     const started=performance.now()
-    const timeout=setTimeout(()=>controller.abort(),team || brief?30000:10000)
+    const timeout=setTimeout(()=>controller.abort(),team || brief || auditing?30000:10000)
     try {
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
       if (!response.ok) {
         const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
         const reason=error?.reason
-        if ((personal || brief) && [400,409].includes(response.status) && op?.controller===controller) {
+        if ((personal || brief || auditing) && [400,409].includes(response.status) && op?.controller===controller) {
           // Never repeat a write after a rejection or a version conflict.
           // Read the latest journal before allowing a new request.
           if (brief && reason==='DESK_QUESTION_PRIVATE') question.value=''
@@ -1134,7 +1322,7 @@ export function createDesk({time,decision,refresh}) {
           message=Object.hasOwn(reasons,reason)?reasons[reason]:reasons[response.status]
           $('desk-body').scrollTop=0
           draw()
-          if (['PAPER_STALE','PAPER_CANCEL_LATE','PAPER_SETTLE_FIRST'].includes(reason)) refresh()
+          if (['PAPER_STALE','PAPER_CANCEL_LATE','PAPER_SETTLE_FIRST','AUDIT_STALE'].includes(reason)) refresh()
           return
         }
         if (action==='risk_resume' && reason==='RISK_RESUME_BLOCKED' && journal?.risk.halted &&
@@ -1164,6 +1352,13 @@ export function createDesk({time,decision,refresh}) {
       if (!validRisk(result.risk,result.version) || (result.team!=null &&
           (!validStudy(result.team) || result.team.policy_version>result.risk.version))) throw Error('503')
       if (personal && !validPaper(result.paper,result.version)) throw Error('503')
+      const auditFailed=result.audit_error==='AUDIT_MISMATCH' ||
+        (result.audit!=null && !validAudit(result.audit,result.version)) ||
+        (auditing && (!result.audit || result.audit.scored<=journal.audit.scored || result.version!==payload.expected+1))
+      if (auditFailed) {
+        result.audit=null
+        result.audit_error='AUDIT_MISMATCH'
+      }
       if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
       if (brief) {
         const record=result.dialogue?.items.at(-1)
@@ -1188,9 +1383,9 @@ export function createDesk({time,decision,refresh}) {
       clearTimeout(expiry)
       expiry=setTimeout(close,remaining)
       if (writing) {
-        message=actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
+        message=auditing && auditFailed?reasons.AUDIT_MISMATCH:actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
         if ((policy || newRound) && oldReport()) refresh()
-        if (!pinned && !policy && !personal && !brief && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
+        if (!pinned && !policy && !personal && !brief && !auditing && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
           ' 기준 봉이 바뀌었습니다. 이전 결과는 기록에서 확인하세요.'
         if (action==='ask') $('desk-question').value=''
         if (newRound || action==='consult' || action==='finish') $('team-question').value=''
@@ -1200,7 +1395,7 @@ export function createDesk({time,decision,refresh}) {
         if (brief) {
           question.value=''
           replySeq=0
-        } else $('desk-body').scrollTop=0
+        } else if (!auditing) $('desk-body').scrollTop=0
       }
     } catch (error) {
       if (op?.controller!==controller) return
@@ -1242,6 +1437,7 @@ export function createDesk({time,decision,refresh}) {
   $('desk-submit').onclick=()=>send('submit','ALL')
   $('desk-research').onclick=()=>send('research','ALL')
   $('desk-review').onclick=()=>send('review','ALL')
+  $('audit-run').onclick=()=>send('audit')
   for (const action of paperActions) $('paper-'+action.slice(6)).onclick=()=>send(action)
   $('risk-stop').onclick=()=>send('risk_stop')
   $('risk-resume').onclick=()=>send('risk_resume')
@@ -1306,6 +1502,11 @@ export function createDesk({time,decision,refresh}) {
     const current=briefData
     if (!briefActive || !current?.items.length || !await signedIn() || !briefActive || current!==briefData) return
     saveJson(briefRecords(current),'space-bar-dialogue-'+current.items.at(-1).seq+'.json')
+  }
+  $('audit-export').onclick=async()=>{
+    const current=auditData
+    if (!current?.total || !auditPanel.open || !await signedIn() || current!==auditData || !auditPanel.open) return
+    saveJson(current,'space-bar-audit-'+current.items[0].seq+'.json')
   }
   try {
     const changes=new BroadcastChannel('space-bar-trial')

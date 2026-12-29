@@ -113,9 +113,9 @@
 #risk-set{width:100%}
 #risk-history{padding:0;list-style:none;margin:5px 0}
 #risk-history li{border-top:1px solid #365576;padding:8px 0}
-#team-paper{margin-top:10px;border:1px solid #365576;border-radius:12px;padding:0 12px;background:#14253b;font-size:13px}
-#team-paper summary{padding:13px 0;min-height:44px;cursor:pointer;font-weight:700}
-#paper-status{display:inline-block;margin-left:6px;color:var(--signal)}
+:is(#team-paper,#team-audit){margin-top:10px;border:1px solid #365576;border-radius:12px;padding:0 12px;background:#14253b;font-size:13px}
+:is(#team-paper,#team-audit) summary{padding:13px 0;min-height:44px;cursor:pointer;font-weight:700}
+#paper-status,#audit-status{display:inline-block;margin-left:6px;color:var(--signal)}
 #team-paper #paper-block{color:#ffce87}
 #team-paper small{display:block}
 #paper-proposal,#paper-pending:not(:empty){margin:10px 0;padding:10px 12px;background:#0c192b;border-radius:9px}
@@ -145,6 +145,21 @@
 #paper-performance .loss{color:#ffb3b9}
 #paper-history{list-style:none;margin:8px 0;padding:0}
 #paper-history li{padding:8px 0;border-top:1px solid var(--line)}
+#team-audit small{display:block}
+#audit-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:10px 0}
+#audit-actions button{font-size:13px;padding:6px}
+#audit-actions :disabled{cursor:default}
+#audit-actions #audit-run:enabled{color:#092736;background:var(--signal);border-color:transparent}
+#audit-statistics,#team-audit details[open]>div{font-variant-numeric:tabular-nums}
+#audit-statistics{background:#0c192b;border-radius:9px;padding:10px 12px}
+#team-audit details{border-top:1px solid var(--line);padding-bottom:4px}
+#team-audit details summary{color:#b7d5ff}
+#team-audit #audit-breakdown{border-top:0;margin-bottom:6px}
+#audit-items{margin:6px 0}
+#audit-items>details[data-status=SCORED]>summary{color:var(--signal)}
+.audit-row{padding:8px 10px;background:#0c192b;border-radius:9px;margin:6px 0}
+.audit-row .correct{color:var(--signal)}
+.audit-row .missed{color:#ffb3b9}
 #team-conclusion{background:var(--card);border:1px solid #365576;border-radius:12px;padding:12px 14px;margin-bottom:8px}
 #team-conclusion h3{color:var(--signal);font-size:19px}
 #team-conclusion small{display:block}

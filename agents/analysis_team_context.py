@@ -149,13 +149,25 @@ def _secretary(obs, news):
 
 
 def _memory(obs):
+    from agents.analysis_audit_stats import coverage, valid_memory
+
     records = obs["inputs"].get("memory", [])
     if not isinstance(records, list):
         return unavailable("과거 기록의 형식을 검증할 수 없습니다.")
     cutoff = min(obs["asof_ms"], obs["close_ms"])
     fields = {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
-    usable = {}
+    usable, audits, batches = {}, {}, {}
     for row in records:
+        if isinstance(row, dict) and row.get("kind") == "AUDIT":
+            if (obs["status"] != "CURRENT" or not valid_memory(row, cutoff)
+                    or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]):
+                continue
+            # A single journal event can assess multiple original decisions.
+            subject = row["subject_seq"]
+            if (audits.setdefault(subject, row) != row
+                    or batches.setdefault(row["seq"], row["created_ms"]) != row["created_ms"]):
+                return unavailable("같은 회차의 평가 기록이 충돌해 재검증이 필요합니다.", error=True)
+            continue
         if (not isinstance(row, dict)
                 or row.keys() not in (fields, fields | {"outcome"})
                 or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
@@ -169,9 +181,17 @@ def _memory(obs):
         if row["seq"] in usable and usable[row["seq"]] != row:
             return unavailable("기록 순번이 충돌해 원장 재검증이 필요합니다.", error=True)
         usable[row["seq"]] = row
-    if not usable:
+    if not usable and not audits:
         return unavailable("기준 봉 마감 전에 생성된 동일 종목·출처의 과거 기록")
-    previous = sorted(usable.values(), key=lambda r: (r["created_ms"], r["seq"]))
+    if batches.keys() & (usable.keys() | audits.keys()):
+        return unavailable("회의와 평가의 기록 순번이 충돌합니다.", error=True)
+    for seq in audits.keys() & usable.keys():
+        old, assessed = usable[seq], audits[seq]
+        if (old["kind"] != assessed["subject_kind"] or old["close_ms"] != assessed["close_ms"]
+                or old["created_ms"] != assessed["published_ms"] or old["decision"] != assessed["decision"]):
+            return unavailable("평가와 원래 제출 의견이 일치하지 않습니다.", error=True)
+    previous = sorted([*usable.values(), *audits.values()],
+                      key=lambda r: (r["created_ms"], r["seq"], r.get("subject_seq", 0)))
     submitted = [r for r in previous if r["kind"] == "SUBMIT" and r["decision"] is not None]
     latest = (submitted or previous)[-1]
     close_count = len({r["close_ms"] for r in previous})
@@ -200,8 +220,26 @@ def _memory(obs):
         summary += f' 최근 개인 모의 청산은 회의 제출 {last["submission"]}번의 순손익 {last["net"]:+.8g} USDT입니다.'
         evidence.append(f'회의 제출 {last["submission"]}번 · 개인 모의 청산 기록 {last["sync_seq"]}번 · '
                         f'비용 전 {last["gross"]:+.8g}, 비용 {cost:.8g}, 비용 후 {last["net"]:+.8g} USDT. {why}')
-    return finding(summary, metrics=metrics, evidence=evidence,
-                   counter=["같은 봉의 반복 기록을 독립적인 판단으로 집계할 수 없습니다."],
+    counter = ["같은 봉의 반복 기록을 독립적인 판단으로 집계할 수 없습니다."]
+    if audits:
+        windows, overlaps = coverage(audits.values())
+        last = max(audits.values(), key=lambda r: (r["seq"], r["subject_seq"]))
+        detail = dict(seq=last["subject_seq"], kind=last["subject_kind"], audit_seq=last["seq"],
+                      recorded_ms=last["created_ms"], **{k: last[k] for k in (
+                          "source", "close_ms", "decision", "regime", "start_ms", "end_ms", "change_pct")})
+        metrics.update(audit_count=len(audits), audit_windows=windows, audit_overlaps=overlaps, audit_last=detail)
+        label = {"OPINIONS": "독립 의견", "LONG": "상승", "SHORT": "하락", "WAIT": "관망",
+                 "RISK_LIMIT": "위험 한도 초과", "HALTED": "중지", "MORE_ANALYSIS": "추가 분석",
+                 "INSUFFICIENT": "자료 부족"}[last["decision"]]
+        summary += f' 사후 평가 {len(audits)}건의 서로 다른 구간은 {windows}개입니다.'
+        start = datetime.fromtimestamp(last["start_ms"]/1000, timezone.utc)
+        end = datetime.fromtimestamp(last["end_ms"]/1000, timezone.utc)
+        evidence.append(f'평가 기록 {last["seq"]}번 · 원본 {last["subject_seq"]}번({label}) 발표 후 '
+                        f'{start:%Y-%m-%d %H:%M}~{end:%Y-%m-%d %H:%M} UTC에 완성된 5분봉 6개에서 '
+                        f'BTC 가격이 {last["change_pct"]:+.5g}% 변했습니다.')
+        counter.append(f'앞선 구간과 겹치는 구간은 {overlaps}개입니다. 표본 수와 중복을 감안해야 하며 '
+                       '가격 변동을 개인 매매 손익으로 해석하거나 투표 가중치에 적용하지 않습니다.')
+    return finding(summary, metrics=metrics, evidence=evidence, counter=counter,
                    scenarios=["이전 제출 의견의 근거와 현재 자료를 대조하세요." if submitted else
                               "최종 제출 기록을 확인한 뒤 이전 회의와 비교하세요."],
                    invalid_if=["기록 출처나 기준 시각이 달라지면 조회 범위를 다시 확인합니다."],

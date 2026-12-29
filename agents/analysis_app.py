@@ -1106,6 +1106,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 return self.reply(400, content, "application/json")
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
+                    "AUDIT_STALE", "AUDIT_MISMATCH", "AUDIT_GAP", "AUDIT_NOT_DUE",
                     "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
                     "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",

@@ -88,8 +88,28 @@ def _ask(data, agent, row, text, review):
         yield "입력 원장은 독립 관측용입니다. 개인 모의 청산 기록은 MEMORY에서 확인하세요."
         if "POSITION_OPEN" in row["metrics"].get("reasons", []):
             yield f'관측 원장에 {row["metrics"]["held"]:.8g} BTC를 보유해 추가 매수를 거부했습니다.'
-    if name == "MEMORY" and has("손실", "손익", "평가", "맞았", "성과", "청산", "비용"):
-        if not row["metrics"].get("paper_outcomes"):
+    evidence = row["evidence"]
+    if name == "MEMORY":
+        personal = has("개인", "손실", "손익", "청산", "비용", "수수료", "슬리피지")
+        last = row["metrics"].get("audit_last")
+        if has("맞았", "맞아", "적중", "틀렸", "사후평가", "예측결과") or (
+                not personal and has("평가", "회의결과", "성과")):
+            if last:
+                # MEMORY cites the latest assessment after any personal ledger entries.
+                yield evidence[-1]
+                side, move = last["decision"], last["change_pct"]
+                if side in ("LONG", "SHORT"):
+                    hit = move > 0 if side == "LONG" else move < 0
+                    yield ("해당 구간의 가격 방향과 일치했습니다." if hit else
+                           "해당 구간의 가격 방향과 일치하지 않았습니다.")
+                else:
+                    yield "한 방향으로 결론 내린 기록이 없어 회의의 적중 여부를 판정하지 않습니다."
+                yield from row["counter"]
+            else:
+                yield "이 회차 이전에 검증된 사후 평가가 없어 방향 적중 여부를 판단할 수 없습니다."
+        elif personal and last:
+            evidence = evidence[:-1]  # Forward price movement cannot explain ledger costs.
+        if personal and not row["metrics"].get("paper_outcomes"):
             yield "연결된 개인 모의 청산 결과가 없어 해당 회의의 성과를 판단할 수 없습니다."
     if name in ("QUANT", "STRATEGY", "HUNTER") and has("성과", "순위", "최고", "가장", "비교", "우열"):
         yield from row["counter"]
@@ -114,7 +134,7 @@ def _ask(data, agent, row, text, review):
         (("무효", "변경", "조건", "바뀌", "재검토"), "invalid_if"),
     ):
         if has(*words):
-            yield from row[key]
+            yield from (evidence if key == "evidence" else row[key])
     if has("위험", "위기", "리스크", "거부", "불확실", "누락", "부족", "한계", "유사", "과거"):
         yield row["uncertainty"]
     if has("계산", "지표", "수치", "값", "데이터", "rsi", "macd", "atr", "adx", "vwap", "수수료", "슬리피지"):

@@ -366,6 +366,23 @@
       <b>최근 처리 이력 · 최대 30건</b>
       <ol id="paper-history"></ol>
     </details>
+    <details id="team-audit" hidden>
+      <summary>회의 성과 감사 <span id="audit-status" role="status"></span></summary>
+      <small>BTC / USDT · 7인 최종 의견과 15인 연구 기록</small>
+      <p id="audit-guide" role="status"></p>
+      <div id="audit-actions">
+        <button id="audit-run" disabled>성과 평가</button>
+        <button id="audit-export" disabled>감사 JSON 저장</button>
+      </div>
+      <div id="audit-statistics"></div>
+      <details id="audit-breakdown">
+        <summary>담당자별 방향 적중률</summary>
+        <p>같은 팀·담당자·구간의 최초 의견만 집계합니다. 적중률은 상승·하락 의견 중 맞힌 비율로, 판단 유보와 중복은 분모에서 제외합니다.</p>
+        <div id="audit-agents"></div>
+      </details>
+      <b>회의별 기록 · 최근 30건</b>
+      <div id="audit-items"></div>
+    </details>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
       <button id="desk-retry">다시 확인</button>

@@ -1,0 +1,217 @@
+"""Private decision audit lifecycle. Closed synthetic candles, no network."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
+import unittest
+from unittest.mock import patch
+
+from agents import analysis_audit as audit
+from agents.analysis_accounts import Accounts
+from agents.analysis_app import Research
+from agents.analysis_desk_store import DeskStore
+from agents.analysis_team import first_round, calculate
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
+from agents.ohlcv_indicators_v225 import PROVIDERS
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_team_controls import report
+else:
+    from test_paper_room import candles
+    from test_paper_room_team_controls import report
+
+
+class AuditSessionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.bars = candles(260)
+        self.at(55)
+        self.restart()
+        user, self.cookie = self.accounts.handle(dict(action="create"), "", None)
+        self.owner, self.code, self.version = user["id"], user["code"], 0
+        self.enterContext(patch("agents.analysis_team_session.first_round",
+                                new=lambda frozen, compute=calculate, names=None: first_round(frozen, compute, names)))
+
+    def restart(self):
+        self.accounts = Accounts(self.folder, "https://preview.example", clock=lambda: self.now)
+        self.store = DeskStore(self.accounts)
+
+    def at(self, count, size=200):
+        self.data = report(deepcopy(self.bars[max(0, count-size):count]))
+        self.now = datetime.fromisoformat(self.data["asof"]).timestamp()
+
+    def command(self, action):
+        body = dict(action=action, owner=self.owner, request_id=f"{self.version+1:032x}", expected=self.version)
+        if action in ("convene", "submit", "research", "review", "revise"):
+            body.update(source="BYBIT", close_ms=self.data["market"]["close_ms"], agent="ALL")
+        return body
+
+    def send(self, action):
+        view = self.store.handle(self.cookie, self.command(action), lambda: self.data)
+        self.version += 1
+        self.assertEqual(view["version"], self.version)
+        return view
+
+    def view(self):
+        return self.store.handle(self.cookie, dict(action="view"), None)
+
+    def submit(self):
+        self.send("convene")
+        return self.send("submit")
+
+    def events(self):
+        return self.store.journal.read(self.cookie, self.owner)
+
+    def test_closed_boundary_retry_concurrency_and_restart(self):
+        initial = self.submit()
+        self.assertNotIn("audit_bars", initial["events"][-1]["data"])
+        self.assertEqual(self.events()[-1]["data"]["audit_bars"], self.bars[:55])
+        self.assertEqual(initial["audit"]["items"][0]["status"], "PENDING")
+        self.at(61)
+        with self.assertRaisesRegex(ValueError, "AUDIT_NOT_DUE"):
+            self.send("audit")
+        self.at(62)
+        self.assertEqual(self.view()["audit"]["items"][0]["status"], "READY")
+        body = self.command("audit")
+        before = self.view()
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.store.handle(self.cookie, body, lambda: self.data), range(2)))
+        self.assertEqual(results[0], results[1])
+        after = results[0]
+        self.assertEqual(after["version"], 3)
+        for key in ("paper", "events", "active", "risk", "team", "dialogue"):
+            self.assertEqual(after[key], before[key])
+        result, = after["audit"]["items"]
+        self.assertEqual(result["status"], "SCORED")
+        self.assertEqual((result["open"], result["close"]), (self.bars[56]["open"], self.bars[61]["close"]))
+        self.assertEqual(len(result["rows"]), 7)
+        self.assertFalse(after["audit"]["used_for_book"] or after["audit"]["orders_enabled"])
+        self.restart()
+        self.assertEqual(self.view(), after)
+        self.assertEqual(self.store.handle(self.cookie, body, None), after)
+        self.version = 3
+        with self.assertRaisesRegex(ValueError, "AUDIT_NOT_DUE"):
+            self.send("audit")
+
+    def test_revision_and_chair_outcomes_only_enter_a_later_frame(self):
+        self.send("research")
+        self.send("review")
+        self.at(56)
+        self.send("revise")
+        self.send("review")
+        self.at(62)
+        first = self.send("audit")["audit"]
+        self.assertEqual((first["scored"], first["pending"]), (2, 2))
+        self.at(63)
+        second = self.send("audit")["audit"]
+        self.assertEqual([len(e["rows"]) for e in second["items"]], [0, 15, 0, 15])
+        self.assertEqual(second["items"][1]["prior_seq"], 1)
+        self.assertEqual(second["statistics"]["overlaps"], 1)
+        for n, count in [(63, 2), (64, 4)]:
+            self.at(n)
+            later = self.send("research")["team"]
+            row = next(r for r in later["opinions"] if r["agent"] == "MEMORY")
+            self.assertEqual(row["metrics"]["audit_count"], count)
+            self.assertLess(row["metrics"]["audit_last"]["recorded_ms"], later["close_ms"])
+
+    def test_server_only_price_window_and_commit_time(self):
+        self.submit()
+        self.at(62)
+        for change in (dict(source="CSV"), dict(status="HISTORY"), dict(symbol="ETHUSDT"),
+                       dict(orders_enabled=True), dict(paper_only=False), dict(live_trading_approved=True),
+                       dict(asof="2099-12-01T00:00:00+00:00"), dict(asof="2026-01-01")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "AUDIT_STALE"):
+                audit.prepare(self.events(), dict(self.data, **change), int(self.now*1000))
+        self.data["observations"]["bybit"]["chart_check"]["status"] = "DIFFERENT"
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            self.send("audit")
+        self.at(62)
+        self.data["market"]["bars"][0]["volume"] += 1
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            self.send("audit")
+        self.at(62)
+        saved = self.store.journal.append
+
+        def late(*args, **kwargs):
+            self.now += I/1000
+            return saved(*args, **kwargs)
+
+        with patch.object(self.store.journal, "append", side_effect=late):
+            with self.assertRaisesRegex(ValueError, "AUDIT_STALE"):
+                self.send("audit")
+        self.assertEqual(self.view()["version"], 2)
+
+    def test_gap_does_not_starve_recent_signal_and_can_be_recovered(self):
+        self.submit()
+        self.at(253)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.submit()
+        self.at(260)
+        result = self.send("audit")["audit"]
+        self.assertEqual(result["items"][0]["seq"], 4)
+        self.assertEqual((result["scored"], result["pending"]), (1, 1))
+        with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+            self.send("audit")
+        app = Research.__new__(Research)
+        app.public, app.lock, app.history = True, Lock(), {}
+        app.clock = lambda: datetime.fromisoformat(self.data["asof"])
+        view = dict(checked=self.data["asof"], close_ms=self.data["market"]["close_ms"], incident=None)
+        app.observations = {"bybit": view}
+        view["_daily_rows"] = (PROVIDERS["bybit"], self.bars, {})
+        self.store = DeskStore(self.accounts, history=app.paper_history)
+        old = self.send("audit")["audit"]["items"][1]
+        self.assertEqual((old["seq"], old["bridged"], old["indirect"]), (2, 5, 5))
+        self.assertEqual((old["open"], old["close"]), (self.bars[56]["open"], self.bars[61]["close"]))
+        self.restart()
+        self.assertEqual(self.view()["audit"]["scored"], 2)
+
+    def test_changed_prior_conflicts_with_result_outside_current_chart(self):
+        self.submit()
+        self.at(62)
+        self.send("audit")
+        self.data["market"]["bars"][-1]["close"] += .03
+        self.submit()
+        self.at(117, size=55)
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            self.send("audit")
+        self.assertEqual(self.view()["audit"]["scored"], 1)
+
+    def test_corrupt_result_never_unlocks_book_or_hides_protective_stop(self):
+        self.submit()
+        self.at(62)
+        self.send("audit")
+        events = self.events()
+        for field, value in (("seq", True), ("seq", 3), ("digest", "---"), ("indirect", 1)):
+            changed = deepcopy(events)
+            changed[-1]["data"]["records"][0][field] = value
+            with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+                audit.recorded(changed)
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            audit.recorded(events + [dict(events[-1], seq=4)])
+        with patch("agents.analysis_audit.identity", return_value="unexpected-algorithm-change"):
+            blocked = self.send("risk_stop")
+            self.assertTrue(blocked["risk"]["halted"])
+            self.assertIsNone(blocked["audit"])
+            self.assertEqual(blocked["audit_error"], "AUDIT_MISMATCH")
+        self.assertTrue(self.view()["risk"]["halted"])
+        self.assertEqual(self.view()["audit"]["scored"], 1)
+
+    def test_batch_limit_duplicates_and_no_selection_by_client(self):
+        self.submit()
+        sample = self.events()[-1]
+        events = [dict(sample, seq=i+1) for i in range(31)]
+        self.at(62)
+        stamp = int(self.now*1000)
+        for count in (24, 7):
+            data = audit.prepare(events, self.data, stamp)
+            self.assertEqual(len(data["records"]), count)
+            events.append(dict(seq=len(events)+1, created_ms=stamp, kind="AUDIT", data=data))
+        results = audit.summary(events, stamp)
+        self.assertEqual((len(results["items"]), results["scored"], results["pending"]), (30, 31, 0))
+        self.assertEqual(results["statistics"]["windows"], 1)
+        for agent in results["statistics"]["agents"]:
+            self.assertEqual((agent["duplicates"], agent["samples"]+agent["abstained"]), (30, 1))

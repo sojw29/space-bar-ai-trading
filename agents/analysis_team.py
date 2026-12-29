@@ -173,12 +173,14 @@ def frame(report, *, events=(), policy=None):
             inputs["risk"]["policy"] = policy
     # Project only a completed earlier committee's verdict for MEMORY. Never
     # disclose questions, identifiers of accounts, or a current peer's analysis.
-    memory, submitted = [], {}
+    memory, submitted, prior = [], {}, []
     for event in events:
-        if event["kind"] not in ("SUBMIT", "PAPER_SYNC") or type(event.get("created_ms")) is not int:
+        if type(event.get("created_ms")) is not int or not 0 < event["created_ms"] < close:
             continue
-        if (not 0 < event["created_ms"] < close or type(event.get("seq")) is not int
-                or not isinstance(event.get("data"), dict)):
+        if state == "CURRENT":
+            prior.append(event)
+        if (event["kind"] not in ("SUBMIT", "PAPER_SYNC")
+                or type(event.get("seq")) is not int or not isinstance(event.get("data"), dict)):
             continue
         if event["kind"] == "PAPER_SYNC":
             _attach_outcome(event, submitted, min(close, asof))
@@ -193,6 +195,13 @@ def frame(report, *, events=(), policy=None):
                                decision=item["rows"]["COMMANDER"]["decision"]))
             if item.get("status") == "CURRENT":
                 submitted[event["seq"]] = memory[-1]
+    if any(e["kind"] == "AUDIT" for e in prior):
+        # Replay only the earlier journal prefix. A later assessment is not
+        # observable just because its price window was already complete.
+        from agents.analysis_audit import recorded
+        from agents.analysis_audit_stats import project
+        memory.extend(project(recorded(prior), min(close, asof)))
+        memory.sort(key=lambda r: (r["created_ms"], r["seq"], r.get("subject_seq", 0)))
     if memory:
         inputs["memory"] = memory[-100:]
     frozen = dict(symbol=report["symbol"], source=source,

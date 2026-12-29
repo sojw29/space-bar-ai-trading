@@ -29,6 +29,7 @@ class DeskHTTPTests(unittest.TestCase):
         self.now = self.market["close_ms"] / 1000 + 2
         self.accounts = Accounts(Path(temp.name), "https://preview.example", clock=lambda: self.now)
         self.status = "HISTORY"
+        self.source = "CSV"
         self.access = StringIO()
         self.enterContext(redirect_stderr(self.access))
         self.address = self.enterContext(self.server(self.accounts))
@@ -41,7 +42,7 @@ class DeskHTTPTests(unittest.TestCase):
 
     def report(self):
         return dict(**SAFETY, symbol="BTCUSDT", market=self.market, status=self.status,
-                    source="CSV", asof=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                    source=self.source, asof=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
                     observations={}, trials_path="/api/trials/fixture")
 
     @contextmanager
@@ -111,6 +112,37 @@ class DeskHTTPTests(unittest.TestCase):
                        data["events"][0]["digest"], str(self.accounts.path)):
             self.assertNotIn(secret, json.dumps([analysis, view], ensure_ascii=False))
             self.assertNotIn(secret, self.access.getvalue())
+
+    def test_audit_enforces_origin_ownership_cutoff_and_server_only_prices(self):
+        self.status, self.source = "CURRENT", "BYBIT"
+        for i, action in enumerate(("convene", "submit")):
+            result, _ = self.request(200, dict(action=action, owner=self.owner, expected=i, agent="ALL",
+                                               request_id=f"{i:032x}", source="BYBIT", close_ms=self.market["close_ms"]))
+        self.assertEqual(result["audit"]["pending"], 1)
+        self.assertNotIn("audit_bars", json.dumps(result))
+        body = dict(action="audit", owner=self.owner, expected=2, request_id="c"*32)
+        other, cookie = self.accounts.handle({"action": "create"}, "", None)
+        headers = {"Cookie": cookie.split(";")[0]}
+        for change in (headers, {"Cookie": None}, {"Origin": "https://other.example"}):
+            self.request(403, body, headers=change)
+        for field in ("agent", "source", "close_ms", "records", "bars", "hit", "used_for_book"):
+            self.request(400, dict(body, **{field: True}))
+        self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_NOT_DUE"))
+        self.market = market_view(candles(207)[-200:])
+        self.now = self.market["close_ms"]/1000 + 2
+        self.status = "DELAYED"
+        self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_STALE"))
+        self.status = "CURRENT"
+        saved, _ = self.request(200, body)
+        self.assertEqual((saved["version"], saved["audit"]["scored"]), (3, 1))
+        self.assertEqual(self.request(200, body)[0], saved)
+        self.request(409, dict(body, request_id="d"*32))
+        anonymous, _ = self.request(200, method="GET", path="/api/analysis", headers={"Cookie": None})
+        self.assertNotIn("audit", anonymous)
+        self.assertNotIn(self.owner, json.dumps(anonymous))
+        separate, _ = self.request(200, dict(action="view"), headers=headers)
+        self.assertEqual(separate["owner"], other["id"])
+        self.assertFalse(separate["audit"]["items"])
 
     def test_no_session_invalid_origin_and_duplicate_session_tokens(self):
         other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
