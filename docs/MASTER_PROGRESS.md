@@ -229,3 +229,11 @@ PHASE 8·9·11·13. `work/research-organization`의 [Draft #1082](https://github
 PHASE 8·9·11·13. 기존 감사와 모의 원장에서는 같은 5분봉의 여러 상승 의견 중 실제 매수로 이어진 제출을 찾으려면 별도 기록들을 대조해야 했다. 이제 **분석가 데스크 → 연구 → 회의 성과 감사 → 7인 제출 결과 비교**에서 주문 없는 제출까지 한 번에 확인한다. 개인 계정으로 로그인하면 보존 기간 안의 내 기록만 조회한다. 세션과 기존 7일 만료 정책을 유지하며 저장 형식 변환은 없다.
 
 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `158ddaa` 이후 추가한 구현은 `8a74e16c6df37c3880c1bda41ea1f1ab304a6406`이다. 부모 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)과 main을 변경하지 않았다. 관련 검사 122건과 브라우저 결과는 [출시 조건](RELEASE_CHECKLIST.md), [재생과 반례](PERFORMANCE_REPORT.md), [모바일 절차](MOBILE_QA.md)에 기록했다. 다음 검증 대상은 평가 누락 사유와 여러 회의 유형의 성과 추적이다. 추가 결제, 실주문, 외부 배포는 없다.
+
+## 서버에서 계산 중인 15명과 저장된 발언 구분 · 42af158
+
+PHASE 10·11·12·13. **분석가 데스크 → 연구 → 15명 독립 분석**에서 저장 전 업무를 확인한다. 기존 회차가 있으면 ‘새 회의 시작’ 또는 새 봉의 ‘재분석’을 사용한다. **연구 회의실 → 3D 켜기**에서 기존 발언과 다음 회차의 업무를 구분한다. 3D를 끄면 같은 내용을 텍스트로 볼 수 있다.
+
+비공개 프리뷰에서 `07d57fa`의 정적 파일과 07시 05분 KST 기준 Bybit BTC 200봉, OKX 비교, 7명 분석을 대조했다. 해당 버전에서 같은 시각에 저장한 여러 질문은 마지막 응답자가 바뀌어도 기존 발언을 보고 있는 3D 화면에 구분되지 않았다. 이번에 저장 번호와 응답자를 연결하고 누르는 도중 버튼의 목적지가 바뀌는 문제도 고쳤다.
+
+[Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) `work/research-organization`의 구현은 `42af1580ccffff95b67115eae88f957cb099a6e3`이다. 부모 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)과 main을 그대로 유지했다. [역할과 자료](AGENT_CAPABILITIES.md), [회의](MEETING_ENGINE.md), [재현 기록](PERFORMANCE_REPORT.md), [모바일 검사](MOBILE_QA.md), [출시 점검](RELEASE_CHECKLIST.md)을 함께 갱신했다. 추가 결제나 배포는 없었다. 다음 과제는 아직 개별 기록이 없는 일괄 토론 단계와 회의 유형별 평가다.
