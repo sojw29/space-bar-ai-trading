@@ -237,3 +237,7 @@ PHASE 10·11·12·13. **분석가 데스크 → 연구 → 15명 독립 분석**
 비공개 프리뷰에서 `07d57fa`의 정적 파일과 07시 05분 KST 기준 Bybit BTC 200봉, OKX 비교, 7명 분석을 대조했다. 해당 버전에서 같은 시각에 저장한 여러 질문은 마지막 응답자가 바뀌어도 기존 발언을 보고 있는 3D 화면에 구분되지 않았다. 이번에 저장 번호와 응답자를 연결하고 누르는 도중 버튼의 목적지가 바뀌는 문제도 고쳤다.
 
 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) `work/research-organization`의 구현은 `42af1580ccffff95b67115eae88f957cb099a6e3`이다. 부모 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)과 main을 그대로 유지했다. [역할과 자료](AGENT_CAPABILITIES.md), [회의](MEETING_ENGINE.md), [재현 기록](PERFORMANCE_REPORT.md), [모바일 검사](MOBILE_QA.md), [출시 점검](RELEASE_CHECKLIST.md)을 함께 갱신했다. 추가 결제나 배포는 없었다. 다음 과제는 아직 개별 기록이 없는 일괄 토론 단계와 회의 유형별 평가다.
+
+## MEMORY가 답하는 회의 번호와 종료일 · ffd887a
+
+PHASE 8·9·13. 같은 누적 브랜치의 `ffd887ae4990892815e83f9a2d5632a392a5324e`에서 MEMORY의 번호·날짜 조회를 수정했다. [과거 회의 재현](MEETING_ENGINE.md)과 [시험 범위](RELEASE_CHECKLIST.md)를 확인할 수 있다. 조회 가능한 기록은 분석 당시 보존된 범위로 한정한다. 원본, 기존 답변, 계정 만료와 비용에 변화가 없다.
