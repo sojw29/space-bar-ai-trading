@@ -182,7 +182,13 @@
   #desk-tabs{padding:0 8px}
 }
 @media(max-height:500px){
-  #research-desk .desk-top small,#research-desk .desk-top h2{display:none}
-  #research-desk .desk-top{position:absolute;right:0;top:0;padding:6px}
-  #research-desk .desk-tools{padding:6px 85px 2px 12px}
+  /* Reserve space for the close button even when the team label replaces
+     the taller analyst picker, or the text wraps after a rotation. */
+  #research-desk[open]{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto minmax(0,1fr)}
+  #research-desk .desk-top{grid-area:1/2;padding:6px}
+  #research-desk .desk-top>div{display:none}
+  #research-desk .desk-tools{grid-area:1/1;min-width:0;padding:6px 6px 6px 12px}
+  #research-desk #desk-name{min-width:0}
+  #desk-tabs{grid-area:2/1/3/-1}
+  #desk-body{grid-area:3/1/4/-1;min-width:0}
 }

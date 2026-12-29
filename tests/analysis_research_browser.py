@@ -14,6 +14,7 @@ from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_team_scene import scene
 from test_paper_room_advisors import history
+from analysis_viewport_browser import resize
 
 
 def exercise(browser, base, samples, mobile, capture):
@@ -71,6 +72,21 @@ def exercise(browser, base, samples, mobile, capture):
     assert q("#floor-agents button").evaluate_all(
         "seats=>seats.every(b=>b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)")
     assert not scripts
+    # The team label is shorter than the analyst picker. In landscape the
+    # close button must not steal touches from the rightmost tab.
+    for w,h in [(844,390),(568,320),(320,568),(width,height)]:
+        resize(page,dict(width=w,height=h))
+        assert q("#research-desk").evaluate("""dialog=>{
+            const team=dialog.querySelector('#desk-tabs [value=team]')
+            const tab=team.getBoundingClientRect()
+            const close=dialog.querySelector('#desk-close').getBoundingClientRect()
+            const body=dialog.querySelector('#desk-body')
+            const corner=document.elementFromPoint(tab.right-7,tab.top+5)
+            return Math.min(close.width,close.height,tab.width,tab.height)>=44 &&
+                close.bottom<=tab.top && team.contains(corner) &&
+                dialog.scrollWidth<=dialog.clientWidth && body.scrollWidth<=body.clientWidth &&
+                body.clientHeight>100
+        }"""),(w,h)
     canvas=q("#research-view canvas")
     if not mobile:
         q("#research-3d").tap()
