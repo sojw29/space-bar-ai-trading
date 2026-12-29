@@ -39,7 +39,7 @@ class _Source:
         return self.data
 
 
-class ScheduleTests(TestCase):
+class ScheduleFixture(TestCase):
     def setUp(self):
         self.source = _Source()
         self.advance(0)
@@ -77,6 +77,8 @@ class ScheduleTests(TestCase):
     def view(self):
         return self.scheduler.handle(self.cookie, dict(action="view"))
 
+
+class ScheduleTests(ScheduleFixture):
     def test_real_worker_without_clients_restart_same_account_and_unrelated_user(self):
         done = Event()
         original = self.scheduler._save

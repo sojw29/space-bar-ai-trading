@@ -58,9 +58,11 @@ def _receipt(event, by_seq, prices, results):
                             bridged=entry["bridged"], indirect=entry["indirect"])
 
 
-def _verified(events):
+def _verified(events, *, before=None):
     by_seq, prices, results = {}, {}, {}
     for event in events:
+        if before is not None and type(event.get("created_ms")) is int and event["created_ms"] >= before:
+            raise ValueError("AUDIT_STALE")
         by_seq[event["seq"]] = event
         if event["kind"] == "AUDIT":
             try:
@@ -130,23 +132,38 @@ def _join(prior, chart, history):
     return (bridge[:7] + chart[offset:offset+7])[:7], len(bridge), indirect
 
 
-def prepare(events, report, now, history=None):
-    close, stamp, chart = validated_market(report, now)
-    by_seq, prices, done = _verified(events)
-    _merge(prices, chart)
-    records, missing = [], False
+def _due(by_seq, done, close):
+    """Yield validated, mature subjects in journal order, without looking up prices."""
     for seq, event in by_seq.items():
         if seq in done or event["kind"] not in _SUBJECTS:
             continue
         parsed = parse(event, by_seq)
+        meta = parsed[0]
+        if meta["status"] == "ELIGIBLE" and meta["end_ms"] <= close:
+            yield parsed
+
+
+def has_due(events, close):
+    """Recheck all stored scores, including any manual audit in this same slot."""
+    if type(close) is not int or not 0 < close < 2**53 or close % I:
+        raise ValueError("AUDIT_STALE")
+    by_seq, _, done = _verified(events, before=close+I)
+    return next(_due(by_seq, done, close), None) is not None
+
+
+def _prepare(events, report, now, history, *, count_remaining):
+    close, stamp, chart = validated_market(report, now)
+    by_seq, prices, done = _verified(events)
+    _merge(prices, chart)
+    records, missing, remaining = [], 0, 0
+    due = _due(by_seq, done, close)
+    for parsed in due:
         meta, prior = parsed[:2]
-        if meta["status"] != "ELIGIBLE" or meta["end_ms"] > close:
-            continue
         try:
             joined = _join(prior, chart, history)
             if joined is None:
                 # An old gap must not starve a later, complete window.
-                missing = True
+                missing += 1
                 continue
             bars, bridged, indirect = joined
             _merge(prices, prior)
@@ -154,12 +171,45 @@ def prepare(events, report, now, history=None):
             outcome = score_parsed(parsed, bars[1:], now=_time(stamp))
         except _ERRORS:
             raise ValueError("AUDIT_MISMATCH") from None
-        records.append(dict(seq=seq, bars=bars, digest=identity(outcome), bridged=bridged, indirect=indirect))
+        records.append(dict(seq=meta["seq"], bars=bars, digest=identity(outcome), bridged=bridged, indirect=indirect))
         if len(records) == _BATCH:
+            if count_remaining:
+                remaining = sum(1 for _ in due)
             break
     if not records:
         raise ValueError("AUDIT_GAP" if missing else "AUDIT_NOT_DUE")
-    return dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
+    receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
+    return receipt, missing, remaining
+
+
+def prepare(events, report, now, history=None):
+    return _prepare(events, report, now, history, count_remaining=False)[0]
+
+
+def prepare_queue(events, report, now, history=None):
+    """Return the unchanged receipt, gaps encountered, and mature subjects left unpriced."""
+    return _prepare(events, report, now, history, count_remaining=True)
+
+
+def verify_pending(events, data, stamp):
+    """Recompute only the new batch against the authenticated, unchanged prefix."""
+    try:
+        _check(type(stamp) is int and 0 < stamp < 2**53)
+        by_seq, prices, done = {}, {}, {}
+        for seq, event in enumerate(events, 1):
+            _check(type(event["seq"]) is int and event["seq"] == seq and event["created_ms"] <= stamp)
+            by_seq[seq] = event
+            if event["kind"] == "AUDIT":
+                for entry in event["data"]["records"]:
+                    done[entry["seq"]] = None
+                    _merge(prices, entry["bars"])
+        _check(type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
+        subjects = [record["seq"] for record in data["records"]]
+        _check(subjects == sorted(subjects))
+        pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
+        _receipt(pending, by_seq, prices, done)
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
 
 
 def validate_commit(event):

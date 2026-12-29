@@ -20,8 +20,9 @@ _EPOCH = datetime.fromtimestamp(0, timezone(timedelta(hours=9)))
 
 
 def validate(config):
-    """Return an independent, ordered copy. Empty times and numeric zero disable a trigger."""
-    if (type(config) is not dict or config.keys() != set(_KEYS)
+    """Keep legacy grants unchanged. Independent grading requires explicit opt-in."""
+    if (type(config) is not dict or config.keys() - {"audit"} != set(_KEYS)
+            or type(config.get("audit", False)) is not bool
             or type(config["interval"]) is not int
             or config["interval"] not in (0, 15, 30, 60, 120, 240)
             or any(type(config[k]) is not str or (config[k] and not _HHMM.fullmatch(config[k]))
@@ -30,7 +31,10 @@ def validate(config):
             or not (config["movement_bps"] == 0 or 25 <= config["movement_bps"] <= 3000)
             or type(config["positions"]) is not bool or not any(config.values())):
         raise ValueError("SCHEDULE_INVALID")
-    return {k: config[k] for k in _KEYS}
+    saved = {k: config[k] for k in _KEYS}
+    if config.get("audit"):
+        saved["audit"] = True
+    return saved
 
 
 def _kst(ms):
@@ -78,6 +82,8 @@ def _slots(config, close_ms):
         yield "movement", close_ms
     if config["positions"]:
         yield "positions", close_ms
+    if config.get("audit"):
+        yield "audit", close_ms
 
 
 def due(config, close_ms):

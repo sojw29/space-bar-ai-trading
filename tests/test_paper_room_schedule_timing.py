@@ -13,6 +13,21 @@ def kst(local):
 
 
 class ScheduleTimingTests(TestCase):
+    def test_grading_is_opt_in_and_aligned_to_closed_bars(self):
+        only = dict(OFF, audit=True)
+        close = kst("2026-03-01T00:00")
+        self.assertEqual(validate(dict(DEFAULTS, audit=False)), DEFAULTS)
+        self.assertEqual(next_ms(only, close+29_999), close+30_000)
+        self.assertEqual(next_ms(only, close+30_000), close+330_000)
+        self.assertEqual(due(only, close), ["audit"])
+        self.assertEqual(due(dict(DEFAULTS, audit=True), close), [*due(DEFAULTS, close), "audit"])
+        for value in (0, 1, "true", [], None, False):
+            with self.assertRaisesRegex(ValueError, "SCHEDULE_INVALID"):
+                validate(dict(OFF, audit=value))
+        for key in DEFAULTS:
+            with self.assertRaisesRegex(ValueError, "SCHEDULE_INVALID"):
+                validate({k: v for k, v in only.items() if k != key})
+
     def test_defaults_copy_exact_keys_and_allowed_boundaries(self):
         self.assertEqual(DEFAULTS, dict(interval=60, morning="08:00", evening="22:00", weekly="18:00",
                                         monthly="09:00", movement_bps=150, positions=True))

@@ -37,6 +37,19 @@ _MESSAGES = {
 }
 
 
+def _history_row(close, attempts, state, raw, message, seq):
+    topics = json.loads(raw)
+    # The stored number is the first event in the atomic batch. Keep the
+    # meeting link stable on old records and never link a lone audit as a vote.
+    row = dict(close_ms=close, attempts=attempts, state=state, topics=topics, message=message, seq=seq)
+    if state == "DONE" and "audit" in topics:
+        if topics == ["audit"]:
+            row.update(seq=None, audit_seq=seq)
+        else:
+            row["audit_seq"] = seq + 3
+    return row
+
+
 @dataclass(frozen=True)
 class _Claim:
     owner: str
@@ -132,8 +145,7 @@ class Scheduler:
                       "PAUSED" if not enabled else "REAUTHORIZE" if grant != session else "ACTIVE")
             rows = db.execute("""SELECT close_ms,attempts,state,topics,message,seq FROM schedule_runs
                                  WHERE owner=? ORDER BY close_ms DESC LIMIT 12""", (owner,))
-            history = [dict(close_ms=t, attempts=n, state=s, topics=json.loads(tags), message=m, seq=i)
-                       for t, n, s, tags, m, i in rows]
+            history = [_history_row(*entry) for entry in rows]
             expires = self.accounts.session_window(*window)["session_expires"]*1000
             return dict(available=self.available, status=status, revision=revision, expires_ms=expires,
                         config=timing.validate(json.loads(config)) if config else dict(timing.DEFAULTS),
@@ -146,7 +158,8 @@ class Scheduler:
         result = self.desk.handle(cookie, body, self.research.report)
         if body["action"] not in ("assist", "archive"):
             status = self.view(cookie, result["owner"])
-            if any(h["seq"] and h["seq"]+2 > result["version"] for h in status["history"]):
+            if any((h["seq"] and h["seq"]+2 > result["version"]) or
+                   h.get("audit_seq", 0) > result["version"] for h in status["history"]):
                 # A worker committed between the two snapshots. Refresh only
                 # the projection, never the command or the public market.
                 result = self.desk.handle(cookie, {"action": "view"}, None)
@@ -196,13 +209,14 @@ class Scheduler:
             return _Claim(owner, revision, close, attempts+1, now, config, topics)
 
     def _authority(self, db, job):
-        row = db.execute("""SELECT a.expires,a.created,a.session,s.ready_ms
+        row = db.execute("""SELECT a.expires,a.created,a.session,s.ready_ms,s.config
                             FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
                             JOIN schedule_runs r ON r.owner=s.owner AND r.close_ms=s.due_ms
                             WHERE s.owner=? AND s.enabled=1 AND s.revision=? AND s.due_ms=?
                               AND r.attempts=? AND r.state='RUNNING'""",
                          (job.owner, job.revision, job.close, job.attempt)).fetchone()
-        if not row or self._stop.is_set() or not job.start <= self._now() < row[3]:
+        if (not row or self._stop.is_set() or not job.start <= self._now() < row[3]
+                or timing.validate(json.loads(row[4])) != job.config):
             raise PermissionError()
         self.accounts.session_window(*row[:2])
         return row[:2], row[2]
@@ -212,8 +226,13 @@ class Scheduler:
             window, session = self._authority(db, job)
             seq, earliest = None, job.start
             if batch:
+                only = topics == ["audit"]
+                due = timing.due(job.config, job.close)
+                if (not topics or topics != [k for k in due if k in topics]
+                        or ("audit" in topics and batch[-1][0] != "AUDIT")):
+                    raise ValueError("SCHEDULE_SCOPE")
                 seq, earliest = self.desk.journal._append_scheduled(
-                    db, job.owner, window, session, expected, job.close, batch)
+                    db, job.owner, window, session, expected, job.close, batch, audit_only=only)
             elif expected is not None:
                 events, previous, _, _ = self.desk.journal._verified(db, job.owner, window)
                 if expected != (len(events), previous):
@@ -253,6 +272,13 @@ class Scheduler:
         with self._reader() as db:
             window, _ = self._authority(db, job)
             events, previous, _, _ = self.desk.journal._verified(db, job.owner, window)
+        meetings = [k for k in job.candidates if k != "audit"]
+        catchup = "audit" in job.candidates
+        expected = (len(events), previous)
+        if not meetings and not audit.has_due(events, job.close):
+            # No extra market request, new meeting, or empty journal receipt.
+            self._save(job, ["audit"], "평가 시점에 도달한 미평가 기록이 없습니다.", expected=expected)
+            return
         # Never keep a SQLite writer open across a fetch or a specialist process.
         report = self.research.report()
         # A cold report starts the observer check and only then the chart.
@@ -265,7 +291,7 @@ class Scheduler:
                 if report.get("status") == "CURRENT" or not {"bybit", "market"}.intersection(report.get("pending", ())):
                     break
                 report = self._refresh(job)
-        if (report.get("status") == "CURRENT" and ("peer_coverage" in report or "source_coverage" in report)
+        if (meetings and report.get("status") == "CURRENT" and ("peer_coverage" in report or "source_coverage" in report)
                 and self._awaited_peers != job.close):
             self._awaited_peers = job.close
             for _ in range(8):
@@ -282,21 +308,33 @@ class Scheduler:
             raise ValueError("SCHEDULE_WAIT")
         _market(report, dict(source="BYBIT", close_ms=job.close), clock=self.accounts.clock)
         now = self._now()
-        topics, message, batch = prepare(job.config, job.candidates, report, events, now)
-        if batch:
+        topics, message, batch = prepare(job.config, meetings, report, events, now) if meetings else ([], "", [])
+        if batch or catchup:
             # Only prior matured observations. Today's results never enter the
             # independently frozen opinions of this meeting.
             try:
-                receipt = audit.prepare(events, report, now, self.desk.history)
+                receipt, missing, remaining = audit.prepare_queue(events, report, now, self.desk.history)
             except ValueError as exc:
                 if str(exc) == "AUDIT_GAP":
-                    message += " · 과거 시세 누락으로 일부 평가는 보류했습니다."
+                    notice = "과거 시세 누락으로 평가를 보류했습니다."
                 elif str(exc) != "AUDIT_NOT_DUE":
                     raise
+                else:
+                    notice = "평가 시점에 도달한 미평가 기록이 없습니다." if catchup and not batch else ""
             else:
+                if catchup:
+                    topics = [*topics, "audit"] if batch else ["audit"]
                 batch.append(("AUDIT", receipt))
-                message += f" · 이전 의견 {len(receipt['records'])}건 사후 평가"
-        self._save(job, topics, message, batch=batch, expected=(len(events), previous))
+                notice = f"이전 의견 {len(receipt['records'])}건 사후 평가"
+                if missing:
+                    notice += f" · 과거 시세 누락 {missing}건 보류"
+                if remaining:
+                    notice += f" · 처리 한도에 따라 {remaining}건 대기"
+            if notice:
+                message = " · ".join(filter(None, (message, notice)))
+            if catchup and not batch:
+                topics = [*topics, "audit"]
+        self._save(job, topics, message, batch=batch, expected=expected)
 
     def _upcoming(self, db, now):
         # One public page per market close, regardless of the number of
@@ -306,11 +344,17 @@ class Scheduler:
             return None
         close = now - age
         ready = close + timing.LAG_MS
-        row = db.execute("""SELECT 1 FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
+        rows = db.execute("""SELECT DISTINCT s.config FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
                             WHERE s.enabled=1 AND s.due_ms=? AND s.ready_ms=?
-                            AND a.expires*1000>? AND (a.created+?)*1000>? LIMIT 1""",
-                         (close, ready, ready, ACCOUNT_TTL, ready)).fetchone()
-        return close if row else None
+                            AND a.expires*1000>? AND (a.created+?)*1000>?""",
+                          (close, ready, ready, ACCOUNT_TTL, ready))
+        for raw, in rows:
+            try:
+                if any(k != "audit" for k in timing.due(json.loads(raw), close)):
+                    return close
+            except (ValueError, TypeError):
+                continue
+        return None
 
     def tick(self):
         if not self.available or not self._lock.acquire(blocking=False):

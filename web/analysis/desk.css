@@ -123,6 +123,7 @@
 #team-schedule #schedule-save:enabled{color:#092736;background:var(--signal);border-color:transparent}
 #team-schedule #schedule-pause{color:#ffce87;border-color:#806442;background:#443727}
 #schedule-overview{background:#0c192b;padding:10px;border-radius:9px;font-variant-numeric:tabular-nums}
+#schedule-overview #schedule-mode{color:#b7d5ff}
 #schedule-expiry{margin:3px 0}
 #team-schedule .schedule-actions{display:flex;gap:6px;margin-top:9px}
 #schedule-form{border-block:1px solid #365576;margin:12px 0;padding:12px 0}
@@ -136,13 +137,17 @@
 #schedule-times .schedule-slot{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:5px}
 #schedule-times .schedule-slot button{padding:4px}
 #schedule-fields .schedule-check{display:flex;align-items:center;gap:9px;min-height:44px;margin-top:4px}
-#schedule-fields #schedule-positions{min-height:22px;width:22px;height:22px;accent-color:var(--signal);flex:none}
+#schedule-fields .schedule-check input{min-height:22px;width:22px;height:22px;accent-color:var(--signal);flex:none}
+#schedule-assessment{margin-top:8px;background:#0c192b;border-radius:9px;padding:0 11px 11px}
+#schedule-assessment .schedule-check{font-weight:650;margin:0}
+#schedule-assessment:has(:checked) .schedule-check{color:var(--signal)}
 #team-schedule #schedule-notice{color:#ffce87}
 #team-schedule #schedule-notice[data-success]{color:var(--signal)}
 #schedule-conflict button{width:100%;margin-top:6px}
 #schedule-history{padding:0;list-style:none;margin:6px 0}
 #schedule-history li{border-top:1px solid var(--line);padding:9px 0}
 #schedule-history li[data-state=DONE] b{color:var(--signal)}
+#schedule-history .schedule-records{font-variant-numeric:tabular-nums;color:#b7d5ff;font-weight:650;margin:3px 0}
 #schedule-history li[data-state=FAILED] b{color:#ffb3b9}
 #team-paper #paper-block{color:#ffce87}
 #team-paper small{display:block}

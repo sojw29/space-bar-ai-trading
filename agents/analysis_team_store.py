@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 
+from agents import analysis_audit as audit
 from agents.analysis_accounts import Accounts
 from agents.analysis_team import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -218,26 +219,31 @@ class TeamStore:
                       payload_bytes=excluded.payload_bytes""", (owner, seq, digest, total))
         return digest
 
-    def _append_scheduled(self, db, owner, window, session, expected, close_ms, batch):
+    def _append_scheduled(self, db, owner, window, session, expected, close_ms, batch, *, audit_only=False):
         """Inside the scheduler's authenticated claim transaction, with no raw cookie.
 
-        Only a complete, non-trading research round and optionally the assessment
-        of earlier rounds can be committed. Never spend the protective reserve.
+        Only a complete research round with optional prior grading, or one
+        explicitly enabled grading job. Never spend the protective reserve.
         """
         kinds = tuple(kind for kind, _ in batch)
         meeting = ("RESEARCH", "REVIEW", "FINISH")
-        if kinds not in (meeting, meeting + ("AUDIT",)):
+        permitted = (("AUDIT",),) if audit_only else (meeting, meeting + ("AUDIT",))
+        if kinds not in permitted:
             raise ValueError("SCHEDULE_SCOPE")
         events, previous, total, now = self._verified(db, owner, window)
         if expected != (len(events), previous):
             raise OverflowError("TEAM_VERSION_CONFLICT")
-        asof = batch[0][1]["frame"]["asof_ms"]
+        asof = batch[0][1].get("asof_ms") if audit_only else batch[0][1]["frame"]["asof_ms"]
         if (type(asof) is not int or not close_ms <= asof <= now < close_ms + INTERVAL_MS
-                or any(_ms(data["asof"]) != asof for _, data in batch[:3])):
+                or (not audit_only and any(_ms(data["asof"]) != asof for _, data in batch[:3]))):
             raise ValueError("SCHEDULE_STALE")
         seq = len(events)
         for kind, data in batch:
             seq += 1
+            if kind == "AUDIT":
+                # Check only this bounded receipt against the authorized
+                # prefix. A meeting in this batch cannot grade itself.
+                audit.verify_pending(events, data, now)
             if (data["source"] != "BYBIT" or data["close_ms"] != close_ms
                     or (kind in ("REVIEW", "FINISH") and data["initial_seq"] != len(events)+1)
                     or (kind == "AUDIT" and data["asof_ms"] != asof)):

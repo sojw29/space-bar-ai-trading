@@ -2,22 +2,26 @@
 const times=['morning','evening','weekly','monthly']
 const keys=['interval',...times,'movement_bps','positions']
 const labels={interval:'정기 분석',morning:'아침 브리핑',evening:'일일 마감',weekly:'주간 평가 · 일요일',
-  monthly:'월간 위원회 · 매월 1일',movement:'급변 감지',positions:'보유 위험 검토'}
+  monthly:'월간 위원회 · 매월 1일',movement:'급변 감지',positions:'보유 위험 검토',audit:'사후 평가'}
 const states={DONE:'완료',SKIPPED:'건너뜀',RETRY:'재시도 대기',FAILED:'실패',RUNNING:'확인 중',CANCELLED:'취소'}
 const statuses={OFF:'사용 안 함',ACTIVE:'예약 중',PAUSED:'일시정지',REAUTHORIZE:'재승인 필요',OFFLINE:'서버 중지'}
-const same=(a,b)=>keys.every(k=>a[k]===b[k])
+// Older schedules have no audit key. Only explicit opt-in is sent.
+const same=(a,b)=>keys.every(k=>a[k]===b[k]) && (a.audit===true)===(b.audit===true)
+const meetings=c=>keys.some(k=>c[k])
 const count=n=>Number.isSafeInteger(n) && n>=0
+const seq=n=>count(n) && n>0
 const instant=n=>count(n) && n<253402268400000
 const stamp=n=>new Date(n+9*3600000).toISOString().slice(0,19).replace('T',' ')+' KST'
 const known=(obj,k)=>typeof k==='string' && Object.hasOwn(obj,k)
 function invalid(c) {
-  if (!c || ![0,15,30,60,120,240].includes(c.interval) || typeof c.positions!=='boolean')
+  if (!c || ![0,15,30,60,120,240].includes(c.interval) || typeof c.positions!=='boolean' ||
+      (Object.hasOwn(c,'audit') && typeof c.audit!=='boolean'))
     return '실행 기준을 확인하세요.'
   if (times.some(k=>typeof c[k]!=='string' || (c[k] && !/^(?:[01]\d|2[0-3]):[0-5][05]$/.test(c[k]))))
     return '예약 시각은 5분 단위로 입력하거나 비워 두세요.'
   const n=c.movement_bps
   if (n!==0 && (!count(n) || n<25 || n>3000)) return '변동 폭은 0 또는 0.25~30%로 소수 둘째 자리까지 입력하세요.'
-  return keys.some(k=>c[k])?'':'실행 조건을 하나 이상 선택하세요.'
+  return meetings(c) || c.audit===true?'':'실행 조건을 하나 이상 선택하세요.'
 }
 function valid(s) {
   return s && known(statuses,s.status) && s.available===(s.status!=='OFFLINE') &&
@@ -25,7 +29,8 @@ function valid(s) {
     (s.next_ms===null || (s.status==='ACTIVE' && instant(s.next_ms) && s.next_ms<s.expires_ms)) &&
     Array.isArray(s.history) && s.history.every(h=>h && instant(h.close_ms) && count(h.attempts) &&
       known(states,h.state) && Array.isArray(h.topics) && h.topics.every(k=>known(labels,k)) &&
-      typeof h.message==='string' && (h.seq===null || count(h.seq)))
+      typeof h.message==='string' && (h.seq===null || seq(h.seq)) &&
+      (h.audit_seq==null || seq(h.audit_seq)))
 }
 function add(parent,kind,text='') {
   const node=document.createElement(kind)
@@ -53,6 +58,7 @@ export function createSchedule({submit,refresh}) {
     const n=$('movement').valueAsNumber, bps=Math.round(n*100)
     const config={interval:Number($('interval').value),movement_bps:bps/100===n?bps:null,
       positions:$('positions').checked}
+    if ($('audit').checked) config.audit=true
     for (const k of times) {
       const input=$(k)
       config[k]=input.validity.badInput?null:input.value.replace(/^(\d\d:\d\d):00$/,'$1')
@@ -66,6 +72,7 @@ export function createSchedule({submit,refresh}) {
     for (const k of times) $(k).value=c[k]
     $('movement').value=(c.movement_bps/100).toFixed(2)
     $('positions').checked=c.positions
+    $('audit').checked=c.audit===true
     feedback=''
     success=false
   }
@@ -85,7 +92,8 @@ export function createSchedule({submit,refresh}) {
     $('keep').disabled=busy || !latest.available
     $('current').textContent=conflict?'서버 저장값 · '+[
       stored.interval?stored.interval+'분 간격':'정기 꺼짐',...times.map(k=>labels[k]+' '+(stored[k]||'꺼짐')),
-      '변동 '+(stored.movement_bps?stored.movement_bps/100+'%':'꺼짐'),'보유 검토 '+(stored.positions?'켬':'꺼짐')
+      '변동 '+(stored.movement_bps?stored.movement_bps/100+'%':'꺼짐'),'보유 검토 '+(stored.positions?'켬':'꺼짐'),
+      '5분마다 사후 평가 '+(stored.audit?'켬':'꺼짐')
     ].join(' · '):''
     $('notice').textContent=conflict?'다른 화면에서 예약이 바뀌었습니다. 저장값을 확인하고 사용할 설정을 선택하세요.':
       [feedback,error || (dirty?'저장하지 않은 변경이 있습니다.':'')].filter(Boolean).join(' ')
@@ -105,7 +113,7 @@ export function createSchedule({submit,refresh}) {
     feedback=''
     success=false
     $('form').reset()
-    for (const key of ['status','next','expiry','condition','notice','current','history']) $(key).replaceChildren()
+    for (const key of ['status','mode','next','expiry','condition','notice','current','history']) $(key).replaceChildren()
     for (const key of ['fields','refresh','pause','save','reset','keep']) $(key).disabled=true
     $('conflict').hidden=$('pause').hidden=true
     $('save').textContent='예약 시작'
@@ -122,6 +130,8 @@ export function createSchedule({submit,refresh}) {
       panel.hidden=false
       panel.dataset.status=s.status
       $('status').textContent=statuses[s.status]
+      $('mode').textContent=s.revision?'저장값 · '+(!s.config.audit?'예약 회의 때 사후 평가':
+        meetings(s.config)?'회의 조건과 별도로 5분마다 사후 평가 확인':'5분마다 사후 평가만 확인'):''
       $('next').textContent=s.next_ms!==null?'다음 확인 · '+stamp(s.next_ms):
         s.status==='ACTIVE'?'로그인 만료 전 남은 일정 없음':s.status==='REAUTHORIZE'?
           '이전 세션 종료 · 예약 재개가 필요합니다.':!s.available?'자동 회의 서버를 사용할 수 없습니다.':'다음 일정 없음'
@@ -132,7 +142,9 @@ export function createSchedule({submit,refresh}) {
       for (const h of s.history) {
         const li=add(history,'li')
         li.dataset.state=h.state
-        add(li,'b',states[h.state]+' · '+h.attempts+'회 시도'+(h.seq?' · 회의 #'+h.seq:''))
+        add(li,'b',states[h.state]+' · '+h.attempts+'회 시도')
+        if (h.seq || h.audit_seq) add(li,'div',[h.seq && '회의 #'+h.seq,h.audit_seq && '평가 #'+h.audit_seq]
+          .filter(Boolean).join(' · ')).className='schedule-records'
         add(li,'small',stamp(h.close_ms)+' 마감')
         if (h.topics.length) add(li,'div',h.topics.map(k=>labels[k]).join(' / '))
         if (h.message) add(li,'small',h.message)
@@ -149,8 +161,9 @@ export function createSchedule({submit,refresh}) {
     if ($(enabled?'save':'pause').disabled) return
     // An invalid or unfinished draft must never prevent a pause.
     const c=enabled?read():latest.config
-    return {action:'schedule',owner,expected:latest.revision,enabled,
-      config:Object.fromEntries(keys.map(k=>[k,c[k]]))}
+    const config=Object.fromEntries(keys.map(k=>[k,c[k]]))
+    if (c.audit===true) config.audit=true
+    return {action:'schedule',owner,expected:latest.revision,enabled,config}
   }
   function notice(message,ok=false) {
     feedback=message
