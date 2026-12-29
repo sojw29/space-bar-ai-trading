@@ -197,6 +197,43 @@ def exercise(browser, base, samples, mobile, capture):
             page.screenshot(path=str(capture/(name+'-'+str(width)+'.png')))
 
     purpose, agenda = q("#team-purpose"), q("#team-agenda")
+    reviewers = q("#team-focus")
+
+    def check_reviewers(team):
+        opinions={op["agent"]:op["opinion_id"] for op in team["opinions"]}
+        rows={row["agent"]:row for row in team["focus"]}
+        assert len(rows)==len(team["focus"]) and {"ATLAS","SHIELD","STRATEGY"}<=rows.keys()
+        for agent,row in rows.items():
+            assert set(row)=={"agent","reference","purposes","task"}
+            assert row["reference"]==opinions[agent] and row["purposes"]==["STRATEGY"]
+            assert row["task"] in ("GAPS","COUNTER","CONDITIONS","VERIFY")
+        summary=reviewers.locator("summary")
+        expect(summary).to_be_visible()
+        if not summary.evaluate("s=>s.parentElement.open"):
+            summary.tap()
+        buttons=reviewers.locator("button[data-agent]")
+        assert sorted(buttons.evaluate_all("bs=>bs.map(b=>b.dataset.agent)"))==sorted(rows)
+        assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+        # Selecting a reviewer prepares the form only. No task is submitted.
+        actions=[]
+        def record(request):
+            if request.url==base+"/api/desk":
+                actions.append(request.post_data_json["action"])
+        page.on("request",record)
+        try:
+            reviewers.locator("button[data-agent=STRATEGY]").tap()
+            expect(q("#brief-round")).to_have_value(str(team["seq"]))
+            expect(q("#brief-agent")).to_have_value("STRATEGY")
+            expect(q("#brief-task")).to_have_value(rows["STRATEGY"]["task"])
+            expect(q("#brief-question")).to_have_value("")
+            expect(q("#brief-send")).to_be_enabled()
+            q("#brief-direct").tap()
+            expect(q("#team-ask")).to_be_visible()
+            assert set(actions)<={"watch","view"}
+        finally:
+            page.remove_listener("request",record)
+        if summary.evaluate("s=>s.parentElement.open"):
+            summary.tap()
 
     def check_agenda():
         expect(purpose).to_have_value("")
@@ -246,6 +283,7 @@ def exercise(browser, base, samples, mobile, capture):
     assert len(options)==11 and set(options)=={"","MARKET","CANDIDATE","ASSET","EMERGENCY","POSITION",
                                                "LOSS","STRATEGY","WEEKLY","MONTHLY","DIRECT"}
     expect(agenda).to_be_hidden()
+    expect(reviewers).to_be_hidden()
     # Routing can preselect a purpose. Only a separate user tap may publish.
     q("#desk-tabs [value=detail]").tap()
     q("#desk-question").fill("15인 BTC 긴급회의 열어줘")
@@ -271,6 +309,7 @@ def exercise(browser, base, samples, mobile, capture):
     assert f'{bounds["low20"]:.8g}~{bounds["high20"]:.8g}' in focus["lines"][0]
     assert "독립 검증" in focus["lines"][-1]
     check_agenda()
+    check_reviewers(first["team"])
     agenda.locator("[data-purpose=STRATEGY] button").tap()
     expect(q("#desk-team details[data-agent=STRATEGY]")).to_have_attribute("open","")
     q("#research-floor>summary").tap()
@@ -304,6 +343,7 @@ def exercise(browser, base, samples, mobile, capture):
         expect(canvas).to_be_visible()
         expect(q("#research-caption")).to_contain_text("ATLAS")
     reviewed=command("#desk-review","review","REVIEWED")
+    assert reviewed["version"]==first["version"]+1
     assert reviewed["team"]["opinions"]==first["team"]["opinions"]
     assert reviewed["team"]["agenda"]==[focus]
     check_agenda()
@@ -430,7 +470,8 @@ def exercise(browser, base, samples, mobile, capture):
     page.reload()
     open_team()
     check_agenda()
-    assert minutes()["agenda"]==[focus]
+    restored=minutes()
+    assert restored["agenda"]==[focus] and restored["suggested_reviews"]==first["team"]["focus"]
     q("#research-floor>summary").tap()
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(canvas).to_have_count(0)
@@ -439,6 +480,7 @@ def exercise(browser, base, samples, mobile, capture):
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#private-floor")).to_be_empty()
     expect(agenda).to_be_empty()
+    expect(reviewers.locator("button[data-agent]")).to_have_count(0)
     expect(purpose).to_have_value("")
     # A malformed presentation must leave the authenticated minutes and
     # protective controls available. A fresh valid read clears the error.
@@ -476,6 +518,23 @@ def exercise(browser, base, samples, mobile, capture):
     # Corrupt only the HTTP projection. A citation to another real role's
     # opinion must not leak into either the panel or the downloaded minutes.
     original_handle=Scheduler.handle
+    def wrong_reviewer(self,cookie,body):
+        result=original_handle(self,cookie,body)
+        if body["action"]=="view":
+            team=result["team"]
+            reviewer=team["focus"][0]
+            reviewer["reference"]=next(o["opinion_id"] for o in team["opinions"]
+                                       if o["agent"]!=reviewer["agent"])
+        return result
+
+    with patch.object(Scheduler,"handle",new=wrong_reviewer):
+        open_team()
+        check_agenda()
+        expect(reviewers.locator("button[data-agent]")).to_have_count(0)
+        expect(q("#risk-stop")).to_be_visible()
+        assert "suggested_reviews" not in minutes()
+        q("#desk-close").tap()
+
     def wrong_agenda(self,cookie,body):
         result=original_handle(self,cookie,body)
         if body["action"]=="view":
@@ -488,6 +547,7 @@ def exercise(browser, base, samples, mobile, capture):
         open_team()
         expect(agenda).to_contain_text("회의 목적과 분석 근거를 확인할 수 없습니다")
         expect(agenda).not_to_contain_text("잘못 연결된 안건")
+        expect(reviewers.locator("button[data-agent]")).to_have_count(0)
         expect(q("#risk-stop")).to_be_visible()
         assert "agenda" not in minutes()
     q("#team-agenda-retry").tap()
@@ -537,6 +597,8 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#team-work")).to_be_hidden()
     expect(agenda).to_be_hidden()
     expect(agenda).to_be_empty()
+    expect(reviewers).to_be_hidden()
+    expect(reviewers.locator("button[data-agent]")).to_have_count(0)
     expect(q("#team-work [data-agent],#floor-work,#research-work")).to_have_count(0)
     expect(q("#floor-phase")).to_contain_text("의견 제출 완료")
     expect(q("#research-floor")).to_have_js_property("open",False)

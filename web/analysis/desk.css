@@ -68,6 +68,14 @@
 #team-agenda button{font-size:13px;padding:6px 10px;cursor:pointer;margin-right:8px}
 #team-agenda button+small{display:inline-block;font-variant-numeric:tabular-nums}
 #team-agenda details[open]{padding-bottom:8px}
+#team-focus{margin:10px 0;padding:0 12px;border:1px solid var(--line);border-radius:12px;word-break:keep-all;font-size:13px}
+#team-focus summary{cursor:pointer;min-height:44px;padding:11px 0;font-weight:650;color:var(--signal)}
+#team-focus p{margin:0 0 10px}
+#team-focus article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 8px;padding:10px 0;border-top:1px solid var(--line)}
+#team-focus article span{display:block;color:var(--soft);font-size:12px}
+#team-focus small{grid-column:1/-1}
+#team-focus button{font-size:13px;padding:6px 10px}
+#team-focus button:disabled{cursor:default}
 #desk-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:7px;margin:12px 0}
 #desk-controls button{padding:8px 4px;font-size:13px}
 #desk-controls button:last-child:not([hidden]):nth-child(odd),#desk-controls #desk-convene:not([hidden]){grid-column:1/-1}
@@ -128,6 +136,10 @@
 #brief-items summary small{display:block;margin-top:4px;font-weight:400}
 #brief-items .brief-answer{background:var(--card);padding:10px;border-radius:9px;margin-bottom:7px}
 #brief-items .brief-answer b{color:#aad6ff}
+#brief-items .brief-answer b+small{display:block;margin-top:2px}
+#brief-items .answer-metric{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+#brief-items .answer-metric abbr{font-size:11px;color:var(--soft);text-decoration:none}
+#brief-items .answer-metric abbr::before{content:attr(title);display:block;font-size:13px;color:#eff7ff}
 #brief-items .brief-answer .MATCH{color:var(--signal)}
 #brief-items .brief-answer .MISMATCH,#brief-items .brief-answer .UNAVAILABLE{color:#ffce87}
 #research-desk .answer-amount{display:inline-block;max-width:100%;overflow-wrap:anywhere}

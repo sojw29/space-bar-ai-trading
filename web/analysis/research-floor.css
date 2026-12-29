@@ -15,6 +15,7 @@
 #research-work [data-work=RETURNED]::before{background:#84c8ff}
 #research-work [data-work=ERROR]::before{background:#ff8277}
 #research-floor #floor-recent-jump{width:100%;margin:6px 0;background:#193c45;border-color:#458378;color:#95f6df}
+#floor-focus button[data-asker]{flex-basis:170px}
 #research-graphics{display:flex;gap:5px;margin:10px 0 6px}
 #research-graphics button{flex:1 1 0}
 #research-graphics button[aria-pressed=true]{border-color:#73dfc3;background:#134146;color:#95f6df}

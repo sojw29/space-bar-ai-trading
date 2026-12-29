@@ -5,13 +5,17 @@ from unittest.mock import patch
 from agents.analysis_committee_archive import archive
 from agents.analysis_meeting_purposes import PURPOSES, meeting_purposes, requested
 from agents.analysis_review_memory import valid
+from agents.analysis_team import calculate, first_round
+from agents.analysis_team_dialogue import prepare
 from agents.analysis_team_instructions import route
-from agents.analysis_team_session import verify_saved
+from agents.analysis_team_session import project_agenda, verify_saved
 
 if __package__:
     from .test_paper_room_schedule import ScheduleFixture
+    from .test_paper_room_team_controls import report
 else:
     from test_paper_room_schedule import ScheduleFixture
+    from test_paper_room_team_controls import report
 
 
 class MeetingPurposes(ScheduleFixture):
@@ -41,7 +45,8 @@ class MeetingPurposes(ScheduleFixture):
         initial = self.command("research", 0)
         invalid = [dict(initial, purpose=p) for p in ("", "direct", 1, True, [], {}, None, "ALL", "MARKET ")]
         invalid.extend([dict(initial, schedule_topics=["weekly"]), dict(initial, purposes=["LOSS"]),
-                        dict(initial, purpose="DIRECT", agenda=[]), dict(initial, purpose="DIRECT", score=1)])
+                        dict(initial, purpose="DIRECT", agenda=[]), dict(initial, purpose="DIRECT", score=1),
+                        dict(initial, purpose="DIRECT", focus=[{"agent": "SHIELD", "task": "VERIFY"}])])
         invalid.extend(dict(initial, action=k, purpose="ASSET")
                        for k in ("review", "revise", "finish", "run", "convene", "submit"))
         for body in invalid:
@@ -53,6 +58,10 @@ class MeetingPurposes(ScheduleFixture):
     def test_each_purpose_cites_the_same_independent_round_and_does_not_revote(self):
         prior = self.send("research", 0)
         self.assertNotIn("agenda", prior)
+        self.assertNotIn("focus", prior)
+        extra = dict(MARKET="NOVA", CANDIDATE="DEVIL", ASSET="FLOW", EMERGENCY="WHALE",
+                     POSITION="AUDITOR", LOSS="EXECUTOR", STRATEGY="QUANT", WEEKLY="MEMORY",
+                     MONTHLY="NOVA", DIRECT="SECRETARY")
         for i, p in enumerate(PURPOSES, 1):
             with self.subTest(purpose=p):
                 current = self.send("research", i, purpose=p)
@@ -63,7 +72,74 @@ class MeetingPurposes(ScheduleFixture):
                 self.assertEqual(refs[section["agent"]], section["reference"])
                 self.assertTrue(1 <= len(section["lines"]) <= 5)
                 self.assertIsNone(current["review"])
+                members = {item["agent"] for item in current["focus"]}
+                required = {"ATLAS", "SHIELD", section["agent"]}
+                self.assertTrue(required | {extra[p]} <= members)
+                self.assertTrue(2 <= len(members-required) <= 4)
+                self.assertEqual(len(members), len(current["focus"]))
+                for item in current["focus"]:
+                    self.assertEqual(set(item), {"agent", "reference", "purposes", "task"})
+                    self.assertEqual(item["reference"], refs[item["agent"]])
+                    self.assertEqual(item["purposes"], [p])
+                if p == "POSITION":
+                    # The opinion covers the verified observer ledger. A flat
+                    # personal account does not make that written opinion incomplete.
+                    self.assertEqual(section["status"], "INSUFFICIENT")
+                    self.assertEqual(current["focus"][0]["task"], "CONDITIONS")
         self.assertNotIn("agenda", self.send("research", len(PURPOSES)+1))
+
+    def test_suggested_tasks_use_real_brief_answers_and_cannot_cast_a_vote(self):
+        team = self.send("research", 0, purpose="STRATEGY")
+        events = self.desk.journal.read(self.cookie, self.owner)
+        self.assertNotIn("focus", events[0]["data"])
+        self.assertEqual([(item["agent"], item["task"]) for item in team["focus"]], [
+            ("STRATEGY", "GAPS"), ("ATLAS", "CONDITIONS"), ("SHIELD", "CONDITIONS"),
+            ("QUANT", "GAPS"), ("CHART", "VERIFY"), ("DEVIL", "COUNTER")])
+        rows = {row["agent"]: row for row in team["opinions"]}
+        for item in team["focus"]:
+            name, task = item["agent"], item["task"]
+            question = dict(agent=name, task=task, round_seq=1, reply_seq=0, question="작성한 의견을 설명해 줘.")
+            reply, = prepare(question, events)["replies"]
+            self.assertEqual(reply["reference"], item["reference"])
+            field = dict(GAPS="missing", VERIFY="evidence", CONDITIONS="invalid_if", COUNTER="counter")[task]
+            self.assertIn(rows[name][field][0], reply["answer"])
+            self.assertEqual(reply["verification"], "MATCH" if task == "VERIFY" else "NONE")
+        self.assertEqual(self.view()["version"], 1)
+        reviewed = self.send("review", 1)
+        self.assertEqual(reviewed["focus"], team["focus"])
+        self.assertEqual(set(reviewed["review"]["votes"]), set(rows))
+        self.assertFalse(reviewed["review"]["used_for_book"])
+
+    def test_missing_support_and_worker_failure_override_role_specific_tasks(self):
+        def fail(obs):
+            if obs["agent"] == "DEVIL":
+                raise RuntimeError("PRIVATE")
+            return calculate(obs)
+
+        self.source.data["observations"] = {}
+        with patch("agents.analysis_team_session.first_round", lambda f: first_round(f, fail)):
+            team = self.send("research", 0, purpose="STRATEGY")
+        rows = {row["agent"]: row for row in team["opinions"]}
+        tasks = {item["agent"]: item["task"] for item in team["focus"]}
+        for name, state in (("DEVIL", "ERROR"), ("SHIELD", "INSUFFICIENT"), ("QUANT", "PARTIAL")):
+            self.assertEqual(rows[name]["status"], state)
+            self.assertEqual(tasks[name], "GAPS")
+        self.assertEqual(tasks["CHART"], "VERIFY")
+        self.assertNotIn("PRIVATE", str(team))
+        self.assertTrue(self.send("review", 1)["review"]["shield_veto"])
+
+    def test_bad_opinion_and_briefing_links_fail_closed(self):
+        team = self.send("research", 0, purpose="ASSET")
+        events = self.desk.journal.read(self.cookie, self.owner)
+        invalid = {"agenda_error": "AGENDA_INVALID"}
+        wrong = deepcopy(team)
+        wrong["opinions"][0]["opinion_id"] = team["opinions"][1]["opinion_id"]
+        self.assertEqual(project_agenda(events, wrong), invalid)
+        for change in (dict(reference="wrong"), dict(purpose="MARKET"), dict(agent="DEVIL")):
+            with patch("agents.analysis_meeting_agenda.briefing", return_value=[dict(team["agenda"][0], **change)]):
+                self.assertEqual(project_agenda(events, team), invalid)
+        events[0]["data"]["opinions"][0]["summary"] = "changed without a matching opinion ID"
+        self.assertEqual(project_agenda(events, team), invalid)
 
     def test_retry_cannot_remove_or_replace_a_saved_choice(self):
         first = self.send("research", 0, purpose="DIRECT")
@@ -89,6 +165,13 @@ class MeetingPurposes(ScheduleFixture):
         self.assertNotEqual(earlier["reference"], current["reference"])
         self.assertEqual(current["reference"], next(o["opinion_id"] for o in after["opinions"]
                                                     if o["agent"] == "CHART"))
+        refs = {row["agent"]: row["opinion_id"] for row in after["opinions"]}
+        for item in after["focus"]:
+            self.assertEqual(item["purposes"], ["ASSET"])
+            self.assertEqual(item["reference"], refs[item["agent"]])
+        self.assertTrue({i["reference"] for i in before["focus"]}.isdisjoint(refs.values()))
+        events = self.desk.journal.read(self.cookie, self.owner)
+        self.assertEqual(project_agenda(events, before), {"agenda_error": "AGENDA_INVALID"})
         self.send("review", 3)
         finished = self.send("finish", 4)
         self.assertEqual(self.view()["team"], finished)
@@ -132,6 +215,27 @@ class MeetingPurposes(ScheduleFixture):
             with self.assertRaisesRegex(ValueError, "AGENDA_INVALID"):
                 meeting_purposes(dict(source="BYBIT", schedule_topics=invalid))
 
+    def test_same_close_emergency_and_briefings_share_one_canonical_focus(self):
+        bars = self.source.data["market"]["bars"]
+        bars[-1]["close"] += 1
+        bars[-1]["high"] += 1
+        self.source.data = report(bars)
+        with self.running():
+            self.now -= 1
+            self.now = self.save(config=dict(self.config(), movement_bps=25))["next_ms"]
+            self.scheduler.tick()
+            result = self.view()
+        self.assertEqual(result["version"], 3)
+        self.assertEqual(result["schedule"]["history"][0]["topics"], ["morning", "evening", "movement"])
+        team = result["team"]
+        self.assertTrue(team["finished"])
+        both = ["MARKET", "EMERGENCY"]
+        self.assertEqual([s["purpose"] for s in team["agenda"]], both)
+        self.assertEqual(len(team["focus"]), 7)
+        self.assertEqual({i["agent"]: i["purposes"] for i in team["focus"]}, dict(
+            ATLAS=both, SHIELD=both, NOVA=["MARKET"], PULSE=both, FLOW=both,
+            WHALE=["EMERGENCY"], DEVIL=["EMERGENCY"]))
+
     def test_optional_report_failure_does_not_hide_the_risk_stop(self):
         self.send("research", 0, purpose="EMERGENCY")
         with patch("agents.analysis_meeting_agenda.briefing", side_effect=ValueError("PRIVATE")):
@@ -140,6 +244,7 @@ class MeetingPurposes(ScheduleFixture):
             self.assertTrue(stopped["risk"]["halted"])
             self.assertEqual(stopped["team"]["agenda_error"], "AGENDA_INVALID")
             self.assertNotIn("agenda", stopped["team"])
+            self.assertNotIn("focus", stopped["team"])
             self.assertNotIn("PRIVATE", str(stopped))
         self.assertEqual(self.view()["team"]["agenda"][0]["purpose"], "EMERGENCY")
 

@@ -27,18 +27,23 @@ _QUESTION_FIELDS = ("agent", "question", "answer", "reference")
 def project_agenda(events, team):
     """The agenda annotates a published snapshot. It cannot inform a ballot or change the scene."""
     from agents.analysis_meeting_agenda import briefing
+    from agents.analysis_meeting_purposes import review_focus
 
     try:
         initial = next(e["data"] for e in reversed(events) if e["kind"] == "RESEARCH")
         purposes = meeting_purposes(initial)
         if not purposes:
             return {}
-        index = team["seq"] - 1
+        index = next(i for i in range(len(events)-1, -1, -1) if events[i]["kind"] in ("RESEARCH", "REVISE"))
         event = events[index]
-        if event["seq"] != team["seq"] or event["kind"] not in ("RESEARCH", "REVISE"):
+        opinions = event["data"]["opinions"]
+        if (type(team["seq"]) is not int or event["seq"] != team["seq"] or event["seq"] != index + 1
+                or any(row["agent"] != visible["agent"] or row["opinion_id"] != visible["opinion_id"]
+                       for row, visible in zip(opinions, team["opinions"], strict=True))):
             raise ValueError("AGENDA_INVALID")
         # A later audit, including one in this scheduler batch, is not an input.
-        return {"agenda": briefing(purposes, event["data"], team["review"], events[:index])}
+        sections = briefing(purposes, event["data"], team["review"], events[:index])
+        return {"agenda": sections, "focus": review_focus(purposes, sections, opinions)}
     except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, StopIteration):
         return {"agenda_error": "AGENDA_INVALID"}
 

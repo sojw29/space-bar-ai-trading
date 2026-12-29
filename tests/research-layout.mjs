@@ -40,6 +40,44 @@ assert.equal(validateRoster([...roles].reverse()), true);
   assert.deepEqual(after.links.map(r=>r.related),[-1,16,-1,-1]);
   assert.equal(participation(agents,steps.slice(0,16),agenda).links[1].related,15);
   assert.deepEqual(participation(agents,steps,[{...make("CHART"),reference:agents[0].reference}]).links,[]);
+
+  // The chair asked about two other opinions. Its own user reply remains
+  // linked to ATLAS, and the SHIELD agenda still points to the same question.
+  const pair=(agent,reference=make(agent).reference)=>[
+    {entry:{kind:"REVIEW",seq:3},turn:{speaker:"ATLAS",target:agent,reference},action:"질문"},
+    {entry:{kind:"REVIEW",seq:3},turn:{speaker:agent,target:"ATLAS",reference},action:"답변"}
+  ];
+  const chair={...make("ATLAS"),label:"정기 시장 브리핑"};
+  const topics=[chair,{...chair,label:"사용자 직접 소집"},make("SHIELD"),chair];
+  const consult={entry:{kind:"CONSULT"},turn:{speaker:"ATLAS",target:"OWNER",reference:chair.reference}};
+  const recorded=Object.freeze([...written,consult,...pair("FLOW"),...pair("SHIELD")]);
+  const result=participation(agents,recorded,topics);
+  const [atlas,shield]=result.links;
+  assert.equal(result.links.length,2);
+  assert.equal(result.reports,2);
+  assert.equal(result.dialogue,3);
+  assert.deepEqual(atlas.sections.map(s=>s.label),[chair.label,topics[1].label]);
+  assert.deepEqual(atlas.outgoing,[16,18]);
+  assert.deepEqual(atlas.outgoing.map(i=>recorded[i].turn.target),["FLOW","SHIELD"]);
+  assert.equal(atlas.related,15);
+  assert.equal(shield.related,18);
+  assert.deepEqual(shield.outgoing,[]);
+  assert.equal(result.seats[0],"BOTH");
+  assert.equal(participation(agents,written.concat(pair("FLOW")),topics).links[0].related,-1);
+  assert.deepEqual(participation(agents,written,topics).links[0].outgoing,[]);
+  assert.deepEqual(participation(agents,recorded,[]).links,[]);
+  assert.deepEqual(participation(agents,recorded,[{...chair,reference:make("FLOW").reference}]).links,[]);
+  // Misdirected, stale or incomplete exchanges cannot create shortcuts.
+  const [ask,reply]=pair("FLOW");
+  for (const invalid of [pair("FLOW",chair.reference),pair("FLOW","f".repeat(64)),[ask],
+      [ask,{...reply,entry:{kind:"REVIEW",seq:4}}],
+      [ask,{...reply,turn:{...reply.turn,reference:chair.reference}}],
+      [ask,{...reply,turn:{...reply.turn,speaker:"SHIELD"}}]]) {
+    const bad=participation(agents,written.concat(invalid),topics);
+    assert.equal(bad.dialogue,0);
+    assert.equal(bad.links[0].related,-1);
+    assert.deepEqual(bad.links[0].outgoing,[]);
+  }
 }
 for (const roster of [null, roles.slice(1), roles.concat("SECRETARY"), roles.slice(1).concat("NOVA"),
                       roles.slice(1).concat("COMMANDER"), roles.slice(1).concat(undefined)]) {

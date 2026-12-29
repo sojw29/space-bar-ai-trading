@@ -97,6 +97,12 @@ def exercise(browser, base, mobile):
         assert item["replies"][0]["verification"] == "MATCH"
         expect(latest.locator(".brief-follow")).to_be_disabled()
         expect(latest).to_contain_text("재계산 일치")
+        exact=item["replies"][0]["answer"].removesuffix(" 의견 ID "+original["opinion_id"])
+        assert latest.locator(".brief-answer p").text_content()==exact
+        atr=latest.locator(".answer-metric").filter(has=q('abbr[title="ATR 14"]'))
+        assert atr.text_content()==f'atr14 {original["metrics"]["atr14"]:.10g}'
+        assert atr.locator(".answer-amount").evaluate(
+            "n=>n.scrollWidth<=n.clientWidth && n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1")
         for target, task, count in (("MARKET", "GAPS", 6), ("ORG", "CONDITIONS", 15)):
             q("#brief-agent").select_option(target)
             q("#brief-task").select_option(task)

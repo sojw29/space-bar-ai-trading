@@ -17,6 +17,48 @@ _AGENDA = {
 PURPOSES = tuple(_AGENDA)
 LEADS = {key: lead for key, (lead, _) in _AGENDA.items()}
 
+# In addition to the reporting specialist, chair and risk officer. These are
+# suggested follow-ups to written opinions, never changes to the voter roster.
+_REVIEWERS = {
+    "MARKET": ("NOVA", "PULSE", "FLOW"),
+    "CANDIDATE": ("CHART", "FLOW", "DEVIL"),
+    "ASSET": ("FLOW", "QUANT", "DEVIL"),
+    "EMERGENCY": ("FLOW", "PULSE", "WHALE", "DEVIL"),
+    "POSITION": ("FLOW", "AUDITOR", "DEVIL"),
+    "LOSS": ("AUDITOR", "EXECUTOR", "DEVIL"),
+    "STRATEGY": ("QUANT", "CHART", "DEVIL"),
+    "WEEKLY": ("QUANT", "MEMORY", "SECRETARY"),
+    "MONTHLY": ("QUANT", "MEMORY", "NOVA", "DEVIL"),
+    "DIRECT": ("SECRETARY", "DEVIL", "CHART"),
+}
+
+
+def _task(row):
+    # BRIEF answers use the frozen opinion, not separate ledger / audit
+    # evidence in a briefing. A partial but verifiable opinion still has gaps.
+    if not row["verifiable"] or row["status"] != "OBSERVED" or row["missing"]:
+        return "GAPS"
+    if row["agent"] == "DEVIL":
+        return "COUNTER"
+    if row["agent"] in ("ATLAS", "SHIELD", "EXECUTOR", "STRATEGY"):
+        return "CONDITIONS"
+    return "VERIFY"
+
+
+def review_focus(purposes, sections, opinions):
+    """Project a single follow-up per specialist after briefing validates the round."""
+    rows = {row["agent"]: row for row in opinions}
+    selected = {}
+    for key, section in zip(purposes, sections, strict=True):
+        lead = LEADS[key]
+        if (section["purpose"] != key or section["agent"] != lead
+                or section["reference"] != rows[lead]["opinion_id"]):
+            raise ValueError("AGENDA_INVALID")
+        for name in dict.fromkeys((lead, "ATLAS", "SHIELD", *_REVIEWERS[key])):
+            selected.setdefault(name, []).append(key)
+    return [dict(agent=name, reference=rows[name]["opinion_id"], purposes=keys, task=_task(rows[name]))
+            for name, keys in selected.items()]
+
 
 def invitation(subject):
     """Only an invitation can use an unqualified 회의 to mean a direct call."""

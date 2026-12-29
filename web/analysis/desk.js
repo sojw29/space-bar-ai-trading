@@ -205,6 +205,27 @@ function agendaFor(team) {
   }
   return rows
 }
+// Recommendations are tied to written opinions. A stored reply is a separate
+// journal entry, and the author of a report need not have spoken in the review.
+function focusFor(team,agenda) {
+  const rows=team.focus
+  if (!agenda || !Array.isArray(rows) || !rows.length || rows.length>researchers.length) return null
+  const owners=new Set()
+  for (const row of rows) {
+    if (!exact(row,['agent','reference','purposes','task']) || owners.has(row.agent) ||
+        !validPurposes(row.purposes) || !row.purposes.every(p=>agenda.some(a=>a.purpose===p)) ||
+        !code(prompts,row.task) || row.task==='ASK') return null
+    const original=team.opinions.find(o=>o.agent===row.agent)
+    if (!original || original.opinion_id!==row.reference || !/^[0-9a-f]{64}$/.test(row.reference) ||
+        (original.status!=='OBSERVED' || original.verifiable!==true || !!original.missing.length)!==
+          (row.task==='GAPS')) return null
+    owners.add(row.agent)
+  }
+  for (const {purpose,agent} of agenda)
+    for (const name of [agent,'ATLAS','SHIELD'])
+      if (!rows.some(r=>r.agent===name && r.purposes.includes(purpose))) return null
+  return rows
+}
 const pageSize=30
 function validAudit(audit,version,complete=false) {
   const count=n=>Number.isSafeInteger(n) && n>=0
@@ -785,8 +806,10 @@ function briefRecords({rounds,items}) {
 function minutes(team) {
   const {review,opinions}=team
   const agenda=agendaFor(team)
+  const focus=focusFor(team,agenda)
   return {
     paper_only:true,orders_enabled:false,used_for_book:false,
+    ...(focus && {suggested_reviews:focus.map(r=>pick(r,['agent','reference','purposes','task']))}),
     ...(agenda && {agenda:agenda.map(({purpose,agent,reference,status,lines})=>
       ({purpose,agent,reference,status,lines:lines.slice()}))}),
     ...pick(team,['seq','previous_seq','source','close_ms','asof','round','paused','finished','policy_version','trip_version']),
@@ -815,13 +838,38 @@ function add(parent,tag,text,cls) {
   parent.append(node)
   return node
 }
+// Keep the quoted answer byte-for-byte searchable. Only an allowlisted metric
+// in a reproduced calculation can supply a display label.
+function verifiedMetrics(body) {
+  const pair=/\b([a-z][a-z0-9_]{1,40}) ([+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?)(?=\s|$)/g
+  for (const node of [...body.childNodes]) {
+    if (node.nodeType!==Node.TEXT_NODE) continue
+    const fragment=document.createDocumentFragment()
+    let offset=0
+    for (const {index,0:raw,1:key,2:value} of node.data.matchAll(pair)) {
+      if (!code(measures,key)) continue
+      fragment.append(node.data.slice(offset,index))
+      const row=add(fragment,'span',null,'answer-metric')
+      const name=add(row,'abbr',key)
+      name.title=measures[key]+(key.endsWith('_ms')?' (ms)':'')
+      row.append(' ')
+      add(row,'span',value,'answer-amount')
+      offset=index+raw.length
+    }
+    if (offset) {
+      fragment.append(node.data.slice(offset))
+      node.replaceWith(fragment)
+    }
+  }
+}
 function answerText(parent,reply) {
   const body=citedAnswer(reply)
   if (!body) {
     add(parent,'small','답변과 원본 의견을 대조할 수 없습니다. 회의를 다시 열어 확인하세요.','desk-limit')
     return
   }
-  speechText(parent,body)
+  const paragraph=speechText(parent,body)
+  if (reply.verification==='MATCH') verifiedMetrics(paragraph)
   add(parent,'small','참조 의견 · '+reply.reference.slice(0,12))
 }
 function id() {
@@ -1924,19 +1972,74 @@ export function createDesk({time,decision,refresh}) {
     $('team-ask').hidden=briefActive
     updateBrief()
   }
-  const agendaPanel=$('team-agenda')
+  const agendaPanel=$('team-agenda'), focusPanel=$('team-focus')
   let agendaTeam=null
+  function focusAvailable(team) {
+    const current=briefData?.rounds[0]
+    return team===study() && tab==='team' && dialog.open && !document.hidden && !op && !access &&
+      briefData===journal?.dialogue && current?.seq===team.seq && current.remaining>0 && !team.paused
+  }
+  function drawFocus(team,agenda) {
+    focusPanel.replaceChildren()
+    focusPanel.hidden=!agenda || !Object.hasOwn(team,'focus')
+    focusPanel.open=false
+    if (focusPanel.hidden) return
+    const reviewers=focusFor(team,agenda)
+    if (!reviewers) {
+      add(focusPanel,'summary','추가 검토 대상 확인 필요')
+      add(focusPanel,'p','이번 회차의 서면 의견과 담당자를 연결하지 못했습니다. 저장 기록을 다시 확인하세요.')
+      return
+    }
+    add(focusPanel,'summary','안건별 추가 검토 · '+reviewers.length+'명')
+    add(focusPanel,'p','이번 회차의 서면 의견을 검토합니다. 담당자를 고른 뒤 업무 지시를 눌러야 전송됩니다.')
+    const note=add(focusPanel,'p',team.paused?'회의를 재개한 뒤 요청하세요.':
+      !briefData?'대화 기록을 확인한 뒤 요청하세요.':!briefData.rounds[0]?.remaining?'이번 회차의 요청 한도를 모두 사용했습니다.':'','desk-limit')
+    note.setAttribute('role','status')
+    for (const {agent,reference,purposes:keys,task} of reviewers) {
+      const opinion=team.opinions.find(o=>o.agent===agent)
+      const row=add(focusPanel,'article'), who=add(row,'div')
+      add(who,'b',agent)
+      add(who,'span',findings[opinion.status]+' · '+reference.slice(0,8))
+      const label=taskSelect.querySelector('option[value="'+task+'"]').textContent
+      const button=add(row,'button',label)
+      button.dataset.agent=agent
+      button.type='button'
+      button.setAttribute('aria-label',agent+' '+label+' 준비')
+      button.setAttribute('aria-controls','brief-form')
+      button.disabled=!focusAvailable(team)
+      if (agenda.length>1) add(row,'small',keys.map(k=>purposes[k][0]).join(' · '))
+      if (task==='GAPS' && opinion.missing.length)
+        add(row,'small',opinion.missing.map(k=>code(issues,k)?issues[k]:k).join(' · '))
+      // Only an actual response to the same one-to-one task in this round
+      // counts. A departmental answer or an older round may cite the same ID.
+      const receipt=briefData?.items.slice().reverse().find(m=>m.round_seq===team.seq && m.agent===agent &&
+        m.task===task && m.replies[0].reference===reference && citedAnswer(m.replies[0]))
+      if (receipt) add(row,'small','저장된 답변 #'+receipt.seq+' · '+(checks[receipt.replies[0].verification] || label))
+      button.onclick=event=>{
+        if (!event.isTrusted || !button.isConnected || !focusAvailable(team)) return
+        if (replySeq || question.value || $('team-question').value) {
+          note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
+          note.scrollIntoView({block:'nearest'})
+          return
+        }
+        note.textContent=''
+        openBrief({agent,task})
+      }
+    }
+  }
   function drawAgenda(team) {
     if (team===agendaTeam) {
       const retry=$('team-agenda-retry')
       if (retry) retry.disabled=!!op
+      for (const button of focusPanel.querySelectorAll('button')) button.disabled=!focusAvailable(team)
       return
     }
     agendaTeam=team
     agendaPanel.replaceChildren()
     agendaPanel.hidden=!team || (!Object.hasOwn(team,'agenda') && !team.agenda_error)
+    const sections=agendaPanel.hidden?null:agendaFor(team)
+    drawFocus(team,sections)
     if (agendaPanel.hidden) return
-    const sections=agendaFor(team)
     if (!sections) {
       add(agendaPanel,'p','회의 목적과 분석 근거를 확인할 수 없습니다. 저장한 기록을 다시 확인하세요.')
       const retry=add(agendaPanel,'button','기록 다시 확인')
@@ -2230,7 +2333,6 @@ export function createDesk({time,decision,refresh}) {
     $('team-purpose-picker').hidden=!team || !journal
     teamPurpose.disabled=$('desk-research').disabled
     if (!journal) clearPurpose()
-    drawAgenda(team && saved && !document.hidden?saved:null)
     $('desk-review').disabled=!teamAllowed('review')
     text('research',saved?'새 회의 시작':'15명 독립 분석')
     text('review',saved?.review?'검토 완료':saved?.round>1?'재투표':'의견 검토')
@@ -2242,6 +2344,7 @@ export function createDesk({time,decision,refresh}) {
     for (const action of ['pause','resume','finish','revise','export'])
       $('team-'+action).disabled=!teamAllowed(action)
     drawBrief()
+    drawAgenda(team && saved && !document.hidden?saved:null)
     for (const input of $('team-ask').elements) input.disabled=!teamAllowed('consult')
     $('team-count').textContent=saved?saved.questions.length+'/'+maxQuestions:''
     text('run',active()?'추가 분석':latest?'재분석 요청':'개별 분석 실행')

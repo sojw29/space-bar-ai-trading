@@ -115,23 +115,49 @@ function activity(step) {
 // An agenda points to an existing written opinion, never an extra speech.
 const participationLabels={WRITTEN:'서면',AGENDA:'안건 보고',DIALOGUE:'문답',BOTH:'보고·문답'}
 export function participation(agents,steps,agenda=[]) {
-  const speakers=new Set(), reporters=new Set(), links=[]
-  for (const {entry,turn} of steps) {
-    if (entry.kind==='REVIEW' || entry.kind==='CONSULT') speakers.add(turn.speaker)
+  const speakers=new Set(), reporters=new Set(), leads=new Map()
+  const written=new Map(), questions=[], consultations=[]
+  for (const [i,{agent,reference}] of agents.entries()) {
+    const step=steps[i]
+    if (digest(reference) && ['RESEARCH','REVISE'].includes(step?.entry.kind) &&
+        step.turn.speaker===agent && step.turn.reference===reference) written.set(agent,i)
+  }
+  for (const [i,{entry,turn,action}] of steps.entries()) {
+    const {speaker,target,reference}=turn
+    if (!written.has(speaker)) continue
+    if (entry.kind==='CONSULT' && target==='OWNER' && agents[written.get(speaker)].reference===reference) {
+      speakers.add(speaker)
+      consultations.push(i)
+    }
+    // A review pair cites the respondent's opinion, never the asker's.
+    if (entry.kind!=='REVIEW' || action!=='질문' || speaker===target ||
+        !written.has(target) || agents[written.get(target)].reference!==reference) continue
+    const reply=steps[i+1]
+    if (reply?.entry.kind!=='REVIEW' || reply.entry.seq!==entry.seq || reply.action!=='답변' ||
+        reply.turn.speaker!==target || reply.turn.target!==speaker || reply.turn.reference!==reference) continue
+    questions.push(i)
+    speakers.add(speaker)
+    speakers.add(target)
   }
   for (const {label,agent,status,reference} of agenda) {
-    const index=agents.findIndex(a=>a.agent===agent && a.reference===reference)
-    if (index<0 || steps[index]?.turn.reference!==reference || !['READY','PARTIAL','INSUFFICIENT'].includes(status)) continue
+    const index=written.get(agent)
+    if (index===undefined || agents[index].reference!==reference || !['READY','PARTIAL','INSUFFICIENT'].includes(status)) continue
     const reported=agents[index].verifiable && status!=='INSUFFICIENT'
     if (reported) reporters.add(agent)
-    // A pair about a different opinion must not become this agenda's Q&A.
-    let related=steps.findIndex(s=>s.turn.reference===reference && s.entry.kind==='REVIEW' && s.action==='질문')
-    if (related<0) related=steps.findIndex(s=>s.turn.reference===reference && s.entry.kind==='CONSULT')
-    links.push({label,agent,status:reported?status:'INSUFFICIENT',index,related})
+    // Several purposes can share one lead. Keep each purpose's availability,
+    // but offer the same written opinion and question shortcuts just once.
+    if (!leads.has(agent)) {
+      const cites=i=>steps[i].turn.reference===reference
+      const related=questions.find(cites) ?? consultations.find(cites) ?? -1
+      const outgoing=questions.filter(i=>steps[i].turn.speaker===agent)
+      leads.set(agent,{agent,index,related,outgoing,sections:[]})
+    }
+    const {sections}=leads.get(agent)
+    if (!sections.some(s=>s.label===label)) sections.push({label,status:reported?status:'INSUFFICIENT'})
   }
   const seats=agents.map(({agent})=>reporters.has(agent)?
     (speakers.has(agent)?'BOTH':'AGENDA'):(speakers.has(agent)?'DIALOGUE':'WRITTEN'))
-  return {seats,links,reports:reporters.size,dialogue:speakers.size}
+  return {seats,links:[...leads.values()],reports:reporters.size,dialogue:speakers.size}
 }
 
 function selectedRole(step,seat) {
@@ -169,6 +195,7 @@ export function speechText(parent,text) {
     start=match.index+match[0].length
   }
   body.append(text.slice(start))
+  return body
 }
 
 // The text controls remain usable without WebGL, including while an import
@@ -570,13 +597,21 @@ export function createResearchFloor(root,options={}) {
           const button=add(group,'button',null,label)
           button.setAttribute('aria-controls','floor-turn')
           button.onclick=()=>{if (live() && focus.contains(button)) jump(i)}
+          return button
         }
-        for (const {label,agent,status,index,related} of links) {
+        for (const {sections,agent,index,related,outgoing} of links) {
           const group=add(focus,'div')
-          const limit=status==='INSUFFICIENT'?' · 자료 부족':status==='PARTIAL'?' · 일부 자료':''
-          add(group,'small',null,label+' · '+agent+limit)
+          for (const {label,status} of sections) {
+            const limit=status==='INSUFFICIENT'?' · 자료 부족':status==='PARTIAL'?' · 일부 자료':''
+            add(group,'small',null,label+' · '+agent+limit)
+          }
           shortcut(group,agent+' 서면',index)
           if (related>=0) shortcut(group,steps[related].entry.kind==='CONSULT'?'사용자 답변 보기':'관련 문답 보기',related)
+          for (const i of outgoing) {
+            const target=steps[i].turn.target
+            const button=shortcut(group,agent+'의 질문 → '+target,i)
+            Object.assign(button.dataset,{asker:agent,target})
+          }
         }
       }
       refresh=()=>{
