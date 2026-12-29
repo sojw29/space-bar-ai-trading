@@ -9,6 +9,7 @@ from agents.analysis_audit import prepare
 from agents.analysis_peer_frame import calculate, first_round
 from agents.analysis_review_memory import attach
 from agents.analysis_team import Agent, canonical, frame as base_frame
+from agents.analysis_team_answers import answer
 from agents.analysis_team_context import analyze
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -58,6 +59,48 @@ class ReviewMemoryTests(unittest.TestCase):
         cls.audited = completed(audited=True)
         cls.pending = cls.audited[:-1]
         cls.later = report(candles(80))
+
+    def test_meeting_number_and_kst_finish_day_match_the_same_frozen_review(self):
+        # Both reviews share a UTC date. Only #2 ended *yesterday* in KST.
+        bars = candles(80)
+        close = int(datetime.fromisoformat("2024-02-29T23:50:00+09:00").timestamp()*1000)
+        for i, bar in enumerate(bars):
+            bar["timestamp_ms"] = close + (i-65)*I
+        events = []
+        _append(events, report(bars[:65]), "research", "review", "finish")
+        _append(events, report(bars[:72]), "audit")
+        _append(events, report(bars[:74]), "research", "review", "finish")
+        _append(events, report(bars), "research")
+        data = events[-1]["data"]
+        original = deepcopy(data)
+
+        def ask(text):
+            return answer(data, "MEMORY", text)["answer"]
+
+        for text in ("회의 #2 결과가 맞았어?", "회의 2번 결과", "2번 회의 결과",
+                     "15인 회의 #2 결과", "어제 회의 결과", "어제 15인 회의 #2 결과"):
+            with self.subTest(text=text):
+                reply = ask(text)
+                self.assertIn("연구 검토 2번", reply)
+                self.assertIn("2024-02-29 23:50:10 KST", reply)
+                self.assertIn("평가 기록 4번", reply)
+                self.assertNotIn("연구 검토 6번", reply)
+        for text in ("회의 #6 결과가 맞았어?", "오늘 회의 결과", "오늘 15인 회의 #6 결과"):
+            with self.subTest(text=text):
+                reply = ask(text)
+                self.assertIn("연구 검토 6번", reply)
+                self.assertIn("2024-03-01 00:35:10 KST", reply)
+                self.assertIn("사후 평가가 아직 없어", reply)
+                self.assertNotIn("평가 기록 4번", reply)
+                self.assertNotIn("%", reply)
+        for text in ("지난 회의 #999 결과", "회의 #1 결과", "회의 #4 결과", "회의 #8 결과",
+                     "어제 회의 #6 결과", "오늘 회의 #2 결과", "어제 오늘 회의 결과",
+                     "2024-02-31 회의 결과", "회의 #2와 #6 비교", "지난 회의 #2.5 결과"):
+            with self.subTest(text=text):
+                reply = ask(text)
+                self.assertNotRegex(reply, r"연구 검토 [0-9]+번|평가 기록 [0-9]+번|%")
+                self.assertRegex(reply, "번호|한 개|하나|찾지 못|기간|날짜|확인할 수 없")
+        self.assertEqual(data, original)
 
     def test_first_subsequent_close_before_price_assessment_and_privacy(self):
         prior = deepcopy(self.pending)

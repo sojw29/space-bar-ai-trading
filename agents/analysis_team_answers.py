@@ -24,10 +24,16 @@ def personal_fill(text):
             and any(k in text for k in ("개인", "모의", "내주문", "내거래", "내체결", "내매수", "내매도", "내가")))
 
 
+_PERIODS = ("오늘", "어제", "이번달", "지난달", "이번주", "지난주", "그제", "그저께", "내일")
+
+
+def _specific_meeting(text):
+    return bool(re.search(r"#|\d", text) or any(k in text for k in _PERIODS))
+
+
 def meeting_query(text):
-    return ("회의" in text and (any(k in text for k in (
-        "최근", "지난", "직전", "이전", "어제", "과거", "유사", "같은국면", "비슷한", "전회의"))
-        or re.search(r"[0-9]+번회의", text) is not None))
+    return "회의" in text and (_specific_meeting(text) or any(k in text for k in (
+        "최근", "지난", "직전", "이전", "과거", "유사", "같은국면", "비슷한", "전회의")))
 
 
 _REGIMES = {"UP": "상승장", "DOWN": "하락장", "RANGE": "횡보장"}
@@ -37,7 +43,7 @@ _VERDICTS = {"WAIT": "관망", "HALTED": "중지", "RISK_LIMIT": "위험 한도 
 
 def seven_query(text):
     """A 7-person submission is distinct from the 15-person research committee."""
-    return (re.search(r"(?<![0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])", text.casefold()) is not None
+    return (re.search(r"(?<![#0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])", text.casefold()) is not None
             and any(key in text for key in ("회의", "제출", "평가", "결과", "맞았", "적중", "판단", "성과")))
 
 
@@ -113,12 +119,26 @@ def _committee(data, row, text):
     from agents.analysis_review_memory import describe, valid
 
     similar = any(w in text for w in ("같은국면", "비슷한", "유사"))
-    number = re.search(r"([0-9]+)번회의", text)
+    # The displayed number is a REVIEW sequence, never a FINISH, SUBMIT
+    # or AUDIT sequence. Reject other identifiers rather than guessing.
+    subject = re.sub(r"(?<![#\d])15(?:인|명)", "", text)
+    label = re.search(r"(?<![#\d.-])([1-9][0-9]{0,8})번회의|"
+                      r"회의(?:번호)?(?:#([1-9][0-9]{0,8})번?|([1-9][0-9]{0,8})번)(?![\da-z])", subject)
+    remainder = subject if not label else subject[:label.start()] + subject[label.end():]
+    if re.search(r"#|\d|회의번호", remainder):
+        yield "종료된 15인 회의 번호 하나를 ‘회의 #2’ 또는 ‘2번 회의’ 형식으로 지정하세요."
+        return
+    number = int(next(part for part in label.groups() if part)) if label else None
+    periods = [key for key in _PERIODS if key in text]
+    if len(periods) > 1 or (periods and periods[0] not in ("오늘", "어제")):
+        yield "기간은 분석 시점의 한국 시간 기준으로 오늘 또는 어제 하루만 지정하세요."
+        return
     kst = timezone(timedelta(hours=9))
     cutoff = min(row["close_ms"], row["asof_ms"])
     day = datetime.fromtimestamp(row["asof_ms"]/1000, kst).date()
     records = data.get("frame", {}).get("inputs", {}).get("memory", [])
-    if row["input_ids"].get("memory") != identity(records):
+    if (not row["verifiable"] or type(records) is not list
+            or row["input_ids"].get("memory") != identity(records)):
         yield "이 회차의 저장된 검토 자료와 출처를 대조할 수 없습니다."
         return
     reviews, audits = {}, {}
@@ -127,9 +147,9 @@ def _committee(data, row, text):
             audits[item["subject_seq"]] = item
         elif valid(item, cutoff):
             finished = datetime.fromtimestamp(item["finished_ms"]/1000, kst)
-            if number and item["seq"] != int(number[1]):
+            if number is not None and item["seq"] != number:
                 continue
-            if "어제" in text and (day - finished.date()).days != 1:
+            if periods and (day - finished.date()).days != (1 if "어제" in periods else 0):
                 continue
             reviews[item["seq"]] = item
     if not reviews:
@@ -268,11 +288,6 @@ def _ask(data, agent, row, text, review):
             yield f'관측 원장에 {row["metrics"]["held"]:.8g} BTC를 보유해 추가 매수를 거부했습니다.'
     evidence = row["evidence"]
     if name == "MEMORY":
-        by_number = re.search(r"[0-9]+번회의", text)
-        if (row["metrics"].get("committee_last") or by_number) and meeting_query(text) and not has(
-                "개인", "청산", "수수료", "슬리피지", "7인", "7명"):
-            yield from _committee(data, row, text)
-            return
         personal = has("개인", "손실", "손익", "청산", "비용", "수수료", "슬리피지")
         last = row["metrics"].get("audit_last")
         if has("맞았", "맞아", "적중", "틀렸", "사후평가", "예측결과") or (
@@ -374,6 +389,12 @@ def _reply(data, row, task, text, review, parent):
                     answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "MEMORY" and seven_query(text):
         parts.extend(_seven(data, row, text))
+    elif (task == "ASK" and name == "MEMORY" and meeting_query(text)
+          and (_specific_meeting(text) or row["metrics"].get("committee_last"))
+          and not any(k in text for k in ("개인", "청산", "수수료", "슬리피지"))):
+        # Keep a scoped lookup separate from the unqualified summary, which
+        # can contain another committee's most recent price assessment.
+        parts.extend(_committee(data, row, text))
     elif task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])
@@ -418,7 +439,8 @@ def replies(data, agent, task, question, *, review=None, parent=None):
     if (type(question) is not str or not question.strip() or len(question) > 80
             or not question.isprintable() or "<" in question or ">" in question):
         raise ValueError("DESK_QUESTION_INVALID")
-    text = "".join(question.casefold().split())
+    # A space between digits cannot silently turn two identifiers into one.
+    text = re.sub(r"(?<!\d) | (?!\d)", "", " ".join(question.casefold().split()))
     if task == "ASK" and any(word in text for word in ("반대의견만", "반대만", "반박만", "반례만")):
         task = "COUNTER"
     rows = _opinions(data, review)

@@ -119,6 +119,29 @@ class OrganizationTests(unittest.TestCase):
         self.assertNotIn(f"원본 {chair}번", answer)
         self._check_saved_answers(current, [general, answer])
 
+    def test_missing_committee_cannot_borrow_an_assessed_seven_person_submission(self):
+        self.send("convene")
+        self.send("submit")
+        self.at(62)
+        scored = self.send("audit")
+        item, = scored["audit"]["items"]
+        self.assertEqual((item["seq"], item["kind"], item["audit_seq"]), (2, "SUBMIT", 3))
+        self.at(63)
+        current = self.send("research")
+        team = current["team"]
+        answers = []
+        for question in ("지난 15인 회의 결과가 맞았어?", "15인 회의 #2 결과가 맞았어?",
+                         "어제 회의 결과가 맞았어?"):
+            reply = self._consult_memory(team, question)
+            answers.append(reply)
+            with self.subTest(question=question):
+                self.assertNotRegex(reply, r"7인 제출 #2|원본 2번|평가 기록 3번|방향과 일치|%")
+                self.assertRegex(reply, "찾지 못|확인할 수 없")
+        seven = self._consult_memory(team, "지난 7인 회의 결과가 맞았어?")
+        self.assertIn("7인 제출 #2", seven)
+        self.assertIn("평가 #3", seven)
+        self._check_saved_answers(current, [*answers, seven])
+
     def test_unassessed_latest_seven_never_borrows_an_older_result(self):
         self.send("convene")
         first = self.send("submit")["version"]

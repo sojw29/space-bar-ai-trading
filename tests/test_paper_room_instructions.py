@@ -35,6 +35,10 @@ class Instructions(TestCase):
             ("이전 회의 결과 알려줘", "MEMORY", "ASK"),
             ("유사 회의에서의 결론은?", "MEMORY", "ASK"),
             ("5번 회의 결과", "MEMORY", "ASK"),
+            ("회의 #6 결과가 맞았어?", "MEMORY", "ASK"),
+            ("회의 6번 결과", "MEMORY", "ASK"),
+            ("15인 회의 결과", "MEMORY", "ASK"),
+            ("오늘 회의 결과", "MEMORY", "ASK"),
             ("테이커 매수 체결", "FLOW", "ASK"),
             ("어제 회의 결과가 맞았어?", "MEMORY", "ASK"),
             ("이번 달 손실 원인을 분석해줘.", "MEMORY", "ASK"),
@@ -81,11 +85,32 @@ class Instructions(TestCase):
         self.assertIn("연구 검토 2번", prior)
         self.assertIn("연결된 평가 기록 4번", prior)
         self.assertIn("%", prior)
+        for q in ("회의 #2 결과", "15인 회의 2번", "지난 회의 #2 결과", "회의 번호 2번 결과"):
+            self.assertEqual(ask(q), prior, q)
+        for q in ("회의 #6 결과가 맞았어?", "15인 회의 #6", "회의 6번 결과"):
+            self.assertEqual(ask(q), last, q)
+        for q in ("지난 회의 #2와 #6", "회의 #2x", "어제 오늘 회의", "회의 #02", "회의 #2.5",
+                  "지난 회의 #2 #오류", "회의 #2 6 결과", "평가 #4의 회의 결과", "15인 회의 #",
+                  "지난달 회의 결과", "회의 #999", "회의 #٠٢"):
+            reply = ask(q)
+            self.assertNotIn("연구 검토", reply, q)
+            self.assertNotIn("평가 기록", reply, q)
+            self.assertNotIn("%", reply, q)
         for question in ("어제 회의 결과", "1번 회의 결과", "9번 회의 결론"):
             self.assertIn("찾지 못했습니다", ask(question))
         self.assertNotIn("PRIVATE_", last + prior + similar)
         self.assertEqual(session.verify_saved(dict(data, source="BYBIT", close_ms=frozen["close_ms"]),
                                               ["MEMORY"]), {"MEMORY":"MATCH"})
+
+    def test_korean_particle_after_hash_seven_is_not_the_legacy_seven_person_desk(self):
+        events = completed(audited=True)
+        _append(events, report(candles(74)), "research", "consult", "review", "finish")
+        _append(events, report(candles(80)), "research")
+        for question in ("회의 #7인데 결과는?", "지난 15인 회의 #7인가?", "회의 #7 결과"):
+            reply = answer(events[-1]["data"], "MEMORY", question)["answer"]
+            self.assertIn("연구 검토 7번", reply)
+            self.assertNotIn("7인 제출", reply)
+            self.assertNotIn("평가 기록 4번", reply)
 
     def test_legacy_names_remain_distinct_from_new_analysts(self):
         for name in ("COMMANDER", "APEX", "ORBIT", "ECHO", "ATLAS", "QUANT", "PULSE"):
