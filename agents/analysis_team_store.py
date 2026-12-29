@@ -154,6 +154,49 @@ class TeamStore:
             window, _ = self._authorize(db, cookie, owner)
             return self._verified(db, owner, window)[0]
 
+    def watch(self, cookie, owner):
+        """Return only a refresh hint. A full read must verify any new scene."""
+        uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
+            window, _ = self._authorize(db, cookie, owner)
+            head = db.execute("SELECT seq,digest,payload_bytes FROM team_heads WHERE owner=?",
+                              (owner,)).fetchone()
+            # Never deserialize the journal. Check the head against the same
+            # snapshot's tail, including the protective and emergency reserve.
+            tail = db.execute("""SELECT seq,kind,created_ms,digest FROM team_events
+                                 WHERE owner=? ORDER BY seq DESC LIMIT 2""", (owner,)).fetchall()
+            seq, last_ms = 0, window[1]*1000
+            if head or tail:
+                if not head or not tail:
+                    raise _invalid()
+                seq, digest, size = head
+                number, kind, stamp, token = tail[0]
+                if (type(seq) is not int or not 1 <= seq <= MAX_EVENTS+17
+                        or type(number) is not int or number != seq
+                        or type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest)
+                        or token != digest or type(kind) is not str or not KIND.fullmatch(kind)
+                        or type(stamp) is not int or stamp < last_ms
+                        or (len(tail) == 2) != (seq > 1)
+                        or (seq > 1 and (tail[1][0] != seq-1 or type(tail[1][2]) is not int
+                                         or not last_ms <= tail[1][2] <= stamp))
+                        or type(size) is not int or not 2*seq <= size <= MAX_EVENT_BYTES*seq):
+                    raise _invalid()
+                previous = tail[1][1] if len(tail) == 2 else None
+                raw = None
+                if kind == "RISK_STOP" and (seq > MAX_EVENTS or size > MAX_TOTAL_BYTES):
+                    raw = db.execute("SELECT data FROM team_events WHERE owner=? AND seq=? AND data='{}'",
+                                     (owner, seq)).fetchone()
+                    if not raw:
+                        raise _invalid()
+                    raw = raw[0]
+                if not _fits(seq, size, kind, raw, previous):
+                    raise _invalid()
+                last_ms = stamp
+            if int(self.accounts.clock()*1000) < last_ms:
+                raise sqlite3.DatabaseError("TEAM_CLOCK_ROLLBACK")
+            return dict(version=seq, **self.accounts.session_window(*window))
+
     def check_snapshot(self, cookie, owner, events, asof_ms):
         """Recheck the login and journal head after a potentially long export.
 

@@ -215,11 +215,38 @@ def exercise(browser, mobile, folder, capture=None):
                 assert reverted["version"] == 4 and "audit" not in reverted["schedule"]["config"]
                 expect(q("#schedule-mode")).to_contain_text("예약 회의 때 사후 평가")
                 expect(q("#schedule-audit")).not_to_be_checked()
+                # The next committee runs with the authenticated research tab
+                # still open. Only the scheduler may create these three events.
+                q("#schedule-interval").select_option("15")
+                enabled = save()
+                assert enabled["version"] == 4
+                expect(q("#schedule-next")).to_contain_text("21:45:30 KST")
+                assert set(requests) - {"watch"} == {"schedule", "view"}, requests
+                requests.clear()
+                for step in (8, 9):
+                    clock[0] = NOW + timedelta(minutes=5*step)
+                    observation(folder, "bybit", step)
+                    with patch("agents.analysis_app.fetch_public", return_value=market(step)):
+                        app.update("market")
+                        app.update("bybit")
+                clock[0] += timedelta(seconds=20)
+                with page.expect_response(lambda r: r.url.endswith("/api/desk")
+                                          and r.request.post_data_json["action"] == "view", timeout=20000) as synced:
+                    workspace.scheduler.tick()
+                    workspace.scheduler.tick()
+                latest = synced.value.json()
+                assert latest["version"] == 7 and latest["team"]["seq"] == 5
+                assert latest["team"]["finished"] and latest["scene"]["phase"] == "FINISHED"
+                assert latest["paper"] == saved["paper"] and latest["orders_enabled"] is False
+                expect(q("#schedule-history li").first).to_contain_text("회의 #5")
+                expect(q("#floor-phase")).to_contain_text("회의 종료")
+                assert set(requests) == {"watch", "view"} and requests.count("view") == 1, requests
+                print("Visible tab followed scheduled meeting #5 without writing", flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-schedule")).to_be_hidden()
                 expect(q("#schedule-history li")).to_have_count(0)
                 expect(q("#schedule-mode")).to_be_empty()
-                assert not errors and set(requests) == {"schedule", "view"}, (errors, requests)
+                assert not errors and set(requests) == {"watch", "view"}, (errors, requests)
                 print("WebKit 320" if mobile else "Chromium 1320",
                       "KST / no tab / 15 / pause / conflict / reload / audit-only +7 / opt-out / offline")
         finally:

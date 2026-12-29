@@ -17,6 +17,87 @@ from test_paper_room_advisors import history
 from analysis_viewport_browser import resize
 
 
+def check_watch(page, base, saved, mobile):
+    """Only a second client writes. The open desk follows committed changes."""
+    q = page.locator
+    endpoint = base + "/api/desk"
+    calls = []
+
+    def record(request):
+        if request.url == endpoint:
+            calls.append(request.post_data_json["action"])
+
+    def incoming(action):
+        return page.expect_response(lambda r: r.url == endpoint and
+                                    r.request.post_data_json["action"] == action, timeout=16000)
+
+    owner, version = saved["owner"], saved["version"]
+    team = saved["team"]
+    page.on("request", record)
+    try:
+        expect(q("#team-question")).to_have_value("")
+        q("#team-question").blur()
+        q("#floor-index").select_option(index=0)
+        q("#floor-play").tap()
+        with incoming("watch") as poll:
+            expect(q("#floor-play")).to_have_text("재생 멈춤")
+        assert poll.value.ok and poll.value.request.post_data_json == dict(action="watch", owner=owner)
+        head = poll.value.json()
+        assert set(head) == {"owner", "version", "session_expires", "session_remaining_ms",
+                             "paper_only", "orders_enabled"}
+        assert head["owner"] == owner and head["version"] == version
+        assert head["session_expires"] == saved["session_expires"] and head["session_remaining_ms"] > 0
+        assert head["paper_only"] is True and head["orders_enabled"] is False
+        # A same-version check must not replace the room or stop the 5s replay.
+        expect(q("#floor-index")).not_to_have_value("0", timeout=12000)
+        expect(q("#floor-play")).to_have_text("재생 멈춤")
+        assert "view" not in calls
+        q("#floor-play").tap()
+        q("#floor-index").select_option(index=15+len(team["review"]["exchanges"]))
+        q("#floor-index").blur()
+        if mobile:
+            q("#research-floor > summary").tap()
+            expect(q("#floor-agents")).to_have_count(0)
+            resize(page, dict(width=320, height=568))
+        else:
+            canvas = q("#research-view canvas").element_handle()
+
+        for action, phase, label, button in (("pause","PAUSED","일시정지","#team-resume"),
+                                             ("resume","REVIEWED","검토 완료","#team-pause")):
+            # This shares the session cookie, but cannot send a tab message
+            # or directly update the page's optimistic state.
+            with incoming("view") as updated:
+                response = page.context.request.post(endpoint, headers={"Origin":base}, data=dict(
+                    action=action, owner=owner, expected=version, request_id=os.urandom(16).hex(),
+                    agent="ALL", source=team["source"], close_ms=team["close_ms"]))
+                assert response.ok
+                committed = response.json()
+                version += 1
+                assert committed["version"] == version and committed["scene"]["phase"] == phase
+            assert updated.value.ok
+            current = updated.value.json()
+            assert current["owner"] == owner and current["version"] == version
+            assert current["scene"] == committed["scene"] and current["team"]["questions"] == team["questions"]
+            assert current["scene"]["entries"][-1]["kind"] == action.upper()
+            expect(q("#floor-phase")).to_contain_text(label)
+            expect(q(button)).to_be_enabled()
+            expect(q("#team-sync-status")).not_to_be_empty()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            if mobile:
+                expect(q("#floor-agents,#research-view canvas")).to_have_count(0)
+            else:
+                assert canvas.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
+                expect(q("#research-caption")).to_contain_text(label)
+                expect(q("#floor-turn")).to_contain_text(team["questions"][-1]["question"])
+        assert set(calls) == {"watch","view"} and calls.count("view") == 2
+        if mobile:
+            resize(page, dict(width=390, height=844))
+            q("#research-floor > summary").tap()
+            expect(q("#floor-turn")).to_contain_text(team["questions"][-1]["question"])
+    finally:
+        page.remove_listener("request", record)
+
+
 def exercise(browser, base, samples, mobile, capture):
     width, height = (390,844) if mobile else (1320,960)
     page = browser.new_page(viewport=dict(width=width,height=height),has_touch=True,
@@ -139,6 +220,7 @@ def exercise(browser, base, samples, mobile, capture):
     latest_answer()
     assert asked["scene"]["entries"][-1]["turns"][0]["target"]=="OWNER"
     screenshot("answer","#floor-position")
+    check_watch(page, base, asked, mobile)
     command("#team-pause","pause","PAUSED")
     expect(q("#floor-phase")).to_contain_text("일시정지")
     command("#team-resume","resume","REVIEWED")

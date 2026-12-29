@@ -250,6 +250,15 @@ export function createResearchFloor(root,options={}) {
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
     const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
     function replace(next,records,revision,links) {
+      // A journal append (e.g. a separate briefing) may leave the entire
+      // verified scene untouched. Keep the selected turn, timer and camera.
+      if (JSON.stringify(scene)===JSON.stringify(next) && JSON.stringify(team)===JSON.stringify(records)) {
+        version=revision
+        scene=next
+        team=records
+        steps=links
+        return
+      }
       if (version!==revision) office?.cancelLoad()
       scene=next
       team=records

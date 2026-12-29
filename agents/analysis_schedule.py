@@ -162,7 +162,7 @@ class Scheduler:
             self._configure(cookie, body)
             body = {"action": "view"}
         result = self.desk.handle(cookie, body, self.research.report)
-        if body["action"] not in ("assist", *EXPORTS):
+        if body["action"] not in ("assist", "watch", *EXPORTS):
             status = self.view(cookie, result["owner"])
             if any((h["seq"] and h["seq"]+2 > result["version"]) or
                    h.get("audit_seq", 0) > result["version"] for h in status["history"]):

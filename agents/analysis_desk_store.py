@@ -38,6 +38,11 @@ def _validate(body):
     action = body["action"]
     if action == "view" and set(body) == {"action"}:
         return
+    if action == "watch":
+        if (body.keys() != {"action", "owner"} or type(body["owner"]) is not str
+                or not body["owner"].strip()):
+            raise ValueError("DESK_REQUEST_INVALID")
+        return
     if action in ("ask", "consult", "brief", "assist") and "question" in body:
         instructions.validate_text(body["question"])
     if action in ("assist", *EXPORTS):
@@ -218,6 +223,9 @@ class DeskStore:
         owner, expires, created = self._session(cookie)
         if body.get("owner", owner) != owner:
             raise PermissionError()
+        if body["action"] == "watch":
+            return dict(owner=owner, paper_only=True, orders_enabled=False,
+                        **self.journal.watch(cookie, owner))
         if body["action"] in EXPORTS:
             # Limit full-journal scans without occupying the research worker,
             # a write transaction, or the protective actions' execution path.

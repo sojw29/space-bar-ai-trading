@@ -22,7 +22,7 @@ permissions:
 jobs:
   workspace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     # Playwright Python 1.62.0 on Ubuntu Noble. Keep the binding below in sync.
     container:
       image: mcr.microsoft.com/playwright/python@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
@@ -47,7 +47,7 @@ jobs:
         run: |
           python -m unittest test_paper_room_workspace test_paper_room_accounts \
             test_paper_room_evaluation test_paper_room_observation_log \
-            test_paper_room_team_store test_paper_room_desk_evidence \
+            test_paper_room_team_store test_paper_room_team_watch test_paper_room_desk_evidence \
             test_paper_room_desk_store test_paper_room_desk_http \
             test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
             test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review \

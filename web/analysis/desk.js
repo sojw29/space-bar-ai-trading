@@ -1924,6 +1924,7 @@ export function createDesk({time,decision,refresh}) {
     drawPaper()
     drawAudit()
     drawRoom()
+    follow()
     if (team && journal && !document.hidden) schedule.show(journal,!!op,paperCurrent())
     else schedule.clear()
     $('desk-login').hidden=access!=='login'
@@ -1982,6 +1983,7 @@ export function createDesk({time,decision,refresh}) {
     draw()
   }
   function clear() {
+    resetSync()
     draft=null
     clearTimeout(expiry)
     op?.controller.abort()
@@ -2094,6 +2096,119 @@ export function createDesk({time,decision,refresh}) {
       if (op?.controller===controller) {op=null;draw()}
     }
   }
+  function validateProjection(result,personal=false,auditing=false,expected) {
+    if (!validRisk(result.risk,result.version) || (result.team!=null &&
+        (!validStudy(result.team) || result.team.policy_version>result.risk.version))) throw Error('503')
+    if (personal && !validPaper(result.paper,result.version)) throw Error('503')
+    const auditFailed=result.audit_error==='AUDIT_MISMATCH' ||
+      (result.audit!=null && !validAudit(result.audit,result.version)) ||
+      (auditing && (!result.audit || result.audit.scored<=journal.audit.scored || result.version!==expected+1))
+    if (auditFailed) {
+      result.audit=null
+      result.audit_error='AUDIT_MISMATCH'
+    }
+    if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
+    return auditFailed
+  }
+  // Follow committed meetings, including changes made outside this tab. The
+  // head is only a hint. Never project it, or issue a command on its behalf.
+  const sync=$('team-sync'), syncStatus=$('team-sync-status'), syncCheck=$('team-sync-check')
+  let syncTask=null, syncTimer=null, syncJournal=null, syncDelay=5000
+  function following() {
+    return dialog.open && !document.hidden && tab==='team' && journal && data?.sandbox && !access
+  }
+  function cancelSync() {
+    clearTimeout(syncTimer)
+    syncTimer=null
+    syncTask?.abort()
+    syncTask=null
+  }
+  function resetSync() {
+    cancelSync()
+    sync.hidden=true
+    syncJournal=null
+    syncStatus.textContent=''
+    sync.removeAttribute('data-pending')
+    syncDelay=5000
+  }
+  function syncLabel(label,pending=false) {
+    syncStatus.textContent=label
+    sync.toggleAttribute('data-pending',pending)
+  }
+  function follow() {
+    if (!following()) return resetSync()
+    sync.hidden=false
+    if (syncJournal!==journal) {
+      cancelSync()
+      syncJournal=journal
+      syncDelay=5000
+      syncLabel('저장 기록 '+journal.version+'건 · 변경 사항 자동 확인')
+    }
+    if (op) cancelSync()
+    syncCheck.disabled=!!op || !!syncTask
+    if (!op && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
+  }
+  function editing() {
+    const values=requestedLimits()
+    return archiveTask || draft || replySeq || question.value || $('team-question').value ||
+      !values || Object.keys(riskCaps).some(k=>values[k]!==journal.risk.limits[k])
+  }
+  async function checkChanges() {
+    if (syncTask || !following() || op) return
+    cancelSync()
+    const current=journal, task=new AbortController()
+    syncTask=task
+    syncCheck.disabled=true
+    const active=()=>syncTask===task && current===journal && !op && following()
+    const timeout=setTimeout(()=>task.abort(),15000)
+    async function read(body) {
+      const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:task.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      if (response.status===403) throw Error('403')
+      if (!response.ok) throw Error('503')
+      const result=await response.json()
+      if (result.owner!==current.owner || result.session_expires!==current.session_expires ||
+          !Number.isSafeInteger(result.session_remaining_ms) || result.session_remaining_ms<=0) throw Error('403')
+      if (result.paper_only!==true || result.orders_enabled!==false || !Number.isSafeInteger(result.version) ||
+          result.version<current.version) throw Error('503')
+      return result
+    }
+    function defer() {
+      if (!editing()) return false
+      syncLabel('새 기록이 있습니다. 입력이나 내보내기가 끝나면 다시 확인합니다.',true)
+      return true
+    }
+    try {
+      const head=await read({action:'watch',owner:current.owner})
+      if (!active()) return
+      syncDelay=5000
+      if (head.version===current.version) {
+        syncLabel('저장 기록 '+head.version+'건 · '+stamp(Date.now())+' 확인')
+        return
+      }
+      if (defer()) return
+      const result=await read({action:'view'})
+      if (!active() || defer()) return
+      if (result.version<head.version || !Array.isArray(result.events)) throw Error('503')
+      validateProjection(result)
+      // The original session expiry remains in force. Polls never extend it.
+      journal=result
+      message='다른 화면 또는 예약 업무에서 저장한 기록을 반영했습니다.'
+      draw()
+    } catch (error) {
+      if (!active()) return
+      if (error.message==='403') return close()
+      syncDelay=Math.min(30000,syncDelay*2)
+      syncLabel('기록 확인 실패 · 이전 기록 표시 중 · '+syncDelay/1000+'초 후 재시도',true)
+    } finally {
+      clearTimeout(timeout)
+      if (syncTask===task) {
+        syncTask=null
+        follow()
+      }
+    }
+  }
+  syncCheck.onclick=()=>checkChanges()
   async function send(action,agent,enabled) {
     if (op || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
@@ -2183,17 +2298,7 @@ export function createDesk({time,decision,refresh}) {
           !Number.isSafeInteger(result.version) || !Number.isSafeInteger(result.session_remaining_ms) ||
           (writing && (payload.owner!==result.owner ||
             (scheduling?result.version<journal.version:result.version<=payload.expected)))) throw Error('503')
-      if (!validRisk(result.risk,result.version) || (result.team!=null &&
-          (!validStudy(result.team) || result.team.policy_version>result.risk.version))) throw Error('503')
-      if (personal && !validPaper(result.paper,result.version)) throw Error('503')
-      const auditFailed=result.audit_error==='AUDIT_MISMATCH' ||
-        (result.audit!=null && !validAudit(result.audit,result.version)) ||
-        (auditing && (!result.audit || result.audit.scored<=journal.audit.scored || result.version!==payload.expected+1))
-      if (auditFailed) {
-        result.audit=null
-        result.audit_error='AUDIT_MISMATCH'
-      }
-      if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
+      const auditFailed=validateProjection(result,personal,auditing,payload.expected)
       if (brief) {
         const record=result.dialogue?.items.at(-1)
         if (!record || record.seq!==payload.expected+1 ||
