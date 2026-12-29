@@ -1184,6 +1184,9 @@ def check_rotation(page):
     values = candle.inner_text()
     for width,height,insets in (
         (390,844,[54,0,34,0]), (851,390,[0,59,21,59]),
+        # Insets can change without another viewport resize, e.g. when
+        # returning to an already landscape application.
+        (851,390,[0,44,21,44]),
         (812,375,[0,0,21,44]), (320,740,[0,0,0,0]),
     ):
         safe_insets(page,insets)

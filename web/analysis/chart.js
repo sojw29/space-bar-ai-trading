@@ -823,15 +823,30 @@ document.querySelector('#type').onclick = e => {
   e.currentTarget.ariaLabel = line ? '캔들 차트로 변경' : '선 차트로 변경'
   draw()
 }
-// The plot owns layout. Its absolute-positioned canvas can adjust the
-// bitmap without changing the observed box, the legend or pinned details.
-// A viewport event alone can arrive before the grid has settled in WebKit.
-function fitChart() {
+// Never resize the backing bitmap inside a ResizeObserver delivery. WebKit
+// can invalidate that layout pass while a dialog or a safe area is changing.
+export function fitChart() {
   if (!rows.length || document.hidden) return
   const w=canvas.clientWidth, h=canvas.clientHeight
   const scale=Math.min(devicePixelRatio || 1,2)
   if (w && h && (canvas.width!==Math.floor(w*scale) || canvas.height!==Math.floor(h*scale))) draw(true)
 }
 
-new ResizeObserver(fitChart).observe(canvas.parentElement)
-window.addEventListener('resize',fitChart)
+// A viewport event can precede the new CSS grid. Coalesce notifications and
+// check again after layout. No continuous animation or DOM label updates.
+let fitFrame=0
+function scheduleFit() {
+  if (fitFrame || document.hidden) return
+  fitFrame=requestAnimationFrame(()=>{
+    fitChart()
+    fitFrame=requestAnimationFrame(()=>{
+      fitFrame=0
+      fitChart()
+    })
+  })
+}
+window.addEventListener('resize',scheduleFit)
+window.visualViewport?.addEventListener('resize',scheduleFit)
+window.addEventListener('pageshow',scheduleFit)
+document.addEventListener('visibilitychange',scheduleFit)
+new MutationObserver(scheduleFit).observe(document.documentElement,{attributes:true,attributeFilter:['style']})

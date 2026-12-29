@@ -1,4 +1,4 @@
-import {plot, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
+import {plot, fitChart, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
 import {createDesk} from './desk.js'
 
 const $ = id => document.getElementById(id)
@@ -2474,6 +2474,8 @@ function nextClockChange(now) {
 
 function clockTick() {
   if (!data || document.hidden) return
+  // Font loads and sibling panels can change the plot without a viewport event.
+  if (!$('home').hidden) fitChart()
   const now=viewTime()
   if (now<previousTick || now>=nextChange) health()
   else {
