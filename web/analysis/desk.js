@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {createResearchFloor,speechText} from './research-floor.js'
+import {citedAnswer,createResearchFloor,speechText,workLabels,workState} from './research-floor.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
 
@@ -782,10 +782,14 @@ function add(parent,tag,text,cls) {
   parent.append(node)
   return node
 }
-function answerText(parent,{answer,reference}) {
-  const suffix='의견 ID '+reference
-  speechText(parent,answer.endsWith(suffix)?answer.slice(0,-suffix.length).trimEnd():answer)
-  add(parent,'small','참조 의견 · '+reference.slice(0,12))
+function answerText(parent,reply) {
+  const body=citedAnswer(reply)
+  if (!body) {
+    add(parent,'small','답변과 원본 의견을 대조할 수 없습니다. 회의를 다시 열어 확인하세요.','desk-limit')
+    return
+  }
+  speechText(parent,body)
+  add(parent,'small','참조 의견 · '+reply.reference.slice(0,12))
 }
 function id() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
@@ -2306,10 +2310,48 @@ export function createDesk({time,decision,refresh}) {
     if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
     return auditFailed
   }
-  // Follow committed meetings, including changes made outside this tab. The
-  // head is only a hint. Never project it, or issue a command on its behalf.
+  // Only a verified view can change the saved meeting. While a new round is
+  // computing, watch may also return transient states without any opinions.
+  const work=$('team-work'), workRoles=$('work-roles')
+  let workExpiry=null
+  function showWork(info) {
+    clearTimeout(workExpiry)
+    if (!info) {
+      if (!work.hidden) {
+        work.hidden=true
+        $('work-title').textContent=$('work-progress').textContent=''
+        workRoles.replaceChildren()
+        room.activity(null)
+      }
+      return
+    }
+    const state=workState(info)
+    if (!state) throw Error('503')
+    const first=work.hidden
+    if (first) {
+      for (const name of researchers) {
+        const item=add(workRoles,'div')
+        item.dataset.agent=name
+        add(item,'b',name)
+        add(item,'small')
+      }
+    }
+    for (const item of workRoles.children) {
+      const code=info.roles[item.dataset.agent]
+      if (item.dataset.state===code) continue
+      item.dataset.state=code
+      item.lastElementChild.textContent=workLabels[code]
+    }
+    $('work-title').textContent=actions[info.action.toUpperCase()]+' · '+info.source+' BTC/USDT · '+stamp(info.close_ms)+' 마감'
+    if ($('work-progress').textContent!==state.counts) $('work-progress').textContent=state.counts
+    work.hidden=false
+    // A suspended or lost request must not leave a stale "running" status.
+    workExpiry=setTimeout(()=>showWork(null),2500)
+    room.activity(info)
+    if (first && op?.observing && !study()) work.scrollIntoView({block:'nearest'})
+  }
   const sync=$('team-sync'), syncStatus=$('team-sync-status'), syncCheck=$('team-sync-check')
-  let syncTask=null, syncTimer=null, syncJournal=null, syncDelay=5000
+  let syncTask=null, syncTimer=null, syncJournal=null, syncOperation=null, syncDelay=5000
   function following() {
     return dialog.open && !document.hidden && tab==='team' && journal && data?.sandbox && !access
   }
@@ -2321,8 +2363,9 @@ export function createDesk({time,decision,refresh}) {
   }
   function resetSync() {
     cancelSync()
+    showWork(null)
     sync.hidden=true
-    syncJournal=null
+    syncJournal=syncOperation=null
     syncStatus.textContent=''
     sync.removeAttribute('data-pending')
     syncDelay=5000
@@ -2334,15 +2377,16 @@ export function createDesk({time,decision,refresh}) {
   function follow() {
     if (!following()) return resetSync()
     sync.hidden=false
-    if (syncJournal!==journal) {
+    if (syncJournal!==journal || syncOperation!==op) {
       cancelSync()
+      showWork(null)
       syncJournal=journal
-      syncDelay=5000
+      syncOperation=op
+      syncDelay=op?.observing?180:5000
       syncLabel('저장 기록 '+journal.version+'건 · 변경 사항 자동 확인')
     }
-    if (op) cancelSync()
     syncCheck.disabled=!!op || !!syncTask
-    if (!op && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
+    if ((!op || op.observing) && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
   }
   function editing() {
     const values=requestedLimits()
@@ -2351,12 +2395,12 @@ export function createDesk({time,decision,refresh}) {
       !values || Object.keys(riskCaps).some(k=>values[k]!==journal.risk.limits[k])
   }
   async function checkChanges() {
-    if (syncTask || !following() || op) return
+    if (syncTask || !following() || (op && !op.observing)) return
     cancelSync()
-    const current=journal, task=new AbortController()
+    const current=journal, operation=op, task=new AbortController()
     syncTask=task
     syncCheck.disabled=true
-    const active=()=>syncTask===task && current===journal && !op && following()
+    const active=()=>syncTask===task && current===journal && operation===op && following()
     const timeout=setTimeout(()=>task.abort(),15000)
     async function read(body) {
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:task.signal,
@@ -2377,9 +2421,14 @@ export function createDesk({time,decision,refresh}) {
       return true
     }
     try {
+      const started=performance.now()
       const head=await read({action:'watch',owner:current.owner})
       if (!active()) return
-      syncDelay=5000
+      const info=head.version===current.version && performance.now()-started<2500?head.activity:null
+      showWork(info)
+      syncDelay=operation || info?500:5000
+      // A simultaneous watch cannot supersede, retry or complete a write.
+      if (operation) return
       if (head.version===current.version) {
         syncLabel('저장 기록 '+head.version+'건 · '+stamp(Date.now())+' 확인')
         return
@@ -2396,7 +2445,8 @@ export function createDesk({time,decision,refresh}) {
     } catch (error) {
       if (!active()) return
       if (error.message==='403') return close()
-      syncDelay=Math.min(30000,syncDelay*2)
+      showWork(null)
+      syncDelay=Math.min(30000,Math.max(1000,syncDelay*2))
       syncLabel('기록 확인 실패 · 이전 기록 표시 중 · '+syncDelay/1000+'초 후 재시도',true)
     } finally {
       clearTimeout(timeout)
@@ -2441,7 +2491,7 @@ export function createDesk({time,decision,refresh}) {
       if (action==='consult') payload.question=$('team-question').value.trim()
     }
     const controller=new AbortController()
-    op={controller,writing,scheduling}
+    op={controller,writing,scheduling,observing:newRound}
     access=message=''
     draw()
     const started=performance.now()

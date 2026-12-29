@@ -1,8 +1,9 @@
 """Optional private WebGL replay with the same authenticated API as the desk."""
+from datetime import datetime, timezone
 from pathlib import Path
 import os
 import sys
-from threading import Thread
+from threading import Event, Thread
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_team import isolated
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_team_scene import scene
@@ -55,6 +57,42 @@ def check_watch(page, base, saved, mobile):
         q("#floor-play").tap()
         q("#floor-index").select_option(index=15+len(team["review"]["exchanges"]))
         q("#floor-index").blur()
+        # A second client saves another reply from the same analyst at the
+        # same millisecond. Releasing a press on #N cannot open unseen #N+1.
+        jump = q("#floor-recent-jump")
+        held = jump.element_handle()
+        older = team["questions"][-1]
+        reading = q("#floor-activity").element_handle()
+        question = "추세가 무효가 되는 조건은?"
+        if not mobile:
+            jump.evaluate("n=>n.scrollIntoView({block:'center'})")
+            box = jump.bounding_box()
+            page.mouse.move(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
+            page.mouse.down()
+        try:
+            with incoming("view") as updated:
+                response = page.context.request.post(endpoint, headers={"Origin":base}, data=dict(
+                    action="consult", owner=owner, expected=version, request_id=os.urandom(16).hex(),
+                    agent=older["agent"], question=question, source=team["source"], close_ms=team["close_ms"]))
+                assert response.ok
+                following = response.json()
+                team = following["team"]
+                version += 1
+            assert updated.value.json()["scene"] == following["scene"]
+            assert team["questions"][-1]["created_ms"] == older["created_ms"]
+            expect(jump).to_contain_text(f"#{version} CHART")
+            assert not held.evaluate("node=>node.isConnected")
+            expect(q("#floor-recent")).to_contain_text(f"최근 저장 #{version} ·")
+            if not mobile:
+                expect(q("#research-caption")).to_contain_text(f"최근 저장 #{version} ·")
+        finally:
+            if not mobile:
+                page.mouse.up()
+        expect(q("#floor-turn")).to_contain_text(older["question"])
+        assert reading.evaluate("n=>n.isConnected && n===document.querySelector('#floor-activity')")
+        jump.tap()
+        expect(q("#floor-turn")).to_contain_text(question)
+        expect(q("#floor-activity")).to_contain_text(f"기록 #{version}")
         if mobile:
             q("#research-floor > summary").tap()
             expect(q("#floor-agents")).to_have_count(0)
@@ -87,13 +125,17 @@ def check_watch(page, base, saved, mobile):
                 expect(q("#floor-agents,#research-view canvas")).to_have_count(0)
             else:
                 assert canvas.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
+                expect(q("#floor-recent")).to_contain_text(f"최근 저장 #{version} ·")
+                expect(q("#floor-recent-jump")).to_be_hidden()
+                expect(q("#research-caption")).to_contain_text(f"최근 저장 #{version} ·")
                 expect(q("#research-caption")).to_contain_text(label)
                 expect(q("#floor-turn")).to_contain_text(team["questions"][-1]["question"])
-        assert set(calls) == {"watch","view"} and calls.count("view") == 2
+        assert set(calls) == {"watch","view"} and calls.count("view") == 3
         if mobile:
             resize(page, dict(width=390, height=844))
             q("#research-floor > summary").tap()
             expect(q("#floor-turn")).to_contain_text(team["questions"][-1]["question"])
+        return following
     finally:
         page.remove_listener("request", record)
 
@@ -149,6 +191,10 @@ def exercise(browser, base, samples, mobile, capture):
     open_team()
     first=command("#desk-research","research","PUBLISHED")
     q("#research-floor>summary").tap()
+    recent, jump = q("#floor-recent"), q("#floor-recent-jump")
+    expect(recent).to_have_attribute("role","status")
+    expect(recent).to_contain_text("최초 서면 의견")
+    expect(jump).to_be_hidden()
     expect(q("#floor-agents button")).to_have_count(15)
     assert q("#floor-agents button").evaluate_all(
         "seats=>seats.every(b=>b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)")
@@ -178,6 +224,8 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#floor-phase")).to_contain_text("검토 완료")
     expect(q("#floor-votes")).to_contain_text("저장된 투표")
     turns=reviewed["team"]["review"]["exchanges"]
+    expect(recent).to_contain_text(f"상호 검토 · 발언 {len(turns)}건")
+    expect(jump).to_be_hidden()
     if turns:
         q("#floor-index").select_option(index=15)
         expect(q("#floor-turn")).to_contain_text(turns[0]["text"])
@@ -198,11 +246,38 @@ def exercise(browser, base, samples, mobile, capture):
         screenshot("review","#research-graphics")
     else:
         screenshot("review","#research-floor")
+    # A new commit is not the selected replay turn. Keep the cursor and
+    # camera until the reader explicitly navigates to the respondent.
+    selected=q("#floor-index").input_value()
+    prior=q("#floor-turn").inner_text()
     q("#team-agent").select_option("CHART")
     question="추세 판단의 반대 근거는?"
     q("#team-question").fill(question)
     asked=command("#team-ask button","consult","REVIEWED")
-    def latest_answer():
+    entry=asked["scene"]["entries"][-1]
+    stamp=datetime.fromtimestamp(entry["created_ms"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    saved=f'최근 저장 #{entry["seq"]} · 사용자 질문에 CHART 답변'
+    expect(recent).to_contain_text(saved)
+    expect(recent).to_contain_text(asked["scene"]["source"]+" · "+stamp)
+    expect(q("#floor-index")).to_have_value(selected)
+    assert q("#floor-turn").inner_text()==prior
+    expect(jump).to_have_attribute("aria-controls","floor-turn")
+    expect(jump).to_contain_text(f'#{entry["seq"]} CHART 답변 보기')
+    assert jump.evaluate("b=>b.getBoundingClientRect().height>=44 && b.scrollWidth<=b.clientWidth")
+    if not mobile:
+        expect(q("#research-caption")).to_contain_text(saved)
+        expect(q("#research-caption")).not_to_contain_text(question)
+        expect(q("#research-table")).to_have_attribute("aria-pressed","true")
+    screenshot("recent","#floor-recent")
+    if mobile:
+        jump.tap()
+    else:
+        jump.press("Enter")
+    expect(q("#floor-turn")).to_be_focused()
+    expect(q("#floor-activity")).to_contain_text(f'기록 #{entry["seq"]}')
+    expect(q("#floor-turn")).to_contain_text(question)
+    expect(q("#floor-turn")).to_contain_text("CHART → 사용자")
+    def latest_answer(reply):
         seat=q("#floor-agents [data-agent=CHART]")
         seat.tap()
         expect(seat.locator("small")).to_have_count(2)
@@ -210,22 +285,29 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#floor-latest")).to_contain_text("사용자 질문 답변")
         q("#floor-latest").press("Enter")
         expect(q("#floor-turn")).to_be_focused()
-        expect(q("#floor-index")).to_have_value(str(15+len(turns)))
-        expect(q("#floor-turn")).to_contain_text(question)
-        expect(q("#floor-activity")).to_contain_text(f'기록 #{asked["scene"]["entries"][-1]["seq"]}')
+        questions=reply["team"]["questions"]
+        expect(q("#floor-index")).to_have_value(str(15+len(turns)+len(questions)-1))
+        expect(q("#floor-turn")).to_contain_text(questions[-1]["question"])
+        expect(q("#floor-activity")).to_contain_text(f'기록 #{reply["scene"]["entries"][-1]["seq"]}')
         expect(q("#floor-pair")).to_be_hidden()
         expect(q("#floor-latest")).to_be_hidden()
         if not mobile and canvas.count():
             expect(q("#research-caption")).to_contain_text("CHART")
-    latest_answer()
+    latest_answer(asked)
     assert asked["scene"]["entries"][-1]["turns"][0]["target"]=="OWNER"
     screenshot("answer","#floor-position")
-    check_watch(page, base, asked, mobile)
+    following=check_watch(page, base, asked, mobile)
     command("#team-pause","pause","PAUSED")
     expect(q("#floor-phase")).to_contain_text("일시정지")
+    expect(recent).to_contain_text("회의 일시정지")
+    expect(jump).to_be_hidden()
     command("#team-resume","resume","REVIEWED")
+    expect(recent).to_contain_text("회의 재개")
+    expect(jump).to_be_hidden()
     command("#team-finish","finish","FINISHED")
     expect(q("#floor-phase")).to_contain_text("회의 종료")
+    expect(recent).to_contain_text("회의 종료")
+    expect(jump).to_be_hidden()
     if not mobile:
         expect(canvas).to_be_visible()
         q("#research-wide").tap()
@@ -248,7 +330,7 @@ def exercise(browser, base, samples, mobile, capture):
     q("#research-floor>summary").tap()
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(canvas).to_have_count(0)
-    latest_answer()
+    latest_answer(following)
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#private-floor")).to_be_empty()
     # A malformed presentation must leave the authenticated minutes and
@@ -269,22 +351,82 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#team-questions")).to_contain_text(question)
         expect(q("#risk-stop")).to_be_visible()
         q("#desk-close").tap()
+
+    def wrong_citation(events, team):
+        intact=scene(events,team)
+        reply=team["questions"][-1]
+        reply["answer"]="잘못 연결된 답변 의견 ID "+team["opinions"][0]["opinion_id"]
+        return intact
+
+    with patch("agents.analysis_desk_store.scene", side_effect=wrong_citation):
+        open_team()
+        expect(q("#private-floor")).to_contain_text("대조할 수 없습니다")
+        expect(q("#team-questions")).to_contain_text("답변과 원본 의견을 대조할 수 없습니다")
+        expect(q("#team-questions")).not_to_contain_text("잘못 연결된 답변")
+        expect(q("#team-questions")).to_contain_text(question)
+        expect(q("#risk-stop")).to_be_visible()
+        q("#desk-close").tap()
     open_team()
     expect(q("#research-floor")).to_have_count(1)
     expect(q("#private-floor")).not_to_contain_text("대조할 수 없습니다")
+    q("#research-floor>summary").tap()
+    if not mobile:
+        q("#research-3d").tap()
+        expect(canvas).to_be_visible()
+        original=canvas.element_handle()
+    # Hold the first worker calls at the boundary so a fast machine cannot
+    # finish before watch. The real isolated calculators still produce all
+    # opinions. Only the previous publication can be read during this time.
+    release=Event()
+    def gated(observation):
+        if not release.wait(18):
+            raise TimeoutError
+        return isolated(observation)
+
+    with patch("agents.analysis_team.isolated", new=gated):
+        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"]=="research",timeout=32000) as posted:
+            q("#desk-research").tap()
+            try:
+                expect(q("#team-work [data-state=RUNNING]")).to_have_count(4,timeout=10000)
+                expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
+                expect(q("#floor-work")).to_contain_text("저장 전")
+                expect(q("#floor-agents [data-work=RUNNING]")).to_have_count(4)
+                expect(q("#floor-agents [data-work=WAITING]")).to_have_count(11)
+                expect(q("#floor-recent")).to_contain_text("회의 종료")
+                expect(q("#floor-round")).to_contain_text(f'기록 #{first["team"]["seq"]}')
+                expect(q("#floor-turn")).to_contain_text(first["team"]["opinions"][0]["summary"])
+                if not mobile:
+                    assert original.evaluate("n=>n.isConnected")
+                    expect(q("#research-work")).to_contain_text("ATLAS 분석 중")
+                    expect(q("#research-work [data-work]")).to_have_count(4)
+                    screenshot("workers","#research-graphics")
+                else:
+                    assert not scripts
+                    screenshot("workers","#team-work")
+            finally:
+                release.set()
+        assert posted.value.ok and all(o["status"]!="ERROR" for o in posted.value.json()["team"]["opinions"])
+    expect(q("#team-work")).to_be_hidden()
+    expect(q("#team-work [data-agent],#floor-work,#research-work")).to_have_count(0)
+    expect(q("#floor-phase")).to_contain_text("의견 제출 완료")
+    expect(q("#research-floor")).to_have_js_property("open",False)
+    expect(canvas).to_have_count(0)
     assert not errors,errors
     print(width, 'private HTTP / 15 seats /',len(turns),'exchanges / question / pause / resume / finish / reload / clear',
+          'same-ms reply / held button / citation checks / 4 workers + 11 waiting',
           'WebKit text only' if mobile else 'WebGL loss and retry',flush=True)
     page.close()
 
 
 def run(csv=None, capture=None):
     samples=read_history(csv)[-TRAIN_BARS:] if csv else history(TRAIN_BARS)
-    research=Research(samples)
+    now=datetime.now(timezone.utc)
+    research=Research(samples,clock=lambda:now)
     with TemporaryDirectory() as folder, sync_playwright() as pw:
         with WorkspaceServer(("127.0.0.1",0),handler(research)) as server:
             base=f"http://127.0.0.1:{server.server_port}"
-            accounts=Accounts(Path(folder),base)
+            accounts=Accounts(Path(folder),base,clock=lambda:now.timestamp())
             server.RequestHandlerClass=handler(research,accounts,three_dir=Path(os.environ["THREE_DIR"]))
             Thread(target=server.serve_forever,daemon=True).start()
             try:

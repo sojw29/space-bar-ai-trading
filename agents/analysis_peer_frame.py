@@ -9,6 +9,7 @@ import sys
 from agents.analysis_peers import valid
 from agents.analysis_research_roles import ROLES, ResearchAgent
 from agents.analysis_sources import accepted
+from agents.analysis_team_activity import record_work
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents import analysis_team as team
 
@@ -119,6 +120,10 @@ def _worker(obs):
 
 
 def first_round(frozen, compute=_worker, names=None):
+    return record_work(frozen, compute, names, _dispatch)
+
+
+def _dispatch(frozen, compute, names):
     if "trades" not in frozen["inputs"]:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned

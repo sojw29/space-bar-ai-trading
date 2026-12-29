@@ -15,6 +15,7 @@ from agents import analysis_team_dialogue as dialogue
 from agents import analysis_team_instructions as instructions
 from agents import analysis_trade_review as trades
 from agents.analysis_desk_evidence import NAMES, discussion, run
+from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
 from agents.analysis_team_store import REQUEST_ID, TeamStore
@@ -200,6 +201,7 @@ class DeskStore:
         self.history = history
         self.accounts = accounts
         self.journal = TeamStore(accounts)
+        self.activity = Activity()
         self._export_slot = Lock()
 
     def _session(self, cookie):
@@ -228,8 +230,13 @@ class DeskStore:
         if body.get("owner", owner) != owner:
             raise PermissionError()
         if body["action"] == "watch":
-            return dict(owner=owner, paper_only=True, orders_enabled=False,
-                        **self.journal.watch(cookie, owner))
+            head = self.journal.watch(cookie, owner)
+            # Only a matching authenticated journal can observe a running
+            # calculation. No opinions or journal writes are part of this hint.
+            activity = self.activity.snapshot(owner, head["version"])
+            if activity is not None:
+                head["activity"] = activity
+            return dict(owner=owner, paper_only=True, orders_enabled=False, **head)
         if body["action"] in EXPORTS:
             # Limit full-journal scans without occupying the research worker,
             # a write transaction, or the protective actions' execution path.
@@ -293,7 +300,10 @@ class DeskStore:
                 check = book.validate_commit
             elif body["action"] in risk.ACTIONS:
                 data = risk.change(body, events, report, self.accounts.clock)
-            elif body["action"] in (*RESEARCH, *RECORDED):
+            elif body["action"] in ("research", "revise"):
+                with self.activity.track(owner, body):
+                    data = research(body, snapshot, events)
+            elif body["action"] in ("review", *RECORDED):
                 data = research(body, snapshot, events)
             else:
                 data = _analyze(body, snapshot, _active(events))

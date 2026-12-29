@@ -13,6 +13,28 @@ const text=v=>typeof v==='string' && v.trim().length>0
 const utc=n=>new Date(n).toISOString().slice(0,19).replace('T',' ')+' UTC'
 const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
 
+// Transient worker receipts are independent of the currently selected recording.
+// Project only role states. A returned calculation is not a verified opinion.
+export const workLabels=Object.freeze({WAITING:'대기',RUNNING:'분석 중',RETURNED:'계산 종료',ERROR:'계산 오류'})
+export function workState(info) {
+  if (!info || !['research','revise'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
+      !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles ||
+      Object.keys(info.roles).length!==roles.length) return null
+  const codes=roles.map(name=>Object.hasOwn(info.roles,name)?info.roles[name]:null)
+  if (!codes.every(code=>typeof code==='string' && Object.hasOwn(workLabels,code))) return null
+  const title=info.action==='research'?'새 분석':'재분석'
+  const counts=Object.entries(workLabels).map(([code,label])=>label+' '+codes.filter(c=>c===code).length).join(' · ')
+  const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>[name,codes[i]])))
+  return {codes,title,counts,workers,key:[info.action,info.source,info.close_ms,...codes].join('|'),
+    text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+utc(info.close_ms)+'\n'+counts+'\n계산이 끝난 의견은 검증과 저장 후 공개됩니다.'}
+}
+
+export function citedAnswer({answer,reference}) {
+  const suffix=' 의견 ID '+reference
+  return digest(reference) && text(answer) && answer.endsWith(suffix)?
+    answer.slice(0,-suffix.length).trimEnd():''
+}
+
 function timeline(scene,team,version) {
   const {seq,round,source,close_ms,frame_id,agents,entries}=scene
   check(positive(version) && positive(seq) && seq===team.seq && positive(round) && round<=4 && round===team.round &&
@@ -72,7 +94,7 @@ function timeline(scene,team,version) {
       const record=questions[answered++], turn=turns[0]
       check(!paused && turns.length===1 && turn.target==='OWNER' && references.get(turn.reference)===turn.speaker &&
         record.agent===turn.speaker && record.reference===turn.reference && record.created_ms===created_ms &&
-        text(record.question) && text(record.answer))
+        text(record.question) && citedAnswer(record))
       steps.push({entry,turn,record})
     } else {
       check(!turns.length && (kind==='FINISH' || kind===(paused?'RESUME':'PAUSE')))
@@ -87,6 +109,14 @@ function timeline(scene,team,version) {
 
 function activity(step) {
   return step.action?step.action+' → '+step.turn.target:kinds[step.entry.kind]
+}
+
+// A review or publication is a single commit. Only a consultation has a
+// single respondent. Its sequence distinguishes even same-millisecond saves.
+function savedLabel({seq,kind,turns}) {
+  const label=kind==='CONSULT'?'사용자 질문에 '+turns[0].speaker+' 답변':
+    kind==='REVIEW'?'상호 검토 · 발언 '+turns.length+'건':kinds[kind]
+  return '최근 저장 #'+seq+' · '+label
 }
 
 function add(parent,tag,id,value) {
@@ -147,14 +177,20 @@ function graphics(parent,listen,live,move) {
   function update(next) {
     frame=next
     if (!viewer || !live()) return
-    const {speaker,target,playing,index,total,phase,speakerState,citation,ballot}=frame
+    const {speaker,target,playing,index,total,phase,speakerState,citation,ballot,saved}=frame
     const who=target==='OWNER'?'사용자':target
     caption.replaceChildren()
-    add(caption,'b',null,speaker+(who?' → '+who:''))
+    add(caption,'b',null,'선택 · '+speaker+(who?' → '+who:''))
     add(caption,'small',null,'발언자 · '+speakerState+' · '+zones.get(speaker))
     add(caption,'small',null,citation)
     if (ballot) add(caption,'small',null,ballot)
     add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
+    add(caption,'small',null,saved)
+    if (frame.work) {
+      const work=add(caption,'small','research-work',frame.work)
+      add(work,'span',null,'책상 표시')
+      for (const [code,label] of Object.entries(workLabels)) add(work,'span',null,label).dataset.work=code
+    }
     try {viewer.update(frame)} catch {close(true)}
   }
   function focus(zoom) {
@@ -226,12 +262,13 @@ export function createResearchFloor(root,options={}) {
     if (current && current.scene.seq===scene.seq && current.scene.frame_id===scene.frame_id) {
       // Only an append to the same verified publication can retain the WebGL
       // context. A changed round starts collapsed, with no playback or camera.
-      const prior=current.scene
+      const prior=current.scene, previous=current.team
       if (prior.source!==scene.source || prior.close_ms!==scene.close_ms || prior.round!==scene.round ||
           prior.closes.some((n,i)=>n!==scene.closes[i]) ||
-          !prior.entries.every((e,i)=>e.seq===scene.entries[i]?.seq && e.kind===scene.entries[i].kind &&
-            e.created_ms===scene.entries[i].created_ms) ||
-          !prior.agents.every((a,i)=>a.reference===scene.agents[i].reference)) {
+          !prior.entries.every((e,i)=>JSON.stringify(e)===JSON.stringify(scene.entries[i])) ||
+          !previous.questions.every((q,i)=>JSON.stringify(q)===JSON.stringify(team.questions[i])) ||
+          JSON.stringify(previous.opinions)!==JSON.stringify(team.opinions) ||
+          previous.review && JSON.stringify(previous.review)!==JSON.stringify(team.review)) {
         clear()
         return false
       }
@@ -245,9 +282,15 @@ export function createResearchFloor(root,options={}) {
     const phaseLabel=add(summary,'span','floor-phase',phases[scene.phase])
     const body=add(panel,'div','floor-body')
     const controller=new AbortController()
-    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose}
+    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork}
     current=active
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
+    let work=null, syncWork=null
+    function setWork(next) {
+      if (work?.key===next?.key) return
+      work=next
+      if (live()) syncWork?.()
+    }
     const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
     function replace(next,records,revision,links) {
       // A journal append (e.g. a separate briefing) may leave the entire
@@ -282,6 +325,7 @@ export function createResearchFloor(root,options={}) {
       controls?.abort()
       controls=null
       refresh=null
+      syncWork=null
       body.replaceChildren()
       if (visible) {
         visible=false
@@ -303,12 +347,18 @@ export function createResearchFloor(root,options={}) {
         if (live()) handler()
       },{signal:controls.signal})
       const {seq,round,source,close_ms,frame_id}=scene
-      let agents,closes,ballot
+      let agents,closes,ballot,saved,displayed=-1
       add(body,'b','floor-round','기록 #'+seq+' · '+round+'차 · '+source+' BTC/USDT')
       add(body,'small',null,'기준 봉 마감 '+utc(close_ms))
       add(body,'p',null,'저장된 이번 회차 기록입니다. 서면 의견은 명단 순으로 표시하며 재생해도 실제 회의 상태는 바뀌지 않습니다.')
-      const recent=add(body,'small')
+      const recent=add(body,'div','floor-recent')
+      recent.setAttribute('role','status')
+      recent.setAttribute('aria-atomic','true')
+      const recentJump=jumpLink(body,'floor-recent-jump')
       const votesLabel=add(body,'small','floor-votes')
+      const workLabel=add(body,'small','floor-work')
+      workLabel.setAttribute('role','status')
+      workLabel.setAttribute('aria-atomic','true')
       if (canRender) office=graphics(body,listen,live,move)
       else add(body,'small','floor-text-only','이 서버에서는 3D 없이 발언을 선택하고 기록을 재생할 수 있습니다.')
       const position=add(body,'label','floor-position')
@@ -323,12 +373,9 @@ export function createResearchFloor(root,options={}) {
       card.tabIndex=-1
       card.setAttribute('aria-atomic','true')
       const links=add(body,'div','floor-links')
-      const pair=add(links,'button','floor-pair')
-      const latest=add(links,'button','floor-latest')
+      const pair=jumpLink(links,'floor-pair')
+      const latest=jumpLink(links,'floor-latest')
       const bySpeaker=new Map()
-      for (const link of [pair,latest]) link.setAttribute('aria-controls','floor-turn')
-      listen(pair,'click',()=>jump(steps[index].pair))
-      listen(latest,'click',()=>jump(bySpeaker.get(steps[index].turn.speaker)))
       const detail=add(links,'button','floor-detail')
       const sourceDetail=add(links,'button','floor-source')
       const seats=add(body,'div','floor-agents')
@@ -343,6 +390,29 @@ export function createResearchFloor(root,options={}) {
       })
       const seatLabels=buttons.map(button=>add(button,'small'))
       const seatVotes=buttons.map(button=>add(button,'small'))
+      const seatWork=buttons.map(button=>add(button,'span'))
+      let selectedFrame
+      function publish() {
+        if (!selectedFrame) return
+        const name=selectedFrame.speaker
+        const label=work?'저장 전 · '+work.title+' · '+name+' '+workLabels[work.codes[roles.indexOf(name)]]:''
+        const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers})
+        office?.update(frame)
+        if (live()) notify(frame)
+      }
+      // Never reselect a turn, change focus or restart playback on a status poll.
+      syncWork=()=>{
+        workLabel.hidden=!work
+        workLabel.textContent=work?.text || ''
+        for (const [i,button] of buttons.entries()) {
+          if (work) button.dataset.work=work.codes[i]
+          else delete button.dataset.work
+          seatWork[i].hidden=!work
+          seatWork[i].textContent=work?'저장 전 · '+workLabels[work.codes[i]]:''
+        }
+        publish()
+      }
+      syncWork()
       listen(prev,'click',()=>move(index-1))
       listen(next,'click',()=>move(index+1))
       listen(play,'click',()=>{
@@ -373,6 +443,26 @@ export function createResearchFloor(root,options={}) {
         card.focus({preventScroll:true})
         card.scrollIntoView({block:'nearest'})
       }
+      function jumpLink(parent,id) {
+        // An append can arrive between pointerdown and click (or Space
+        // down/up). Never retarget a button while it is being pressed.
+        let link=add(parent,'button',id), destination=null
+        return (i,label)=>{
+          if (destination===i) return
+          destination=i
+          const next=document.createElement('button')
+          next.type='button'
+          next.id=id
+          next.hidden=i===undefined
+          next.setAttribute('aria-controls','floor-turn')
+          if (!next.hidden) {
+            next.textContent=label
+            next.onclick=()=>{if (live() && link===next) jump(i)}
+          }
+          link.replaceWith(next)
+          link=next
+        }
+      }
       function advance() {
         const ticket=++generation
         if (index<steps.length-1) timer=setTimeout(()=>{
@@ -385,7 +475,7 @@ export function createResearchFloor(root,options={}) {
         paint()
       }
       function paint() {
-        const step=steps[index], {entry,turn,record}=step, playing=timer!==null
+        const step=steps[index], {entry,turn}=step, playing=timer!==null
         const {speaker,target,reference}=turn
         const agent=agents.find(a=>a.agent===speaker)
         const cited=agents.find(a=>a.reference===reference)
@@ -401,31 +491,35 @@ export function createResearchFloor(root,options={}) {
         position.textContent=(playing?'5초 간격 재생 중':'기록 선택')+' · '+(index+1)+' / '+steps.length
         select.selectedIndex=index
         const counterpart=steps[step.pair], recentIndex=bySpeaker.get(speaker)
-        pair.hidden=!counterpart
-        pair.textContent=counterpart?counterpart.action+' 보기 · '+counterpart.turn.speaker:''
-        latest.hidden=recentIndex===index
-        latest.textContent=latest.hidden?'':'최근 발언 · '+activity(steps[recentIndex])
+        pair(step.pair,counterpart && counterpart.action+' 보기 · '+counterpart.turn.speaker)
+        latest(recentIndex===index?undefined:recentIndex,'최근 발언 · '+activity(steps[recentIndex]))
         detail.textContent=speaker+' 분석 상세'
         sourceDetail.hidden=speaker===cited.agent
         sourceDetail.textContent=cited.agent+' 근거 보기'
         card.setAttribute('aria-live',playing?'off':'polite')
+        // Appends preserve the selected turn. Leave its text selection and
+        // screen-reader position intact while announcing the separate save.
+        if (displayed!==index) {
+          displayed=index
+          showCard(step,cited,speakerState,citation)
+        }
+        selectedFrame={phase:scene.phase,seq,round,source,close_ms,frame_id,agents,closes,selected:speaker,speaker,target,reference,
+          speakerState,citation,ballot,saved,kind:entry.kind,entry_seq:entry.seq,created_ms:entry.created_ms,index,total:steps.length,playing}
+        publish()
+      }
+      function showCard({entry,turn,record,action},cited,speakerState,citation) {
+        const {speaker,target,reference}=turn
         card.replaceChildren()
         add(card,'b',null,speaker+(target?' → '+(target==='OWNER'?'사용자':target):''))
-        const action=step.action?' · '+step.action:''
-        add(card,'small','floor-activity',kinds[entry.kind]+action+' · 기록 #'+entry.seq)
+        add(card,'small','floor-activity',kinds[entry.kind]+(action?' · '+action:'')+' · 기록 #'+entry.seq)
         add(card,'small',null,'저장 '+utc(entry.created_ms))
         if (entry.kind==='CONSULT') {
           add(card,'p',null,'질문 · '+record.question)
-          const suffix='의견 ID '+reference
-          speechText(card,record.answer.endsWith(suffix)?record.answer.slice(0,-suffix.length).trimEnd():record.answer)
+          speechText(card,citedAnswer(record))
         } else speechText(card,entry.kind==='REVIEW'?record.text:record.summary)
         if (speaker!==cited.agent) add(card,'small','floor-speaker','발언 '+speaker+' · '+speakerState)
         add(card,'small','floor-reference',citation+' · '+(cited.verifiable?'검증 가능':'검증 보류')+
           ' · '+reference.slice(0,12))
-        const frame=Object.freeze({phase:scene.phase,seq,round,source,close_ms,frame_id,agents,closes,selected:speaker,speaker,target,reference,
-          speakerState,citation,ballot,kind:entry.kind,entry_seq:entry.seq,created_ms:entry.created_ms,index,total:steps.length,playing})
-        office?.update(frame)
-        if (live()) notify(frame)
       }
       refresh=()=>{
         // Graphics receive no statements, questions, profile or journal data.
@@ -433,7 +527,12 @@ export function createResearchFloor(root,options={}) {
           Object.freeze({agent,agent_id,status,reference,verifiable,vote})))
         closes=Object.freeze(scene.closes.slice())
         const last=scene.entries.at(-1)
-        recent.textContent='최근 기록 · '+kinds[last.kind]+' · '+utc(last.created_ms)
+        saved=savedLabel(last)
+        recent.replaceChildren()
+        add(recent,'b',null,saved)
+        add(recent,'small',null,source+' · '+utc(last.created_ms))
+        if (last.kind==='CONSULT') recentJump(steps.length-1,'#'+last.seq+' '+last.turns[0].speaker+' 답변 보기')
+        else recentJump()
         const counts=Object.entries(votes).map(([code,label])=>label+' '+agents.filter(a=>a.vote===code).length)
         counts.push('집계 제외 '+agents.filter(a=>a.vote===null).length)
         ballot=team.review?counts.join(' · '):''
@@ -466,5 +565,5 @@ export function createResearchFloor(root,options={}) {
     }
     return true
   }
-  return {show,clear}
+  return {show,clear,activity(info){current?.setWork(workState(info))}}
 }

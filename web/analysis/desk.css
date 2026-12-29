@@ -37,6 +37,17 @@
 #team-sync-status{flex:1;min-width:0;font-variant-numeric:tabular-nums}
 #research-desk #team-sync[data-pending] small{color:#ffce87}
 #research-desk #team-sync-check{font-size:13px;flex:none}
+#team-work{margin:10px 0;padding:12px;background:#14253b;border:1px solid #365576;border-radius:12px;font-size:13px;word-break:keep-all}
+#work-title{display:block;text-wrap:balance}
+#team-work small{display:block}
+#research-desk #work-progress{font-variant-numeric:tabular-nums;color:var(--signal);margin-top:3px}
+#work-roles{display:grid;gap:4px;grid-template-columns:repeat(5,minmax(0,1fr));margin:10px 0}
+#work-roles>div{border:1px solid var(--line);border-radius:6px;text-align:center;padding:4px 0;background:#101d30;font-size:12px}
+#work-roles [data-state=RUNNING]{background:#134146;border-color:#458378}
+#work-roles [data-state=RUNNING] small{color:#95f6df}
+#work-roles [data-state=ERROR] small{color:#ffacb6}
+#work-roles [data-state=RETURNED] small{color:#b7d5ff}
+@media(max-width:540px){#work-roles{grid-template-columns:repeat(3,minmax(0,1fr))}}
 #desk-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:7px;margin:12px 0}
 #desk-controls button{padding:8px 4px;font-size:13px}
 #desk-controls button:last-child:not([hidden]):nth-child(odd),#desk-controls #desk-convene:not([hidden]){grid-column:1/-1}

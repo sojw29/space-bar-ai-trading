@@ -1,10 +1,14 @@
 """Authenticated version hints using a temporary ledger and in-memory HTTP bytes."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import copy_context
+from datetime import datetime
 from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event, Lock
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -12,6 +16,17 @@ from unittest.mock import Mock, patch
 from agents import analysis_team_store as journal
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
 from agents.analysis_app import handler
+from agents.analysis_peer_frame import calculate, first_round, frame
+from agents.analysis_team_activity import Activity
+from agents.analysis_team_roles import ROLES
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_source_frame import sample
+    from .test_paper_room_team_controls import report
+else:
+    from test_paper_room import candles
+    from test_paper_room_source_frame import sample
+    from test_paper_room_team_controls import report
 
 
 class TeamWatchTests(TestCase):
@@ -149,3 +164,154 @@ class TeamWatchTests(TestCase):
             with closing(sqlite3.connect(self.accounts.path)) as db, db:
                 db.execute("UPDATE team_events SET data='[]' WHERE seq=18")
             self.request(503)
+
+    def test_live_watch_does_not_hold_a_writer_or_outlive_an_emergency_stop(self):
+        desk = self.scheduler.desk
+        data = report(candles())
+        self.now = datetime.fromisoformat(data["asof"]).timestamp()
+        body = dict(action="research", owner=self.owner, expected=0, request_id="a"*32,
+                    source="BYBIT", close_ms=data["market"]["close_ms"], agent="ALL")
+        entered, release = Event(), Event()
+
+        def compute(obs):
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError
+            return calculate(obs)
+
+        with patch("agents.analysis_peer_frame.team.isolated", side_effect=compute), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(desk.handle, self.cookie, body, lambda: data)
+            try:
+                self.assertTrue(entered.wait(5))
+                active = self.request(200)["activity"]
+                self.assertEqual(set(active), {"action", "source", "close_ms", "roles"})
+                self.assertEqual(set(active["roles"]), set(ROLES))
+                self.assertIn("RUNNING", active["roles"].values())
+                self.assertIn("WAITING", active["roles"].values())
+                other, header = self.accounts.handle({"action": "create"}, "", None)
+                self.assertNotIn("activity", self.request(200, cookie=header.split(";")[0],
+                                                        body=dict(self.body, owner=other["id"])))
+                self.request(403, cookie=header.split(";")[0])
+                with self.assertRaisesRegex(OverflowError, "RESEARCH_BUSY"):
+                    desk.handle(self.cookie, dict(body, request_id="b"*32), lambda: data)
+                self.assertIn("activity", self.request(200))
+                stopped = desk.handle(self.cookie, dict(action="risk_stop", owner=self.owner,
+                                      expected=0, request_id="c"*32), None)
+                self.assertTrue(stopped["risk"]["halted"])
+                watch = self.request(200)
+                self.assertEqual(watch["version"], 1)
+                self.assertNotIn("activity", watch)
+                self.assertIsNotNone(desk.activity.snapshot(self.owner, 0))
+                self.accounts.handle({"action": "logout", "account": self.owner}, self.cookie, None)
+                self.request(403)
+            finally:
+                release.set()
+            with self.assertRaises(PermissionError):
+                pending.result(timeout=10)
+        self.assertIsNone(desk.activity.snapshot(self.owner, 0))
+        _, renewed = self.accounts.handle({"action": "login", "code": self.code}, "", None)
+        events = self.store.read(renewed.split(";")[0], self.owner)
+        self.assertEqual([e["kind"] for e in events], ["RISK_STOP"])
+
+
+class WorkStatusTests(TestCase):
+    def setUp(self):
+        self.activity = Activity()
+        self.market = report(candles())
+        self.body = dict(action="research", expected=2, source="BYBIT",
+                         close_ms=self.market["market"]["close_ms"], request_id="a"*32)
+
+    def snapshot(self):
+        return self.activity.snapshot("owner", 2)
+
+    def test_actual_worker_states_are_isolated_and_never_copy_the_request(self):
+        frozen = frame(self.market)
+        entered, release, counted = Event(), Event(), Lock()
+        started = set()
+
+        def compute(obs):
+            name = obs["agent"]
+            snap = self.snapshot()
+            with counted:
+                if snap and snap["roles"][name] == "RUNNING":
+                    started.add(name)
+                if len(started) == 4:
+                    entered.set()
+            if not release.wait(10):
+                raise TimeoutError
+            if name == "ATLAS":
+                raise ValueError("do not publish exception details")
+            if name == "NOVA":
+                return {}
+            return calculate(obs)
+
+        def work():
+            with self.activity.track("owner", self.body):
+                self.assertIsNone(self.snapshot())
+                rows = first_round(frozen, compute)
+                return rows, self.snapshot()
+
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(work)
+            try:
+                self.assertTrue(entered.wait(5))
+                snap = self.snapshot()
+                expected = dict.fromkeys(ROLES, "WAITING")
+                expected.update(dict.fromkeys(started, "RUNNING"))
+                self.assertEqual(snap, dict(action="research", source="BYBIT",
+                                            close_ms=frozen["close_ms"], roles=expected))
+                self.assertIsNone(self.activity.snapshot("owner", 3))
+                self.assertIsNone(self.activity.snapshot("other", 2))
+                self.assertIsNone(Activity().snapshot("owner", 2))
+                snap["roles"].clear()
+                with self.assertRaisesRegex(OverflowError, "RESEARCH_BUSY"):
+                    with self.activity.track("owner", self.body):
+                        first_round(frozen, calculate)
+                # An untracked calculation on another request cannot update
+                # this desk, even with the exact same candle and participants.
+                first_round(frozen, calculate)
+                self.assertEqual(self.snapshot()["roles"], expected)
+            finally:
+                release.set()
+            rows, finished = pending.result(timeout=10)
+        self.assertEqual(started, set(ROLES))
+        self.assertEqual({o["agent"] for o in rows if o["status"] == "ERROR"}, {"ATLAS", "NOVA"})
+        self.assertEqual(finished["roles"], dict(dict.fromkeys(ROLES, "RETURNED"), ATLAS="ERROR", NOVA="ERROR"))
+        self.assertIsNone(self.snapshot())
+
+    def test_skipped_replay_and_exception_cleanup(self):
+        frozen = frame(self.market)
+        with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
+            with self.activity.track("owner", self.body):
+                copied = copy_context()
+                first_round(frozen, calculate, ["CHART"])
+                self.assertIsNone(self.snapshot())
+                with patch("agents.analysis_peer_frame.team.first_round", side_effect=RuntimeError("dispatch failed")):
+                    first_round(frozen)
+        self.assertIsNone(self.snapshot())
+        copied.run(first_round, frozen, calculate)
+        self.assertIsNone(self.snapshot())
+
+    def test_failed_pool_submissions_are_not_left_waiting(self):
+        frozen = frame(self.market)
+        with self.activity.track("owner", self.body):
+            with patch.object(ThreadPoolExecutor, "submit", side_effect=RuntimeError):
+                results = first_round(frozen, calculate)
+            self.assertEqual([row["status"] for row in results], ["ERROR"]*15)
+            self.assertEqual(self.snapshot()["roles"], dict.fromkeys(ROLES, "ERROR"))
+        self.assertIsNone(self.snapshot())
+
+    def test_extended_isolated_opinions_are_unchanged_and_csv_revision_tracks(self):
+        extended = frame(dict(self.market, sources=sample(self.market)))
+        self.assertIn("trades", extended["inputs"])
+        expected = first_round(extended, calculate)
+        with self.activity.track("owner", self.body):
+            self.assertEqual(first_round(extended), expected)
+            self.assertEqual(self.snapshot()["roles"], dict.fromkeys(ROLES, "RETURNED"))
+        self.assertIsNone(self.snapshot())
+        historical = frame(dict(self.market, status="HISTORY"))
+        with self.activity.track("owner", dict(self.body, source="CSV", action="revise")):
+            self.assertEqual(first_round(historical, calculate), first_round(historical, calculate, tuple(ROLES)))
+            self.assertEqual(self.snapshot(), dict(action="revise", source="CSV", close_ms=historical["close_ms"],
+                                                   roles=dict.fromkeys(ROLES, "RETURNED")))
+        self.assertIsNone(self.snapshot())

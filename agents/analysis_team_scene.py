@@ -63,8 +63,13 @@ def _turns(event, initial, rows):
     _require(data["asof"] == initial["data"]["asof"])
     if kind == "CONSULT":
         name = data["agent"]
+        # All published replies end in the original opinion citation. Check
+        # that link without re-answering a historical question with new rules.
+        suffix = " 의견 ID " + rows[name]["opinion_id"]
+        answer = data["answer"]
         _require(data["reference"] == rows[name]["opinion_id"]
-                 and all(type(data[k]) is str and data[k].strip() for k in ("question", "answer")))
+                 and type(data["question"]) is str and data["question"].strip()
+                 and type(answer) is str and answer.endswith(suffix) and answer[:-len(suffix)].strip())
         return [dict(speaker=name, target="OWNER", reference=data["reference"])]
     return []
 

@@ -76,6 +76,29 @@ function structure(scene) {
   }
 }
 
+// Fixed to each desk, independent of a recorded speaker's seat or pose.
+// A single instanced mesh is hidden when no calculation is being observed.
+function deskLights(scene) {
+  const colors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277}
+  const strip=new THREE.InstancedMesh(new THREE.BoxGeometry(1.32,.12,.19),
+    new THREE.MeshBasicMaterial(),stations.length)
+  const part=new THREE.Object3D(), color=new THREE.Color()
+  stations.forEach(({desk:{x,z,yaw}},i)=>{
+    part.position.set(x+.18*Math.sin(yaw),1.53,z+.18*Math.cos(yaw))
+    part.rotation.y=yaw
+    part.updateMatrix()
+    strip.setMatrixAt(i,part.matrix)
+  })
+  strip.visible=false
+  scene.add(strip)
+  return workers=>{
+    strip.visible=!!workers
+    if (!workers) return
+    stations.forEach(({name},i)=>strip.setColorAt(i,color.setHex(colors[workers[name]])))
+    strip.instanceColor.needsUpdate=true
+  }
+}
+
 function monitor(scene) {
   const image=document.createElement('canvas')
   image.width=768
@@ -93,26 +116,28 @@ function monitor(scene) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
-  return ({phase,speaker,target,closes,speakerState,citation,ballot})=>{
+  return ({phase,speaker,target,closes,speakerState,citation,ballot,saved,work})=>{
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text('기록 · '+phaseLabel[phase]+'   /   발언자 · '+speakerState,'#9bbde2',42,46)
+    text('기록 · '+phaseLabel[phase]+'   /   선택한 발언자 · '+speakerState,'#9bbde2',42,46)
     text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',72,122)
     text(citation,'#ffdcad',43,180)
+    if (work) text(work,'#ffe394',37,225)
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
       for(const [i,v] of closes.entries()) {
-        const y=lo===hi?265:325-118*(v-lo)/(hi-lo)
+        const y=lo===hi?265:325-(work?80:118)*(v-lo)/(hi-lo)
         line.lineTo(24+i*720/44,y)
       }
       ctx.strokeStyle='#7bbcff'
       ctx.lineWidth=9
       ctx.lineJoin='round'
       ctx.stroke(line)
-      text('BTC  5분   '+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',53,397)
+      text('BTC  5분   '+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',48,382)
     }
-    text(ballot || '저장된 투표 없음','#ffd69d',46,484)
+    text(ballot || '저장된 투표 없음','#ffd69d',41,435)
+    text(saved,'#b7d5ff',40,488)
     map.needsUpdate=true
   }
 }
@@ -134,7 +159,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
   root.append(canvas)
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
-  let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint
+  let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
   let visible=!window.IntersectionObserver
@@ -256,6 +281,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
   }
   try {
     structure(scene)
+    lights=deskLights(scene)
     paint=monitor(scene)
     const shape=new THREE.RingGeometry(.51,.59,36)
     for(const [i,{name}] of stations.entries()) {
@@ -284,11 +310,14 @@ export function createResearchOffice(root,{onSelect,onError}) {
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        if (current && ['seq','frame_id','phase','speaker','target','speakerState','citation','ballot']
-          .every(k=>current[k]===frame[k])) return
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','citation','ballot','saved','work']
+          .some(k=>current[k]!==frame[k])
+        const relight=current?.workers!==frame.workers
+        if (!repaint && !relight) return
         if (!current || current.seq!==frame.seq) progress=0
         current=frame
-        paint(frame)
+        if (relight) lights(frame.workers)
+        if (repaint) paint(frame)
         last=performance.now()
         schedule()
       } catch {fail()}

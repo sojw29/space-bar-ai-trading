@@ -109,6 +109,22 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(self.current()["phase"], "FINISHED")
         self.assertTrue(all(e["created_ms"] == self.now for e in self.current()["entries"]))
 
+    def test_same_time_consults_require_each_respondents_original_citation_and_body(self):
+        self.command("research", self.market)
+        first = self.command("consult", agent="CHART", question="근거는?")
+        second = self.command("consult", agent="WHALE", question="근거는?")
+        self.assertEqual(self.events[1]["created_ms"], self.events[2]["created_ms"])
+        self.assertEqual([e["turns"][0]["speaker"] for e in self.current()["entries"][1:]],
+                         ["CHART", "WHALE"])
+        changed = deepcopy(self.events)
+        changed[1]["data"]["answer"], changed[2]["data"]["answer"] = second["answer"], first["answer"]
+        self.reject(changed)
+        for value in (second["answer"].replace(second["reference"], first["reference"]),
+                      "  의견 ID " + second["reference"], second["answer"][:-1]):
+            changed = deepcopy(self.events)
+            changed[2]["data"]["answer"] = value
+            self.reject(changed)
+
     def test_revision_and_repeated_identical_candle_reset_turns_without_reusing_prior_questions(self):
         self.command("research", self.market)
         self.command("consult", agent="DEVIL", question="PRIVATE_QUESTION")

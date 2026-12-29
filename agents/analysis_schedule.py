@@ -314,7 +314,13 @@ class Scheduler:
             raise ValueError("SCHEDULE_WAIT")
         _market(report, dict(source="BYBIT", close_ms=job.close), clock=self.accounts.clock)
         now = self._now()
-        topics, message, batch = prepare(job.config, meetings, report, events, now) if meetings else ([], "", [])
+        topics, message, batch = [], "", []
+        if meetings:
+            # The scheduler publishes an atomic batch. Expose only the
+            # worker states during its independent first round.
+            task = dict(action="research", expected=len(events), source="BYBIT", close_ms=job.close)
+            with self.desk.activity.track(job.owner, task):
+                topics, message, batch = prepare(job.config, meetings, report, events, now)
         if batch or catchup:
             # Only prior matured observations. Today's results never enter the
             # independently frozen opinions of this meeting.

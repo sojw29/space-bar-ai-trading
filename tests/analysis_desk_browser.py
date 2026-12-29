@@ -157,7 +157,8 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-tabs [value=team]")).to_have_attribute("aria-pressed", "true")
     expect(q("#desk-research")).to_be_enabled()
     expect(q("#desk-ask")).to_be_hidden()
-    with page.expect_response(lambda r:r.url.endswith("/api/desk"), timeout=32000) as response:
+    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="research", timeout=32000) as response:
         q("#desk-research").tap()
     assert response.value.ok
     team=response.value.json()["team"]
