@@ -5,8 +5,10 @@ from datetime import datetime
 from http.cookies import CookieError
 import re
 import sqlite3
+from threading import Lock
 
 from agents import analysis_audit as audit
+from agents import analysis_committee_archive as committees
 from agents import analysis_paper_session as personal
 from agents import analysis_risk_policy as risk
 from agents import analysis_team_dialogue as dialogue
@@ -36,8 +38,11 @@ def _validate(body):
         return
     if action in ("ask", "consult", "brief", "assist") and "question" in body:
         instructions.validate_text(body["question"])
-    if action == "assist":
-        if (body.keys() != {"action", "owner", "expected", "question"}
+    if action in ("assist", "archive"):
+        fields = {"action", "owner", "expected"}
+        if action == "assist":
+            fields.add("question")
+        if (body.keys() != fields
                 or type(body["owner"]) is not str
                 or type(body["expected"]) is not int or body["expected"] < 0):
             raise ValueError("DESK_REQUEST_INVALID")
@@ -184,6 +189,7 @@ class DeskStore:
         self.history = history
         self.accounts = accounts
         self.journal = TeamStore(accounts)
+        self._export_slot = Lock()
 
     def _session(self, cookie):
         # Resolve the owner for a cookie-only view. Never create a session,
@@ -210,6 +216,23 @@ class DeskStore:
         owner, expires, created = self._session(cookie)
         if body.get("owner", owner) != owner:
             raise PermissionError()
+        if body["action"] == "archive":
+            # Limit full-journal scans without occupying the research worker,
+            # a write transaction, or the protective actions' execution path.
+            self.accounts.session_window(expires, created)
+            if not self._export_slot.acquire(blocking=False):
+                raise OverflowError("RESEARCH_BUSY")
+            try:
+                events = self.journal.read(cookie, owner)
+                if body["expected"] != len(events):
+                    raise OverflowError("TEAM_VERSION_CONFLICT")
+                now = int(self.accounts.clock() * 1000)
+                archive = committees.archive(events, now)
+                self.journal.check_snapshot(cookie, owner, events, now)
+                return dict(archive=archive, owner=owner, version=len(events),
+                            paper_only=True, orders_enabled=False)
+            finally:
+                self._export_slot.release()
         events = self.journal.read(cookie, owner)
         if body["action"] == "assist":
             if body["expected"] != len(events):

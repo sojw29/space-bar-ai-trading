@@ -153,6 +153,23 @@ class TeamStore:
             window, _ = self._authorize(db, cookie, owner)
             return self._verified(db, owner, window)[0]
 
+    def check_snapshot(self, cookie, owner, events, asof_ms):
+        """Recheck the login and journal head after a potentially long export.
+
+        The initial read authenticated every event. Do not hold its transaction
+        open across replay or block a concurrent stop, logout or deletion.
+        """
+        uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
+            window, _ = self._authorize(db, cookie, owner)
+            head = db.execute("SELECT seq,digest FROM team_heads WHERE owner=?", (owner,)).fetchone()
+            if head != ((len(events), events[-1]["digest"]) if events else None):
+                raise OverflowError("TEAM_VERSION_CONFLICT")
+            if int(self.accounts.clock() * 1000) < asof_ms:
+                raise sqlite3.DatabaseError("TEAM_CLOCK_ROLLBACK")
+            self.accounts.session_window(*window)
+
     def append(self, cookie, owner, *, expected: int, request_id: str, kind: str, data: dict, check=None):
         """Compare against the last observed seq. Exact retries return the original event."""
         with self.accounts._writer() as (db, _):

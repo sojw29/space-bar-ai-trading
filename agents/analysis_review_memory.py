@@ -22,20 +22,24 @@ def _positive(number):
     return type(number) is int and 0 < number < 2**53
 
 
-def valid(row, cutoff):
-    """Recheck the compact shape independently on replay in the MEMORY worker."""
-    return (type(row) is dict and row.keys() == _FIELDS and row["kind"] == "REVIEW"
-            and row["source"] == "BYBIT" and row["symbol"] == "BTCUSDT"
+def _valid_review(row, cutoff):
+    return (row["kind"] == "REVIEW" and row["source"] == "BYBIT" and row["symbol"] == "BTCUSDT"
             and all(_positive(row[k]) for k in _NUMBERS)
             and row["initial_seq"] < row["seq"] < row["finish_seq"]
             and row["close_ms"] % I == 0
             and row["close_ms"] <= row["created_ms"] < row["close_ms"] + I
             and row["created_ms"] <= row["finished_ms"] < cutoff
-            and row["regime"] in _REGIMES.values() and row["current_regime"] in _REGIMES.values()
+            and row["regime"] in _REGIMES.values()
             and type(row["decision"]) is str and row["decision"] in _DECISIONS
             and type(row["shield_veto"]) is bool
             and (row["decision"] != "RISK_LIMIT" or row["shield_veto"])
             and (row["decision"] not in ("WAIT", "MORE_ANALYSIS") or not row["shield_veto"]))
+
+
+def valid(row, cutoff):
+    """Recheck the compact shape independently on replay in the MEMORY worker."""
+    return (type(row) is dict and row.keys() == _FIELDS
+            and row["current_regime"] in _REGIMES.values() and _valid_review(row, cutoff))
 
 
 def matches(row, audit):
@@ -54,38 +58,54 @@ def _regime(bars):
     return _REGIMES[direction]
 
 
-def _completed(group, indexed, current, cutoff):
+def _completed(group, indexed, cutoff):
+    """Return the last reviewed round, distinguishing omissions from broken links.
+
+    Ordinary research skips unusable context. An export needs to reject the
+    entire request on corrupt evidence instead of returning a partial file.
+    """
     from agents.analysis_audit_score import parse
     from agents.analysis_team_session import _Meeting
 
-    if group[-1]["kind"] != "FINISH" or group[0]["data"]["agent"] != "ALL":
+    if group[-1]["kind"] != "FINISH":
+        if any(e["kind"] == "FINISH" for e in group):
+            raise ValueError("AUDIT_MISMATCH")
         return None
+    if group[0]["data"]["agent"] != "ALL":
+        raise ValueError("AUDIT_MISMATCH")
     state, review = _Meeting(group[0]), None
     for event in group[1:]:
         kind, data = event["kind"], event["data"]
         if kind != "CONSULT" and data["agent"] != "ALL":
-            return None
-        if not _positive(data["previous_seq" if kind == "REVISE" else "initial_seq"]):
-            return None
+            raise ValueError("AUDIT_MISMATCH")
+        if (not _positive(data["close_ms"])
+                or not _positive(data["previous_seq" if kind == "REVISE" else "initial_seq"])):
+            raise ValueError("AUDIT_MISMATCH")
         state.apply(event)
         if kind == "REVIEW":
             review = event
         elif kind == "REVISE":
             review = None
     finish = group[-1]
-    if review is None or not state.finished or finish["data"]["asof"] != state.data["asof"]:
+    if not state.finished or finish["data"]["asof"] != state.data["asof"]:
+        raise ValueError("AUDIT_MISMATCH")
+    if review is None:
         return None
     # The audit parser validates the saved frame, every original reference,
     # any revision chain, the recorded votes and the policy at review time.
     meta, bars, _, origin, _ = parse(review, indexed)
-    if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT" or origin != state.item["seq"]:
+    if meta["status"] in ("ARCHIVE", "LATE"):
         return None
+    if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT" or origin != state.item["seq"]:
+        raise ValueError("AUDIT_MISMATCH")
     row = dict(kind="REVIEW", seq=review["seq"], initial_seq=origin, finish_seq=finish["seq"],
                created_ms=review["created_ms"], finished_ms=finish["created_ms"],
                source=meta["source"], symbol="BTCUSDT", close_ms=meta["close_ms"],
-               regime=_regime(bars), current_regime=current, decision=meta["decision"],
+               regime=_regime(bars), decision=meta["decision"],
                shield_veto=state.result["shield_veto"])
-    return row if valid(row, cutoff) else None
+    if not _valid_review(row, cutoff):
+        raise ValueError("AUDIT_MISMATCH")
+    return row
 
 
 def attach(frozen, events):
@@ -117,11 +137,11 @@ def attach(frozen, events):
     reviews = []
     for group in reversed(groups):
         try:
-            row = _completed(group, indexed, current, cutoff)
+            row = _completed(group, indexed, cutoff)
         except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
             continue
         if row:
-            reviews.append(row)
+            reviews.append(dict(row, current_regime=current))
             if len(reviews) == _LIMIT:
                 break
     if reviews:

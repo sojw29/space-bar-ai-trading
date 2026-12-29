@@ -144,7 +144,7 @@ class Scheduler:
             self._configure(cookie, body)
             body = {"action": "view"}
         result = self.desk.handle(cookie, body, self.research.report)
-        if body["action"] != "assist":
+        if body["action"] not in ("assist", "archive"):
             status = self.view(cookie, result["owner"])
             if any(h["seq"] and h["seq"]+2 > result["version"] for h in status["history"]):
                 # A worker committed between the two snapshots. Refresh only

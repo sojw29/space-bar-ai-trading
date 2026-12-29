@@ -170,11 +170,11 @@ function validPaper(book,version) {
       [h.quantity,h.price,h.fee].every(v=>Number.isFinite(v) && v>=0))
 }
 
-// This projection is also the downloadable document. Reject extra fields at
-// every level so that session details and raw evidence cannot enter a file.
+// Both downloads exclude session details and source documents at every level.
+const exact=(obj,keys)=>obj && typeof obj==='object' && !Array.isArray(obj) &&
+  Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
+const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
 function validAudit(audit,version) {
-  const exact=(obj,keys)=>obj && Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
-  const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
   const count=n=>Number.isSafeInteger(n) && n>=0
   const seq=n=>count(n) && n>0 && n<=version
   const stamp=n=>count(n) && n<=8640000000000000
@@ -233,6 +233,79 @@ function validAudit(audit,version) {
       (r.previous===null || sides.includes(r.previous)) && r.hit===correct(r.direction,item.change_pct) &&
       r.previous_hit===correct(r.previous,item.change_pct))
   })
+}
+
+const kstOffset=9*60*60*1000
+function validArchive(result,journal) {
+  const {version,owner,audit}=journal, interval=300000
+  const seq=n=>Number.isSafeInteger(n) && n>0 && n<=version
+  const stamp=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
+  if (!Number.isFinite(journal.session_expires) || !exact(result,['owner','version','paper_only','orders_enabled','archive']) ||
+      result.owner!==owner || result.version!==version || result.paper_only!==true || result.orders_enabled!==false)
+    return false
+  const doc=result.archive
+  if (!exact(doc,['format','asof_ms','total','items']) || doc.format!=='SPACE_BAR_COMMITTEE_V1' ||
+      !stamp(doc.asof_ms) || doc.asof_ms>=journal.session_expires*1000 || !Number.isSafeInteger(doc.total) ||
+      doc.total<audit.items.filter(e=>e.kind==='RESEARCH').length || doc.total>audit.total ||
+      !Array.isArray(doc.items) || doc.items.length>doc.total) return false
+  const fields=['seq','initial_seq','finish_seq','created_ms','finished_ms','close_ms','regime',
+    'decision','shield_veto','assessment']
+  const score=['audit_seq','recorded_ms','start_ms','end_ms','change_pct']
+  const meetings=new Set(), assessments=new Map()
+  for (const [i,r] of doc.items.entries()) {
+    if (!exact(r,fields) || ![r.initial_seq,r.seq,r.finish_seq].every(seq) ||
+        !(r.initial_seq<r.seq && r.seq<r.finish_seq) ||
+        ![r.close_ms,r.created_ms,r.finished_ms].every(stamp) || r.close_ms%interval!==0 ||
+        r.created_ms<r.close_ms || r.created_ms>=r.close_ms+interval ||
+        r.finished_ms<r.created_ms || r.finished_ms>doc.asof_ms ||
+        (i && (r.finish_seq>=doc.items[i-1].initial_seq || r.finished_ms>doc.items[i-1].created_ms)) ||
+        !code(regimes,r.regime) || !code(conclusions,r.decision) || typeof r.shield_veto!=='boolean' ||
+        (r.decision==='RISK_LIMIT' && !r.shield_veto) ||
+        (r.shield_veto && ['WAIT','MORE_ANALYSIS'].includes(r.decision))) return false
+    for (const n of [r.initial_seq,r.seq,r.finish_seq]) meetings.add(n)
+    const a=r.assessment
+    if (a!==null) {
+      if (!exact(a,score) || !seq(a.audit_seq) || a.audit_seq<=r.seq ||
+          ![a.start_ms,a.end_ms,a.recorded_ms].every(stamp) ||
+          a.start_ms!==r.close_ms+interval || a.end_ms!==a.start_ms+6*interval ||
+          a.recorded_ms<a.end_ms || a.recorded_ms>doc.asof_ms ||
+          (a.audit_seq<r.finish_seq?a.recorded_ms>r.finished_ms:a.recorded_ms<r.finished_ms) ||
+          !Number.isFinite(a.change_pct) || a.change_pct<=-100 ||
+          (assessments.has(a.audit_seq) && assessments.get(a.audit_seq)!==a.recorded_ms)) return false
+      assessments.set(a.audit_seq,a.recorded_ms)
+    }
+    // Older reviews need not be in the desk's last 30 entries.
+    const seen=audit.items.find(e=>e.seq===r.seq)
+    if (seen && (seen.kind!=='REVIEW' || seen.source!=='BYBIT' || seen.close_ms!==r.close_ms ||
+        seen.published_ms!==r.created_ms || seen.decision!==r.decision || (seen.status==='SCORED')!==(a!==null) ||
+        (a && (seen.regime!==r.regime || score.some(k=>seen[k]!==a[k]))))) return false
+  }
+  return !Array.from(assessments.keys()).some(n=>meetings.has(n))
+}
+
+const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
+function archiveText(doc) {
+  const clock=ms=>new Date(ms).toISOString().replace('T',' ').replace('Z','')
+  const at=ms=>clock(ms+kstOffset)+' KST ('+clock(ms)+' UTC)'
+  const count=doc.items.length
+  const lines=['SPACE BAR · 15인 종료 회의 보관본','Bybit BTCUSDT · 5분봉 · 내 계정 전 기간 · 최근 종료순',
+    '조회 기준 '+at(doc.asof_ms),'전체 회의 '+doc.total+'건 · 수록 '+count+'건 · 제외 '+(doc.total-count)+'건',
+    archiveScope,'재분석한 회의는 마지막 검토만 수록합니다. 원본 번호는 해당 회차의 독립 분석 기록입니다.',
+    '검토 게시 다음 5분 경계부터 6개 확정봉의 첫 시가와 마지막 종가를 비교합니다.',
+    '가격 변화는 매매 손익이나 예측 적중을 뜻하지 않습니다. 평가 없음은 이 검토에 연결된 평가가 없다는 뜻입니다.',
+    '개인 보관용 평문입니다. 발언 원문과 계정 정보는 제외했습니다. 이 파일로 기록이나 접근 권한을 복원할 수 없습니다.']
+  for (const r of doc.items) {
+    lines.push('', '원본 #'+r.initial_seq+' · 검토 #'+r.seq+' · 종료 #'+r.finish_seq,
+      '결론 · '+conclusions[r.decision]+' · '+regimes[r.regime]+' · SHIELD 거부권 '+(r.shield_veto?'발동':'미발동'),
+      '기준 봉 마감 '+at(r.close_ms),'검토 게시 '+at(r.created_ms),'회의 종료 '+at(r.finished_ms))
+    const a=r.assessment
+    if (!a) {lines.push('평가 없음');continue}
+    const delta=a.change_pct
+    lines.push('평가 #'+a.audit_seq+' · 기록 '+at(a.recorded_ms),
+      '평가 시작 '+at(a.start_ms),'평가 종료 '+at(a.end_ms),
+      '6개 확정봉 가격 변화 '+(delta>0?'+':'')+delta+'%')
+  }
+  return lines.join('\r\n')+'\r\n'
 }
 
 function validRisk(risk,version) {
@@ -734,9 +807,33 @@ export function createDesk({time,decision,refresh}) {
       floorRoot.textContent='저장된 회의와 재생 정보를 대조할 수 없습니다. 아래 회의록을 확인하거나 데스크를 다시 여세요.'
     }
   }
-  let auditData=null, auditZone=''
+  let auditData=null, auditZone='', archiveTask=null
+  const archiveButton=$('archive-save'), archiveStatus=$('archive-status'), archiveRefresh=$('archive-refresh')
+  function archiveNotice(message='',retry=false) {
+    archiveStatus.textContent=message
+    archiveStatus.toggleAttribute('data-error',retry)
+    archiveRefresh.hidden=!retry
+  }
+  function archiveAllowed() {
+    return tab==='team' && !op && !access && dialog.open && !document.hidden && data.sandbox &&
+      !auditPanel.hidden && auditPanel.open && journal?.audit && journal.audit===auditData
+  }
+  function resetArchive() {
+    archiveTask?.abort()
+    archiveTask=null
+    archiveNotice()
+    archiveButton.disabled=true
+  }
+  auditPanel.ontoggle=()=>{
+    if (!auditPanel.open) resetArchive()
+    else archiveButton.disabled=!!archiveTask || !archiveAllowed()
+  }
+  archiveRefresh.onclick=event=>{
+    if (event.isTrusted && !archiveTask && !archiveRefresh.hidden && archiveAllowed()) send('view')
+  }
   function hideAudit() {
     if (auditPanel.hidden) return
+    resetArchive()
     auditPanel.hidden=true
     auditPanel.open=$('audit-breakdown').open=false
     auditData=null
@@ -811,6 +908,7 @@ export function createDesk({time,decision,refresh}) {
   }
   function drawAudit() {
     const audit=journal?.audit
+    if (auditData && (op || auditData!==audit)) resetArchive()
     if (tab==='team' && journal?.audit_error==='AUDIT_MISMATCH') {
       if (auditData) hideAudit()
       auditPanel.hidden=false
@@ -828,8 +926,10 @@ export function createDesk({time,decision,refresh}) {
     $('audit-guide').textContent=!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
       !audit.pending?'새로 평가할 회의가 없습니다.':!paperCurrent()?'최신 Bybit 시세가 필요합니다.':
       due?'성과 평가를 누르면 마감된 기록을 최대 24건까지 검증해 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
-    if (auditData===audit && auditZone===$('zone').textContent) return
+    const unchanged=auditData===audit && auditZone===$('zone').textContent
     auditData=audit
+    archiveButton.disabled=!!archiveTask || !archiveAllowed()
+    if (unchanged) return
     auditZone=$('zone').textContent
     $('audit-status').textContent='평가 '+audit.scored+' · 대기 '+audit.pending
     auditStats(audit)
@@ -1712,14 +1812,69 @@ export function createDesk({time,decision,refresh}) {
     } finally {clearTimeout(timer)}
   }
   setInterval(signedIn,30000)
-  function saveJson(doc,filename) {
-    const url=URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)],{type:'application/json'}))
+  function saveFile(contents,type,filename) {
+    const url=URL.createObjectURL(new Blob([contents],{type}))
     const link=add(document.body,'a')
     link.href=url
     link.download=filename
     link.click()
     link.remove()
     setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+  function saveJson(doc,filename) {
+    saveFile(JSON.stringify(doc,null,2),'application/json',filename)
+  }
+  // This read is disposable. A desk command (including an emergency stop)
+  // cancels it immediately instead of queuing behind a whole-history export.
+  archiveButton.onclick=async event=>{
+    if (!event.isTrusted || archiveTask || !archiveAllowed()) return
+    const current=journal, task=new AbortController()
+    const active=()=>archiveTask===task && journal===current && archiveAllowed()
+    archiveTask=task
+    archiveButton.disabled=true
+    archiveNotice('종료 회의와 평가 기록을 대조하고 있습니다.')
+    const timeout=setTimeout(()=>task.abort(),30000)
+    try {
+      if (!await signedIn() || !active() || task.signal.aborted) return
+      const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:task.signal,
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'archive',owner:current.owner,expected:current.version})})
+      if (!active()) return
+      if (response.status===403 || response.status===401) return close()
+      if (response.status===409 || response.status===400) {
+        const body=await response.text()
+        if (!active()) return
+        if (response.status===409 && !body.trim())
+          return archiveNotice('저장 중단 · 개인 기록이 변경되었습니다. 새로고침 후 다시 저장하세요.',true)
+        const reason=JSON.parse(body)?.reason
+        if (response.status===409 && reason==='RESEARCH_BUSY')
+          return archiveNotice('저장 중단 · 다른 조회가 진행 중입니다. 잠시 후 다시 시도하세요.',true)
+        if (response.status===400 && reason==='AUDIT_MISMATCH')
+          return archiveNotice('저장 중단 · 서버의 회의 및 평가 기록 검증에 실패했습니다. 개인 기록을 새로고침하세요.',true)
+      }
+      if (!response.ok) throw Error()
+      const result=await response.json()
+      if (!active()) return
+      if (!validArchive(result,current)) throw Error()
+      if (!await signedIn() || !active()) return
+      if (task.signal.aborted) throw Error()
+      const doc=result.archive, count=doc.items.length
+      if (!count) {
+        archiveNotice('저장할 종료 회의가 없습니다. '+(doc.total?'전체 '+doc.total+'건 제외 · '+archiveScope:
+          '15인 연구를 시작하고 의장 검토 후 회의를 종료하세요.'))
+        return
+      }
+      saveFile(archiveText(doc),'text/plain;charset=utf-8','space-bar-committee-v'+current.version+'.txt')
+      archiveNotice('종료 회의 '+count+'건 · 제외 '+(doc.total-count)+'건 · TXT 저장 요청 완료')
+    } catch {
+      if (active()) archiveNotice('저장 실패 · 연결과 기록을 확인할 수 없습니다. 개인 기록을 새로고침한 뒤 다시 시도하세요.',true)
+    } finally {
+      clearTimeout(timeout)
+      if (archiveTask===task) {
+        archiveTask=null
+        archiveButton.disabled=!archiveAllowed()
+      }
+    }
   }
   $('team-export').onclick=async()=>{
     if (!teamAllowed('export') || !await signedIn() || !teamAllowed('export')) return

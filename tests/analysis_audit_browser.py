@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from agents import analysis_audit
+from agents import analysis_audit, analysis_committee_archive
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
@@ -50,6 +50,31 @@ def exercise(browser, mobile, folder):
         panel = q("#team-audit")
         run = q("#audit-run")
         items = q("#audit-items > details")
+        save = q("#archive-save")
+        archive_status = q("#archive-status")
+
+        def export_summary(current, *, assessed):
+            version = current["version"]
+            with page.expect_download() as download, page.expect_response(
+                    lambda r: r.url.endswith("/api/desk") and r.request.post_data_json["action"] == "archive") as reply:
+                save.tap()
+            assert reply.value.request.post_data_json == dict(action="archive", owner=current["owner"], expected=version)
+            assert reply.value.ok and reply.value.headers["cache-control"] == "no-store"
+            record, = reply.value.json()["archive"]["items"]
+            expect(archive_status).to_contain_text("종료 회의 1건 · 제외 1건")
+            assert download.value.suggested_filename == f"space-bar-committee-v{version}.txt"
+            text = download.value.path().read_text(encoding="utf-8")
+            assert current["owner"] not in text and "request_id" not in text and "frame" not in text
+            assert "SHIELD" in text and "손익" in text and "적중" in text
+            assert f'검토 #{record["seq"]} · 종료 #{record["finish_seq"]}' in text
+            assert f'검토 #{initial_review}' not in text
+            if assessed:
+                score = next(e for e in current["audit"]["items"] if e["seq"] == record["seq"])
+                assert score["status"] == "SCORED" and record["assessment"]["audit_seq"] == score["audit_seq"]
+                assert f'평가 #{score["audit_seq"]}' in text and f'{score["change_pct"]}%' in text
+            else:
+                assert record["assessment"] is None and "평가 없음" in text and "평가 #" not in text
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
         def monitor(req):
             if req.url.endswith("/api/desk") and req.post_data_json["action"] == "audit":
@@ -99,7 +124,7 @@ def exercise(browser, mobile, folder):
             expect(items.first).to_have_attribute("data-status", "PENDING")
             expect(run).to_be_disabled()
             command("research")
-            command("review")
+            initial_review = command("review")["version"]
             advance(1)
             reopen()
             revised = command("revise", "#team-revise")
@@ -157,8 +182,43 @@ def exercise(browser, mobile, folder):
             doc = json.loads(download.value.path().read_bytes())
             assert doc == audit and data["owner"] not in json.dumps(doc)
             assert len(audits) == 2
+
+            # An earlier scored review cannot stand in for the unreviewed revision.
+            command("finish", "#team-finish")
+            reopen()
+            save.tap()
+            expect(archive_status).to_contain_text("저장할 종료 회의가 없습니다")
+            command("research")
+            command("review")
+            finished = command("finish", "#team-finish")
+            reopen()
+            export_summary(finished, assessed=False)
+            advance(16)
+            reopen()
+            final = command("audit", "#audit-run")
+            reopen()
+            export_summary(final, assessed=True)
+            downloads = []
+            page.on("download", lambda item: downloads.append(item))
+            original = analysis_committee_archive.archive
+
+            def damaged_archive(events, stamp):
+                result = original(events, stamp)
+                result["items"][0]["assessment"]["end_ms"] += 1
+                return result
+
+            with patch.object(analysis_committee_archive, "archive", side_effect=damaged_archive):
+                save.tap()
+                expect(archive_status).to_contain_text("저장 실패")
+                expect(q("#risk-stop")).to_be_enabled()
+            with patch.object(analysis_committee_archive, "archive", side_effect=OverflowError("TEAM_VERSION_CONFLICT")):
+                save.tap()
+                expect(archive_status).to_contain_text("저장 중단")
+                expect(q("#archive-refresh")).to_be_visible()
+            assert not downloads
             page.evaluate("window.dispatchEvent(new Event('offline'))")
             expect(panel).to_be_hidden()
+            expect(archive_status).to_be_empty()
             expect(items).to_have_count(0)
             expect(q("#audit-agents")).to_be_empty()
 
@@ -168,7 +228,9 @@ def exercise(browser, mobile, folder):
 
             def invalid_projection(events, now):
                 result = summary(events, now)
-                result["items"][0]["rows"][0]["reference"] = '<img src=x onerror="window.injected=true">'
+                # A final chair review intentionally has no analyst rows.
+                record = next(e for e in result["items"] if e.get("rows"))
+                record["rows"][0]["reference"] = '<img src=x onerror="window.injected=true">'
                 return result
 
             page.reload()
@@ -181,11 +243,13 @@ def exercise(browser, mobile, folder):
                 q("#team-audit > summary").tap()
                 expect(run).to_be_disabled()
                 expect(q("#audit-export")).to_be_disabled()
+                expect(save).to_be_disabled()
                 expect(q("#risk-stop")).to_be_enabled()
                 expect(items).to_have_count(0)
                 q("#desk-close").tap()
             assert not page.evaluate("window.injected") and not errors, errors
-            print("WebKit 320" if mobile else "Chromium desktop", "audit, revisions, overlap, stale, export, tamper OK")
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "audit, revisions, overlap, stale, export, committee TXT, tamper OK")
         finally:
             page.close()
             server.shutdown()

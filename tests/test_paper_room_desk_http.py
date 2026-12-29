@@ -1,4 +1,5 @@
 """Loopback HTTP integration for the private desk. No external data providers."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, redirect_stderr
 from datetime import datetime, timezone
 from http.client import HTTPConnection
@@ -7,11 +8,12 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
 from agents.analysis_accounts import Accounts, SESSION_TTL
+from agents import analysis_committee_archive as committees
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_schedule_timing import DEFAULTS
@@ -86,9 +88,84 @@ class DeskHTTPTests(unittest.TestCase):
                 self.assertIsNone(response.getheader("Set-Cookie"))
             if path == "/api/desk":
                 self.assertIsNone(response.getheader("Content-Encoding"))
-            if status not in (200, 400) and not (status == 409 and raw == b'{"reason":"SCHEDULE_CONFLICT"}'):
+            if status not in (200, 400) and not (status == 409 and raw in (
+                    b'{"reason":"SCHEDULE_CONFLICT"}', b'{"reason":"RESEARCH_BUSY"}')):
                 self.assertEqual(raw, b"")
             return json.loads(raw) if raw else None, response.headers
+
+    def test_archive_is_an_owner_scoped_read_with_no_scheduler_or_private_inputs(self):
+        self.request(200, self.ask)
+        before = self.request(200, dict(action="view"))[0]
+        body = dict(action="archive", owner=self.owner, expected=1)
+        token = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        for headers in ({"Cookie": None}, {"Cookie": token}, {"Origin": "https://invalid.example"},
+                        {"Sec-Fetch-Site": "cross-site"}, {"Cookie": token + "; " + self.cookie}):
+            self.request(403, body, headers=headers)
+        self.request(403, body, extra=[("Cookie", token)])
+        self.request(403, dict(body, owner="another"))
+        self.request(409, dict(body, expected=0))
+        for more in (dict(request_id="a"*32), dict(expected=True), dict(expected=-1),
+                     dict(items=[]), dict(question="조회"), dict(now=1)):
+            self.request(400, dict(body, **more))
+        with patch.object(self, "report", side_effect=AssertionError):
+            result = self.request(200, body)[0]
+        self.assertEqual(result, dict(owner=self.owner, version=1, paper_only=True, orders_enabled=False,
+                                      archive=dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=int(self.now * 1000),
+                                                   total=0, items=[])))
+        self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        self.assertNotIn(self.owner, self.access.getvalue())
+        with patch.object(committees, "archive", side_effect=ValueError("AUDIT_MISMATCH")):
+            self.assertEqual(self.request(400, body)[0], {"reason": "AUDIT_MISMATCH"})
+        self.assertEqual(self.request(200, body)[0], result)
+        with closing(sqlite3.connect(self.accounts.path)) as db, db:
+            db.execute("UPDATE team_events SET data='{}'")
+        self.request(503, body)
+
+    def test_archive_rechecks_revocation_and_clock_after_processing(self):
+        body = dict(action="archive", owner=self.owner, expected=0)
+        original, now = committees.archive, self.now
+
+        def move_clock(events, stamp):
+            self.now = now + delta
+            return original(events, stamp)
+
+        for delta, status in ((-1, 503), (SESSION_TTL, 403)):
+            self.now = now
+            with patch.object(committees, "archive", side_effect=move_clock):
+                self.request(status, body)
+        self.now = now
+
+        def logout(events, stamp):
+            self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+            return original(events, stamp)
+
+        with patch.object(committees, "archive", side_effect=logout):
+            self.request(403, body)
+        self.request(403, body)
+
+    def test_archive_does_not_block_protective_stop_or_return_an_outdated_record(self):
+        body = dict(action="archive", owner=self.owner, expected=0)
+        original, started, release = committees.archive, Event(), Event()
+
+        def replay(events, stamp):
+            started.set()
+            release.wait(4)
+            return original(events, stamp)
+
+        with patch.object(committees, "archive", side_effect=replay), ThreadPoolExecutor(1) as pool:
+            saving = pool.submit(self.request, 409, body)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.request(409, body)[0], {"reason": "RESEARCH_BUSY"})
+                stopped, _ = self.request(200, dict(body, action="risk_stop", request_id="d"*32))
+                self.assertTrue(stopped["risk"]["halted"])
+                self.assertFalse(saving.done())
+            finally:
+                release.set()
+            self.assertIsNone(saving.result()[0])
+        refreshed = self.request(200, dict(body, expected=1))[0]
+        self.assertEqual(refreshed["version"], 1)
+        self.assertEqual(self.request(200, dict(action="view"))[0], stopped)
 
     def test_schedule_requires_session_owner_origin_live_worker_and_revision(self):
         config = dict(DEFAULTS, morning="06:15")
