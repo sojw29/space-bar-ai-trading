@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {createResearchFloor} from './research-floor.js'
+import {createResearchFloor,speechText} from './research-floor.js'
 import {createSchedule} from './schedule.js'
 
 const $=id=>document.getElementById(id)
@@ -717,19 +717,6 @@ function add(parent,tag,text,cls) {
   if (cls) node.className=cls
   parent.append(node)
   return node
-}
-function speechText(parent,text) {
-  const body=add(parent,'p')
-  if (typeof text!=='string') return
-  // Keep the exact, searchable text while grouping each quantity with its unit.
-  const amount=/(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?/g
-  let start=0
-  for (const match of text.matchAll(amount)) {
-    body.append(text.slice(start,match.index))
-    add(body,'span',match[0],'answer-amount')
-    start=match.index+match[0].length
-  }
-  body.append(text.slice(start))
 }
 function answerText(parent,{answer,reference}) {
   const suffix='의견 ID '+reference

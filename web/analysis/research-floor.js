@@ -98,6 +98,20 @@ function add(parent,tag,id,value) {
   return node
 }
 
+export function speechText(parent,text) {
+  const body=add(parent,'p')
+  if (typeof text!=='string') return
+  // Keep the exact, searchable text while grouping each quantity with its unit.
+  const amount=/(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST\.?|(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?)/g
+  let start=0
+  for (const match of text.matchAll(amount)) {
+    body.append(text.slice(start,match.index))
+    add(body,'span',null,match[0]).className='answer-amount'
+    start=match.index+match[0].length
+  }
+  body.append(text.slice(start))
+}
+
 // The text controls remain usable without WebGL, including while an import
 // is pending. No renderer module or context is requested until a direct click.
 function graphics(parent,listen,live,move) {
@@ -394,8 +408,8 @@ export function createResearchFloor(root,options={}) {
         if (entry.kind==='CONSULT') {
           add(card,'p',null,'질문 · '+record.question)
           const suffix='의견 ID '+reference
-          add(card,'p',null,record.answer.endsWith(suffix)?record.answer.slice(0,-suffix.length).trimEnd():record.answer)
-        } else add(card,'p',null,entry.kind==='REVIEW'?record.text:record.summary)
+          speechText(card,record.answer.endsWith(suffix)?record.answer.slice(0,-suffix.length).trimEnd():record.answer)
+        } else speechText(card,entry.kind==='REVIEW'?record.text:record.summary)
         if (speaker!==cited.agent) add(card,'small','floor-speaker','발언 '+speaker+' · '+speakerState)
         add(card,'small','floor-reference',citation+' · '+(cited.verifiable?'검증 가능':'검증 보류')+
           ' · '+reference.slice(0,12))

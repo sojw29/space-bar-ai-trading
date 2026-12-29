@@ -291,6 +291,13 @@ def exercise(browser, mobile, folder, capture=None):
                             q("#floor-pair").tap()
                         expect(q("#floor-activity")).to_contain_text(f'{action} · 기록 #{event["seq"]}')
                         expect(q("#floor-turn")).to_contain_text(turns[index]["text"])
+                        assert q("#floor-turn p").text_content()==turns[index]["text"]
+                        if index==j:
+                            units=q("#floor-turn .answer-amount")
+                            expect(units).to_have_count(4)
+                            assert all(part in token for token,part in zip(
+                                units.all_text_contents(),("체결량","잔량","매수 수수료","KST"),strict=True))
+                            assert units.evaluate_all("ns=>ns.every(n=>n.scrollWidth<=n.clientWidth)")
                         expect(q("#floor-reference")).to_contain_text(reference[:12])
                         expect(q("#floor-pair")).to_contain_text(turns[index]["target"])
                         assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
