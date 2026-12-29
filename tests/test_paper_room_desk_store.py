@@ -6,12 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents.analysis_app import SAFETY, market_view
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_desk_store import DeskStore
+from agents.analysis_team import calculate, first_round
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 if __package__:
     from .test_paper_room import candles
@@ -108,6 +109,34 @@ class DeskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
             self.execute("submit", 2)
         self.assertIsNone(self.view()["active"])
+
+    def test_recall_projects_only_a_saved_research_or_revision_at_its_own_cutoff(self):
+        def current():
+            return self.report(status="CURRENT", source="BYBIT")
+
+        def local(frozen, compute=calculate, names=None):
+            return first_round(frozen, compute, names)
+
+        with patch("agents.analysis_team_session.first_round", local):
+            for i, action in enumerate(("research", "review", "revise", "finish")):
+                self.market = market_view(candles(200 + int(i >= 2)))
+                self.close = self.market["close_ms"]
+                self.now = self.close / 1000 + 21
+                self.store.handle(self.cookie, self.command(action, i, source="BYBIT"), current)
+        self.store = DeskStore(self.accounts)
+        before = self.view()
+        body = dict(action="recall", expected=4, owner=self.owner)
+        for seq, count in ((1, 200), (3, 201)):
+            result = self.store.handle(self.cookie, dict(body, round_seq=seq), None)
+            recall = result["recall"]
+            self.assertEqual(recall["round_seq"], seq)
+            self.assertEqual(recall["cutoff_ms"], market_view(candles(count))["close_ms"])
+            self.assertEqual(recall["archive"]["asof_ms"], recall["cutoff_ms"] - 1)
+            self.assertFalse(recall["archive"]["items"])
+        for seq in (2, 4, 5):
+            with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
+                self.store.handle(self.cookie, dict(body, round_seq=seq), None)
+        self.assertEqual(self.view(), before)
 
     def test_closed_candle_and_venue_scope_are_mandatory(self):
         # BYBIT may have been enabled but still be displaying the CSV archive.

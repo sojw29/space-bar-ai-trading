@@ -29,7 +29,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review", "order_review", "audit_history")
+EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "recall")
 
 
 def _validate(body):
@@ -49,6 +49,10 @@ def _validate(body):
         fields = {"action", "owner", "expected"}
         if action == "assist":
             fields.add("question")
+        if action == "recall":
+            fields.add("round_seq")
+            if type(body.get("round_seq")) is not int or not 0 < body["round_seq"] < 2**53:
+                raise ValueError("DESK_REQUEST_INVALID")
         if (body.keys() != fields
                 or type(body["owner"]) is not str
                 or type(body["expected"]) is not int or body["expected"] < 0):
@@ -239,9 +243,13 @@ class DeskStore:
                 now = int(self.accounts.clock() * 1000)
                 key = body["action"]
                 render = {"archive": committees.archive, "trade_review": trades.review,
-                          "order_review": trades.order_review, "audit_history": audit.audit_history}
-                result = render[key](events, now)
-                self.journal.check_snapshot(cookie, owner, events, now)
+                          "order_review": trades.order_review, "audit_history": audit.audit_history,
+                          "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"])}
+                try:
+                    result = render[key](events, now)
+                finally:
+                    # Even availability errors must not disclose a round after revocation.
+                    self.journal.check_snapshot(cookie, owner, events, now)
                 return {key: result, "owner": owner, "version": len(events),
                         "paper_only": True, "orders_enabled": False}
             finally:

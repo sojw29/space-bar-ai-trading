@@ -5,16 +5,19 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
-from agents.analysis_committee_archive import archive
+from agents.analysis_committee_archive import archive, recall
+from agents.analysis_team import frame as base_frame, identity
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 if __package__:
     from .test_paper_room import candles
     from .test_paper_room_review_memory import _append, _local, completed
     from .test_paper_room_team_controls import report
+    from .test_paper_room_trade_review import _Tape
 else:
     from test_paper_room import candles
     from test_paper_room_review_memory import _append, _local, completed
     from test_paper_room_team_controls import report
+    from test_paper_room_trade_review import _Tape
 
 
 def repeat(events, group):
@@ -128,6 +131,146 @@ class CommitteeArchiveTests(unittest.TestCase):
         frozen = session.frame(report(candles(66)), events=events)
         self.assertEqual(len(frozen["inputs"]["memory"]), 100)
         self.assertEqual(frozen["inputs"]["memory"][0]["finish_seq"], 6)
+        _append(events, report(candles(66)), "research")
+        prior = recall(events, self.now, 304)
+        self.assertEqual(prior["memory_count"], 100)
+        self.assertEqual(prior["included"], list(range(302, 2, -3)))
+        self.assertEqual(prior["assessed"], [])
+        self.assertEqual(prior["archive"]["items"], output["items"])
+
+    def test_recall_frozen_membership_at_research_and_revision_without_later_results(self):
+        events = deepcopy(self.closed)
+        _append(events, report(candles(66)), "research", "review")
+        _append(events, report(candles(72)), "audit")
+        _append(events, report(candles(73)), "revise", "consult", "review", "finish")
+        now = events[-1]["created_ms"]
+        saved = deepcopy(events)
+        cutoff = events[3]["data"]["close_ms"]
+        initial = recall(events, now, 4)
+        self.assertEqual(initial, dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=4,
+                         cutoff_ms=cutoff, regime="UP", memory_count=1, included=[2], assessed=[],
+                         archive=archive(self.closed, cutoff-1)))
+        revised = recall(events, now, 7)
+        self.assertEqual((revised["included"], revised["assessed"], revised["memory_count"]), ([2], [2], 3))
+        self.assertEqual(revised["archive"], archive(events[:6], revised["cutoff_ms"]-1))
+        self.assertEqual(revised["archive"]["items"][0]["assessment"]["audit_seq"], 6)
+        self.assertEqual(events, saved)
+        self.assertEqual(recall(events[:4]+[None], now, 4), initial)
+        revised["archive"]["items"][0]["assessment"]["change_pct"] += 1
+        self.assertEqual(events, saved)
+        public = json.dumps(initial, ensure_ascii=False) + json.dumps(revised, ensure_ascii=False)
+        for secret in ("PRIVATE", "question", "owner", "request_id", "opinions", "digest", "bars", "votes"):
+            self.assertNotIn(secret, public)
+
+    def test_recall_strictly_before_finish_or_assessment_cutoff(self):
+        market = report(candles(72))
+        cutoff = market["market"]["close_ms"]
+        for offset in (0, 1):
+            events = deepcopy(self.audited)
+            events[-1]["created_ms"] = events[-1]["data"]["asof_ms"] = cutoff + offset
+            _append(events, market, "research")
+            prior = recall(events, self.now, 5)
+            self.assertEqual((prior["included"], prior["assessed"]), ([2], []))
+            self.assertIsNone(prior["archive"]["items"][0]["assessment"])
+            events = deepcopy(self.closed)
+            events[-1]["created_ms"] = cutoff + offset
+            _append(events, market, "research")
+            prior = recall(events, self.now, 4)
+            self.assertEqual((prior["memory_count"], prior["included"], prior["archive"]["items"]), (0, [], []))
+
+    def test_recall_no_retroactive_membership_and_no_substitute_for_exact_audit(self):
+        for prefix, count in ((self.closed, 0), (self.audited, 2)):
+            events = deepcopy(prefix)
+            with patch.object(session, "frame", new=base_frame):
+                _append(events, report(candles(74)), "research")
+            prior = recall(events, events[-1]["created_ms"], len(events))
+            self.assertEqual((prior["memory_count"], prior["included"]), (count, []))
+            # A saved price audit does not prove the review itself was in memory.
+            self.assertEqual(prior["assessed"], [2] if count else [])
+            self.assertEqual(prior["archive"]["items"][0]["seq"], 2)
+        events = deepcopy(self.audited)
+        events[-1]["data"]["records"] = events[-1]["data"]["records"][:1]
+        _append(events, report(candles(74)), "research")
+        prior = recall(events, events[-1]["created_ms"], 5)
+        self.assertEqual((prior["memory_count"], prior["included"], prior["assessed"]), (2, [2], []))
+
+    def test_recall_preserves_older_review_without_audit_input(self):
+        events = deepcopy(self.closed)
+        _append(events, report(candles(73)), "research")
+        # An older publication can have the review but no audit projection.
+        frozen = events[-1]
+        newer = [*self.audited, dict(frozen, seq=5)]
+        prior = recall(newer, frozen["created_ms"], 5)
+        self.assertEqual((prior["memory_count"], prior["included"], prior["assessed"]), (1, [2], []))
+        self.assertEqual(prior["archive"]["items"][0]["assessment"]["audit_seq"], 4)
+
+    def test_recall_counts_but_never_exports_private_order_or_settlement(self):
+        tape = _Tape()
+        tape.buy()
+        tape.exit()
+        tape.audit()
+        _append(tape.events, report(candles(65)), "research", "review", "finish")
+        _append(tape.events, report(candles(66)), "research")
+        now = tape.events[-1]["created_ms"]
+        prior = recall(tape.events, now, 10)
+        self.assertEqual((prior["memory_count"], prior["included"], prior["assessed"]), (3, [8], []))
+        for secret in ("PAPER", "quantity", "fees", "net", "submission", "entry_order", "outcome"):
+            self.assertNotIn(secret, json.dumps(prior))
+        for path, key in (("outcome", "net"), ("entry_order", "fees")):
+            broken = deepcopy(tape.events)
+            data = broken[-1]["data"]
+            frozen = data["frame"]
+            frozen["inputs"]["memory"][0][path][key] += .25
+            frozen["id"] = identity({k: v for k, v in frozen.items() if k != "id"})
+            data["opinions"] = _local(frozen)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                recall(broken, now, 10)
+
+    def test_recall_ineligible_invalid_and_unavailable_ids(self):
+        for seq in (True, 0, -1, 1.0, "1", 2, 3, 4, 5):
+            with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
+                recall(self.audited, self.now, seq)
+        event = deepcopy(self.closed[0])
+        event["created_ms"] += I
+        with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
+            recall([event], self.now, 1)
+        other = dict(report(candles(65)), status="HISTORY", source="CSV")
+        body = dict(action="research", agent="ALL", source="CSV", close_ms=other["market"]["close_ms"])
+        with patch.object(session, "first_round", new=_local):
+            event["data"] = session.research(body, other, [])
+        with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
+            recall([event], self.now, 1)
+        for now in (True, 0, self.closed[0]["created_ms"] - 1):
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                recall(self.closed, now, 1)
+        broken = deepcopy(self.closed)
+        broken[0]["data"]["frame"]["id"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            recall(broken, self.now, 1)
+
+    def test_recall_rechecks_sealed_memory_against_authoritative_receipts(self):
+        events = deepcopy(self.audited)
+        _append(events, report(candles(74)), "research")
+        now = events[-1]["created_ms"]
+        for mutation in (lambda rows: rows[0].update(current_regime="DOWN"),
+                         lambda rows: rows[0].update(shield_veto=False),
+                         lambda rows: rows[0].update(finish_seq=4),
+                         lambda rows: rows[2].update(subject_seq=1),
+                         lambda rows: rows[2].update(change_pct=20.),
+                         lambda rows: rows.insert(0, rows[0]),
+                         lambda rows: rows.reverse()):
+            broken = deepcopy(events)
+            data = broken[-1]["data"]
+            frozen = data["frame"]
+            mutation(frozen["inputs"]["memory"])
+            # Valid local IDs alone cannot prove the represented membership.
+            frozen["id"] = identity({k: v for k, v in frozen.items() if k != "id"})
+            data["opinions"] = _local(frozen)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                recall(broken, now, 5)
+        events[-2]["data"]["records"][-1]["digest"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            recall(events, now, 5)
 
     def test_same_owner_stop_survives_missing_ledger(self):
         market = report(candles(65))

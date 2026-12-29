@@ -19,6 +19,7 @@ from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
+from test_paper_room_review_memory import _append as append_research
 
 
 def exercise(browser, mobile, folder, capture=None):
@@ -175,6 +176,170 @@ def exercise(browser, mobile, folder, capture=None):
             expect(history_status).to_be_empty()
             expect(history_export).to_be_hidden()
             expect(q("#history-nav")).to_be_hidden()
+            return current
+
+        def check_recall(earlier, revision, reviewed, audit_seq):
+            session, = [c for c in page.context.cookies(base) if c["name"] == accounts.name]
+            cookie = accounts.name + "=" + session["value"]
+            owner = earlier["owner"]
+            store = DeskStore(accounts)
+            events = store.journal.read(cookie, owner)
+            first = len(events) + 1
+            snapshot = app.report()
+            # Compute ten same-close committees in-process, then persist each
+            # event through the authenticated ledger at the original clock.
+            for _ in range(10):
+                append_research(events, snapshot, "research", "review", "finish")
+            for event in events[first-1:]:
+                seq = event["seq"]
+                store.journal.append(cookie, owner, expected=seq-1, request_id=f"{seq:032x}",
+                                     kind=event["kind"], data=event["data"])
+            advance(17)
+            latest = len(events) + 1
+            current = store.handle(cookie, dict(action="research", owner=owner, expected=latest-1,
+                                   request_id=f"{latest:032x}", agent="ALL", source="BYBIT",
+                                   close_ms=app.report()["market"]["close_ms"]), app.report)
+            frozen = store.journal.read(cookie, owner)
+            assert current["version"] == len(frozen) == latest
+            field, read = q("#recall-round"), q("#recall-read")
+            status, rows = q("#recall-status"), q("#recall-items > li")
+            filters, export = q("#recall-filter"), q("#recall-save")
+
+            def select_filter(value):
+                with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                          r.request.post_data_json["action"] == "check_session") as checked:
+                    filters.select_option(value)
+                response = checked.value
+                assert response.request.post_data_json == dict(action="check_session", account=owner)
+                assert response.ok and response.json()["signed_in"] is True
+
+            def lookup(seq, button=read, code=200):
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "recall") as reply:
+                    button.tap()
+                response = reply.value
+                assert response.request.post_data_json == dict(action="recall", owner=owner,
+                                                               expected=latest, round_seq=seq)
+                assert response.status == code and response.headers["cache-control"] == "no-store"
+                if code == 400:
+                    assert response.json() == dict(reason="RECALL_UNAVAILABLE")
+                    return
+                body = response.json()
+                assert body["owner"] == owner and body["version"] == latest
+                assert body["paper_only"] and not body["orders_enabled"]
+                doc = body["recall"]
+                assert doc["format"] == "SPACE_BAR_RECALL_V1" and doc["round_seq"] == seq
+                assert doc["asof_ms"] == int(clock[0].timestamp()*1000)
+                cutoff = frozen[seq-1]["data"]["frame"]["close_ms"]
+                assert doc["cutoff_ms"] == cutoff == doc["archive"]["asof_ms"] + 1
+                for row in doc["archive"]["items"]:
+                    assert row["seq"] < seq and row["finished_ms"] < cutoff
+                    assert not row["assessment"] or row["assessment"]["recorded_ms"] < cutoff
+                return doc
+
+            reopen()
+            q("#recall-panel > summary").tap()
+            expect(field).to_have_value(str(latest))
+            doc = lookup(latest)
+            ids = [first+1+3*i for i in reversed(range(10))] + [reviewed]
+            assert [row["seq"] for row in doc["archive"]["items"]] == ids
+            assert sorted(doc["included"]) == sorted(ids) and doc["assessed"] == [reviewed]
+            expect(rows).to_have_count(10)
+            expect(q("#recall-prev")).to_be_disabled()
+            expect(q("#recall-count")).to_contain_text("11건 · 1 / 2")
+            for i, seq in enumerate(ids[:10]):
+                expect(rows.nth(i)).to_contain_text(f"회의 #{seq} ·")
+                expect(rows.nth(i)).to_contain_text("당시 입력 포함")
+            capture_history("recall", status)
+            select_filter("outside")
+            expect(rows).to_have_count(0)
+            expect(q("#recall-nav")).to_be_hidden()
+            select_filter("regime")
+            matched = [r for r in doc["archive"]["items"] if r["regime"] == doc["regime"]]
+            expect(rows).to_have_count(min(10, len(matched)))
+            select_filter("input")
+            q("#recall-next").tap()
+            expect(rows).to_have_count(1)
+            expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
+            expect(rows.first).to_contain_text(f"평가 #{audit_seq} ·")
+            expect(q("#recall-next")).to_be_disabled()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("recall-assessed", status)
+            with page.expect_download() as download:
+                assert lookup(latest, export) == doc
+            assert download.value.suggested_filename == f"space-bar-recall-{latest}-v{latest}.txt"
+            raw = download.value.path().read_text(encoding="utf-8")
+            assert f"분석 #{latest}" in raw and f"평가 #{audit_seq}" in raw and "당시 입력 포함" in raw
+            assert raw.count("검토 #") == 11 and not any(s in raw for s in (owner, "request_id", "question", "frame"))
+            q("#recall-prev").tap()
+            expect(rows).to_have_count(10)
+
+            # Even an audit already committed before this analysis was unknown
+            # at its cutoff. Later same-close meetings must stay absent too.
+            read_history(current, history_button)
+            card = q(f'#history-items > details[data-seq="{first}"]')
+            card.locator("summary").tap()
+            past = lookup(first, card.locator(".recall-link"))
+            prior, = past["archive"]["items"]
+            assert prior["seq"] == reviewed and prior["assessment"] is None and not past["assessed"]
+            expect(field).to_have_value(str(first))
+            expect(rows).to_have_count(1)
+            expect(rows.first).not_to_contain_text("평가 #")
+            capture_history("recall-cutoff", status)
+            field.fill(str(revision))
+            expect(rows).to_have_count(0)
+            assert not lookup(revision)["archive"]["items"]
+            expect(status).to_contain_text("종료 회의 0건")
+            expect(export).to_be_hidden()
+            field.fill("0")
+            read.tap()
+            expect(status).to_contain_text("기록 번호를 확인하세요")
+            field.fill(str(reviewed))
+            lookup(reviewed, code=400)
+            expect(status).to_contain_text("이 번호로는 당시 기록을 조회할 수 없습니다")
+            field.fill(str(latest))
+            assert lookup(latest) == doc
+            expect(rows).to_have_count(10)
+            count = len(downloads)
+            original = analysis_committee_archive.recall
+
+            def tamper(events, now, round_seq):
+                data = original(events, now, round_seq)
+                data["archive"]["items"][-1]["assessment"]["recorded_ms"] = data["cutoff_ms"]
+                return data
+
+            with patch.object(analysis_committee_archive, "recall", side_effect=tamper):
+                export.tap()
+                expect(status).to_contain_text("저장 실패")
+                expect(rows).to_have_count(0)
+                expect(export).to_be_hidden()
+                expect(q("#risk-stop")).to_be_enabled()
+            assert len(downloads) == count
+
+            # A Korean navigation request must open the exact earlier cutoff,
+            # without carrying the question to the protected recall endpoint.
+            q("#desk-tabs [value=detail]").tap()
+            question = f"분석 #{first} 당시 회의 기록을 보여줘"
+            q("#desk-question").fill(question)
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "assist") as route:
+                assert lookup(first, q("#desk-assist")) == past
+            assert route.value.request.post_data_json == dict(action="assist", owner=owner,
+                                                              expected=latest, question=question)
+            assert route.value.json()["suggestion"] == dict(view="RECALL", seq=first)
+            expect(field).to_have_value(str(first))
+            expect(rows.first).to_be_visible()
+            expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
+            expect(rows.first).not_to_contain_text("평가 #")
+            assert len(downloads) == count
+            page.evaluate("window.dispatchEvent(new Event('offline'))")
+            expect(panel).to_be_hidden()
+            expect(status).to_be_empty()
+            expect(field).to_have_value("")
+            expect(rows).to_have_count(0)
+            assert store.journal.read(cookie, owner) == frozen
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "11 committee recalls, cutoff, session-checked filters, paging, TXT, tamper, assist, no writes and offline OK")
 
         def export_summary(current, *, assessed):
             version = current["version"]
@@ -424,7 +589,8 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#risk-stop")).to_be_enabled()
                 expect(items).to_have_count(0)
                 q("#desk-close").tap()
-            check_history(final)
+            current = check_history(final)
+            check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop",
                   "audit, revisions, overlap, stale, conflict isolation and recovery, committee TXT, 36 records, paging, full JSON, tamper and offline OK")

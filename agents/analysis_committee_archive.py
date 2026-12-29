@@ -6,13 +6,14 @@ This is a report, not an importable ledger or an authorization document.
 from agents.analysis_audit import recorded
 from agents.analysis_audit_score import parse
 from agents.analysis_audit_stats import project
-from agents.analysis_review_memory import _ACTIONS, _completed, _positive, matches
-from agents.analysis_team import canonical
+from agents.analysis_review_memory import _ACTIONS, _LIMIT, _completed, _positive, _regime, matches
+from agents.analysis_team import _attach_outcome, canonical
 from agents.analysis_team_review import review
 
 
 _FIELDS = ("seq", "initial_seq", "finish_seq", "created_ms", "finished_ms",
            "close_ms", "regime", "decision", "shield_veto")
+_ERRORS = (LookupError, ValueError, TypeError, AttributeError, ArithmeticError, OSError, RecursionError)
 
 
 def _require(condition):
@@ -58,8 +59,7 @@ def _item(row, audit):
     return item
 
 
-def archive(events, now):
-    """Export all verified current Bybit reviews as of now (inclusive UTC ms)."""
+def _archive(events, now):
     try:
         _require(type(events) in (list, tuple) and _positive(now))
         indexed, groups = _groups(events, now)
@@ -69,7 +69,7 @@ def archive(events, now):
         scored = recorded(events)
         audits = {r["subject_seq"]: r for r in project(scored, cutoff)}
         _require(len(audits) == len(scored))
-        items = []
+        items, reviews = [], {}
         for group in reversed(groups):
             row = _completed(group, indexed, cutoff)
             if row is not None:
@@ -81,6 +81,110 @@ def archive(events, now):
                             _require(parse(event, indexed)[0]["status"] != "INVALID")
                         _check_minutes(event, indexed)
                 items.append(_item(row, audits.get(row["seq"])))
-        return dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=now, total=len(groups), items=items)
-    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, IndexError, OSError, RecursionError):
+                reviews[row["seq"]] = row
+        result = dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=now, total=len(groups), items=items)
+        return result, reviews, audits
+    except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
+
+
+def archive(events, now):
+    """Export all verified current Bybit reviews as of now (inclusive UTC ms)."""
+    return _archive(events, now)[0]
+
+
+def _submission(row, prefix, cutoff, entries):
+    """Match optional paper context without adding fields to pre-upgrade memories."""
+    event = prefix[row["seq"]-1]
+    data = event["data"]
+    decision = data["rows"]["COMMANDER"]["decision"]
+    _require(event["kind"] == "SUBMIT" and data["symbol"] == "BTCUSDT" and data["source"] == "BYBIT"
+             and _positive(data["close_ms"]) and data["close_ms"] <= event["created_ms"]
+             and decision in ("LONG", "SHORT", "WAIT"))
+    expected = dict(kind="SUBMIT", seq=event["seq"], created_ms=event["created_ms"],
+                    symbol="BTCUSDT", source="BYBIT", close_ms=data["close_ms"], decision=decision)
+    if "entry_order" in row:
+        expected["entry_order"] = entries[event["seq"]]
+    if "outcome" in row:
+        seq = row["outcome"]["sync_seq"]
+        _require(_positive(seq) and data["status"] == "CURRENT" and prefix[seq-1]["kind"] == "PAPER_SYNC")
+        _attach_outcome(prefix[seq-1], {event["seq"]: expected}, cutoff)
+    return expected
+
+
+def _membership(memory, prefix, cutoff, regime, reviews, audits):
+    _require(type(memory) is list and len(memory) <= _LIMIT)
+    entries = {}
+    if any("entry_order" in row for row in memory):
+        from agents.analysis_trade_review import entry_receipts
+        entries = entry_receipts(prefix, cutoff)
+    included, assessed = set(), set()
+    last = (0, 0, 0)
+    for row in memory:
+        _require(type(row) is dict and _positive(row["seq"]))
+        if row["kind"] == "REVIEW":
+            expected = dict(reviews[row["seq"]], current_regime=regime)
+            included.add(row["seq"])
+        elif row["kind"] == "AUDIT":
+            expected = audits[row["subject_seq"]]
+            if expected["subject_kind"] == "REVIEW":
+                assessed.add(expected["subject_seq"])
+        else:
+            _require(row["kind"] == "SUBMIT")
+            expected = _submission(row, prefix, cutoff, entries)
+        _require(canonical(row) == canonical(expected))
+        # attach() orders completed reviews at their finish, not their vote.
+        key = (row.get("finished_ms", row["created_ms"]), row.get("finish_seq", row["seq"]),
+               row.get("subject_seq", 0))
+        _require(last < key)
+        last = key
+    # A later audit can survive the 100-row cap after the review itself has
+    # fallen out. Keep the two memberships independent. _item has verified
+    # that each audit belongs to that exact review, not a same-close sibling.
+    return ([seq for seq in reviews if seq in included],
+            [seq for seq in reviews if seq in assessed])
+
+
+def _recall(events, now, round_seq):
+    _require(type(events) in (list, tuple) and _positive(now))
+    if not _positive(round_seq) or round_seq > len(events):
+        return None
+    event = events[round_seq-1]
+    if event["kind"] not in ("RESEARCH", "REVISE"):
+        return None
+    indexed, groups = _groups(events[:round_seq], now)
+    meta, bars, _, _, _ = parse(event, indexed)
+    _require(meta["status"] != "INVALID" and event["data"]["agent"] == "ALL")
+    if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT":
+        return None
+    if event["kind"] == "REVISE":
+        # An open meeting is absent from the archive. Check the preceding
+        # ballot and the revision transition independently of its later finish.
+        from agents.analysis_team_session import _Meeting
+        state = _Meeting(groups[-1][0])
+        for link in groups[-1][1:]:
+            state.apply(link)
+            if link["kind"] == "REVIEW":
+                _require(parse(link, indexed)[0]["status"] != "INVALID")
+                _check_minutes(link, indexed)
+    frozen = event["data"]["frame"]
+    cutoff = min(frozen["close_ms"], frozen["asof_ms"])
+    prefix = [e for e in events[:round_seq-1] if e["created_ms"] < cutoff]
+    result, reviews, audits = _archive(prefix, cutoff-1)
+    regime = _regime(bars)
+    memory = frozen["inputs"].get("memory", [])
+    included, assessed = _membership(memory, prefix, cutoff, regime, reviews, audits)
+    return dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
+                cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
+                included=included, assessed=assessed, archive=result)
+
+
+def recall(events, now, round_seq):
+    """Reconstruct what was available before a saved round's cutoff, not its later results."""
+    try:
+        result = _recall(events, now, round_seq)
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
+    if result is None:
+        raise ValueError("RECALL_UNAVAILABLE")
+    return result

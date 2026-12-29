@@ -72,6 +72,19 @@ def _order_lookup(text):
     return None
 
 
+def _recall_lookup(question):
+    """Match a single explicit research ID. Never join space-separated numbers."""
+    query = re.fullmatch(
+        r"(?:15인\s*)?(?:(?:독립|재)\s*)?분석\s*"
+        r"(?:(번호\s*#?|#)\s*)?([1-9][0-9]{0,8})\s*(번)?\s*"
+        r"당시(?:의)?\s*(?:회의(?:\s*기록)?|기억)(?:을|를)?\s*"
+        r"(?:(?:보여|알려)\s*(?:줘|주세요)|확인(?:해\s*(?:줘|주세요))?)?",
+        question.rstrip(".!。?？"))
+    if query and (query[1] or query[3]):
+        return dict(view="RECALL", seq=int(query[2]))
+    return None
+
+
 def route(question, *, provider: TopicClassifier | None = None):
     """Return a navigation suggestion. This function cannot submit a command."""
     validate_text(question)
@@ -92,7 +105,7 @@ def route(question, *, provider: TopicClassifier | None = None):
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
                   or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
         return dict(view="NO_MARKET")
-    lookup = _order_lookup(text.rstrip("?？"))
+    lookup = _order_lookup(text.rstrip("?？")) or _recall_lookup(q)
     if lookup:
         return lookup
     named = set(_ROLES.findall(q))

@@ -128,6 +128,30 @@ class Instructions(TestCase):
         route("시장을 분석하는 CHART에게 물어봐.", provider=classifier)
         classifier.classify.assert_not_called()
 
+    def test_recall_requires_one_explicit_research_number_and_a_historical_request(self):
+        provider = Mock()
+        for question, seq in (("분석 #7 당시 회의 보여줘", 7), ("독립 분석 7번 당시 회의", 7),
+                              ("재분석 #9 당시 기억 알려줘", 9), ("15인 분석 #7 당시 회의 기록", 7),
+                              ("15인 독립 분석 번호 18 당시의 회의 기록을 보여 주세요.", 18),
+                              ("재분석 번호 #22번 당시 기억을 확인해줘?", 22),
+                              ("분석#999999999당시회의", 999999999)):
+            with self.subTest(question=question):
+                self.assertEqual(route(question, provider=provider), dict(view="RECALL", seq=seq))
+        provider.classify.assert_not_called()
+        for question in ("분석 당시 회의", "분석 7 당시 회의", "분석 #0 당시 회의", "분석 07번 당시 기억",
+                         "분석 #7.1 당시 회의", "분석 #-7 당시 회의", "분석 #٧ 당시 회의",
+                         "분석 #1000000000 당시 회의", "분석 #7 2 당시 회의", "분석 #7과 #9 당시 회의",
+                         "분석 #7 회의", "분석 #7 당시 회의 열어줘", "분석 #7 당시 회의 저장",
+                         "7인 제출 #7 당시 회의", "7인 분석 #7 당시 회의", "모의 주문 #7 당시 회의",
+                         "내 주문 #2 및 분석 #7 당시 회의", "분석 #7 당시 기억과 BTC 주문", "XRP 분석 #7 당시 회의"):
+            with self.subTest(question=question):
+                self.assertNotEqual(route(question)["view"], "RECALL")
+        self.assertEqual(route("분석 #7 당시 회의 보여주고 매수해"), dict(view="LOCKED"))
+        self.assertEqual(route("ETH 분석 #7 당시 회의"), dict(view="NO_MARKET"))
+        self.assertEqual(route("주문 #7"), dict(view="ORDERS", seq=7))
+        provider.classify.return_value = dict(view="RECALL", seq=7)
+        self.assertEqual(route("자료를 보여줘", provider=provider), dict(view="CHOOSE"))
+
 
 class VerifySaved(TestCase):
     def setUp(self):
