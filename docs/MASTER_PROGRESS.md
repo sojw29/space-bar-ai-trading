@@ -223,3 +223,9 @@ PHASE 8·9·13 · 누적 브랜치 `work/research-organization`의 [Draft #1082]
 PHASE 8·9·11·13. `work/research-organization`의 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에서 `af38f89`의 7인 분석과 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081) 의존성을 유지했다. 기존 전체 보관본은 조회 당시의 후속 평가까지 보여 주고 MEMORY 입력은 최근 100행으로 제한됐다. 두 기록을 과거 회차 시점으로 대조하는 기능을 추가했다.
 
 **분석가 데스크 → 연구 → 회의 성과 감사 → 당시 회의에 어떤 기록이 있었나요?**에서 확인한다. 개인 분석 번호를 지정하거나 전체 감사에서 이전 회차를 선택한다. 기존 계정과 7일 보존 정책을 유지하며 데이터 변환은 없다. [과거 시세 재생과 검증 범위](PERFORMANCE_REPORT.md), [모바일 사용법과 발견한 오류](MOBILE_QA.md), [남은 출시 조건](RELEASE_CHECKLIST.md)을 함께 확인한다. 다음 과제는 미체결·무주문을 포함한 평가 범위와 장기 보존 검증이다. 추가 비용, 실주문, 외부 배포, main 병합은 없다.
+
+## 7인 최종 제출별 시세와 모의 체결 · 8a74e16
+
+PHASE 8·9·11·13. 기존 감사와 모의 원장에서는 같은 5분봉의 여러 상승 의견 중 실제 매수로 이어진 제출을 찾으려면 별도 기록들을 대조해야 했다. 이제 **분석가 데스크 → 연구 → 회의 성과 감사 → 7인 제출 결과 비교**에서 주문 없는 제출까지 한 번에 확인한다. 개인 계정으로 로그인하면 보존 기간 안의 내 기록만 조회한다. 세션과 기존 7일 만료 정책을 유지하며 저장 형식 변환은 없다.
+
+[Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `158ddaa` 이후 추가한 구현은 `8a74e16c6df37c3880c1bda41ea1f1ab304a6406`이다. 부모 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)과 main을 변경하지 않았다. 관련 검사 122건과 브라우저 결과는 [출시 조건](RELEASE_CHECKLIST.md), [재생과 반례](PERFORMANCE_REPORT.md), [모바일 절차](MOBILE_QA.md)에 기록했다. 다음 검증 대상은 평가 누락 사유와 여러 회의 유형의 성과 추적이다. 추가 결제, 실주문, 외부 배포는 없다.
