@@ -65,7 +65,8 @@ function timeline(scene,team,version) {
           references.get(turn.reference)===question.target && text(record.text) &&
           (j%2===0 || (turn.speaker===question.target && turn.target===question.speaker)) &&
           record.speaker===turn.speaker && record.target===turn.target && record.reference===turn.reference)
-        steps.push({entry,turn,record})
+        // Pair within this review, independent of preceding user questions.
+        steps.push({entry,turn,record,pair:steps.length+(j%2?-1:1),action:j%2?'답변':'질문'})
       }
     } else if (kind==='CONSULT') {
       const record=questions[answered++], turn=turns[0]
@@ -82,6 +83,10 @@ function timeline(scene,team,version) {
   check(answered===questions.length && reviewed===!!review && paused===team.paused && finished===team.finished &&
     scene.phase===(finished?'FINISHED':paused?'PAUSED':reviewed?'REVIEWED':'PUBLISHED'))
   return steps
+}
+
+function activity(step) {
+  return step.action?step.action+' → '+step.turn.target:kinds[step.entry.kind]
 }
 
 function add(parent,tag,id,value) {
@@ -292,8 +297,15 @@ export function createResearchFloor(root,options={}) {
       const play=add(bar,'button','floor-play')
       const next=add(bar,'button','floor-next','다음')
       const card=add(body,'article','floor-turn')
+      card.tabIndex=-1
       card.setAttribute('aria-atomic','true')
       const links=add(body,'div','floor-links')
+      const pair=add(links,'button','floor-pair')
+      const latest=add(links,'button','floor-latest')
+      const bySpeaker=new Map()
+      for (const link of [pair,latest]) link.setAttribute('aria-controls','floor-turn')
+      listen(pair,'click',()=>jump(steps[index].pair))
+      listen(latest,'click',()=>jump(bySpeaker.get(steps[index].turn.speaker)))
       const detail=add(links,'button','floor-detail')
       const sourceDetail=add(links,'button','floor-source')
       const seats=add(body,'div','floor-agents')
@@ -302,10 +314,12 @@ export function createResearchFloor(root,options={}) {
       const buttons=roles.map((name,i)=>{
         const button=add(seats,'button',null,name)
         button.dataset.agent=name
-        listen(button,'click',()=>move(i))
+        button.setAttribute('aria-controls','floor-turn')
+        listen(button,'click',()=>jump(i))
         return button
       })
       const seatLabels=buttons.map(button=>add(button,'small'))
+      const seatVotes=buttons.map(button=>add(button,'small'))
       listen(prev,'click',()=>move(index-1))
       listen(next,'click',()=>move(index+1))
       listen(play,'click',()=>{
@@ -327,6 +341,15 @@ export function createResearchFloor(root,options={}) {
         index=i
         paint()
       }
+      function jump(i) {
+        if (!steps[i]) return
+        move(i)
+        // The selected seat can be below the record on a phone. Keep the
+        // text and the next keyboard action reachable even if a link hides.
+        if (!live()) return
+        card.focus({preventScroll:true})
+        card.scrollIntoView({block:'nearest'})
+      }
       function advance() {
         const ticket=++generation
         if (index<steps.length-1) timer=setTimeout(()=>{
@@ -339,7 +362,7 @@ export function createResearchFloor(root,options={}) {
         paint()
       }
       function paint() {
-        const {entry,turn,record}=steps[index], playing=timer!==null
+        const step=steps[index], {entry,turn,record}=step, playing=timer!==null
         const {speaker,target,reference}=turn
         const agent=agents.find(a=>a.agent===speaker)
         const cited=agents.find(a=>a.reference===reference)
@@ -354,13 +377,20 @@ export function createResearchFloor(root,options={}) {
         play.textContent=playing?'재생 멈춤':next.disabled?'다시 재생':'기록 재생'
         position.textContent=(playing?'5초 간격 재생 중':'기록 선택')+' · '+(index+1)+' / '+steps.length
         select.selectedIndex=index
+        const counterpart=steps[step.pair], recentIndex=bySpeaker.get(speaker)
+        pair.hidden=!counterpart
+        pair.textContent=counterpart?counterpart.action+' 보기 · '+counterpart.turn.speaker:''
+        latest.hidden=recentIndex===index
+        latest.textContent=latest.hidden?'':'최근 발언 · '+activity(steps[recentIndex])
         detail.textContent=speaker+' 분석 상세'
         sourceDetail.hidden=speaker===cited.agent
         sourceDetail.textContent=cited.agent+' 근거 보기'
         card.setAttribute('aria-live',playing?'off':'polite')
         card.replaceChildren()
         add(card,'b',null,speaker+(target?' → '+(target==='OWNER'?'사용자':target):''))
-        add(card,'small',null,kinds[entry.kind]+' · '+utc(entry.created_ms))
+        const action=step.action?' · '+step.action:''
+        add(card,'small','floor-activity',kinds[entry.kind]+action+' · 기록 #'+entry.seq)
+        add(card,'small',null,'저장 '+utc(entry.created_ms))
         if (entry.kind==='CONSULT') {
           add(card,'p',null,'질문 · '+record.question)
           const suffix='의견 ID '+reference
@@ -387,11 +417,16 @@ export function createResearchFloor(root,options={}) {
         votesLabel.textContent=ballot?'저장된 투표 · '+ballot:''
         for (const [i,a] of agents.entries()) {
           const state=a.verifiable || a.status!=='OBSERVED'?states[a.status]:'검증 보류'
-          seatLabels[i].textContent=a.vote?'투표 · '+votes[a.vote]:state
+          seatLabels[i].textContent=state
+          seatVotes[i].hidden=!team.review
+          seatVotes[i].textContent=team.review?(a.vote?'투표 · '+votes[a.vote]:'집계 제외'):''
         }
         select.replaceChildren()
-        for (const [i,{turn,entry}] of steps.entries())
-          add(select,'option',null,(i+1)+'. '+turn.speaker+' · '+kinds[entry.kind]).value=String(i)
+        bySpeaker.clear()
+        for (const [i,step] of steps.entries()) {
+          bySpeaker.set(step.turn.speaker,i)
+          add(select,'option',null,(i+1)+'. '+step.turn.speaker+' · '+activity(step)).value=String(i)
+        }
         index=Math.min(index,steps.length-1)
         paint()
       }

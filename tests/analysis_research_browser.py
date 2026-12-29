@@ -100,6 +100,13 @@ def exercise(browser, base, samples, mobile, capture):
     if turns:
         q("#floor-index").select_option(index=15)
         expect(q("#floor-turn")).to_contain_text(turns[0]["text"])
+        q("#floor-pair").tap()
+        expect(q("#floor-turn")).to_contain_text(turns[1]["text"])
+        expect(q("#floor-reference")).to_contain_text(turns[0]["reference"][:12])
+        if not mobile:
+            expect(q("#research-caption")).to_contain_text(turns[1]["speaker"]+" → "+turns[1]["target"])
+        q("#floor-pair").tap()
+        expect(q("#floor-turn")).to_contain_text(turns[0]["text"])
     if not mobile:
         expect(canvas).to_have_count(1)
         if turns:
@@ -114,8 +121,22 @@ def exercise(browser, base, samples, mobile, capture):
     question="추세 판단의 반대 근거는?"
     q("#team-question").fill(question)
     asked=command("#team-ask button","consult","REVIEWED")
-    q("#floor-index").select_option(index=15+len(turns))
-    expect(q("#floor-turn")).to_contain_text(question)
+    def latest_answer():
+        seat=q("#floor-agents [data-agent=CHART]")
+        seat.tap()
+        expect(seat.locator("small")).to_have_count(2)
+        expect(seat.locator("small").last).to_contain_text("투표")
+        expect(q("#floor-latest")).to_contain_text("사용자 질문 답변")
+        q("#floor-latest").press("Enter")
+        expect(q("#floor-turn")).to_be_focused()
+        expect(q("#floor-index")).to_have_value(str(15+len(turns)))
+        expect(q("#floor-turn")).to_contain_text(question)
+        expect(q("#floor-activity")).to_contain_text(f'기록 #{asked["scene"]["entries"][-1]["seq"]}')
+        expect(q("#floor-pair")).to_be_hidden()
+        expect(q("#floor-latest")).to_be_hidden()
+        if not mobile and canvas.count():
+            expect(q("#research-caption")).to_contain_text("CHART")
+    latest_answer()
     assert asked["scene"]["entries"][-1]["turns"][0]["target"]=="OWNER"
     screenshot("answer","#floor-position")
     command("#team-pause","pause","PAUSED")
@@ -145,8 +166,7 @@ def exercise(browser, base, samples, mobile, capture):
     q("#research-floor>summary").tap()
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(canvas).to_have_count(0)
-    q("#floor-index").select_option(index=15+len(turns))
-    expect(q("#floor-turn")).to_contain_text(question)
+    latest_answer()
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#private-floor")).to_be_empty()
     # A malformed presentation must leave the authenticated minutes and

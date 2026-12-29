@@ -278,6 +278,24 @@ def exercise(browser, mobile, folder, capture=None):
                     assert minutes["review"]["exchanges"]==turns and minutes["seq"]==team["seq"]
                     assert minutes["paper_only"] and not minutes["orders_enabled"] and not minutes["used_for_book"]
                     assert reviewed["owner"] not in raw and "request_id" not in raw
+                    # Jump from the seat to a recorded reply and back to the
+                    # exact question. Neither navigation is a new consultation.
+                    q("#research-floor>summary").tap()
+                    seat = q("#floor-agents [data-agent=MEMORY]")
+                    seat.tap()
+                    expect(q("#floor-latest")).to_contain_text("답변 → AUDITOR")
+                    expect(q("#floor-pair")).to_be_hidden()
+                    q("#floor-latest").tap()
+                    for step,(index,action) in enumerate(((j,"답변"),(i,"질문"),(j,"답변"))):
+                        if step:
+                            q("#floor-pair").tap()
+                        expect(q("#floor-activity")).to_contain_text(f'{action} · 기록 #{event["seq"]}')
+                        expect(q("#floor-turn")).to_contain_text(turns[index]["text"])
+                        expect(q("#floor-reference")).to_contain_text(reference[:12])
+                        expect(q("#floor-pair")).to_contain_text(turns[index]["target"])
+                        assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("memory-floor",q("#floor-turn"))
+                    q("#research-floor>summary").tap()
 
                 page.goto(base+"/dashboard")
                 open_team()
