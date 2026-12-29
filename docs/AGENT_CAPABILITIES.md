@@ -84,3 +84,21 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:tests python -m unittest -v test_paper_ro
 | AUDITOR | 기존 독립 관측 원장의 완료 거래와 비용을 평가한다. | 개인 거래를 포함한 전체 조직 성과 감사는 남아 있다. |
 
 MEMORY는 청산 마감과 실제 저장이 모두 끝난 후 더 늦은 회의부터 결과를 읽는다. 시간, 순번, 비용 합계, 출처 또는 참조 회의가 맞지 않으면 해당 성과를 제외한다. 개인 체결 결과는 신뢰도·투표·전략 가중치를 변경하지 않는다. [검증 코드](../tests/test_paper_room_personal_memory.py)에서 같은 시점, 미래, 중복, 다른 종목과 출처, 비용 불일치를 검사한다.
+
+## PHASE 8 · 저장된 의견을 읽는 담당자
+
+[답변 모듈](../agents/analysis_team_answers.py)이 선택한 회차의 실제 의견과 최종 검토를 대조한다. 한 명씩 질문하거나 아래 부서와 전체 연구팀을 지목할 수 있다. 한 명이 여러 부서에서 중복 응답하지 않는다.
+
+| 대상 | 참여자 | 질문 예시 |
+|---|---|---|
+| 시장 분석실 | NOVA, CHART, WHALE, PULSE, FLOW, HUNTER | 이번 분석에 빠진 자료를 알려줘. |
+| 전략 연구실 | QUANT, STRATEGY | 과거 유사 구간과 전략의 한계를 알려줘. |
+| 리스크·감사실 | SHIELD, DEVIL, EXECUTOR, AUDITOR | 거부 사유와 비용 근거는? |
+| 운영실 | ATLAS, MEMORY, SECRETARY | 이전 회의와 청산 결과를 알려줘. |
+| 전체 연구팀 | 위 15명 | 반대 의견만 모아줘. |
+
+개인의 원본 근거를 답변 단위로 인용한다. 과거의 거래 결과를 조회할 때는 MEMORY, 독립 관측 원장을 확인할 때는 SHIELD·EXECUTOR·AUDITOR를 선택한다. 과거 유사 구간의 평균과 미래 수익 확률은 다른 값이다. QUANT는 후자를 추정하지 않는다.
+
+[업무 찾기](../agents/analysis_team_instructions.py)는 한국어 규칙을 사용한다. 이름이 겹치는 ATLAS·QUANT·PULSE는 ‘7인’ 또는 ‘V26’을 붙이면 기존 분석가에게, 이름만 명시하면 연구팀에게 연결한다. ORBIT·ECHO·APEX·COMMANDER의 기존 ID와 업무를 유지했다. 선택한 7인 분석가의 **질문** 버튼은 해당 분석가에게 바로 묻는 경로다.
+
+선택적 `TopicClassifier`는 미분류 질문을 담당자와 주제로 분류하는 어댑터다. 프리뷰 서버에는 외부 모델을 연결하지 않았다. 계정 정보, 저장 회의, 뉴스 원문과 주문 도구를 전달하지 않는다. 분류 결과가 허용된 담당자와 다섯 가지 업무에 속하지 않거나 오류가 발생하면 수동으로 대상을 선택한다.

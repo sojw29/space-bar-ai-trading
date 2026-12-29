@@ -109,3 +109,10 @@ PYTHONPATH=.:tests python tests/analysis_personal_browser.py
 ```
 
 별도 Chromium 320px 시험에서는 시험 계정의 노출 상한을 1%로 낮췄다. 7인 상승 결론 제출 후 SHIELD_VETO와 EXPOSURE_REJECTED가 화면의 공개 관측 원장 진입 비용 초과 사유와 일치했다. 모의 매수 버튼은 비활성 상태였다.
+
+## PHASE 8 · 업무 찾기와 과거 회의 질문
+
+- [기존 데스크 검사](../tests/analysis_desk_browser.py)에서 한국어로 BTC 회의 소집과 신규 모의 진입 정지 버튼을 찾고 자동 실행이 없음을 확인했다. QUANT 질문을 입력한 뒤 최초 연구 회의를 직접 시작했다. 지정한 이름·질문과 회차의 원본 의견 ID를 확인했다.
+- [업무·질문 검사](../tests/analysis_dialogue_browser.py)는 3D 없는 합성 CSV 환경에서 Chromium 1320×880과 모바일 WebKit 320×688을 사용했다. 기존 질문, CHART 직접 지목, 최대 3단계 후속 질문, 시장 분석실 6명·전체 15명, 독립 재계산, 종료, 과거 회차 선택, 새로고침, JSON 일치와 오프라인 전환 시 개인 내용 삭제를 확인했다. 페이지 오류와 가로 넘침을 검사했다.
+- 별도 WebKit 390×844 화면에서 과거 Bybit 자료를 재생했다. 매수·매도 후 15인 연구 회의를 열고 QUANT 질문 및 재계산, 리스크·감사실 자료 누락, 전체 반대 의견 및 재계산, MEMORY 손실과 SHIELD 거부 이유까지 7건을 저장했다. 새로고침 후 내려받은 7건이 API와 일치했다. 표시용 의견 ID를 12자로 줄이고 JSON에는 전체 ID를 남겼다.
+- 실제 iPhone Safari, 설치형 PWA의 동작과 Wi-Fi·셀룰러 전환은 확인하지 않았다. 임시 계정과 브라우저 시뮬레이션 결과다.
