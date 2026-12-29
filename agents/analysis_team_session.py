@@ -9,6 +9,7 @@ from threading import BoundedSemaphore
 from agents.analysis_risk_policy import state as risk_state, trip
 from agents.analysis_team import Agent, canonical, identity
 from agents.analysis_peer_frame import calculate, frame, first_round
+from agents.analysis_meeting_purposes import meeting_purposes
 from agents.analysis_team_answers import answer as _answer
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
@@ -21,6 +22,25 @@ MAX_QUESTIONS = 12
 _CONTROLS = ("pause", "resume", "finish", "consult")
 _REVISION_FIELDS = ("agent", "previous", "current", "old", "new", "reasons")
 _QUESTION_FIELDS = ("agent", "question", "answer", "reference")
+
+
+def project_agenda(events, team):
+    """The agenda annotates a published snapshot. It cannot inform a ballot or change the scene."""
+    from agents.analysis_meeting_agenda import briefing
+
+    try:
+        initial = next(e["data"] for e in reversed(events) if e["kind"] == "RESEARCH")
+        purposes = meeting_purposes(initial)
+        if not purposes:
+            return {}
+        index = team["seq"] - 1
+        event = events[index]
+        if event["seq"] != team["seq"] or event["kind"] not in ("RESEARCH", "REVISE"):
+            raise ValueError("AGENDA_INVALID")
+        # A later audit, including one in this scheduler batch, is not an input.
+        return {"agenda": briefing(purposes, event["data"], team["review"], events[:index])}
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, StopIteration):
+        return {"agenda_error": "AGENDA_INVALID"}
 
 
 @dataclass
@@ -210,6 +230,10 @@ def _review(initial, report):
 def research(body, report, events):
     """DeskStore authorizes and serializes writes. Controls use the stored round."""
     action = body["action"]
+    if "purpose" in body:
+        if action != "research":
+            raise ValueError("DESK_REQUEST_INVALID")
+        meeting_purposes(body)
     state = _latest(events)
     if state:
         state.check(action)
@@ -246,4 +270,7 @@ def research(body, report, events):
             result.update(decision="HALTED", shield_veto=True,
                           reason="관리자 긴급 정지 중입니다. 최신 원장과 위험 한도를 검증한 뒤 직접 재개하세요.")
         return dict(base, initial_seq=state.item["seq"], review=result)
-    return dict(base, **_new_round(body, report, events, state if action == "revise" else None))
+    result = dict(base, **_new_round(body, report, events, state if action == "revise" else None))
+    if "purpose" in body:
+        result["purpose"] = body["purpose"]
+    return result

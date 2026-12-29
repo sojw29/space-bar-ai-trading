@@ -6,6 +6,7 @@ an analyst input. A review does not imply a successful price prediction.
 """
 from math import isfinite
 
+from agents.analysis_meeting_purposes import PURPOSES, meeting_purposes
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 
@@ -38,7 +39,14 @@ def _valid_review(row, cutoff):
 
 def valid(row, cutoff):
     """Recheck the compact shape independently on replay in the MEMORY worker."""
-    return (type(row) is dict and row.keys() == _FIELDS
+    if type(row) is not dict:
+        return False
+    if "purposes" in row:
+        keys = row["purposes"]
+        if (type(keys) is not list or not 1 <= len(keys) <= len(PURPOSES)
+                or keys != [k for k in PURPOSES if k in keys]):
+            return False
+    return (row.keys() - {"purposes"} == _FIELDS
             and row["current_regime"] in _REGIMES.values() and _valid_review(row, cutoff))
 
 
@@ -103,6 +111,9 @@ def _completed(group, indexed, cutoff):
                source=meta["source"], symbol="BTCUSDT", close_ms=meta["close_ms"],
                regime=_regime(bars), decision=meta["decision"],
                shield_veto=state.result["shield_veto"])
+    purposes = meeting_purposes(group[0]["data"])
+    if purposes:
+        row["purposes"] = purposes
     if not _valid_review(row, cutoff):
         raise ValueError("AUDIT_MISMATCH")
     return row

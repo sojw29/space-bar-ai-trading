@@ -111,6 +111,35 @@ function activity(step) {
   return step.action?step.action+' → '+step.turn.target:kinds[step.entry.kind]
 }
 
+// Roles can overlap. The 15 written statements do not count as dialogue.
+// An agenda points to an existing written opinion, never an extra speech.
+const participationLabels={WRITTEN:'서면',AGENDA:'안건 보고',DIALOGUE:'문답',BOTH:'보고·문답'}
+export function participation(agents,steps,agenda=[]) {
+  const speakers=new Set(), reporters=new Set(), links=[]
+  for (const {entry,turn} of steps) {
+    if (entry.kind==='REVIEW' || entry.kind==='CONSULT') speakers.add(turn.speaker)
+  }
+  for (const {label,agent,status,reference} of agenda) {
+    const index=agents.findIndex(a=>a.agent===agent && a.reference===reference)
+    if (index<0 || steps[index]?.turn.reference!==reference || !['READY','PARTIAL','INSUFFICIENT'].includes(status)) continue
+    const reported=agents[index].verifiable && status!=='INSUFFICIENT'
+    if (reported) reporters.add(agent)
+    // A pair about a different opinion must not become this agenda's Q&A.
+    let related=steps.findIndex(s=>s.turn.reference===reference && s.entry.kind==='REVIEW' && s.action==='질문')
+    if (related<0) related=steps.findIndex(s=>s.turn.reference===reference && s.entry.kind==='CONSULT')
+    links.push({label,agent,status:reported?status:'INSUFFICIENT',index,related})
+  }
+  const seats=agents.map(({agent})=>reporters.has(agent)?
+    (speakers.has(agent)?'BOTH':'AGENDA'):(speakers.has(agent)?'DIALOGUE':'WRITTEN'))
+  return {seats,links,reports:reporters.size,dialogue:speakers.size}
+}
+
+function selectedRole(step,seat) {
+  if (step.entry.kind==='REVIEW') return '검토 '+step.action
+  if (step.entry.kind==='CONSULT') return '사용자 질문 답변'
+  return seat==='AGENDA' || seat==='BOTH'?'안건 담당 서면':'서면 의견'
+}
+
 // A review or publication is a single commit. Only a consultation has a
 // single respondent. Its sequence distinguishes even same-millisecond saves.
 function savedLabel({seq,kind,turns}) {
@@ -181,7 +210,7 @@ function graphics(parent,listen,live,move) {
     const who=target==='OWNER'?'사용자':target
     caption.replaceChildren()
     add(caption,'b',null,'선택 · '+speaker+(who?' → '+who:''))
-    add(caption,'small',null,'발언자 · '+speakerState+' · '+zones.get(speaker))
+    add(caption,'small',null,frame.recordRole+' · '+speakerState+' · '+zones.get(speaker))
     add(caption,'small',null,citation)
     if (ballot) add(caption,'small',null,ballot)
     add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
@@ -347,7 +376,7 @@ export function createResearchFloor(root,options={}) {
         if (live()) handler()
       },{signal:controls.signal})
       const {seq,round,source,close_ms,frame_id}=scene
-      let agents,closes,ballot,saved,displayed=-1
+      let agents,closes,ballot,saved,seatRolesByIndex,displayed=-1
       add(body,'b','floor-round','기록 #'+seq+' · '+round+'차 · '+source+' BTC/USDT')
       add(body,'small',null,'기준 봉 마감 '+utc(close_ms))
       add(body,'p',null,'저장된 이번 회차 기록입니다. 서면 의견은 명단 순으로 표시하며 재생해도 실제 회의 상태는 바뀌지 않습니다.')
@@ -356,6 +385,10 @@ export function createResearchFloor(root,options={}) {
       recent.setAttribute('aria-atomic','true')
       const recentJump=jumpLink(body,'floor-recent-jump')
       const votesLabel=add(body,'small','floor-votes')
+      const roster=add(body,'small','floor-participation')
+      const focus=add(body,'div','floor-focus')
+      focus.setAttribute('role','group')
+      focus.setAttribute('aria-label','안건별 서면 의견과 저장된 문답')
       const workLabel=add(body,'small','floor-work')
       workLabel.setAttribute('role','status')
       workLabel.setAttribute('aria-atomic','true')
@@ -390,6 +423,7 @@ export function createResearchFloor(root,options={}) {
       })
       const seatLabels=buttons.map(button=>add(button,'small'))
       const seatVotes=buttons.map(button=>add(button,'small'))
+      const seatRoles=buttons.map(button=>add(button,'em'))
       const seatWork=buttons.map(button=>add(button,'span'))
       let selectedFrame
       function publish() {
@@ -480,6 +514,7 @@ export function createResearchFloor(root,options={}) {
         const agent=agents.find(a=>a.agent===speaker)
         const cited=agents.find(a=>a.reference===reference)
         const speakerState=states[agent.status]
+        const recordRole=selectedRole(step,seatRolesByIndex[roles.indexOf(speaker)])
         const citation='참조 '+cited.agent+' · '+states[cited.status]
         for (const button of buttons) {
           button.setAttribute('aria-pressed',String(button.dataset.agent===speaker))
@@ -504,7 +539,7 @@ export function createResearchFloor(root,options={}) {
           showCard(step,cited,speakerState,citation)
         }
         selectedFrame={phase:scene.phase,seq,round,source,close_ms,frame_id,agents,closes,selected:speaker,speaker,target,reference,
-          speakerState,citation,ballot,saved,kind:entry.kind,entry_seq:entry.seq,created_ms:entry.created_ms,index,total:steps.length,playing}
+          speakerState,recordRole,citation,ballot,saved,kind:entry.kind,entry_seq:entry.seq,created_ms:entry.created_ms,index,total:steps.length,playing}
         publish()
       }
       function showCard({entry,turn,record,action},cited,speakerState,citation) {
@@ -520,6 +555,29 @@ export function createResearchFloor(root,options={}) {
         if (speaker!==cited.agent) add(card,'small','floor-speaker','발언 '+speaker+' · '+speakerState)
         add(card,'small','floor-reference',citation+' · '+(cited.verifiable?'검증 가능':'검증 보류')+
           ' · '+reference.slice(0,12))
+      }
+      function showParticipation() {
+        const {seats,links,reports,dialogue}=participation(agents,steps,options.agenda?.(team))
+        seatRolesByIndex=seats
+        roster.textContent='저장 기록 · 서면 '+agents.length+'명 · 안건 보고 '+reports+'명 · 문답 '+dialogue+'명 (중복 가능)'
+        for (const [i,code] of seats.entries()) {
+          buttons[i].dataset.participation=code
+          seatRoles[i].textContent=participationLabels[code]
+        }
+        focus.replaceChildren()
+        focus.hidden=!links.length
+        function shortcut(group,label,i) {
+          const button=add(group,'button',null,label)
+          button.setAttribute('aria-controls','floor-turn')
+          button.onclick=()=>{if (live() && focus.contains(button)) jump(i)}
+        }
+        for (const {label,agent,status,index,related} of links) {
+          const group=add(focus,'div')
+          const limit=status==='INSUFFICIENT'?' · 자료 부족':status==='PARTIAL'?' · 일부 자료':''
+          add(group,'small',null,label+' · '+agent+limit)
+          shortcut(group,agent+' 서면',index)
+          if (related>=0) shortcut(group,steps[related].entry.kind==='CONSULT'?'사용자 답변 보기':'관련 문답 보기',related)
+        }
       }
       refresh=()=>{
         // Graphics receive no statements, questions, profile or journal data.
@@ -537,6 +595,7 @@ export function createResearchFloor(root,options={}) {
         counts.push('집계 제외 '+agents.filter(a=>a.vote===null).length)
         ballot=team.review?counts.join(' · '):''
         votesLabel.textContent=ballot?'저장된 투표 · '+ballot:''
+        showParticipation()
         for (const [i,a] of agents.entries()) {
           const state=a.verifiable || a.status!=='OBSERVED'?states[a.status]:'검증 보류'
           seatLabels[i].textContent=state

@@ -1,6 +1,7 @@
 """Optional private WebGL replay with the same authenticated API as the desk."""
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import os
 import sys
 from threading import Event, Thread
@@ -11,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_schedule import Scheduler
 from agents.analysis_team import isolated
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
@@ -166,6 +168,11 @@ def exercise(browser, base, samples, mobile, capture):
                                   r.request.post_data_json["action"]==action,timeout=32000) as response:
             q(button).tap()
         assert response.value.ok
+        submitted=response.value.request.post_data_json
+        if action=="research":
+            assert submitted["purpose"]=="STRATEGY"
+        else:
+            assert "purpose" not in submitted
         body=response.value.json()
         assert not body["orders_enabled"] and body["paper_only"]
         assert not body["scene_error"] and body["scene"]["phase"]==phase
@@ -186,16 +193,90 @@ def exercise(browser, base, samples, mobile, capture):
             }"""),"The chart canvas CSS must not displace the 3D scene"
         assert q('#research-desk').evaluate("n=>n.scrollTop===0")
         if capture:
+            assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
             page.screenshot(path=str(capture/(name+'-'+str(width)+'.png')))
 
+    purpose, agenda = q("#team-purpose"), q("#team-agenda")
+
+    def check_agenda():
+        expect(purpose).to_have_value("")
+        item=agenda.locator("[data-purpose=STRATEGY]")
+        expect(item).to_be_visible()
+        expect(item).to_have_attribute("data-agent",focus["agent"])
+        expect(item).to_have_attribute("data-status",focus["status"])
+        for text in ("전략 개발",focus["agent"],focus["reference"][:12]):
+            expect(item).to_contain_text(text)
+        expect(item.locator("p")).to_have_text(focus["lines"])
+        assert item.evaluate("n=>n.scrollWidth<=n.clientWidth")
+
+    def minutes():
+        with page.expect_download() as download:
+            q("#team-export").tap()
+        raw=download.value.path().read_bytes()
+        doc=json.loads(raw)
+        assert doc["seq"]==first["team"]["seq"] and doc["finished"]
+        assert doc["paper_only"] and not doc["orders_enabled"] and not doc["used_for_book"]
+        assert first["owner"].encode() not in raw
+        return doc
+
+    def participation(result):
+        # A written statement is already one of the 15 entries. Only actual
+        # review and consultation speakers belong in the dialogue count.
+        names=[o["agent"] for o in result["team"]["opinions"]]
+        spoken=[turn["speaker"] for entry in result["scene"]["entries"]
+                if entry["kind"] in ("REVIEW","CONSULT") for turn in entry["turns"]]
+        expect(q("#floor-participation")).to_have_text(
+            f"저장 기록 · 서면 15명 · 안건 보고 1명 · 문답 {len(set(spoken))}명 (중복 가능)")
+        expect(q("#floor-index option")).to_have_count(15+len(spoken))
+        seats=q("#floor-agents button").evaluate_all(
+            "nodes=>nodes.map(n=>[n.dataset.agent,n.dataset.participation])")
+        assert [seat[0] for seat in seats]==names
+        for agent,role in seats:
+            reporting=agent=="STRATEGY"
+            assert role==(("BOTH" if reporting else "DIALOGUE") if agent in spoken
+                          else ("AGENDA" if reporting else "WRITTEN"))
+
     open_team()
+    expect(purpose).to_be_enabled()
+    expect(purpose).to_have_value("")
+    options=purpose.locator("option").evaluate_all("rows=>rows.map(n=>n.value)")
+    assert len(options)==11 and set(options)=={"","MARKET","CANDIDATE","ASSET","EMERGENCY","POSITION",
+                                               "LOSS","STRATEGY","WEEKLY","MONTHLY","DIRECT"}
+    expect(agenda).to_be_hidden()
+    # Routing can preselect a purpose. Only a separate user tap may publish.
+    q("#desk-tabs [value=detail]").tap()
+    q("#desk-question").fill("15인 BTC 긴급회의 열어줘")
+    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="assist") as routed:
+        q("#desk-assist").tap()
+    assert routed.value.ok and routed.value.json()["version"]==0
+    assert routed.value.json()["suggestion"]==dict(view="RESEARCH",purpose="EMERGENCY")
+    expect(purpose).to_have_value("EMERGENCY")
+    expect(q("#desk-notice")).to_contain_text("아직 소집하지 않았습니다")
+    expect(q("#desk-research")).to_be_focused()
+    purpose.select_option("STRATEGY")
     first=command("#desk-research","research","PUBLISHED")
+    assert first["version"]==1
+    focus,=first["team"]["agenda"]
+    assert set(focus)=={"purpose","agent","reference","status","lines"}
+    assert focus["purpose"]==focus["agent"]=="STRATEGY"
+    source=next(o for o in first["team"]["opinions"] if o["agent"]=="STRATEGY")
+    assert focus["reference"]==source["opinion_id"]
+    assert focus["status"]=="PARTIAL"
+    assert 1<=len(focus["lines"])<=5 and all(line.strip() for line in focus["lines"])
+    bounds=source["metrics"]
+    assert f'{bounds["low20"]:.8g}~{bounds["high20"]:.8g}' in focus["lines"][0]
+    assert "독립 검증" in focus["lines"][-1]
+    check_agenda()
+    agenda.locator("[data-purpose=STRATEGY] button").tap()
+    expect(q("#desk-team details[data-agent=STRATEGY]")).to_have_attribute("open","")
     q("#research-floor>summary").tap()
     recent, jump = q("#floor-recent"), q("#floor-recent-jump")
     expect(recent).to_have_attribute("role","status")
     expect(recent).to_contain_text("최초 서면 의견")
     expect(jump).to_be_hidden()
     expect(q("#floor-agents button")).to_have_count(15)
+    participation(first)
     assert q("#floor-agents button").evaluate_all(
         "seats=>seats.every(b=>b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)")
     assert not scripts
@@ -221,9 +302,24 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#research-caption")).to_contain_text("ATLAS")
     reviewed=command("#desk-review","review","REVIEWED")
     assert reviewed["team"]["opinions"]==first["team"]["opinions"]
+    assert reviewed["team"]["agenda"]==[focus]
+    check_agenda()
+    screenshot("purpose","#team-agenda")
     expect(q("#floor-phase")).to_contain_text("검토 완료")
     expect(q("#floor-votes")).to_contain_text("저장된 투표")
     turns=reviewed["team"]["review"]["exchanges"]
+    participation(reviewed)
+    written=q("#floor-focus").get_by_role("button",name="STRATEGY 서면",exact=True)
+    expect(written).to_have_attribute("aria-controls","floor-turn")
+    written.tap()
+    expect(q("#floor-turn")).to_be_focused()
+    expect(q("#floor-index")).to_have_value(str(first["team"]["opinions"].index(source)))
+    expect(q("#floor-turn b")).to_have_text("STRATEGY")
+    expect(q("#floor-turn p")).to_have_text(source["summary"])
+    expect(q("#floor-activity")).to_contain_text("최초 서면 의견")
+    expect(q("#floor-reference")).to_contain_text(source["opinion_id"][:12])
+    if mobile:
+        screenshot("floor-role","#floor-participation")
     expect(recent).to_contain_text(f"상호 검토 · 발언 {len(turns)}건")
     expect(jump).to_be_hidden()
     if turns:
@@ -254,6 +350,7 @@ def exercise(browser, base, samples, mobile, capture):
     question="추세 판단의 반대 근거는?"
     q("#team-question").fill(question)
     asked=command("#team-ask button","consult","REVIEWED")
+    participation(asked)
     entry=asked["scene"]["entries"][-1]
     stamp=datetime.fromtimestamp(entry["created_ms"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     saved=f'최근 저장 #{entry["seq"]} · 사용자 질문에 CHART 답변'
@@ -304,7 +401,9 @@ def exercise(browser, base, samples, mobile, capture):
     command("#team-resume","resume","REVIEWED")
     expect(recent).to_contain_text("회의 재개")
     expect(jump).to_be_hidden()
-    command("#team-finish","finish","FINISHED")
+    finished=command("#team-finish","finish","FINISHED")
+    assert finished["team"]["agenda"]==[focus]
+    check_agenda()
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(recent).to_contain_text("회의 종료")
     expect(jump).to_be_hidden()
@@ -327,12 +426,17 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#private-floor")).to_be_empty()
     page.reload()
     open_team()
+    check_agenda()
+    assert minutes()["agenda"]==[focus]
     q("#research-floor>summary").tap()
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(canvas).to_have_count(0)
     latest_answer(following)
+    purpose.select_option("LOSS")
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#private-floor")).to_be_empty()
+    expect(agenda).to_be_empty()
+    expect(purpose).to_have_value("")
     # A malformed presentation must leave the authenticated minutes and
     # protective controls available. A fresh valid read clears the error.
     def damage(events, team):
@@ -366,7 +470,25 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#team-questions")).to_contain_text(question)
         expect(q("#risk-stop")).to_be_visible()
         q("#desk-close").tap()
-    open_team()
+    # Corrupt only the HTTP projection. A citation to another real role's
+    # opinion must not leak into either the panel or the downloaded minutes.
+    original_handle=Scheduler.handle
+    def wrong_agenda(self,cookie,body):
+        result=original_handle(self,cookie,body)
+        if body["action"]=="view":
+            team=result["team"]
+            wrong=next(o["opinion_id"] for o in team["opinions"] if o["agent"]=="CHART")
+            team["agenda"][0].update(reference=wrong,lines=["잘못 연결된 안건"])
+        return result
+
+    with patch.object(Scheduler,"handle",new=wrong_agenda):
+        open_team()
+        expect(agenda).to_contain_text("회의 목적과 분석 근거를 확인할 수 없습니다")
+        expect(agenda).not_to_contain_text("잘못 연결된 안건")
+        expect(q("#risk-stop")).to_be_visible()
+        assert "agenda" not in minutes()
+    q("#team-agenda-retry").tap()
+    check_agenda()
     expect(q("#research-floor")).to_have_count(1)
     expect(q("#private-floor")).not_to_contain_text("대조할 수 없습니다")
     q("#research-floor>summary").tap()
@@ -407,7 +529,11 @@ def exercise(browser, base, samples, mobile, capture):
             finally:
                 release.set()
         assert posted.value.ok and all(o["status"]!="ERROR" for o in posted.value.json()["team"]["opinions"])
+        assert "purpose" not in posted.value.request.post_data_json
+        assert "agenda" not in posted.value.json()["team"]
     expect(q("#team-work")).to_be_hidden()
+    expect(agenda).to_be_hidden()
+    expect(agenda).to_be_empty()
     expect(q("#team-work [data-agent],#floor-work,#research-work")).to_have_count(0)
     expect(q("#floor-phase")).to_contain_text("의견 제출 완료")
     expect(q("#research-floor")).to_have_js_property("open",False)

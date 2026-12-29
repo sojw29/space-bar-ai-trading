@@ -12,6 +12,35 @@ assert.deepEqual(names, roles);
 assert.deepEqual(stations.map(s => s.name), roles);
 assert.equal(new Set(stations.map(s => s.zone)).size, 8);
 assert.equal(validateRoster([...roles].reverse()), true);
+// The room still seats every writer. Only a linked agenda or a stored
+// exchange changes the accompanying role, never the vote or turn index.
+{
+  const floor=readFileSync(new URL("../web/analysis/research-floor.js", import.meta.url),"utf8");
+  const {participation}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  const agents=roles.map((agent,i)=>Object.freeze({agent,reference:i.toString(16).repeat(64),
+    verifiable:agent!=="WHALE",vote:agent==="CHART"?"LONG":null}));
+  const written=agents.map(({agent,reference})=>({entry:{kind:"RESEARCH"},turn:{speaker:agent,reference}}));
+  const make=(agent,status="READY")=>({agent,status,reference:agents[roles.indexOf(agent)].reference});
+  const agenda=[make("ATLAS"),make("CHART","PARTIAL"),make("WHALE"),make("MEMORY","INSUFFICIENT")];
+  const blank=participation(agents,written);
+  assert.deepEqual(blank.seats,roles.map(()=>"WRITTEN"));
+  const before=participation(agents,written,agenda);
+  assert.equal(before.reports,2);
+  assert.equal(before.dialogue,0);
+  assert.equal(before.seats[2],"AGENDA");
+  const steps=written.concat(
+    {entry:{kind:"CONSULT"},turn:{speaker:"CHART",target:"OWNER",reference:agents[2].reference}},
+    {entry:{kind:"REVIEW"},turn:{speaker:"DEVIL",target:"CHART",reference:agents[2].reference},action:"질문"},
+    {entry:{kind:"REVIEW"},turn:{speaker:"CHART",target:"DEVIL",reference:agents[2].reference},action:"답변"});
+  const after=participation(agents,steps,agenda);
+  assert.equal(after.seats.length,15);
+  assert.equal(after.dialogue,2);
+  assert.equal(after.seats[2],"BOTH");
+  assert.equal(after.seats[roles.indexOf("DEVIL")],"DIALOGUE");
+  assert.deepEqual(after.links.map(r=>r.related),[-1,16,-1,-1]);
+  assert.equal(participation(agents,steps.slice(0,16),agenda).links[1].related,15);
+  assert.deepEqual(participation(agents,steps,[{...make("CHART"),reference:agents[0].reference}]).links,[]);
+}
 for (const roster of [null, roles.slice(1), roles.concat("SECRETARY"), roles.slice(1).concat("NOVA"),
                       roles.slice(1).concat("COMMANDER"), roles.slice(1).concat(undefined)]) {
   assert.throws(() => validateRoster(roster), /INVALID_RESEARCH_ROSTER/);

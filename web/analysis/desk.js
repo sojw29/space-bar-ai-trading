@@ -82,6 +82,15 @@ const reasons={
 }
 const researchers=['ATLAS','NOVA','CHART','WHALE','PULSE','QUANT','FLOW','HUNTER','STRATEGY',
   'SHIELD','DEVIL','EXECUTOR','AUDITOR','MEMORY','SECRETARY']
+const purposes={
+  MARKET:['정기 시장 브리핑','ATLAS'],CANDIDATE:['신규 투자 후보','HUNTER'],
+  ASSET:['특정 종목 분석','CHART'],EMERGENCY:['긴급 시장 대응','SHIELD'],
+  POSITION:['보유 포지션 검토','EXECUTOR'],LOSS:['손실 원인 분석','MEMORY'],
+  STRATEGY:['전략 개발','STRATEGY'],WEEKLY:['주간 성과 평가','AUDITOR'],
+  MONTHLY:['월간 투자위원회','AUDITOR'],DIRECT:['사용자 직접 소집','ATLAS']
+}
+const purposeOrder=Object.keys(purposes)
+const agendaStates={READY:'요약 준비됨',PARTIAL:'일부 자료만 확인',INSUFFICIENT:'자료 부족'}
 const channels=['ORG','MARKET','STRATEGY_DESK','CONTROL','OFFICE']
 const prompts={ASK:'질문을 입력하세요.',COUNTER:'분석의 반대 근거를 검토해 주세요.',GAPS:'분석에 빠진 자료를 확인해 주세요.',
   CONDITIONS:'판단을 무효화하는 조건을 설명해 주세요.',VERIFY:'저장한 원본 자료로 독립 재계산해 주세요.'}
@@ -177,6 +186,25 @@ function validPaper(book,version) {
 const exact=(obj,keys)=>obj && typeof obj==='object' && !Array.isArray(obj) &&
   Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
 const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
+const validPurposes=values=>Array.isArray(values) && values.length>0 && values.length<=purposeOrder.length &&
+  values.every((key,i)=>code(purposes,key) && (!i || purposeOrder.indexOf(key)>purposeOrder.indexOf(values[i-1])))
+const purposeLabel=row=>'회의 목적 · '+(row.purposes?.map(key=>purposes[key][0]).join(' / ') || '미지정')
+// A broken optional briefing must not invalidate the verified meeting or
+// prevent a protective stop. Never display or export an unlinked section.
+function agendaFor(team) {
+  const rows=team.agenda
+  if (team.agenda_error || !Array.isArray(rows) || rows.length>purposeOrder.length ||
+      !validPurposes(rows.map(r=>r?.purpose))) return null
+  for (const r of rows) {
+    if (!exact(r,['purpose','agent','reference','status','lines']) || !code(agendaStates,r.status) ||
+        r.agent!==purposes[r.purpose][1] || typeof r.reference!=='string' || !/^[0-9a-f]{64}$/.test(r.reference) ||
+        !team.opinions.some(o=>o.agent===r.agent && o.opinion_id===r.reference) ||
+        !Array.isArray(r.lines) || !r.lines.length || r.lines.length>5 ||
+        !r.lines.every(s=>typeof s==='string' && s.length<=600 && Array.from(s).length<=300 &&
+          /[가-힣]/u.test(s) && !/[\p{C}\p{Zl}\p{Zp}<>]/u.test(s))) return null
+  }
+  return rows
+}
 const pageSize=30
 function validAudit(audit,version,complete=false) {
   const count=n=>Number.isSafeInteger(n) && n>=0
@@ -316,7 +344,8 @@ function validCommittees(doc,journal,before=null) {
   const score=['audit_seq','recorded_ms','start_ms','end_ms','change_pct']
   const meetings=new Set(), assessments=new Map()
   for (const [i,r] of doc.items.entries()) {
-    if (!exact(r,fields) || ![r.initial_seq,r.seq,r.finish_seq].every(seq) ||
+    if (!(exact(r,fields) || (exact(r,[...fields,'purposes']) && validPurposes(r.purposes))) ||
+        ![r.initial_seq,r.seq,r.finish_seq].every(seq) ||
         !(r.initial_seq<r.seq && r.seq<r.finish_seq) ||
         ![r.close_ms,r.created_ms,r.finished_ms].every(stamp) || r.close_ms%interval!==0 ||
         r.created_ms<r.close_ms || r.created_ms>=r.close_ms+interval ||
@@ -591,6 +620,7 @@ function archiveText(doc,recall=null) {
     '기준 시점 전에 확인된 기록을 대조합니다. 원본 입력과 판단은 변경하지 않습니다.')
   for (const r of doc.items) {
     lines.push('', '원본 #'+r.initial_seq+' · 검토 #'+r.seq+' · 종료 #'+r.finish_seq,
+      purposeLabel(r),
       '결론 · '+conclusions[r.decision]+' · '+regimes[r.regime]+' · SHIELD 거부권 '+(r.shield_veto?'발동':'미발동'),
       '기준 봉 마감 '+at(r.close_ms),'검토 게시 '+at(r.created_ms),'회의 종료 '+at(r.finished_ms))
     if (recall) lines.push(recallLabel(recall,r)+' · '+recallScore(recall,r))
@@ -754,8 +784,11 @@ function briefRecords({rounds,items}) {
 // account and session metadata which must never enter a downloaded file.
 function minutes(team) {
   const {review,opinions}=team
+  const agenda=agendaFor(team)
   return {
     paper_only:true,orders_enabled:false,used_for_book:false,
+    ...(agenda && {agenda:agenda.map(({purpose,agent,reference,status,lines})=>
+      ({purpose,agent,reference,status,lines:lines.slice()}))}),
     ...pick(team,['seq','previous_seq','source','close_ms','asof','round','paused','finished','policy_version','trip_version']),
     opinions:opinions.map(o=>({
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
@@ -801,6 +834,20 @@ export function createDesk({time,decision,refresh}) {
   const text=(key,value)=>{$('desk-'+key).textContent=value}
   for (const name of names) add(select,'option',name).value=name
   for (const name of researchers) add($('team-agent'),'option',name).value=name
+  const teamPurpose=$('team-purpose'), recallPurpose=$('recall-purpose')
+  for (const key of purposeOrder) {
+    const label=purposes[key][0]
+    add(teamPurpose,'option',label+(key==='ASSET'?' · BTC':'')).value=key
+    add(recallPurpose,'option',label).value=key
+  }
+  // Only a choice made for this session can change a new research request.
+  let chosenPurpose=''
+  function clearPurpose() {teamPurpose.value=chosenPurpose=''}
+  clearPurpose()
+  teamPurpose.onchange=()=>{
+    if (!teamAllowed('research') || !code(purposes,teamPurpose.value)) return clearPurpose()
+    chosenPurpose=teamPurpose.value
+  }
   const limits=$('risk-form').elements
   for (const [key,max] of Object.entries(riskCaps)) {
     const label=add($('risk-limits'),'label')
@@ -1081,7 +1128,7 @@ export function createDesk({time,decision,refresh}) {
 
   const auditPanel=$('team-audit'), auditQueue=$('audit-queue')
   const floorRoot=$('private-floor')
-  const room=createResearchFloor(floorRoot,{onSelect(name){
+  function openOpinion(name) {
     const row=Array.from(content.querySelectorAll('#desk-team details[data-agent]')).find(n=>n.dataset.agent===name)
     if (row && tab==='team') {
       row.open=true
@@ -1089,7 +1136,13 @@ export function createDesk({time,decision,refresh}) {
       const body=$('desk-body')
       body.scrollTop+=row.getBoundingClientRect().top-body.getBoundingClientRect().top-8
     }
-  }})
+  }
+  const room=createResearchFloor(floorRoot,{
+    onSelect:openOpinion,
+    // Only the validated purpose label and frozen opinion link are needed.
+    agenda:team=>agendaFor(team)?.map(({purpose,agent,status,reference})=>
+      ({label:purposes[purpose][0],agent,status,reference}))
+  })
   let roomOwner=null
   function hideRoom() {
     room.clear()
@@ -1184,7 +1237,7 @@ export function createDesk({time,decision,refresh}) {
     $('recall-refresh').hidden=!retry
     $('recall-result').hidden=$('recall-nav').hidden=true
     $('recall-count').textContent=''
-    recallFilter.value='all'
+    recallPurpose.value=recallFilter.value='all'
     recallItems.replaceChildren()
   }
   function recallDefault() {
@@ -1212,9 +1265,10 @@ export function createDesk({time,decision,refresh}) {
   }
   function renderRecall(index) {
     if (!recallData) return
-    const doc=recallData, filter=recallFilter.value
-    const rows=doc.archive.items.filter(r=>filter==='all' || (filter==='regime'?r.regime===doc.regime:
-      doc.included.includes(r.seq)===(filter==='input')))
+    const doc=recallData, filter=recallFilter.value, purpose=recallPurpose.value
+    const rows=doc.archive.items.filter(r=>
+      (purpose==='all' || (purpose==='unassigned'?!r.purposes:r.purposes?.includes(purpose))) &&
+      (filter==='all' || (filter==='regime'?r.regime===doc.regime:doc.included.includes(r.seq)===(filter==='input'))))
     const pages=Math.ceil(rows.length/recallSize)
     recallPage=Math.min(index,Math.max(0,pages-1))
     $('recall-count').textContent=pages?rows.length+'건 · '+(recallPage+1)+' / '+pages+'쪽':'이 조건에 맞는 종료 회의가 없습니다.'
@@ -1226,6 +1280,7 @@ export function createDesk({time,decision,refresh}) {
       const li=add(recallItems,'li')
       li.dataset.input=doc.included.includes(r.seq)
       add(li,'strong','회의 #'+r.seq+' · '+conclusions[r.decision]+' · '+regimes[r.regime])
+      add(li,'small',purposeLabel(r))
       add(li,'span',recallLabel(doc,r)+' · SHIELD '+(r.shield_veto?'거부':'거부권 미발동'))
       add(li,'small','종료 '+shortReport(r.finished_ms))
       const a=r.assessment
@@ -1235,7 +1290,7 @@ export function createDesk({time,decision,refresh}) {
       if (a) add(li,'small','평가 #'+a.audit_seq+' · '+shortReport(a.recorded_ms))
     }
   }
-  function showRecall(doc,version,download,filter,index) {
+  function showRecall(doc,version,download,filter,purpose,index) {
     recallData=doc
     const count=doc.archive.items.length
     recallStatus.textContent='분석 #'+doc.round_seq+' · '+regimes[doc.regime]+' · 종료 회의 '+count+'건'
@@ -1247,6 +1302,7 @@ export function createDesk({time,decision,refresh}) {
     }
     $('recall-result').hidden=false
     recallFilter.value=filter
+    recallPurpose.value=purpose
     renderRecall(index)
     if (download) {
       saveFile(archiveText(doc.archive,doc),'text/plain;charset=utf-8','space-bar-recall-'+doc.round_seq+'-v'+version+'.txt')
@@ -1271,13 +1327,14 @@ export function createDesk({time,decision,refresh}) {
   async function browseRecall(event) {
     if (!recallData || archiveTask || !archiveAllowed() || event.currentTarget.disabled) return
     const doc=recallData, index=recallPage, filter=recallFilter.value, button=event.currentTarget
-    if (button!==recallFilter && !event.isTrusted) return
+    const purpose=recallPurpose.value, filtering=button===recallFilter || button===recallPurpose
+    if (!filtering && !event.isTrusted) return
     if (!await signedIn() || archiveTask || doc!==recallData || index!==recallPage ||
-        filter!==recallFilter.value || !archiveAllowed()) return
-    renderRecall(button===recallFilter?0:index+(button===recallPrev?-1:1))
-    if (button!==recallFilter) recallFilter.scrollIntoView({block:'nearest'})
+        filter!==recallFilter.value || purpose!==recallPurpose.value || !archiveAllowed()) return
+    renderRecall(filtering?0:index+(button===recallPrev?-1:1))
+    if (!filtering) recallFilter.scrollIntoView({block:'nearest'})
   }
-  recallFilter.onchange=recallPrev.onclick=recallNext.onclick=browseRecall
+  recallPurpose.onchange=recallFilter.onchange=recallPrev.onclick=recallNext.onclick=browseRecall
   const signalBlock=(r,at,format)=>['7인 상승 의견 · 30분 방향 평가',
     r.grade==='SCORED'?'평가 #'+r.audit_seq+' · 가격 변화 '+format(r.change_pct)+'%':auditStatuses[r.grade],
     ['신호 봉 마감',at(r.signal_ms)],
@@ -1413,7 +1470,7 @@ export function createDesk({time,decision,refresh}) {
   function archiveControls(disabled=!!archiveTask || !archiveAllowed()) {
     outcomes.controls(disabled)
     historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
-    recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=disabled || !recallPanel.open
+    recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
     archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=orderButton.disabled=orderExport.disabled=disabled
   }
   auditPanel.ontoggle=()=>{
@@ -1867,6 +1924,43 @@ export function createDesk({time,decision,refresh}) {
     $('team-ask').hidden=briefActive
     updateBrief()
   }
+  const agendaPanel=$('team-agenda')
+  let agendaTeam=null
+  function drawAgenda(team) {
+    if (team===agendaTeam) {
+      const retry=$('team-agenda-retry')
+      if (retry) retry.disabled=!!op
+      return
+    }
+    agendaTeam=team
+    agendaPanel.replaceChildren()
+    agendaPanel.hidden=!team || (!Object.hasOwn(team,'agenda') && !team.agenda_error)
+    if (agendaPanel.hidden) return
+    const sections=agendaFor(team)
+    if (!sections) {
+      add(agendaPanel,'p','회의 목적과 분석 근거를 확인할 수 없습니다. 저장한 기록을 다시 확인하세요.')
+      const retry=add(agendaPanel,'button','기록 다시 확인')
+      retry.id='team-agenda-retry'
+      retry.type='button'
+      retry.disabled=!!op
+      retry.onclick=event=>{
+        if (event.isTrusted && !op && team===study() && tab==='team') send('view')
+      }
+      return
+    }
+    add(agendaPanel,'small','분석 #'+team.seq+' · '+(team.finished?'종료된 회의':'이번 회의')+' 목적')
+    for (const {purpose,agent,reference,status,lines} of sections) {
+      const article=add(agendaPanel,sections.length>1?'details':'article')
+      Object.assign(article.dataset,{purpose,agent,status})
+      const title=add(article,sections.length>1?'summary':'h3',purposes[purpose][0])
+      add(title,'span',agendaStates[status])
+      for (const line of lines) speechText(article,line)
+      const cite=add(article,'button',agent+' 근거 보기')
+      cite.type='button'
+      cite.onclick=()=>{if (team===study()) openOpinion(agent)}
+      add(article,'small','참조 의견 · '+reference.slice(0,12))
+    }
+  }
   function teamView() {
     const saved=study()
     if (!saved) {
@@ -2133,6 +2227,10 @@ export function createDesk({time,decision,refresh}) {
     }
     $('desk-research').hidden=$('desk-review').hidden=!team || !journal
     $('desk-research').disabled=!teamAllowed('research')
+    $('team-purpose-picker').hidden=!team || !journal
+    teamPurpose.disabled=$('desk-research').disabled
+    if (!journal) clearPurpose()
+    drawAgenda(team && saved && !document.hidden?saved:null)
     $('desk-review').disabled=!teamAllowed('review')
     text('research',saved?'새 회의 시작':'15명 독립 분석')
     text('review',saved?.review?'검토 완료':saved?.round>1?'재투표':'의견 검토')
@@ -2185,6 +2283,9 @@ export function createDesk({time,decision,refresh}) {
     op=null
     journal=null
     rendered=null
+    clearPurpose()
+    $('team-purpose-picker').hidden=teamPurpose.disabled=true
+    drawAgenda(null)
     message=access=''
     $('desk-question').value=''
     $('team-question').value=''
@@ -2229,6 +2330,19 @@ export function createDesk({time,decision,refresh}) {
       choose('COMMANDER','meeting')
       message=active()?'이 봉의 7인 회의가 진행 중입니다.':'BTC 7인 회의를 열려면 회의 소집을 누르세요.'
       if (!active()) focus='desk-convene'
+    } else if (route.view==='RESEARCH' && exact(route,['view','purpose']) && code(purposes,route.purpose)) {
+      choose('COMMANDER','team')
+      const label=purposes[route.purpose][0]
+      if (chosenPurpose && chosenPurpose!==route.purpose) {
+        message=label+' 요청과 기존 선택이 다릅니다. '+purposes[chosenPurpose][0]+' 선택을 유지했습니다. 새 회의 목적을 확인하세요.'
+        focus='team-purpose'
+      } else {
+        teamPurpose.value=chosenPurpose=route.purpose
+        message='15인 '+label+' · 아직 소집하지 않았습니다. '+(teamAllowed('research')?
+          '목적을 확인하고 '+$('desk-research').textContent+'을 눌러주세요.':
+          study()?.paused?reasons.RESEARCH_PAUSED:'새 회의가 가능할 때 직접 시작하세요.')
+        focus='desk-research'
+      }
     } else if (['ORDERS','RECALL','OUTCOMES'].includes(route.view) && exact(route,['view','seq']) &&
         ((route.view!=='RECALL' && route.seq===null) || (Number.isSafeInteger(route.seq) && route.seq>0))) {
       choose('COMMANDER','team')
@@ -2264,6 +2378,7 @@ export function createDesk({time,decision,refresh}) {
     }
     draw()
     $('desk-body').scrollTop=0
+    if (route.view==='RESEARCH' && !$(focus).disabled) $(focus).focus({preventScroll:true})
     $(focus).scrollIntoView({block:'nearest'})
   }
   $('desk-assist').onclick=async event=>{
@@ -2472,6 +2587,7 @@ export function createDesk({time,decision,refresh}) {
         policy?riskAllowed(action):team?teamAllowed(action):canWrite(displayState()[0])
       if (!allowed) return
       Object.assign(payload,{owner:journal.owner,expected:journal.version,request_id:id()})
+      if (action==='research' && chosenPurpose) payload.purpose=chosenPurpose
       if (action==='risk_set') payload.limits=requestedLimits()
       if (action==='paper_buy') Object.assign(payload,{submission:journal.paper.proposal.seq,mode:$('paper-mode').value})
       if (brief) {
@@ -2503,7 +2619,8 @@ export function createDesk({time,decision,refresh}) {
         const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
         const reason=error?.reason
         const changed=reason==='DESK_PRICE_CONFLICT' && ['submit','research','revise'].includes(action)
-        if ((personal || brief || auditing || scheduling || changed) && [400,409].includes(response.status) && op?.controller===controller) {
+        if ((personal || brief || auditing || scheduling || changed || (action==='research' && response.status===409)) &&
+            [400,409].includes(response.status) && op?.controller===controller) {
           // Never repeat a write after a rejection or a version conflict.
           // Read the latest journal before allowing a new request.
           if (brief && reason==='DESK_QUESTION_PRIVATE') question.value=''
@@ -2564,6 +2681,8 @@ export function createDesk({time,decision,refresh}) {
             (action==='resume' && next.paused) || (action==='finish' && !next.finished) ||
             (action==='consult' && (next.questions.length!==saved.questions.length+1 ||
               next.questions.at(-1).agent!==agent || next.questions.at(-1).question!==payload.question)))) throw Error('503')
+      if (payload.purpose && (next.agenda?.length!==1 || next.agenda[0]?.purpose!==payload.purpose))
+        next.agenda_error='AGENDA_INVALID'
       const remaining=result.session_remaining_ms-(performance.now()-started)
       if (remaining<=0) throw Error('403')
       journal=result
@@ -2577,6 +2696,7 @@ export function createDesk({time,decision,refresh}) {
         if (!pinned && !policy && !personal && !brief && !auditing && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
           ' 기준 봉이 바뀌었습니다. 이전 결과는 기록에서 확인하세요.'
         if (action==='ask') $('desk-question').value=''
+        if (action==='research') clearPurpose()
         if (newRound || action==='consult' || action==='finish') $('team-question').value=''
         if (action==='submit') select.value='COMMANDER'
         if (['convene','submit'].includes(action)) tab='meeting'
@@ -2708,6 +2828,7 @@ export function createDesk({time,decision,refresh}) {
     const current=journal, task=new AbortController()
     const request={action,owner:current.owner,expected:current.version}
     const filter=recall && download?recallFilter.value:'all'
+    const purpose=recall && download?recallPurpose.value:'all'
     if (recall) {
       const value=recallRound.value.trim()
       const round=Number(value)
@@ -2759,7 +2880,7 @@ export function createDesk({time,decision,refresh}) {
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
       if (comparison) return outcomes.show(verified,result.outcomes.asof_ms,current.version,download,requested,prior)
-      if (recall) return showRecall(result.recall,current.version,download,filter,index)
+      if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
       if (history) return showHistory(result.audit_history,download,current.version,index)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)

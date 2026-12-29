@@ -19,7 +19,7 @@ from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
 from agents.analysis_team_store import REQUEST_ID, TeamStore, scheduled_links
-from agents.analysis_team_session import research, summary
+from agents.analysis_team_session import project_agenda, research, summary
 from agents.paper_room import LOOKBACK
 from agents.paper_room_timing import slot_ms
 
@@ -79,8 +79,14 @@ def _validate(body):
             risk.validate_limits(body["limits"])
         return
     question_action = action in ("ask", "consult")
+    fields = FIELDS | {"question"} if question_action else FIELDS
+    if action == "research" and "purpose" in body:
+        from agents.analysis_meeting_purposes import PURPOSES
+        if type(body["purpose"]) is not str or body["purpose"] not in PURPOSES:
+            raise ValueError("DESK_REQUEST_INVALID")
+        fields = fields | {"purpose"}
     if (action not in (*ACTIONS, *RESEARCH, *RECORDED)
-            or set(body) != (FIELDS | {"question"} if question_action else FIELDS)
+            or set(body) != fields
             or type(body["close_ms"]) is not int or not 0 < body["close_ms"] < 2**53
             or body["source"] not in ("CSV", "BYBIT") or type(body["agent"]) is not str):
         raise ValueError("DESK_REQUEST_INVALID")
@@ -113,6 +119,7 @@ def _retry(body, events):
             match = event["kind"] == body["action"].upper() or (
                 event["kind"] == "RISK_TRIP" and body["action"] == "risk_resume")
             if (match and event["seq"] == body["expected"] + 1
+                    and (body["action"] != "research" or ("purpose" in body) == ("purpose" in event["data"]))
                     and all(event["data"].get(k) == body[k] for k in body.keys() - BASE_FIELDS)):
                 return True
             raise OverflowError("TEAM_REQUEST_CONFLICT")
@@ -357,6 +364,8 @@ class DeskStore:
             if str(exc) != "SCENE_MISMATCH":
                 raise
             projection = None
+        if team and projection:
+            team.update(project_agenda(events, team))
         return dict(owner=owner, version=len(events), total=len(desk), events=visible,
                     scene=projection, scene_error="SCENE_MISMATCH" if team and not projection else None,
                     paper=personal.Personal(events).view(events, now), audit=assessment,

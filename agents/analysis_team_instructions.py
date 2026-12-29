@@ -9,6 +9,7 @@ from typing import Protocol
 
 from agents import analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
+from agents.analysis_meeting_purposes import invitation
 from agents.analysis_team_answers import CHANNELS, TASKS, personal_fill, meeting_query, seven_query
 from agents.analysis_team_roles import ROLES
 
@@ -40,6 +41,20 @@ _TOPICS = (
 _TASKS = ((("재계산", "다시계산", "검산"), "VERIFY"), (("누락", "빠진자료"), "GAPS"),
           (("반대만", "반대의견만", "반론만", "반박만"), "COUNTER"),
           (("무효", "철회조건"), "CONDITIONS"))
+
+
+def _research_request(q):
+    """An explicit team and an invitation verb only preselect a form."""
+    if re.search(r"\d\s+\d", q):
+        return None
+    text = "".join(q.split()).rstrip(".!。?？")
+    coin = r"(?:비트코인|BTC(?:USDT)?)"
+    group = r"(?:15인|15명|연구팀)"
+    match = re.fullmatch(rf"(?:{group}{coin}?|{coin}{group})(.+?)(?:을|를)?"
+                         r"(?:소집(?:해)?|열어|시작해)(?:줘|주세요)?", text)
+    if match and (purpose := invitation(match[1])):
+        return dict(view="RESEARCH", purpose=purpose)
+    return None
 
 
 def validate_text(q):
@@ -112,7 +127,7 @@ def route(question, *, provider: TopicClassifier | None = None):
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
                   or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
         return dict(view="NO_MARKET")
-    lookup = _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
+    lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
     named = set(_ROLES.findall(q))

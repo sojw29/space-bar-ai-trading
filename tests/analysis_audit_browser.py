@@ -256,11 +256,12 @@ def exercise(browser, mobile, folder, capture=None):
             field, read = q("#recall-round"), q("#recall-read")
             status, rows = q("#recall-status"), q("#recall-items > li")
             filters, export = q("#recall-filter"), q("#recall-save")
+            purpose = q("#recall-purpose")
 
-            def select_filter(value):
+            def select_filter(value, control=filters):
                 with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
                                           r.request.post_data_json["action"] == "check_session") as checked:
-                    filters.select_option(value)
+                    control.select_option(value)
                 response = checked.value
                 assert response.request.post_data_json == dict(action="check_session", account=owner)
                 assert response.ok and response.json()["signed_in"] is True
@@ -295,6 +296,8 @@ def exercise(browser, mobile, folder, capture=None):
             doc = lookup(latest)
             ids = [first+1+3*i for i in reversed(range(10))] + [reviewed]
             assert [row["seq"] for row in doc["archive"]["items"]] == ids
+            assert doc["archive"]["items"][-1]["purposes"] == ["ASSET"]
+            assert all("purposes" not in item for item in doc["archive"]["items"][:-1])
             assert sorted(doc["included"]) == sorted(ids) and doc["assessed"] == [reviewed]
             expect(rows).to_have_count(10)
             expect(q("#recall-prev")).to_be_disabled()
@@ -306,6 +309,22 @@ def exercise(browser, mobile, folder, capture=None):
             select_filter("outside")
             expect(rows).to_have_count(0)
             expect(q("#recall-nav")).to_be_hidden()
+            # Filtering must intersect with the frozen-input scope. Only
+            # the reviewed meeting on page two was assigned an explicit purpose.
+            select_filter("ASSET", purpose)
+            expect(rows).to_have_count(0)
+            select_filter("all")
+            expect(rows).to_have_count(1)
+            expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
+            expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
+            expect(rows.first).to_contain_text(f"평가 #{audit_seq} ·")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("recall-purpose", purpose)
+            select_filter("unassigned", purpose)
+            expect(rows).to_have_count(10)
+            expect(q("#recall-nav")).to_be_hidden()
+            select_filter("all", purpose)
+            expect(q("#recall-count")).to_contain_text("11건 · 1 / 2")
             select_filter("regime")
             matched = [r for r in doc["archive"]["items"] if r["regime"] == doc["regime"]]
             expect(rows).to_have_count(min(10, len(matched)))
@@ -322,6 +341,7 @@ def exercise(browser, mobile, folder, capture=None):
             assert download.value.suggested_filename == f"space-bar-recall-{latest}-v{latest}.txt"
             raw = download.value.path().read_text(encoding="utf-8")
             assert f"분석 #{latest}" in raw and f"평가 #{audit_seq}" in raw and "당시 입력 포함" in raw
+            assert raw.count("회의 목적 · 특정 종목 분석") == 1
             assert raw.count("검토 #") == 11 and not any(s in raw for s in (owner, "request_id", "question", "frame"))
             q("#recall-prev").tap()
             expect(rows).to_have_count(10)
@@ -334,9 +354,11 @@ def exercise(browser, mobile, folder, capture=None):
             past = lookup(first, card.locator(".recall-link"))
             prior, = past["archive"]["items"]
             assert prior["seq"] == reviewed and prior["assessment"] is None and not past["assessed"]
+            assert prior["purposes"] == ["ASSET"]
             expect(field).to_have_value(str(first))
             expect(rows).to_have_count(1)
             expect(rows.first).not_to_contain_text("평가 #")
+            expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
             capture_history("recall-cutoff", status)
             field.fill(str(revision))
             expect(rows).to_have_count(0)
@@ -401,12 +423,14 @@ def exercise(browser, mobile, folder, capture=None):
             assert reply.value.request.post_data_json == dict(action="archive", owner=current["owner"], expected=version)
             assert reply.value.ok and reply.value.headers["cache-control"] == "no-store"
             record, = reply.value.json()["archive"]["items"]
+            assert record["purposes"] == ["ASSET"]
             expect(archive_status).to_contain_text("종료 회의 1건 · 제외 1건")
             assert download.value.suggested_filename == f"space-bar-committee-v{version}.txt"
             text = download.value.path().read_text(encoding="utf-8")
             assert current["owner"] not in text and "request_id" not in text and "frame" not in text
             assert "SHIELD" in text and "손익" in text and "적중" in text
             assert f'검토 #{record["seq"]} · 종료 #{record["finish_seq"]}' in text
+            assert text.count("회의 목적 · 특정 종목 분석") == 1
             assert f'검토 #{initial_review}' not in text
             if assessed:
                 score = next(e for e in current["audit"]["items"] if e["seq"] == record["seq"])
@@ -580,7 +604,12 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#desk-notice")).to_contain_text("원래 시세가 복구되면")
                 expect(q("#risk-stop")).to_be_enabled()
                 expect(queue).to_be_empty()
+            q("#team-purpose").select_option("ASSET")
             new_round = command("research")
+            item, = new_round["team"]["agenda"]
+            assert item["purpose"] == "ASSET" and item["agent"] == "CHART"
+            assert item["reference"] == next(r["opinion_id"] for r in new_round["team"]["opinions"]
+                                              if r["agent"] == "CHART")
             assert new_round["version"] == finished_revision["version"] + 1
             command("review")
             finished = command("finish", "#team-finish")
@@ -604,6 +633,19 @@ def exercise(browser, mobile, folder, capture=None):
                 save.tap()
                 expect(archive_status).to_contain_text("저장 실패")
                 expect(q("#risk-stop")).to_be_enabled()
+
+            def damaged_purpose(events, stamp):
+                result = original(events, stamp)
+                result["items"][0]["purposes"] = ["UNKNOWN"]
+                return result
+
+            with patch.object(analysis_committee_archive, "archive", side_effect=damaged_purpose) as broken:
+                expect(save).to_be_enabled()
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "archive"):
+                    save.tap()
+                expect(archive_status).to_contain_text("저장 실패")
+                broken.assert_called_once()
             with patch.object(analysis_committee_archive, "archive", side_effect=OverflowError("TEAM_VERSION_CONFLICT")):
                 save.tap()
                 expect(archive_status).to_contain_text("저장 중단")

@@ -116,10 +116,10 @@ function monitor(scene) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
-  return ({phase,speaker,target,closes,speakerState,citation,ballot,saved,work})=>{
+  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work})=>{
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text('기록 · '+phaseLabel[phase]+'   /   선택한 발언자 · '+speakerState,'#9bbde2',42,46)
+    text('기록 · '+phaseLabel[phase]+'   /   '+recordRole+' · '+speakerState,'#9bbde2',42,46)
     text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',72,122)
     text(citation,'#ffdcad',43,180)
     if (work) text(work,'#ffe394',37,225)
@@ -259,7 +259,8 @@ export function createResearchOffice(root,{onSelect,onError}) {
       for (const name of people.keys()) poses.set(name,pose(name,progress,{reverse:delta<0}))
       for (const [name,{person,ring,yaw}] of people) {
         const p=poses.get(name), selected=speaker===name
-        const address=poses.get(selected?target:speaker)
+        // A selected document is not evidence of anyone addressing the room.
+        const address=target && poses.get(selected?target:speaker)
         let look=0
         if (address && progress===1) {
           const turn=Math.atan2(address.x-p.x,address.z-p.z)-p.yaw
@@ -270,10 +271,10 @@ export function createResearchOffice(root,{onSelect,onError}) {
         if (Math.abs(look-eased)>.015) schedule()
         person.group.position.set(p.x,0,p.z)
         person.group.rotation.y=p.yaw
-        person.update(p,eased,selected)
+        person.update(p,eased,selected && !!target)
         ring.position.set(p.x,.023,p.z)
         ring.visible=selected || target===name
-        ring.material.color.setHex(selected?active:destination)
+        ring.material.color.setHex(selected?(target?active:0x8bbcff):destination)
       }
       renderer.render(scene,camera)
       if (progress!==goal) schedule()
@@ -310,7 +311,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','citation','ballot','saved','work']
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
         if (!repaint && !relight) return

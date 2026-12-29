@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from agents import analysis_entry_memory as entries
+from agents.analysis_meeting_purposes import requested
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
 from agents.analysis_team_roles import ROLES
@@ -28,10 +29,13 @@ _PERIODS = ("오늘", "어제", "이번달", "지난달", "이번주", "지난�
 
 
 def _specific_meeting(text):
-    return bool(re.search(r"#|\d", text) or any(k in text for k in _PERIODS))
+    return bool(re.search(r"#|\d", text) or any(k in text for k in _PERIODS) or requested(text))
 
 
 def meeting_query(text):
+    if requested(text) and any(k in text for k in (
+            "최근", "지난", "직전", "이전", "과거", "결과", "결론", "어제", "맞았")):
+        return True
     return "회의" in text and (_specific_meeting(text) or any(k in text for k in (
         "최근", "지난", "직전", "이전", "과거", "유사", "같은국면", "비슷한", "전회의")))
 
@@ -119,6 +123,10 @@ def _committee(data, row, text):
     from agents.analysis_review_memory import describe, valid
 
     similar = any(w in text for w in ("같은국면", "비슷한", "유사"))
+    purposes = requested(text)
+    if len(purposes) > 1:
+        yield "여러 목적의 비교는 지원하지 않습니다. 회의 목적을 하나만 지정하세요."
+        return
     # The displayed number is a REVIEW sequence, never a FINISH, SUBMIT
     # or AUDIT sequence. Reject other identifiers rather than guessing.
     subject = re.sub(r"(?<![#\d])15(?:인|명)", "", text)
@@ -146,6 +154,8 @@ def _committee(data, row, text):
         if valid_memory(item, cutoff) and item["subject_kind"] == "REVIEW":
             audits[item["subject_seq"]] = item
         elif valid(item, cutoff):
+            if purposes and purposes[0] not in item.get("purposes", ()):
+                continue
             finished = datetime.fromtimestamp(item["finished_ms"]/1000, kst)
             if number is not None and item["seq"] != number:
                 continue
@@ -153,6 +163,9 @@ def _committee(data, row, text):
                 continue
             reviews[item["seq"]] = item
     if not reviews:
+        if purposes:
+            yield "이 회차의 기억에서 목적과 조회 조건이 일치하는 종료된 15인 검토를 찾지 못했습니다. 목적이 기록되지 않은 회의는 제외합니다."
+            return
         yield "해당 조건으로 종료된 15인 검토를 이 회차의 기억에서 찾지 못했습니다."
         return
     metrics, _ = describe(reviews, audits)

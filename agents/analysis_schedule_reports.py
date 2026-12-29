@@ -137,6 +137,9 @@ def prepare(config, candidates, report, events, now_ms):
     for action in ("research", "review", "finish"):
         body = dict(action=action, source="BYBIT", close_ms=close, agent="ALL")
         data = research(body, report if action != "finish" else None, pending)
+        if action == "research":
+            # Bind only fired triggers to the original event, not the mutable schedule.
+            data["schedule_topics"] = list(topics)
         batch.append((action.upper(), data))
         pending.append(dict(seq=len(pending)+1, kind=action.upper(), data=data, created_ms=now_ms))
     verdict = batch[1][1]["review"]

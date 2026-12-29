@@ -50,6 +50,8 @@ def _check_minutes(event, indexed):
 
 def _item(row, audit):
     item = {key: row[key] for key in _FIELDS}
+    if "purposes" in row:
+        item["purposes"] = list(row["purposes"])
     item["assessment"] = None
     if audit is not None:
         _require(matches(row, audit))

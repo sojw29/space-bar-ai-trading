@@ -446,6 +446,11 @@
             <option value="input">당시 입력 포함</option>
             <option value="outside">당시 입력 제외</option>
           </select>
+          <label for="recall-purpose">회의 목적</label>
+          <select id="recall-purpose" aria-controls="recall-items" autocomplete="off">
+            <option value="all">전체 목적</option>
+            <option value="unassigned">목적 미지정</option>
+          </select>
           <p id="recall-count" role="status"></p>
           <ol id="recall-items"></ol>
           <div id="recall-nav" hidden>
@@ -539,6 +544,11 @@
       <ol id="schedule-history"></ol>
     </details>
     <div id="private-floor" hidden></div>
+    <label id="team-purpose-picker" for="team-purpose" hidden>새 회의 목적
+      <select id="team-purpose" autocomplete="off" disabled>
+        <option value="">선택 안 함</option>
+      </select>
+    </label>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
       <button id="desk-retry">다시 확인</button>
@@ -555,6 +565,7 @@
         <button id="team-finish">회의 종료</button>
         <button id="team-export">회의록 JSON 저장</button>
       </div>
+      <section id="team-agenda" aria-label="이번 회의 목적별 요약" hidden></section>
       <div id="brief-modes" role="group" aria-label="연구팀 대화 방식" hidden>
         <button id="brief-direct" aria-controls="team-ask" aria-pressed="true">회의 중 1대1</button>
         <button id="brief-open" aria-controls="brief-panel" aria-pressed="false">업무·질문</button>

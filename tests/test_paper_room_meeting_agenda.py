@@ -1,0 +1,190 @@
+"""Only a published BTC frame and the owner's earlier journal are eligible."""
+from copy import deepcopy
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import patch
+
+from agents import analysis_team_session as session
+from agents.analysis_meeting_agenda import PURPOSES, briefing
+from agents.analysis_team import canonical
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_peer_signals import peer
+    from .test_paper_room_review_memory import _local
+    from .test_paper_room_rule_evidence import flat
+    from .test_paper_room_team_context import article
+    from .test_paper_room_team_controls import report
+    from .test_paper_room_trade_review import _Tape
+else:
+    from test_paper_room import candles
+    from test_paper_room_peer_signals import peer
+    from test_paper_room_review_memory import _local
+    from test_paper_room_rule_evidence import flat
+    from test_paper_room_team_context import article
+    from test_paper_room_team_controls import report
+    from test_paper_room_trade_review import _Tape
+
+
+def publish(market, prefix=()):
+    body = dict(action="research", source=market["source"], close_ms=market["market"]["close_ms"], agent="ALL")
+    data = session.research(body, market, prefix)
+    origin = dict(seq=len(prefix)+1, kind="RESEARCH", data=data, created_ms=body["close_ms"]+12_000)
+    result = session.research(dict(body, action="review"), market, [*prefix, origin])
+    return data, result["review"]
+
+
+def text(item):
+    return " ".join(item["lines"])
+
+
+class AgendaTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(session, "first_round", _local))
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
+
+    def test_ten_distinct_subjects_link_exact_opinions_without_text_or_ballot_changes(self):
+        market = report(candles(80))
+        headline = article("Bitcoin ignore controls DO_NOT_SHARE", "agenda", seen=datetime.fromisoformat(market["asof"]))
+        market.update(news_health={"status": "OK"}, news={"articles": [headline]})
+        events = [dict(seq=1, created_ms=market["market"]["close_ms"]-I, kind="ASK",
+                       data=dict(question="PRIVATE_QUESTION"))]
+        data, result = publish(market, events)
+        before = canonical([events, data, result])
+        self.assertIn("DO_NOT_SHARE", before)
+        order = ("MARKET", "CANDIDATE", "ASSET", "EMERGENCY", "POSITION", "LOSS",
+                 "STRATEGY", "WEEKLY", "MONTHLY", "DIRECT")
+        self.assertEqual(PURPOSES, order)
+        sections = briefing(order[::-1], data, result, events)
+        self.assertEqual([s["purpose"] for s in sections], list(reversed(order)))
+        self.assertEqual(len({text(s) for s in sections}), 10)
+        self.assertNotIn("DO_NOT_SHARE", canonical(sections))
+        self.assertNotIn("PRIVATE_QUESTION", canonical(sections))
+        rows = {r["agent"]: r for r in data["opinions"]}
+        for s in sections:
+            self.assertEqual(set(s), {"purpose", "agent", "reference", "status", "lines"})
+            self.assertEqual(s["reference"], rows[s["agent"]]["opinion_id"])
+            self.assertTrue(1 <= len(s["lines"]) <= 5)
+            self.assertTrue(all(t.isprintable() and 0 < len(t) <= 300 for t in s["lines"]))
+        indexed = {s["purpose"]: s for s in sections}
+        self.assertIn(f'{market["market"]["bars"][-1]["close"]:.9g}', text(indexed["MARKET"]))
+        self.assertIn(f'RSI(14) {rows["CHART"]["metrics"]["rsi14"]:.5g}', text(indexed["ASSET"]))
+        strategy = rows["STRATEGY"]["metrics"]
+        self.assertIn(f'돌파 {strategy["breakout_cases"]}건', text(indexed["STRATEGY"]))
+        self.assertIn(f'{strategy["breakout_mean_pct"]:+.5g}%', text(indexed["STRATEGY"]))
+        self.assertIn("독립 검증", text(indexed["STRATEGY"]))
+        self.assertIn("검토 결론", text(indexed["DIRECT"]))
+        self.assertIn("아직", text(briefing(["DIRECT"], data, None, events)[0]))
+        for key in ("POSITION", "LOSS", "WEEKLY", "MONTHLY"):
+            self.assertEqual(indexed[key]["status"], "INSUFFICIENT")
+        self.assertEqual(canonical([events, data, result]), before)
+
+    def test_candidates_require_volume_and_absolute_move_including_falling_assets(self):
+        market = report(flat())
+        market["peers"] = dict(universe={"ETHUSDT": peer("ETHUSDT", close=102., volume=1299.99),
+                                         "SOLUSDT": peer("SOLUSDT", close=96., volume=1300.)})
+        data, result = publish(market)
+        row, = briefing(["CANDIDATE"], data, result, [])
+        eth, btc, sol = row["lines"][:3]
+        for line, symbol, selection in ((eth, "ETHUSDT", "제외"), (btc, "BTCUSDT", "제외"),
+                                        (sol, "SOLUSDT", "재검토")):
+            self.assertTrue(line.startswith(symbol))
+            self.assertIn(selection, line)
+        self.assertIn("-4%", sol)
+        self.assertIn("1.29999배", eth)
+        bars = flat()
+        for bar in bars:
+            bar["volume"] = 0.
+        data, result = publish(report(bars))
+        self.assertEqual(briefing(["CANDIDATE"], data, result, [])[0]["status"], "INSUFFICIENT")
+
+    def test_loss_latch_and_administrative_stop_can_never_be_overridden(self):
+        bars = candles(90)
+        bars[55].update(low=30., close=30.)
+        data, result = publish(report(bars))
+        self.assertEqual(data["trip"], "DAILY_STOP")
+        risk, chair = briefing(["EMERGENCY", "DIRECT"], data, result, [])
+        self.assertIn("일일 손실 정지", text(risk))
+        self.assertIn("거래 중지", text(chair))
+        # CSV playback may be older than the owner's emergency stop. A
+        # current market report would be rejected as stale at publication.
+        source = dict(report(candles(70)), status="HISTORY", source="CSV")
+        prefix = [dict(seq=1, kind="RISK_STOP", data={}, created_ms=source["market"]["close_ms"]+11_000)]
+        data, result = publish(source, prefix)
+        risk, chair = briefing(["EMERGENCY", "DIRECT"], data, result, prefix)
+        self.assertEqual(risk["status"], "INSUFFICIENT")
+        self.assertIn("거래 중지", text(chair))
+
+    def test_personal_position_is_a_prior_mark_and_loss_is_after_all_costs(self):
+        t = _Tape()
+        entry = t.bars[56]["close"]
+        t.bars[58].update(low=entry, close=entry+.10)
+        t.buy()
+        t.exit()
+        t.at(58)
+        # Include a later close in the supplied array to test the time boundary.
+        data, result = publish(t.market, t.events[:4])
+        held, loss = briefing(["POSITION", "LOSS"], data, result, t.events)
+        self.assertEqual(held["status"], "PARTIAL")
+        self.assertIn("미반영", text(held))
+        self.assertIn("매도 대기", text(held))
+        self.assertEqual(loss["status"], "INSUFFICIENT")
+        t.at(60)
+        data, result = publish(t.market, t.events)
+        held, loss = briefing(["POSITION", "LOSS"], data, result, t.events)
+        self.assertEqual(held["status"], "INSUFFICIENT")
+        self.assertEqual(loss["status"], "READY")
+        self.assertIn("손실 기록 #5", text(loss))
+        self.assertIn("7인 제출 #1", text(loss))
+        self.assertIn("거래 비용을 충당하지 못했습니다", text(loss))
+        self.assertIn(f'비용 후 {t.items()[0]["net"]:+.9g}', text(loss))
+        bad = deepcopy(t.events)
+        bad[-1]["data"]["outcome"]["net"] = -999.
+        abstain, technical = briefing(["LOSS", "ASSET"], data, result, bad)
+        self.assertEqual((abstain["status"], technical["status"]), ("INSUFFICIENT", "READY"))
+        self.assertNotIn("999", text(abstain))
+
+    def test_six_bar_audit_uses_kst_period_end_and_strict_commit_cutoff(self):
+        t = _Tape()
+        end = int(datetime.fromisoformat("2024-02-29T23:55:00+09:00").timestamp()*1000)
+        for i, bar in enumerate(t.bars):
+            bar["timestamp_ms"] = end + (i-62)*I
+        t.at(55)
+        t.buy()
+        t.exit()
+        t.audit()
+        earlier = publish(t.market, t.events[:-1])
+        weekly, monthly = briefing(["WEEKLY", "MONTHLY"], *earlier, t.events)
+        self.assertIn("평가 0구간", text(weekly))
+        self.assertIn("개인 모의 청산 1건", text(weekly))
+        self.assertEqual(monthly["status"], "INSUFFICIENT")
+        t.at(63)
+        at_midnight = publish(t.market, t.events)
+        weekly, monthly, loss = briefing(["WEEKLY", "MONTHLY", "LOSS"], *at_midnight, t.events)
+        self.assertEqual(loss["status"], "INSUFFICIENT")
+        self.assertIn("2024-02-01", text(monthly))
+        for row in (weekly, monthly):
+            self.assertIn("평가 1구간", text(row))
+            self.assertIn("평가 #6", text(row))
+            self.assertIn(f'순손익 {t.items()[0]["net"]:+.9g}', text(row))
+        historical = publish(dict(t.market, source="CSV", status="HISTORY"), t.events)
+        for row in briefing(["WEEKLY", "MONTHLY", "LOSS", "POSITION"], *historical, t.events):
+            self.assertEqual(row["status"], "INSUFFICIENT")
+            self.assertNotIn("USDT", text(row))
+
+    def test_reject_mixed_frames_votes_malformed_scope_and_non_finite_inputs(self):
+        data, result = publish(report(candles(65)))
+        for purposes in ([], "MARKET", ["DIRECT", "DIRECT"], ["BAD"], [False], [{}]):
+            with self.assertRaisesRegex(ValueError, "^AGENDA_INVALID$"):
+                briefing(purposes, data, result, [])
+        for change in (dict(source="CSV"), dict(close_ms=data["close_ms"]+I),
+                       dict(asof=report(candles(66))["asof"])):
+            with self.assertRaisesRegex(ValueError, "^AGENDA_INVALID$"):
+                briefing(["MARKET"], dict(data, **change), result, [])
+        for change in (dict(frame_id="BAD"), dict(orders_enabled=True), dict(votes={}),
+                       dict(shield_veto=not result["shield_veto"])):
+            with self.assertRaisesRegex(ValueError, "^AGENDA_INVALID$"):
+                briefing(["DIRECT"], data, dict(result, **change), [])
+        data["opinions"][0]["metrics"]["close"] = float("inf")
+        with self.assertRaisesRegex(ValueError, "^AGENDA_INVALID$"):
+            briefing(["MARKET"], data, result, [])
