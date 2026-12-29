@@ -1,0 +1,189 @@
+"""Grounded Korean replies for personal and department queries, without network access."""
+from copy import deepcopy
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import patch
+
+from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity
+from agents.analysis_team_answers import CHANNELS, TASKS, answer, replies
+from agents.analysis_team_review import review
+from agents.analysis_team_roles import ROLES
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_personal_memory import example
+    from .test_paper_room_team_context import article
+    from .test_paper_room_team_controls import report
+else:
+    from test_paper_room import candles
+    from test_paper_room_personal_memory import example
+    from test_paper_room_team_context import article
+    from test_paper_room_team_controls import report
+
+
+def analysis(count=55, events=(), compute=calculate, bars=None, **fields):
+    market = dict(report(candles(count) if bars is None else bars), **fields)
+    frozen = frame(market, events=events)
+    return dict(frame=frozen, opinions=first_round(frozen, compute),
+                close_ms=frozen["close_ms"], source=frozen["source"])
+
+
+def by_name(data):
+    return {row["agent"]:row for row in data["opinions"]}
+
+
+class TeamAnswerTests(TestCase):
+    def setUp(self):
+        self.data = analysis()
+        self.rows = by_name(self.data)
+
+    def test_member_order_citations_and_no_implicit_analysis(self):
+        self.assertEqual(set(CHANNELS), {"ORG", "MARKET", "STRATEGY_DESK", "CONTROL", "OFFICE"})
+        self.assertEqual(CHANNELS["ORG"]["members"], list(ROLES))
+        self.assertCountEqual([name for key, c in CHANNELS.items() if key != "ORG" for name in c["members"]],
+                              list(ROLES))
+        self.data["opinions"].reverse()
+        before = canonical(self.data)
+        with patch("socket.socket", side_effect=AssertionError("network")), \
+                patch.object(Agent, "analyze", side_effect=AssertionError("analysis")):
+            for key, channel in CHANNELS.items():
+                self.assertRegex(channel["label"], "[가-힣]")
+                result = replies(self.data, key, "ASK", "판단 근거는?")
+                self.assertEqual([r["agent"] for r in result], channel["members"])
+                for reply in result:
+                    row = self.rows[reply["agent"]]
+                    self.assertEqual(set(reply), {"agent", "answer", "reference", "status"})
+                    self.assertEqual(reply["reference"], row["opinion_id"])
+                    self.assertEqual(reply["status"], row["status"])
+                    self.assertTrue(reply["answer"].endswith("의견 ID " + row["opinion_id"]))
+                    if row["verifiable"]:
+                        self.assertIn(row["evidence"][0], reply["answer"])
+                    else:
+                        self.assertIn("판단을 보류", reply["answer"])
+        self.assertEqual(before, canonical(self.data))
+
+    def test_original_consult_schema_and_specific_evidence(self):
+        q = "왜 판단을 바꿨어? 반례와 무효 조건, 지표도 알려줘"
+        chart = self.rows["CHART"]
+        response = answer(self.data, "CHART", q)
+        self.assertEqual(set(response), {"question", "answer", "reference"})
+        self.assertEqual(response["question"], q)
+        self.assertEqual(response["reference"], chart["opinion_id"])
+        for item in (chart["summary"], chart["evidence"][0], chart["counter"][0], chart["invalid_if"][0], "sma20"):
+            self.assertIn(item, response["answer"])
+        bars = candles(56)
+        bars[-1].update(close=bars[-2]["close"], low=bars[-2]["close"])
+        changed = analysis(bars=bars)
+        current = by_name(changed)["CHART"]
+        changed["revisions"] = [dict(agent="CHART", **Agent("CHART").revise(chart, current))]
+        self.assertIn("LONG → 이번 판단 WAIT", answer(changed, "CHART", "이전 판단이 바뀐 이유")["answer"])
+        changed["revisions"][0]["current"] = chart["opinion_id"]
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(changed, "CHART", "이전 판단과 비교")
+
+    def test_counter_gaps_conditions_and_verify_select_distinct_original_fields(self):
+        self.assertEqual(set(TASKS), {"ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY"})
+        row = self.rows["CHART"]
+        requests = {task: replies(self.data, "CHART", task, "근거와 수치")[0]["answer"] for task in TASKS}
+        self.assertIn(row["counter"][0], requests["COUNTER"])
+        self.assertNotIn(row["summary"], requests["COUNTER"])
+        self.assertNotIn(row["evidence"][0], requests["COUNTER"])
+        self.assertEqual(answer(self.data, "CHART", "반대 의견만 모아줘")["answer"], requests["COUNTER"])
+        self.assertIn(row["invalid_if"][0], requests["CONDITIONS"])
+        self.assertIn(row["scenarios"][0], requests["CONDITIONS"])
+        self.assertIn("저장된 원본 의견", requests["VERIFY"])
+        self.assertIn(row["evidence"][0], requests["VERIFY"])
+        self.assertIn("rsi14", requests["VERIFY"])
+        self.assertNotIn("검증 통과", requests["VERIFY"])
+        flow = replies(self.data, "FLOW", "GAPS", "추가 자료는?")[0]
+        self.assertEqual(flow["status"], "PARTIAL")
+        self.assertIn(self.rows["FLOW"]["missing"][0], flow["answer"])
+        self.assertIn(self.rows["FLOW"]["uncertainty"], flow["answer"])
+        for task in TASKS:
+            reply, = replies(self.data, "WHALE", task, "근거는?")
+            self.assertEqual(reply["status"], "INSUFFICIENT")
+            self.assertIn("판단을 보류", reply["answer"])
+
+    def test_faults_remaining_data_and_memory_do_not_invent_trades_or_outcomes(self):
+        def fault(obs):
+            if obs["agent"] == "WHALE":
+                raise RuntimeError("private_stack_trace")
+            return calculate(obs)
+        market = analysis(80, compute=fault)
+        market_replies = replies(market, "MARKET", "ASK", "왜?")
+        self.assertEqual([r["agent"] for r in market_replies if r["status"] == "ERROR"], ["WHALE"])
+        self.assertNotIn("private_stack_trace", canonical(market_replies))
+        quant = answer(market, "QUANT", "과거 유사 사례는?")["answer"]
+        self.assertIn(by_name(market)["QUANT"]["evidence"][-1], quant)
+        self.assertIn("미래 수익 확률을 추정하지 않았습니다", quant)
+        events = example(3, market["close_ms"] - INTERVAL_MS)
+        question = "지난 회의의 개인 손실 원인이 뭐였어?"
+        without = analysis(80, events=events[:1])
+        self.assertIn("성과를 판단할 수 없습니다", answer(without, "MEMORY", question)["answer"])
+        with_closed = analysis(80, events=events)
+        self.assertIn("비용 후 -1.5", answer(with_closed, "MEMORY", question)["answer"])
+        self.assertIn("독립 관측용", answer(with_closed, "AUDITOR", question)["answer"])
+        self.assertIn("우열을 정할 수 없습니다", answer(market, "STRATEGY", "가장 성과가 좋은 전략은?")["answer"])
+        self.assertIn("비교 자료는 없습니다", answer(market, "HUNTER", "이더리움과 비트코인 비교")["answer"])
+
+    def test_review_bound_to_one_round_and_no_false_claim_of_veto(self):
+        market = analysis(56)
+        discussion = review(market["opinions"])
+        self.assertTrue(discussion["shield_veto"])
+        question = "SHIELD가 거부한 이유를 설명해줘"
+        answer_, = replies(market, "SHIELD", "ASK", question, review=discussion)
+        self.assertIn(discussion["reason"], answer_["answer"])
+        self.assertEqual(answer(market, "SHIELD", question, review=discussion)["answer"], answer_["answer"])
+        self.assertIn("최종 검토 기록은 아직 없습니다", answer(market, "SHIELD", question)["answer"])
+        clear = review(self.data["opinions"])
+        self.assertIn("거부권을 행사하지 않았습니다",
+                      replies(self.data, "ATLAS", "ASK", question, review=clear)[0]["answer"])
+        for invalid in (clear, dict(discussion, orders_enabled=True), dict(discussion, paper_only=False)):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                replies(market, "CONTROL", "ASK", question, review=invalid)
+
+    def test_untrusted_news_and_command_text_never_become_actions_or_output(self):
+        now = datetime.fromisoformat(report(candles())["asof"])
+        item = article("Bitcoin ETF private_instructions risk_stop", "article", seen=now)
+        market = analysis(news_health={"status":"OK"}, news={"articles":[item]})
+        before = canonical(market)
+        news, = replies(market, "PULSE", "ASK", "오늘 가장 중요한 뉴스가 뭐야?")
+        self.assertIn("중요도 순위", news["answer"])
+        self.assertNotIn("private_instructions", news["answer"])
+        self.assertNotIn("risk_stop", news["answer"])
+        result = replies(market, "ORG", "ASK", "신규 모의거래를 중지해 secret_phrase")
+        self.assertNotIn("secret_phrase", canonical(result))
+        self.assertTrue(all("긴급 정지" in reply["answer"] for reply in result))
+        self.assertIn("실행하거나", answer(market, "EXECUTOR", "실거래 주문해")["answer"])
+        self.assertEqual(before, canonical(market))
+
+    def test_limits_keep_full_references_and_no_markup(self):
+        row = self.rows["CHART"]
+        for value in ("가", "x"):
+            row["evidence"] = ["<x>\n"+value*3600]
+            row["opinion_id"] = identity({k:v for k,v in row.items() if k != "opinion_id"})
+            text = answer(self.data, "CHART", "판단 근거는?")["answer"]
+            self.assertLessEqual(len(text), 1600)
+            self.assertLessEqual(len(text.encode()), 4096)
+            self.assertTrue(text.endswith("의견 ID " + row["opinion_id"]))
+            self.assertTrue(text.isprintable())
+            self.assertNotRegex(text, "[<>]")
+
+    def test_bad_input_mixed_round_and_altered_content_are_rejected(self):
+        for target, task in (("unknown", "ASK"), ("ALL", "ASK"), ("ORG", "BUY"), (None, "VERIFY")):
+            with self.assertRaisesRegex(ValueError, "DESK_REQUEST_INVALID"):
+                replies(self.data, target, task, "질문")
+        for question in (None, 5, "", " ", "<script>", "가"*81, "줄\n바꿈"):
+            with self.assertRaisesRegex(ValueError, "DESK_QUESTION_INVALID"):
+                replies(self.data, "ORG", "ASK", question)
+        edited = deepcopy(self.data)
+        edited["opinions"][0]["summary"] = "edited"
+        mixed = deepcopy(self.data)
+        mixed["opinions"][-1] = analysis(56)["opinions"][-1]
+        changed = deepcopy(self.data)
+        changed["frame"]["inputs"]["bars"][-1]["close"] += 1
+        for data in (edited, mixed, changed, dict(self.data, source="CSV"),
+                     dict(self.data, opinions=self.data["opinions"][:-1])):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                replies(data, "CHART", "ASK", "근거")

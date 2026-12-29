@@ -8,6 +8,7 @@ from threading import BoundedSemaphore
 
 from agents.analysis_risk_policy import state as risk_state, trip
 from agents.analysis_team import Agent, canonical, calculate, frame, first_round, identity
+from agents.analysis_team_answers import answer as _answer
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
 
@@ -106,48 +107,6 @@ def summary(events):
                 trip_version=state.item["seq"] if data.get("trip") else None)
 
 
-def _answer(data, name, question):
-    """Select existing opinion fields. Question text is never interpreted as code."""
-    if (name not in ROLES or type(question) is not str or not question.strip()
-            or len(question) > 80 or not question.isprintable() or "<" in question or ">" in question):
-        raise ValueError("DESK_QUESTION_INVALID")
-    row = next(o for o in data["opinions"] if o["agent"] == name)
-    agent = Agent(name)
-    explanation = agent.explain(row)
-    parts = [f"{name} 규칙 기반 답변 · {explanation['summary']}"]
-    if not row["verifiable"]:
-        parts.append("확인 가능한 분석 근거가 없어 판단을 보류합니다.")
-    else:
-        for words, key in (
-            (("왜", "근거", "이유", "판단"), "evidence"),
-            (("반대", "반박", "반례", "약점"), "counter"),
-            (("시나리오", "대안", "가정"), "scenarios"),
-            (("무효", "변경", "조건", "바뀌", "재검토"), "invalid_if"),
-        ):
-            if any(word in question for word in words):
-                parts.extend(row[key])
-        if any(word in question for word in ("위험", "위기", "리스크", "거부", "불확실")):
-            parts.extend(row["evidence"])
-            parts.append(explanation["uncertainty"])
-        if any(word in question for word in ("역할", "업무", "담당")):
-            parts.append(agent.role.assignment)
-        if any(word in question for word in ("계산", "지표", "수치", "값", "데이터")):
-            parts.extend(f"{key} {value}" for key, value in explanation["metrics"].items()
-                         if type(value) in (float, int, str))
-        if any(word in question for word in ("이전", "수정", "바뀌", "변경")):
-            for change in data.get("revisions", []):
-                if change["agent"] == name:
-                    parts.append(f"이전 판단 {change['old']} → 이번 판단 {change['new']}")
-                    parts.extend(change["reasons"])
-        if len(parts) == 1:
-            parts.extend(row["evidence"])
-            parts.append("근거, 반대 의견, 위험, 조건과 지표를 질문할 수 있습니다.")
-    if explanation["missing"]:
-        parts.append("추가 확인 필요 · " + ", ".join(explanation["missing"]))
-    parts.append("의견 ID " + row["opinion_id"])
-    return dict(question=question, answer=" ".join(dict.fromkeys(parts)), reference=row["opinion_id"])
-
-
 def _stored_frame(data):
     frozen = data["frame"]
     if (frozen["id"] != identity({k: v for k, v in frozen.items() if k != "id"})
@@ -155,6 +114,37 @@ def _stored_frame(data):
             or any(o["frame_id"] != frozen["id"] for o in data["opinions"])):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
     return frozen
+
+
+def verify_saved(data, names):
+    """Repeat the requested specialists on their own frozen inputs, never on today's feed.
+
+    A reproducible calculation is not a positive investment decision. In
+    particular, failure and missing data cannot be promoted into evidence.
+    """
+    names = tuple(names)
+    if not names or len(set(names)) != len(names) or not set(names) <= ROLES.keys():
+        raise ValueError("DESK_REQUEST_INVALID")
+    if not _CAPACITY.acquire(blocking=False):
+        raise OverflowError("RESEARCH_BUSY")
+    try:
+        frozen = _stored_frame(data)
+        originals = {row["agent"]: row for row in data["opinions"]}
+        if len(originals) != len(data["opinions"]) or not set(names) <= originals.keys():
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        for name in names:
+            Agent(name).explain(originals[name])
+        results = {}
+        for row in first_round(frozen, names=names):
+            name = row["agent"]
+            stored = originals[name]
+            if not stored["verifiable"] or not row["verifiable"]:
+                results[name] = "UNAVAILABLE"
+            else:
+                results[name] = "MATCH" if canonical(row) == canonical(stored) else "MISMATCH"
+        return results
+    finally:
+        _CAPACITY.release()
 
 
 def _new_round(body, report, events, state):
@@ -236,7 +226,7 @@ def research(body, report, events):
     if action in _CONTROLS:
         base.update(initial_seq=state.item["seq"], asof=state.data["asof"])
         if action == "consult":
-            base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"]))
+            base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"], review=state.result))
         return base
     if report is None:
         raise ValueError("DESK_MARKET_CHANGED")

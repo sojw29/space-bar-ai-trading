@@ -7,6 +7,7 @@ from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 from analysis_viewport_browser import resize
+from analysis_dialogue_browser import exercise as exercise_dialogue
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
@@ -76,6 +77,24 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     response = request("#desk-ask button")
     for key in ("counter","risk"):
         expect(q("#desk-answer")).to_contain_text(response["rows"]["ATLAS"][key])
+    # Routing never acts as a write. Both buttons must still require a tap.
+    def assist(text, view):
+        q("#desk-question").fill(text)
+        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"]=="assist") as res:
+            q("#desk-assist").tap()
+        assert res.value.ok
+        assert res.value.json()["suggestion"]["view"] == view
+        assert res.value.json()["orders_enabled"] is False
+        return res.value.json()["version"]
+
+    stage = "Korean routing"
+    version = assist("모든 신규 모의거래를 중지해.", "STOP")
+    expect(q("#risk-stop")).to_be_enabled()
+    expect(q("#desk-notice")).to_contain_text("아직 적용하지 않았습니다")
+    q("#desk-tabs [value=detail]").tap()
+    assert version == assist("비트코인 긴급회의 열어줘.", "MEETING")
+    expect(q("#desk-notice")).to_contain_text("회의 소집을 누르세요")
     start = request("#desk-convene")
     lines = start["discussion"]
     assert {s["agent"] for s in lines}==set(NAMES)
@@ -130,7 +149,11 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-run")).to_be_enabled()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")
     stage = "research"
-    q("#desk-tabs [value=team]").tap()
+    q("#desk-tabs [value=detail]").tap()
+    prompt = "QUANT에게 과거 유사 사례를 물어봐."
+    assist(prompt, "BRIEF")
+    expect(q("#desk-notice")).to_contain_text("연구팀 첫 회의")
+    expect(q("#desk-tabs [value=team]")).to_have_attribute("aria-pressed", "true")
     expect(q("#desk-research")).to_be_enabled()
     expect(q("#desk-ask")).to_be_hidden()
     with page.expect_response(lambda r:r.url.endswith("/api/desk"), timeout=32000) as response:
@@ -139,6 +162,18 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     team=response.value.json()["team"]
     assert team["review"] is None and len(team["opinions"])==15
     assert all(o["status"]!="ERROR" for o in team["opinions"])
+    expect(q("#brief-agent")).to_have_value("QUANT")
+    expect(q("#brief-question")).to_have_value(prompt)
+    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="brief") as response:
+        q("#brief-send").tap()
+    assert response.value.ok
+    item, = response.value.json()["dialogue"]["items"]
+    assert item["question"] == prompt and item["round_seq"] == team["seq"]
+    ref = next(o for o in team["opinions"] if o["agent"] == "QUANT")
+    assert item["replies"][0]["reference"] == ref["opinion_id"]
+    expect(q("#brief-items .brief-answer")).to_contain_text(ref["opinion_id"][:12])
+    q("#brief-direct").tap()
     expect(q("#desk-team details")).to_have_count(15)
     expect(q("#desk-team")).to_contain_text("WHALE")
     expect(q("#desk-team")).to_contain_text("SHIELD")
@@ -411,6 +446,8 @@ def run():
                         check_trial_outage(browser,base,mobile)
                         exercise(browser,base,mobile,advance=advance)
                         check_research_policy(browser,base,mobile)
+                        server.RequestHandlerClass=handler(research,accounts)
+                        exercise_dialogue(browser,base,mobile)
                     finally:
                         browser.close()
             finally:

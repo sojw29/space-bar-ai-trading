@@ -382,6 +382,10 @@
         <button id="team-finish">회의 종료</button>
         <button id="team-export">회의록 JSON 저장</button>
       </div>
+      <div id="brief-modes" role="group" aria-label="연구팀 대화 방식" hidden>
+        <button id="brief-direct" aria-controls="team-ask" aria-pressed="true">회의 중 1대1</button>
+        <button id="brief-open" aria-controls="brief-panel" aria-pressed="false">업무·질문</button>
+      </div>
       <form id="team-ask">
         <div>
           <select id="team-agent" aria-label="연구팀 질문 대상"></select>
@@ -392,12 +396,49 @@
           <button>질문</button>
         </div>
       </form>
+      <div id="brief-panel" hidden>
+        <form id="brief-form" autocomplete="off">
+          <label for="brief-round">참조 회의</label>
+          <select id="brief-round"></select>
+          <div class="brief-pair">
+            <label>대상<select id="brief-agent"></select></label>
+            <label>업무<select id="brief-task">
+              <option value="ASK">질문</option>
+              <option value="COUNTER">반론 검토</option>
+              <option value="GAPS">누락 자료</option>
+              <option value="CONDITIONS">무효 조건</option>
+              <option value="VERIFY">독립 재계산</option>
+            </select></label>
+          </div>
+          <small id="brief-members"></small>
+          <div id="brief-context" hidden>
+            <span id="brief-parent"></span>
+            <button id="brief-clear" type="button">후속 해제</button>
+          </div>
+          <input id="brief-question" aria-label="질문 또는 업무 지시" maxlength="80" pattern="[^&lt;&gt;]*" required>
+          <div class="brief-row">
+            <small id="brief-count" role="status"></small>
+            <button id="brief-send" type="submit">질문 보내기</button>
+          </div>
+          <small>저장한 회의 자료로 답합니다. 규칙 기반이며 주문과 설정은 변경하지 않습니다.</small>
+        </form>
+        <div class="brief-row">
+          <b>최근 업무·질문 12건</b>
+          <button id="brief-export">기록 JSON 저장</button>
+        </div>
+        <div id="brief-items"></div>
+      </div>
     </div>
     <form id="desk-ask">
       <label for="desk-question">직접 질문 · 규칙 기반</label>
       <div><input id="desk-question" maxlength="80" autocomplete="off" required placeholder="반대 근거와 위험은?">
         <button>질문</button></div>
     </form>
+    <div id="desk-routing" hidden>
+      <small>업무 예시 · QUANT에게 유사 사례를 물어봐</small>
+      <button id="desk-assist" type="button" aria-describedby="desk-route-hint">업무 찾기</button>
+      <small id="desk-route-hint">위에 지시를 입력하면 담당자나 실행 버튼을 찾습니다. 비밀값은 입력하지 마세요.</small>
+    </div>
     <p id="desk-answer" hidden></p>
     <div id="desk-content"></div>
   </div>

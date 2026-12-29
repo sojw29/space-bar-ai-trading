@@ -1,0 +1,175 @@
+"""Private dialogue over recorded research, using synthetic CSV and temporary accounts."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+from playwright.sync_api import expect, sync_playwright
+
+from agents.analysis_accounts import Accounts
+from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room_advisors import history
+
+
+def exercise(browser, base, mobile):
+    page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
+                            has_touch=True, is_mobile=mobile)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.set_default_timeout(15000)
+    q = page.locator
+    opener = q("#ballots [data-inspect=COMMANDER]")
+    team = q("#desk-tabs [value=team]")
+    latest = q("#brief-items > details").first
+
+    def command(selector, action):
+        with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"] == action, timeout=32000) as event:
+            q(selector).tap()
+        response = event.value
+        assert response.ok, (action, response.status, response.text()[:80])
+        data = response.json()
+        assert data["paper_only"] and not data["orders_enabled"]
+        expect(q("#desk-notice")).to_contain_text("저장했습니다")
+        if action == "brief":
+            sent = response.request.post_data_json
+            assert set(sent) == {"owner", "action", "expected", "request_id", "agent", "task", "question",
+                                 "round_seq", "reply_seq"}
+            item = data["dialogue"]["items"][-1]
+            assert all(item[k] == sent[k] for k in ("agent", "task", "question", "round_seq", "reply_seq"))
+            expect(latest).to_have_attribute("data-seq", str(item["seq"]))
+            expect(latest.locator(".brief-answer")).to_have_count(len(item["replies"]))
+            answer = item["replies"][0]
+            rendered = latest.locator(f'.brief-answer[data-agent="{answer["agent"]}"]')
+            expect(rendered).to_contain_text(answer["answer"].removesuffix("의견 ID " + answer["reference"]).rstrip())
+            expect(rendered).not_to_contain_text(answer["reference"])
+            expect(rendered).to_contain_text(answer["reference"][:12])
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+        return data
+
+    try:
+        page.goto(base + "/dashboard")
+        expect(q("#office-link")).to_be_hidden()
+        opener.tap()
+        q("#desk-login").tap()
+        page.get_by_text("체험 계정 생성", exact=True).tap()
+        q("#account-body code").wait_for()
+        q("#close-account").tap()
+        opener.tap()
+        expect(q("#desk-run")).to_be_enabled()
+        q("#desk-question").fill("반대 근거는?")
+        command("#desk-ask button", "ask")
+        expect(q("#desk-answer")).to_be_visible()
+        team.tap()
+        expect(q("#brief-modes")).to_be_hidden()
+        first = command("#desk-research", "research")
+        saved = first["team"]
+        original = next(o for o in saved["opinions"] if o["agent"] == "CHART")
+        expect(q("#desk-ask")).to_be_hidden()
+        expect(q("#brief-panel")).to_be_hidden()
+        q("#team-agent").select_option("CHART")
+        q("#team-question").fill("추세 판단의 반대 근거는?")
+        consulted = command("#team-ask button", "consult")["team"]
+        assert consulted["questions"][-1]["reference"] == original["opinion_id"]
+        expect(q("#desk-team .brief-role")).to_have_count(15)
+        chart = q("#desk-team details[data-agent=CHART]")
+        chart.locator("summary").tap()
+        chart.locator(".brief-role").tap()
+        expect(q("#team-ask")).to_be_hidden()
+        expect(q("#brief-agent")).to_have_value("CHART")
+        q("#brief-question").fill("분석의 근거는?")
+        data = command("#brief-send", "brief")
+        item = data["dialogue"]["items"][-1]
+        assert item["round_seq"] == saved["seq"] and item["depth"] == 0
+        assert item["replies"][0]["reference"] == original["opinion_id"]
+        for depth, task in enumerate(("COUNTER", "CONDITIONS", "VERIFY"), 1):
+            latest.locator(".brief-follow").tap()
+            expect(q("#brief-agent")).to_be_disabled()
+            expect(q("#brief-round")).to_be_disabled()
+            expect(q("#brief-parent")).to_contain_text(item["question"])
+            q("#brief-task").select_option(task)
+            data = command("#brief-send", "brief")
+            parent, item = data["dialogue"]["items"][-2:]
+            assert item["depth"] == depth and item["reply_seq"] == parent["seq"]
+            assert item["task"] == task and item["question"]
+        assert item["replies"][0]["verification"] == "MATCH"
+        expect(latest.locator(".brief-follow")).to_be_disabled()
+        expect(latest).to_contain_text("재계산 일치")
+        for target, task, count in (("MARKET", "GAPS", 6), ("ORG", "CONDITIONS", 15)):
+            q("#brief-agent").select_option(target)
+            q("#brief-task").select_option(task)
+            expect(q("#brief-members")).to_contain_text("CHART")
+            data = command("#brief-send", "brief")
+            item = data["dialogue"]["items"][-1]
+            members = data["dialogue"]["channels"][target]["members"]
+            assert len(members) == count and set(members) == {r["agent"] for r in item["replies"]}
+            assert data["team"] == consulted and data["paper"] == first["paper"] and data["risk"] == first["risk"]
+        latest.locator(".brief-follow").tap()
+        q("#brief-clear").tap()
+        expect(q("#brief-agent")).to_be_enabled()
+        q("#brief-direct").tap()
+        expect(q("#team-ask")).to_be_visible()
+        expect(q("#brief-form")).to_be_hidden()
+        q("#brief-open").tap()
+        command("#team-pause", "pause")
+        expect(q("#brief-send")).to_be_disabled()
+        command("#team-resume", "resume")
+        expect(q("#brief-send")).to_be_enabled()
+        command("#team-finish", "finish")
+        expect(q("#brief-direct")).to_be_disabled()
+        expect(q("#brief-send")).to_be_enabled()
+        next_team = command("#desk-research", "research")["team"]
+        assert next_team["seq"] > saved["seq"]
+        q("#brief-open").tap()
+        expect(q("#brief-round")).to_have_value(str(next_team["seq"]))
+        command("#team-pause", "pause")
+        q("#brief-round").select_option(str(saved["seq"]))
+        q("#brief-agent").select_option("QUANT")
+        q("#brief-question").fill("이전 회의의 통계 근거를 확인해줘.")
+        data = command("#brief-send", "brief")
+        assert data["dialogue"]["items"][-1]["round_seq"] == saved["seq"]
+        assert data["team"]["paused"]
+        page.reload()
+        opener.tap()
+        team.tap()
+        q("#brief-open").tap()
+        expect(latest).to_contain_text(data["dialogue"]["items"][-1]["question"])
+        with page.expect_download() as download:
+            q("#brief-export").tap()
+        doc = json.loads(download.value.path().read_bytes())
+        assert doc == dict(items=data["dialogue"]["items"], rounds=data["dialogue"]["rounds"],
+                           paper_only=True, orders_enabled=False, used_for_book=False)
+        assert data["owner"] not in json.dumps(doc)
+        page.evaluate("window.dispatchEvent(new Event('offline'))")
+        expect(q("#brief-panel")).to_be_hidden()
+        expect(q("#brief-items > details")).to_have_count(0)
+        expect(q("#brief-round option")).to_have_count(0)
+        assert not errors, errors
+        print("WebKit 320" if mobile else "Chromium desktop", "private dialogue, follow-ups, replay, archive and export OK")
+    finally:
+        page.close()
+
+
+def run():
+    research = Research(history(TRAIN_BARS))
+    with TemporaryDirectory() as folder, sync_playwright() as pw:
+        with WorkspaceServer(("127.0.0.1", 0), handler(research)) as server:
+            base = f"http://127.0.0.1:{server.server_port}"
+            accounts = Accounts(Path(folder), base)
+            server.RequestHandlerClass = handler(research, accounts)
+            Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                for mobile, engine, path in ((False, pw.chromium, "CHROMIUM_PATH"), (True, pw.webkit, "WEBKIT_PATH")):
+                    browser = engine.launch(executable_path=os.environ.get(path))
+                    try:
+                        exercise(browser, base, mobile)
+                    finally:
+                        browser.close()
+            finally:
+                server.shutdown()
+
+
+if __name__ == "__main__":
+    run()

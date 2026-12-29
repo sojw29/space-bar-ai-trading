@@ -952,9 +952,10 @@ def desk_summary(report, archive_checked):
     return dict(status="READY", rows=rows, checked=checked)
 
 
-def handler(research, accounts=None, *, three_dir=None):
+def handler(research, accounts=None, *, three_dir=None, classifier=None):
     three = three_assets(three_dir) if three_dir else {}
-    private = DeskStore(accounts, history=getattr(research, "paper_history", None)) if accounts else None
+    private = DeskStore(accounts, history=getattr(research, "paper_history", None),
+                        classifier=classifier) if accounts else None
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.
     files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
@@ -1108,7 +1109,7 @@ def handler(research, accounts=None, *, three_dir=None):
                     "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
                     "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
-                    "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID",
+                    "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_QUESTION_PRIVATE", "DESK_REPORT_INVALID",
                     "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH", "RESEARCH_PAUSED",
                     "RESEARCH_FINISHED", "RESEARCH_LIMIT", "RESEARCH_UNCHANGED",
                     "RISK_INVALID", "RISK_UNCHANGED", "RISK_RESUME_BLOCKED",

@@ -7,6 +7,8 @@ import sqlite3
 
 from agents import analysis_paper_session as personal
 from agents import analysis_risk_policy as risk
+from agents import analysis_team_dialogue as dialogue
+from agents import analysis_team_instructions as instructions
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_store import REQUEST_ID, TeamStore
@@ -28,11 +30,22 @@ def _validate(body):
     action = body["action"]
     if action == "view" and set(body) == {"action"}:
         return
+    if action in ("ask", "consult", "brief", "assist") and "question" in body:
+        instructions.validate_text(body["question"])
+    if action == "assist":
+        if (body.keys() != {"action", "owner", "expected", "question"}
+                or type(body["owner"]) is not str
+                or type(body["expected"]) is not int or body["expected"] < 0):
+            raise ValueError("DESK_REQUEST_INVALID")
+        return
     if (not BASE_FIELDS <= body.keys()
             or type(body["owner"]) is not str or type(body["request_id"]) is not str
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0):
         raise ValueError("DESK_REQUEST_INVALID")
+    if action == "brief":
+        dialogue.validate(body, BASE_FIELDS)
+        return
     if action in personal.ACTIONS:
         personal.validate(body, BASE_FIELDS)
         return
@@ -56,11 +69,8 @@ def _validate(body):
         allowed = ("ALL",)
     if body["agent"] not in allowed:
         raise ValueError("DESK_REQUEST_INVALID")
-    if question_action:
-        question = body["question"]
-        if (body["agent"] == "ALL" or type(question) is not str or not question.strip()
-                or len(question) > 80 or not question.isprintable() or "<" in question or ">" in question):
-            raise ValueError("DESK_QUESTION_INVALID")
+    if question_action and body["agent"] == "ALL":
+        raise ValueError("DESK_QUESTION_INVALID")
 
 
 def _active(events):
@@ -163,7 +173,8 @@ def _analyze(body, report, active):
 
 
 class DeskStore:
-    def __init__(self, accounts, *, history=None):
+    def __init__(self, accounts, *, history=None, classifier=None):
+        self.classifier = classifier
         self.history = history
         self.accounts = accounts
         self.journal = TeamStore(accounts)
@@ -194,14 +205,21 @@ class DeskStore:
         if body.get("owner", owner) != owner:
             raise PermissionError()
         events = self.journal.read(cookie, owner)
+        if body["action"] == "assist":
+            if body["expected"] != len(events):
+                raise OverflowError("TEAM_VERSION_CONFLICT")
+            return dict(suggestion=instructions.route(body["question"], provider=self.classifier),
+                        owner=owner, version=len(events), paper_only=True, orders_enabled=False)
         if body["action"] != "view" and not _retry(body, events):
             # A pause, question about a saved opinion, or closure must work
             # during an upstream outage. No new evidence is accepted here.
             check = None
-            snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS, "paper_cancel") else report()
+            snapshot = None if body["action"] in (*RECORDED, *risk.ACTIONS, "paper_cancel", "brief") else report()
             if body["action"] in RESEARCH:
                 _market(snapshot, body, clock=self.accounts.clock)
-            if body["action"] in personal.ACTIONS:
+            if body["action"] == "brief":
+                data = dialogue.prepare(body, events)
+            elif body["action"] in personal.ACTIONS:
                 book = personal.Personal(events)
                 data = book.prepare(body, events, snapshot, int(self.accounts.clock()*1000), self.history)
                 check = book.validate_commit
@@ -235,6 +253,7 @@ class DeskStore:
         desk = [e for e in events if e["kind"] in KINDS]
         return dict(owner=owner, version=len(events), total=len(desk), events=desk[-30:],
                     paper=personal.Personal(events).view(events, int(self.accounts.clock()*1000)),
-                    active=_active(desk), team=summary(events), risk=risk.state(events, history=True),
+                    active=_active(desk), team=summary(events), dialogue=dialogue.summary(events),
+                    risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,
                     **self.accounts.session_window(expires, created))

@@ -1,0 +1,92 @@
+"""Route an owner's question to an existing read-only form or manual control.
+
+A provider is optional and not installed by the server. Even a connected
+classifier can only suggest an allowlisted research target and topic. The
+adapter receives no account, transcript, market data or execution tools.
+"""
+import re
+from typing import Protocol
+
+from agents.analysis_desk_evidence import NAMES
+from agents.analysis_team_answers import CHANNELS, TASKS
+from agents.analysis_team_roles import ROLES
+
+
+class TopicClassifier(Protocol):
+    def classify(self, question: str) -> tuple[str, str] | None: ...
+
+
+# Includes full sandbox recovery codes, which must not become question history.
+_PRIVATE = re.compile(r"(?<![a-zA-Z0-9_-])[a-zA-Z0-9_-]{43}(?![a-zA-Z0-9_-])|"
+                      r"(?i:api[ _-]?key|secret|비밀번호|복구\s*코드|authorization)\s*[:=]")
+_ROLES = re.compile(r"(?<![A-Z0-9_])(" + "|".join(dict.fromkeys((*ROLES, *NAMES))) + r")(?![A-Z0-9_])")
+_TEAM = (
+    (("전체", "모두에게", "전원"), "ORG"), (("시장분석실", "시장팀"), "MARKET"),
+    (("전략연구실", "전략팀"), "STRATEGY_DESK"), (("리스크실", "감사실"), "CONTROL"),
+    (("운영실", "운영팀"), "OFFICE"),
+)
+_TOPICS = (
+    (("유사", "표본", "퀀트"), "QUANT"), (("뉴스", "기사", "공시"), "PULSE"),
+    (("거부", "위험한도", "리스크"), "SHIELD"), (("전략", "백테스트"), "STRATEGY_DESK"),
+    (("개인", "과거회의", "어제회의", "손실", "손익", "실패", "청산"), "MEMORY"),
+    (("성과", "감사"), "AUDITOR"), (("업무", "보고", "브리핑", "일정"), "SECRETARY"),
+    (("이동평균", "차트", "지지선", "돌파"), "CHART"), (("수급", "거래량"), "FLOW"),
+    (("반대", "누락", "반박", "반론", "무효", "재계산"), "ORG"),
+)
+_TASKS = ((("재계산", "다시계산", "검산"), "VERIFY"), (("누락", "빠진자료"), "GAPS"),
+          (("반대만", "반대의견만", "반론만", "반박만"), "COUNTER"),
+          (("무효", "철회조건"), "CONDITIONS"))
+
+
+def validate_text(q):
+    if (type(q) is not str or not q.strip() or len(q) > 80 or not q.isprintable()
+            or "<" in q or ">" in q):
+        raise ValueError("DESK_QUESTION_INVALID")
+    if _PRIVATE.search(q):
+        raise ValueError("DESK_QUESTION_PRIVATE")
+
+
+def _topic(text, groups):
+    return next((key for words, key in groups if any(w in text for w in words)), None)
+
+
+def _brief(agent, task):
+    return dict(view="BRIEF", agent=agent, task=task)
+
+
+def route(question, *, provider: TopicClassifier | None = None):
+    """Return a navigation suggestion. This function cannot submit a command."""
+    validate_text(question)
+    q = question.strip().upper()
+    text = "".join(q.split()).rstrip(".!。")
+    if "이더리움" in text or re.search(r"(?<![A-Z])ETH(?:USDT)?(?![A-Z])", q):
+        return dict(view="NO_MARKET")
+    if re.fullmatch(r"(?:모든)?(?:신규)?모의(?:거래|매수|진입)(?:를|을)?(?:중지|정지|중단)(?:해줘|해|해주세요)?", text):
+        return dict(view="STOP")
+    if re.fullmatch(r"(?:비트코인|BTC(?:USDT)?)(?:의)?(?:긴급)?회의(?:를)?(?:소집|열어|소집해)(?:줘|주세요)?", text):
+        return dict(view="MEETING")
+    # No inferred text can start an order, change limits or release a halt.
+    if any(key in text for key in ("출금", "입금", "실거래", "송금", "주문해", "매수해", "매도해",
+                                    "정지해제", "한도변경", "거래재개", "정지풀어")):
+        return dict(view="LOCKED")
+    named = set(_ROLES.findall(q))
+    if len(named) > 1:
+        return dict(view="CHOOSE")
+    name = next(iter(named), None)
+    # ATLAS, QUANT and PULSE also have fixed V26 duties. Never concatenate
+    # their legacy ballots and research opinions into an extra vote.
+    if name in NAMES and (name not in ROLES or "7인" in text or "V26" in text):
+        return dict(view="LEGACY", agent=name)
+    agent = name or _topic(text, _TEAM) or _topic(text, _TOPICS)
+    if agent:
+        return _brief(agent, _topic(text, _TASKS) or "ASK")
+    if provider is not None:
+        try:
+            selected = provider.classify(question)
+            if (type(selected) is tuple and len(selected) == 2 and all(type(k) is str for k in selected)
+                    and selected[0] in (*ROLES, *CHANNELS) and selected[1] in TASKS):
+                return _brief(*selected)
+        except Exception:
+            # Unknown text is never executed. Don't include provider errors in logs or HTTP.
+            pass
+    return dict(view="CHOOSE")

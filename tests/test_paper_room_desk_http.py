@@ -209,3 +209,52 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertIsNone(private["team"])
         self.assertNotIn(question["question"], json.dumps([public, private], ensure_ascii=False))
         self.assertNotIn(question["question"], self.access.getvalue())
+
+    def test_text_suggestions_are_private_read_only_and_expire_with_session(self):
+        payload = dict(action="assist", owner=self.owner, expected=0, question="모든 신규 모의거래를 중지해.")
+        view, _ = self.request(200, {"action": "view"})
+        with patch.object(self, "report", side_effect=TimeoutError) as provider:
+            result, _ = self.request(200, payload)
+            self.assertEqual(result["suggestion"], {"view": "STOP"})
+            self.assertFalse(result["orders_enabled"])
+            self.assertTrue(result["paper_only"])
+            self.request(409, dict(payload, expected=1))
+            self.request(400, dict(payload, task="VERIFY"))
+            self.request(403, payload, headers={"Cookie": None})
+            for base in (payload, self.ask):
+                failure, _ = self.request(400, dict(base, question="A"*43))
+                self.assertEqual(failure, {"reason": "DESK_QUESTION_PRIVATE"})
+            self.assertEqual(view, self.request(200, {"action": "view"})[0])
+            self.now += SESSION_TTL
+            self.request(403, payload)
+            provider.assert_not_called()
+        self.assertNotIn(payload["question"], self.access.getvalue())
+
+    def test_group_brief_is_owner_only_offline_idempotent_and_never_executes_text(self):
+        with patch("agents.analysis_team_session.first_round", lambda f: first_round(f, calculate)):
+            before, _ = self.request(200, dict(action="research", owner=self.owner, expected=0,
+                request_id="b"*32, agent="ALL", source="CSV", close_ms=self.market["close_ms"]))
+        body = dict(action="brief", owner=self.owner, request_id="c"*32, expected=1,
+                    round_seq=1, reply_seq=0, task="ASK", agent="ORG", question="비공개 7281 · 긴급 정지해")
+        with patch.object(self, "report", side_effect=TimeoutError) as provider:
+            self.request(400, dict(body, order="BUY"))
+            result, _ = self.request(200, body)
+            item, = result["dialogue"]["items"]
+            self.assertEqual(len(item["replies"]), 15)
+            self.assertEqual([r["reference"] for r in item["replies"]],
+                             [o["opinion_id"] for o in before["team"]["opinions"]])
+            for key in ("risk", "paper", "events", "team"):
+                self.assertEqual(result[key], before[key])
+            self.assertEqual(self.request(200, body)[0], result)
+            self.request(409, dict(body, task="VERIFY"))
+            _, second = self.accounts.handle({"action":"create"}, "", None)
+            headers = {"Cookie": second.split(";")[0]}
+            self.request(403, body, headers=headers)
+            self.assertEqual(self.request(200, {"action":"view"}, headers=headers)[0]["dialogue"]["items"], [])
+            with self.server(self.accounts) as addr:
+                self.assertEqual(self.request(200, {"action":"view"}, address=addr)[0], result)
+            provider.assert_not_called()
+        public, _ = self.request(200, method="GET", path="/api/analysis")
+        self.assertNotIn("dialogue", public)
+        for target in (json.dumps(public, ensure_ascii=False), self.access.getvalue()):
+            self.assertNotIn(body["question"], target)

@@ -41,6 +41,9 @@
 :is(#desk-ask,#team-ask) div{display:flex;gap:6px;margin:5px 0;align-items:center}
 :is(#desk-ask,#team-ask) input{font-weight:400;background:#0a1729;flex:1;min-width:0;font-size:16px}
 :is(#desk-ask,#team-ask) input::placeholder{color:#a7b9d2}
+#desk-routing{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px}
+#research-desk #desk-assist{font-size:13px;padding:6px 10px}
+#desk-route-hint{grid-column:1/-1}
 #research-desk #desk-answer{padding:12px;border-radius:9px;background:var(--card)}
 #desk-content{margin-top:15px;border-top:1px solid var(--line);padding-top:14px}
 #desk-content details{border-bottom:1px solid var(--line);padding:5px 0}
@@ -69,6 +72,30 @@
 #team-questions .desk-speech{border-left:2px solid #365576;padding-left:10px}
 #team-questions .desk-speech small{display:block;margin:5px 0}
 #team-questions{margin-bottom:14px}
+#brief-modes,.brief-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#brief-modes{margin:10px 0}
+#brief-modes button,#brief-panel button,#desk-team .brief-role{font-size:13px;padding:7px 10px}
+#brief-modes button[aria-pressed=true]{background:#193c45;border-color:#458378;color:var(--signal)}
+#brief-panel{font-size:13px}
+#brief-form{border:1px solid #365576;border-radius:12px;background:#14253b;padding:12px}
+#brief-form label{display:block;color:var(--soft);font-size:12px}
+#brief-form select,#brief-form input{width:100%;font-size:16px;min-width:0;background:#0c192b;padding:8px 6px}
+#brief-form select{margin:4px 0 8px;text-overflow:ellipsis}
+#brief-form input{font-weight:400;margin-top:9px;padding-left:10px}
+#brief-form input::placeholder{color:var(--soft)}
+#brief-panel .brief-row,#brief-context{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:10px 0}
+#brief-panel button{flex-shrink:0}
+#brief-panel :disabled,#brief-modes :disabled,#desk-team .brief-role:disabled{cursor:default}
+#brief-panel #brief-send:enabled{background:var(--signal);border-color:transparent;color:#092736}
+#brief-panel #brief-context{color:#ffce87;margin-bottom:0}
+#brief-items details{border-top:1px solid var(--line);padding-bottom:4px}
+#brief-items summary{color:#b7d5ff;cursor:pointer;padding:12px 0;min-height:44px;font-weight:650}
+#brief-items summary small{display:block;margin-top:4px;font-weight:400}
+#brief-items .brief-answer{background:var(--card);padding:10px;border-radius:9px;margin-bottom:7px}
+#brief-items .brief-answer b{color:#aad6ff}
+#brief-items .brief-answer .MATCH{color:var(--signal)}
+#brief-items .brief-answer .MISMATCH,#brief-items .brief-answer .UNAVAILABLE{color:#ffce87}
+#desk-team .brief-role{margin-bottom:10px;width:100%;color:var(--signal)}
 #desk-meta #team-round{color:var(--signal)}
 #team-risk{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:9px 12px;font-size:13px}
 #team-risk .risk-heading small,#risk-history small{display:block}
