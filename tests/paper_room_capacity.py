@@ -18,8 +18,16 @@ from agents import paper_room_refits as refits
 from agents.paper_room_refits import _CACHE
 from agents.paper_room_news import collect_news
 from agents.paper_room_observer import encode, observe
-from test_paper_room_daily import seed_data
-from test_paper_room_observer import END, NOW, market, rss
+if __package__:
+    from .test_paper_room_daily import seed_data
+    from .test_paper_room_observer import END, NOW, market, rss
+    from .test_paper_room_paired_panels import reference_seed
+    from .test_paper_room_venues import reference_market
+else:
+    from test_paper_room_daily import seed_data
+    from test_paper_room_observer import END, NOW, market, rss
+    from test_paper_room_paired_panels import reference_seed
+    from test_paper_room_venues import reference_market
 
 COUNT = MAX_BARS - LOOKBACK + 1
 
@@ -27,8 +35,6 @@ COUNT = MAX_BARS - LOOKBACK + 1
 def build_fixture(book, log, journal, advisory, seed, *, peer=False):
     # Use the real first receipt and replay once. Calling the observer and
     # recorder 9,946 times would benchmark repeated writes instead of reads.
-    if peer:
-        from test_paper_room_venues import reference_market
     first = observe(book,provider="okx" if peer else "bybit",
                     market_fetch=lambda _:reference_market(0) if peer else market(),
                     news_fetch=rss,clock=lambda:NOW)["snapshot"]
@@ -58,6 +64,10 @@ def build_fixture(book, log, journal, advisory, seed, *, peer=False):
             entry = dict(first,bar_open_ms=record[0],observed_at_utc=observed.isoformat(),
                          news=news,history_bars=j+1,history_sha256=prefix.hexdigest(),
                          latest=trace["timeline"][i],summary=trace["summaries"][i])
+            # Bybit saves the exchange clock with each observation. Keep
+            # its offset from the completed candle, not the first timestamp.
+            if not peer:
+                entry["market_time_ms"] = first["market_time_ms"] + i*INTERVAL_MS
             payload = encode(entry)
             receipts[j] = observed,sha256(payload.encode()).hexdigest()
             if i == 0:
@@ -127,7 +137,6 @@ def run():
 def paired(*, compare_audits=False):
     from agents import paper_room_peer_read as worker
     from agents.paper_room_checkpoint import SessionPrefix
-    from test_paper_room_paired_panels import reference_seed
 
     with tempfile.TemporaryDirectory() as folder:
         def build(name,seed,peer):
