@@ -217,3 +217,9 @@
 PHASE 8·9·13 · 누적 브랜치 `work/research-organization`의 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에서 진행했다. 이전 `d6ba777`은 [분석 588건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52608379039), [모의 회귀 1,234건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52608377913)을 포함한 워크플로 137개가 통과했다. 이 버전에서 7인 회의의 성과를 물으면 같은 시각의 15인 검토 또는 과거 제출의 평가를 인용하는 두 오류를 재현했다.
 
 **분석가 데스크 → 연구 → MEMORY**에서 “지난 7인 회의 결과가 맞았어?” 또는 “7인 제출 #2 결과가 맞았어?”로 조회한다. [판정 근거와 범위](PERFORMANCE_REPORT.md), [모바일 시험](MOBILE_QA.md) 참조. 기존에 저장한 답변은 보존한다. 새 질의부터 인용 대상을 대조하며 평가·주문·위험 설정은 그대로다. 7일 체험 계정의 100행 기억 밖 기록, 일반 회의의 기간별 집계, 실기기 검증은 남아 있다. 추가 결제, 실제 주문, 공개 배포, main 병합 없음.
+
+## 분석 시점의 종료 회의와 실제 입력 대조 · 424daae
+
+PHASE 8·9·11·13. `work/research-organization`의 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에서 `af38f89`의 7인 분석과 [#1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081) 의존성을 유지했다. 기존 전체 보관본은 조회 당시의 후속 평가까지 보여 주고 MEMORY 입력은 최근 100행으로 제한됐다. 두 기록을 과거 회차 시점으로 대조하는 기능을 추가했다.
+
+**분석가 데스크 → 연구 → 회의 성과 감사 → 당시 회의에 어떤 기록이 있었나요?**에서 확인한다. 개인 분석 번호를 지정하거나 전체 감사에서 이전 회차를 선택한다. 기존 계정과 7일 보존 정책을 유지하며 데이터 변환은 없다. [과거 시세 재생과 검증 범위](PERFORMANCE_REPORT.md), [모바일 사용법과 발견한 오류](MOBILE_QA.md), [남은 출시 조건](RELEASE_CHECKLIST.md)을 함께 확인한다. 다음 과제는 미체결·무주문을 포함한 평가 범위와 장기 보존 검증이다. 추가 비용, 실주문, 외부 배포, main 병합은 없다.
