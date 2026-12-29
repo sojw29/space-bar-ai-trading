@@ -120,6 +120,9 @@ const measures={
   brier:'브라이어 점수',frequency_brier:'빈도 기준',difference:'점수 차이',fees_paid:'누적 수수료',
   costs_paid:'누적 비용',rejected:'체결 거절',fills:'모의 체결',records:'기록 수',closes:'마감 봉 수',
   paper_outcomes:'유효한 개인 모의 성과 수',paper_last:'최근 모의 성과',submission:'7인 최종 의견 번호',
+  committee_count:'종료된 연구 회의',similar_count:'같은 시장 국면의 회의',committee_last:'최근 종료 회의',
+  committee_similar:'같은 국면의 최근 회의',current_regime:'현재 국면',shield_veto:'SHIELD 거부',
+  initial_seq:'분석 번호',finish_seq:'종료 번호',finished_ms:'종료 시각',
   audit_count:'사후 평가 건수',audit_windows:'고유 평가 구간',audit_overlaps:'겹친 평가 구간',audit_last:'최근 사후 평가',
   seq:'원본 번호',kind:'기록 유형',audit_seq:'평가 번호',recorded_ms:'평가 시각',source:'자료 출처',
   close_ms:'기준 봉 마감',decision:'결론',regime:'시장 국면',start_ms:'평가 시작',end_ms:'평가 종료',change_pct:'가격 변화 (%)',
@@ -726,7 +729,7 @@ export function createDesk({time,decision,refresh}) {
     if (roomOwner!==journal.owner || !floorRoot.firstElementChild) hideRoom()
     roomOwner=journal.owner
     floorRoot.hidden=false
-    if (!journal.scene || journal.scene_error || !room.show(journal.scene,journal.team,journal.version)) {
+    if (!journal.scene || journal.scene_error || !room.show(journal.scene,journal.team,journal.version,data.office===true)) {
       room.clear()
       floorRoot.textContent='저장된 회의와 재생 정보를 대조할 수 없습니다. 아래 회의록을 확인하거나 데스크를 다시 여세요.'
     }
@@ -847,7 +850,7 @@ export function createDesk({time,decision,refresh}) {
       const format=v=>typeof v==='boolean'?(v?'예':'아니요'):
         typeof v==='string' && key==='reason'?explainPaper(v):
         key==='kind' && Object.hasOwn(auditKinds,v)?auditKinds[v]:
-        key==='regime' && Object.hasOwn(regimes,v)?regimes[v]:
+        (key==='regime' || key==='current_regime') && Object.hasOwn(regimes,v)?regimes[v]:
         key==='decision' && v==='OPINIONS'?'개별 의견':
         key==='decision' && Object.hasOwn(conclusions,v)?conclusions[v]:
         key==='decision' && Object.hasOwn(decision,v)?decision[v]:
@@ -1440,6 +1443,12 @@ export function createDesk({time,decision,refresh}) {
       choose('COMMANDER','meeting')
       message=active()?'이 봉의 7인 회의가 진행 중입니다.':'BTC 7인 회의를 열려면 회의 소집을 누르세요.'
       if (!active()) focus='desk-convene'
+    } else if (route.view==='PAPER' && validPaper(journal.paper,journal.version)) {
+      choose('COMMANDER','team')
+      paper.open=true
+      paper.querySelector('summary').focus()
+      paper.scrollIntoView({block:'start'})
+      return
     } else if (route.view==='STOP') {
       choose('COMMANDER','team')
       message=journal.risk.halted?'이미 신규 개인 모의 진입이 정지되어 있습니다.':

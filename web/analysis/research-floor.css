@@ -25,7 +25,10 @@
 #research-floor #floor-play{background:#73dfc3;color:#092736;border-color:transparent}
 #floor-turn{background:#0c192b;border-radius:9px;padding:12px;margin:10px 0}
 #floor-turn b{font-size:14px;color:#b7d5ff}
-#research-floor #floor-detail{width:100%;color:#95f6df}
+#floor-links{display:flex;flex-wrap:wrap;gap:6px}
+#floor-links button{flex:1 1 120px}
+#research-floor #floor-detail{color:#95f6df}
+#research-floor #floor-source,#research-floor #floor-reference{color:#ffdcad}
 @media(max-width:540px){
   #research-floor{padding:0 9px}
   #floor-agents{grid-template-columns:repeat(3,minmax(0,1fr))}

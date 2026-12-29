@@ -8,7 +8,7 @@ from decimal import Decimal
 from math import isfinite
 from zoneinfo import ZoneInfo
 
-from agents.analysis_team import finding
+from agents.analysis_team import finding, unavailable
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -21,7 +21,12 @@ _INVALID = (KeyError, TypeError, ValueError, ArithmeticError, OSError)
 
 
 def valid(receipt, close_ms, asof_ms):
-    """Replay the checks at the original BTC slot, including local date boundaries."""
+    """Admit only when the receipt and both New York dates were verified."""
+    return _check(receipt, close_ms, asof_ms) is True
+
+
+def _check(receipt, close_ms, asof_ms):
+    """None distinguishes missing local timezone data from a rejected receipt."""
     try:
         if (type(receipt) is not dict or receipt.keys() != _FIELDS or receipt["source"] != "NYFED"
                 or any(type(t) is not int or t <= 0 for t in (close_ms, asof_ms, receipt["received_ms"]))
@@ -33,7 +38,10 @@ def valid(receipt, close_ms, asof_ms):
                 or receipt["target_low_pct"] > receipt["target_high_pct"]):
             return False
         effective = date.fromisoformat(receipt["effective_date"])
-        ny = ZoneInfo("America/New_York")
+        try:
+            ny = ZoneInfo("America/New_York")
+        except _INVALID:
+            return None
         return (effective.isoformat() == receipt["effective_date"]
                 and all(1 <= (datetime.fromtimestamp(ms//1000, ny).date() - effective).days <= 5
                         for ms in (receipt["received_ms"], asof_ms)))
@@ -78,7 +86,12 @@ def calculate(obs, base):
             or obs.get("status") != "CURRENT" or base["status"] == "ERROR"):
         return base
     rates = obs["inputs"].get("macro")
-    if not valid(rates, obs.get("close_ms"), obs.get("asof_ms")):
+    checked = _check(rates, obs.get("close_ms"), obs.get("asof_ms"))
+    if checked is None:
+        # An isolated worker may lack the server's time zone database. Record
+        # this failure so review never retries it as a different RSS opinion.
+        return unavailable("뉴욕 시간대 자료를 읽지 못해 금리 적용일을 검증할 수 없습니다.", error=True)
+    if not checked:
         return base
     effr, sofr, low, high = (rates[k] for k in _RATES)
     spread = float((Decimal(str(sofr)) - Decimal(str(effr))) * 100)

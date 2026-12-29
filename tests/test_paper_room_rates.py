@@ -3,14 +3,20 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfoNotFoundError
 
 from agents import analysis_rates as rates
+from agents import analysis_team_session as session
 from agents.analysis_team import Agent, calculate, canonical
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 if __package__:
+    from .test_paper_room import candles
     from .test_paper_room_team_context import article
+    from .test_paper_room_team_controls import report
 else:
+    from test_paper_room import candles
     from test_paper_room_team_context import article
+    from test_paper_room_team_controls import report
 
 
 def ms(stamp):
@@ -102,6 +108,39 @@ class RateTests(unittest.TestCase):
         midnight = ms("2026-12-29T05:00:00+00:00")
         pair = rates.parse(sample("2026-12-23"), midnight-1)
         self.assertFalse(rates.valid(pair, midnight, midnight))
+
+    def test_missing_time_zone_rejects_admission_without_changing_rss_only_results(self):
+        receipt = rates.parse(sample(), RECEIVED)
+        for error in (ZoneInfoNotFoundError(), OSError(), ValueError()):
+            with patch.object(rates, "ZoneInfo", side_effect=error):
+                self.assertFalse(rates.valid(receipt, CLOSE, RECEIVED))
+                with self.assertRaisesRegex(ValueError, "INVALID_NYFED_RATES"):
+                    rates.parse(sample(), RECEIVED)
+                self.assertEqual(supplement(observation()), calculate(observation()))
+
+    def test_worker_without_time_zone_is_excluded_from_review_even_if_server_has_it(self):
+        bars = candles()
+        for i, bar in enumerate(bars):
+            bar["timestamp_ms"] = CLOSE - (len(bars) - i)*I
+        current = report(bars)
+        current["sources"] = dict(macro=rates.parse(sample(), CLOSE+2000))
+        frozen = session.frame(current)
+        self.assertIn("macro", frozen["inputs"])
+        with patch.object(rates, "ZoneInfo", side_effect=ZoneInfoNotFoundError()):
+            opinions = session.first_round(frozen, session.calculate)
+        errors = [row for row in opinions if row["status"] == "ERROR"]
+        self.assertEqual([row["agent"] for row in errors], ["NOVA"])
+        self.assertIn("뉴욕 시간대", errors[0]["missing"][0])
+        self.assertFalse(errors[0]["verifiable"])
+        initial = dict(frame=frozen, opinions=opinions, source="BYBIT", close_ms=CLOSE)
+        saved = canonical(initial)
+        with patch.object(session, "calculate", wraps=session.calculate) as recompute:
+            result = session._review(initial, current)
+        self.assertCountEqual([call.args[0]["agent"] for call in recompute.call_args_list],
+                              [row["agent"] for row in opinions if row["agent"] != "NOVA"])
+        self.assertEqual(canonical(initial), saved)
+        self.assertEqual(result["votes"]["NOVA"], "WAIT")
+        self.assertFalse(any("NOVA" in (t["speaker"], t["target"]) for t in result["exchanges"]))
 
     def test_revisions_out_of_target_and_negative_spread_remain_observations(self):
         raw = sample()

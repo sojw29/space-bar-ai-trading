@@ -93,16 +93,17 @@ function monitor(scene) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
-  return ({phase,speaker,target,agents,closes})=>{
+  return ({phase,speaker,target,closes,speakerState,citation,ballot})=>{
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text('기록   /   '+phaseLabel[phase],'#9bbde2',49,58)
-    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',78,155)
+    text('기록 · '+phaseLabel[phase]+'   /   발언자 · '+speakerState,'#9bbde2',42,46)
+    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',72,122)
+    text(citation,'#ffdcad',43,180)
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
       for(const [i,v] of closes.entries()) {
-        const y=lo===hi?250:319-137*(v-lo)/(hi-lo)
+        const y=lo===hi?265:325-118*(v-lo)/(hi-lo)
         line.lineTo(24+i*720/44,y)
       }
       ctx.strokeStyle='#7bbcff'
@@ -111,9 +112,7 @@ function monitor(scene) {
       ctx.stroke(line)
       text('BTC  5분   '+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',53,397)
     }
-    const count=vote=>agents.filter(a=>a.vote===vote).length
-    text(count(null)===agents.length?'집계된 표 없음':
-      '상승 '+count('LONG')+'   하락 '+count('SHORT')+'   관망 '+count('WAIT'),'#ffd69d',50,484)
+    text(ballot || '저장된 투표 없음','#ffd69d',46,484)
     map.needsUpdate=true
   }
 }

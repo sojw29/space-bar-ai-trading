@@ -47,13 +47,32 @@ def exercise(browser, mobile, folder):
     questions = {"NOVA": "뉴욕 연은의 EFFR와 SOFR 금리를 비교해줘", "WHALE": "대형 체결 규모와 표본 한계는?"}
     with patch.object(app, "report", return_value=report), WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
-        server.RequestHandlerClass = handler(app, Accounts(folder / "private", base, clock=NOW.timestamp))
+        assets = None if mobile else Path(os.environ["THREE_DIR"])
+        server.RequestHandlerClass = handler(app, Accounts(folder / "private", base, clock=NOW.timestamp),
+                                             three_dir=assets)
         Thread(target=server.serve_forever, daemon=True).start()
+        # Compare all records at rest. analysis_research_browser covers normal motion.
         page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
-                                has_touch=True, is_mobile=mobile)
+                                has_touch=True, is_mobile=mobile, reduced_motion="reduce")
         page.set_default_timeout(15000)
         errors = []
+        graphics = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda r: graphics.append(r.url) if
+                ("/three/" in r.url or r.url.endswith("/research-office.js")) else None)
+        if not mobile:
+            # Capture the labels sent to the offscreen Three.js monitor texture.
+            # No journal text, questions or server identifiers should be drawn.
+            page.add_init_script("""{
+              const context=CanvasRenderingContext2D.prototype, draw=context.fillText
+              context.fillText=function(label,...args){
+                if(!this.canvas.isConnected && this.canvas.width===768 && this.canvas.height===512){
+                  if(label.startsWith('기록 · ')) window.board=[]
+                  if(window.board) window.board.push(label)
+                }
+                return draw.call(this,label,...args)
+              }
+            }""")
         q = page.locator
         opener = "#ballots [data-inspect=COMMANDER]"
         team = q("#desk-tabs [value=team]")
@@ -89,6 +108,61 @@ def exercise(browser, mobile, folder):
             for value in ("테이커 매수 · 50건", "2.5 BTC", "테이커 매도 · 50건", "2.55 BTC"):
                 expect(flow.locator(".source-prints")).to_contain_text(value)
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+
+        def replay(meeting, roles):
+            scene = meeting["scene"]
+            assert not meeting["scene_error"] and scene["phase"] == "REVIEWED"
+            turns = meeting["team"]["review"]["exchanges"]
+            assert len(turns) == 12 and len(scene["entries"][-1]["turns"]) == len(turns)
+            votes = [o["direction"] if o["status"] == "OBSERVED" and o["verifiable"] else None
+                     for o in roles.values()]
+            assert [a["vote"] for a in scene["agents"]] == votes
+            tally = " · ".join(f"{label} {votes.count(value)}" for value, label in
+                               (("LONG", "상승"), ("SHORT", "하락"), ("WAIT", "관망"), (None, "집계 제외")))
+            q("#research-floor > summary").tap()
+            expect(q("#floor-index option")).to_have_count(27)
+            expect(q("#floor-votes")).to_contain_text(tally)
+            assert not graphics
+            if mobile:
+                expect(q("#floor-text-only")).to_be_visible()
+                expect(q("#research-3d")).to_have_count(0)
+            else:
+                q("#research-3d").tap()
+                expect(q("#research-view canvas")).to_be_visible()
+                expect(q("#research-caption")).to_contain_text(tally)
+            labels = {"OBSERVED":"관측 완료", "PARTIAL":"부분 확인"}
+            for i, turn in enumerate(turns):
+                q("#floor-index").select_option(index=15+i)
+                speaker, target = turn["speaker"], turn["target"]
+                respondent = turns[i-i%2]["target"]
+                cited = roles[respondent]
+                assert turn["reference"] == cited["opinion_id"]
+                citation = f'참조 {respondent} · {labels[cited["status"]]}'
+                expect(q("#floor-turn")).to_contain_text(turn["text"])
+                expect(q("#floor-reference")).to_contain_text(citation)
+                expect(q("#floor-reference")).to_contain_text(turn["reference"][:12])
+                expect(q("#floor-agents [aria-pressed=true]")).to_have_attribute("data-agent", speaker)
+                expect(q("#floor-agents [data-target]")).to_have_attribute("data-agent", target)
+                state = labels[roles[speaker]["status"]]
+                if speaker != respondent:
+                    expect(q("#floor-speaker")).to_have_text(f"발언 {speaker} · {state}")
+                    expect(q("#floor-source")).to_have_text(f"{respondent} 근거 보기")
+                else:
+                    expect(q("#floor-source")).to_be_hidden()
+                if not mobile:
+                    expect(q("#research-caption")).to_contain_text(citation)
+                    board = page.evaluate("window.board")
+                    assert state in board[0] and f"{speaker} → {target}" in board
+                    assert citation in board and tally in board
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            q("#floor-index").select_option(index=23)  # ATLAS asks NOVA about the two rates.
+            q("#floor-source").tap()
+            expect(nova).to_have_attribute("open", "")
+            nova.locator("summary").tap()
+            q("#research-floor > summary").tap()
+            expect(q("#research-view canvas, #floor-turn")).to_have_count(0)
+            if mobile:
+                assert not graphics
 
         def ask(row):
             name = row["agent"]
@@ -130,6 +204,8 @@ def exercise(browser, mobile, folder):
                 assert row["status"] == "PARTIAL" and row["verifiable"] and row["direction"] == "WAIT"
             assert roles["NOVA"]["metrics"]["spread_bps"] == 8
             assert roles["WHALE"]["metrics"]["prints"]["count"] == 100
+            meeting = command("#desk-review", "review")
+            replay(meeting, roles)
             cards()
             # No more receipts are available, even before the first question.
             report.update(sources={}, peers={}, source_coverage=dict(coverage, macro="EXPIRED", trades="RATE_LIMIT"))
@@ -161,8 +237,8 @@ def exercise(browser, mobile, folder):
                 assert plain[role]["status"] == "INSUFFICIENT" and not plain[role]["verifiable"]
                 ask(plain[role])
             assert new["paper"] == meeting["paper"] and not errors, errors
-            print("WebKit 320" if mobile else "Chromium desktop",
-                  "NY Fed rates, partial trade sample, saved citations, no stale claims and export OK")
+            print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
+                  "12 review turns, vote exclusions, NY Fed rates, partial trades, saved citations and export OK")
         finally:
             page.close()
             server.shutdown()
@@ -171,7 +247,8 @@ def exercise(browser, mobile, folder):
 if __name__ == "__main__":
     with sync_playwright() as pw, patch("agents.analysis_app.fetch_public", side_effect=AssertionError):
         for engine, path, mobile in ((pw.chromium, "CHROMIUM_PATH", False), (pw.webkit, "WEBKIT_PATH", True)):
-            browser = engine.launch(executable_path=os.environ.get(path))
+            args = [] if mobile else ["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader", "--disable-gpu-sandbox"]
+            browser = engine.launch(executable_path=os.environ.get(path), args=args)
             try:
                 with TemporaryDirectory() as folder:
                     exercise(browser, mobile, Path(folder))

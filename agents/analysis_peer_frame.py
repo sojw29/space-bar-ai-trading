@@ -29,8 +29,11 @@ def frame(report, *, events=(), policy=None):
     frozen = team.frame(report, events=events, policy=policy)
     peers = report.get("peers")
     sources = report.get("sources")
-    if frozen["status"] != "CURRENT" or (type(peers) is not dict and type(sources) is not dict):
+    if frozen["status"] != "CURRENT":
         return frozen
+    if events:
+        from agents.analysis_review_memory import attach
+        attach(frozen, events)
     peers = peers if type(peers) is dict else {}
     close, asof = frozen["close_ms"], frozen["asof_ms"]
     previous = {}

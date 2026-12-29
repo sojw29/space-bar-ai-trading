@@ -6,12 +6,15 @@ from unittest.mock import Mock, patch
 from agents.analysis_team import canonical, first_round, calculate, identity
 from agents import analysis_team_session as session
 from agents.analysis_team_instructions import route
+from agents.analysis_team_answers import answer
 
 if __package__:
     from .test_paper_room import candles
+    from .test_paper_room_review_memory import completed, _append
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
+    from test_paper_room_review_memory import completed, _append
     from test_paper_room_team_controls import report
 
 
@@ -25,6 +28,11 @@ class Instructions(TestCase):
             ("QUANT에게 과거 유사 사례를 물어봐.", "QUANT", "ASK"),
             ("반대 의견만 모아서 보여줘.", "ORG", "COUNTER"),
             ("오늘 가장 중요한 뉴스가 뭐야?", "PULSE", "ASK"),
+            ("지난 회의 예측이 맞았어?", "MEMORY", "ASK"),
+            ("이전 회의 결과 알려줘", "MEMORY", "ASK"),
+            ("유사 회의에서의 결론은?", "MEMORY", "ASK"),
+            ("5번 회의 결과", "MEMORY", "ASK"),
+            ("테이커 매수 체결", "FLOW", "ASK"),
             ("어제 회의 결과가 맞았어?", "MEMORY", "ASK"),
             ("이번 달 손실 원인을 분석해줘.", "MEMORY", "ASK"),
             ("지금 가장 성과가 좋은 전략은 뭐야?", "STRATEGY_DESK", "ASK"),
@@ -40,6 +48,8 @@ class Instructions(TestCase):
         for text, view in (
             ("비트코인 긴급회의 열어줘.", "MEETING"), ("BTCUSDT 회의를 소집해 줘", "MEETING"),
             ("모든 신규 모의거래를 중지해.", "STOP"),
+            ("개인 모의 매수 체결 여부 확인", "PAPER"), ("내 주문 체결됐어?", "PAPER"),
+            ("FLOW 내 주문 체결", "PAPER"), ("모의 매수 체결 주문해", "LOCKED"),
             ("ETH 매수해", "LOCKED"), ("SOL 회의 열어줘", "NO_MARKET"),
             ("ETH 회의를 열어줘.", "NO_MARKET"), ("BTC 매수해", "LOCKED"),
             ("긴급 정지 해제해", "LOCKED"), ("CHART와 QUANT", "CHOOSE"),
@@ -48,6 +58,31 @@ class Instructions(TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(route(text)["view"], view)
+
+    def test_pending_committee_never_borrows_another_assessment_or_a_private_transcript(self):
+        events = completed(audited=True)
+        _append(events, report(candles(74)), "research", "review", "finish")
+        frozen = session.frame(report(candles(80)), events=events)
+        data = dict(frame=frozen, opinions=first_round(frozen, calculate))
+        def ask(text):
+            return answer(data, "MEMORY", text)["answer"]
+        last = ask("지난 회의 예측이 맞았어?")
+        self.assertIn("연구 검토 6번", last)
+        self.assertIn("사후 평가가 아직 없어", last)
+        self.assertNotIn("평가 4번", last)
+        self.assertNotIn("%", last)
+        similar = ask("유사 회의 결과와 예측은?")
+        self.assertIn("같은 국면의 종료 기록은 2건", similar)
+        self.assertIn("SHIELD", similar)
+        prior = ask("2번 회의 결과 알려줘")
+        self.assertIn("연구 검토 2번", prior)
+        self.assertIn("연결된 평가 4번", prior)
+        self.assertIn("%", prior)
+        for question in ("어제 회의 결과", "1번 회의 결과", "9번 회의 결론"):
+            self.assertIn("찾지 못했습니다", ask(question))
+        self.assertNotIn("PRIVATE_", last + prior + similar)
+        self.assertEqual(session.verify_saved(dict(data, source="BYBIT", close_ms=frozen["close_ms"]),
+                                              ["MEMORY"]), {"MEMORY":"MATCH"})
 
     def test_legacy_names_remain_distinct_from_new_analysts(self):
         for name in ("COMMANDER", "APEX", "ORBIT", "ECHO", "ATLAS", "QUANT", "PULSE"):

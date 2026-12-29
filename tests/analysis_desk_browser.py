@@ -89,7 +89,11 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
         return res.value.json()["version"]
 
     stage = "Korean routing"
-    version = assist("모든 신규 모의거래를 중지해.", "STOP")
+    version = assist("개인 모의 매수 체결 여부 확인", "PAPER")
+    expect(q("#team-paper")).to_have_js_property("open", True)
+    expect(q("#team-paper")).to_be_visible()
+    q("#desk-tabs [value=detail]").tap()
+    assert version == assist("모든 신규 모의거래를 중지해.", "STOP")
     expect(q("#risk-stop")).to_be_enabled()
     expect(q("#desk-notice")).to_contain_text("아직 적용하지 않았습니다")
     q("#desk-tabs [value=detail]").tap()

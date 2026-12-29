@@ -1,4 +1,7 @@
 """Read-only Korean answers drawn from one private, already published round."""
+from datetime import datetime, timedelta, timezone
+import re
+
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
 from agents.analysis_team_roles import ROLES
@@ -13,6 +16,71 @@ CHANNELS = {
     "OFFICE": dict(label="운영실", members=["ATLAS", "MEMORY", "SECRETARY"]),
 }
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
+
+
+def personal_fill(text):
+    return (any(k in text for k in ("체결", "주문내역", "거래내역"))
+            and any(k in text for k in ("개인", "모의", "내주문", "내거래", "내체결", "내매수", "내매도", "내가")))
+
+
+def meeting_query(text):
+    return ("회의" in text and (any(k in text for k in (
+        "최근", "지난", "직전", "이전", "어제", "과거", "유사", "같은국면", "비슷한", "전회의"))
+        or re.search(r"[0-9]+번회의", text) is not None))
+
+
+_REGIMES = {"UP": "상승장", "DOWN": "하락장", "RANGE": "횡보장"}
+_VERDICTS = {"WAIT": "관망", "HALTED": "중지", "RISK_LIMIT": "위험 한도 초과",
+             "INSUFFICIENT": "자료 부족", "MORE_ANALYSIS": "추가 분석"}
+
+
+def _committee(data, row, text):
+    """Cite a saved chair conclusion. Never substitute another round's evaluation."""
+    from agents.analysis_audit_stats import valid_memory
+    from agents.analysis_review_memory import describe, valid
+
+    similar = any(w in text for w in ("같은국면", "비슷한", "유사"))
+    number = re.search(r"([0-9]+)번회의", text)
+    kst = timezone(timedelta(hours=9))
+    cutoff = min(row["close_ms"], row["asof_ms"])
+    day = datetime.fromtimestamp(row["asof_ms"]/1000, kst).date()
+    records = data.get("frame", {}).get("inputs", {}).get("memory", [])
+    if row["input_ids"].get("memory") != identity(records):
+        yield "이 회차의 저장된 검토 자료와 출처를 대조할 수 없습니다."
+        return
+    reviews, audits = {}, {}
+    for item in records:
+        if valid_memory(item, cutoff) and item["subject_kind"] == "REVIEW":
+            audits[item["subject_seq"]] = item
+        elif valid(item, cutoff):
+            finished = datetime.fromtimestamp(item["finished_ms"]/1000, kst)
+            if number and item["seq"] != int(number[1]):
+                continue
+            if "어제" in text and (day - finished.date()).days != 1:
+                continue
+            reviews[item["seq"]] = item
+    if not reviews:
+        yield "해당 조건으로 종료된 15인 검토를 이 회차의 기억에서 찾지 못했습니다."
+        return
+    metrics, _ = describe(reviews, audits)
+    target = metrics.get("committee_similar" if similar else "committee_last")
+    if not target:
+        yield "이번 회차의 기억에서 같은 시장 국면의 종료된 연구 회의를 찾지 못했습니다."
+        return
+    stamp = datetime.fromtimestamp(target["finished_ms"]/1000, kst)
+    regime = _REGIMES[target["regime"]]
+    decision = _VERDICTS[target["decision"]]
+    veto = "거부권 발동" if target["shield_veto"] else "거부권 미발동"
+    yield (f'연구 검토 {target["seq"]}번 · {stamp:%Y-%m-%d %H:%M:%S} KST 종료 · '
+           f'{regime} · {decision} · SHIELD {veto}.')
+    if similar:
+        yield (f'현재와 같은 국면의 종료 기록은 {metrics["similar_count"]}건입니다. '
+               '같은 봉의 재소집은 독립된 표본이 아닙니다.')
+    if target["audit_seq"] is None:
+        yield "이 검토에 연결된 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
+    else:
+        yield (f'연결된 평가 {target["audit_seq"]}번에서 이후 6개 확정봉의 BTC 가격은 '
+               f'{target["change_pct"]:+.5g}% 변했습니다. 방향 예측이나 개인 매매 손익으로 집계하지 않습니다.')
 
 
 def _opinions(data, review):
@@ -127,6 +195,11 @@ def _ask(data, agent, row, text, review):
             yield f'관측 원장에 {row["metrics"]["held"]:.8g} BTC를 보유해 추가 매수를 거부했습니다.'
     evidence = row["evidence"]
     if name == "MEMORY":
+        by_number = re.search(r"[0-9]+번회의", text)
+        if (row["metrics"].get("committee_last") or by_number) and meeting_query(text) and not has(
+                "개인", "청산", "수수료", "슬리피지", "7인", "7명"):
+            yield from _committee(data, row, text)
+            return
         personal = has("개인", "손실", "손익", "청산", "비용", "수수료", "슬리피지")
         last = row["metrics"].get("audit_last")
         if has("맞았", "맞아", "적중", "틀렸", "사후평가", "예측결과") or (
@@ -204,6 +277,11 @@ def _reply(data, row, task, text, review, parent):
     agent = ResearchAgent(name) if "trades" in row["input_ids"] else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
+    if task == "ASK" and personal_fill(text):
+        parts.append("개인 모의 주문과 체결 여부는 연구 탭의 개인 모의 원장에서 확인하세요. "
+                     "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
+        return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                    answer=_bounded(parts, row["opinion_id"]))
     if task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])

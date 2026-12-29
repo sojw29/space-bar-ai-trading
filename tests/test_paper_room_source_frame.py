@@ -70,6 +70,9 @@ class SupplementaryRound(TestCase):
                 self.assertIn(fact, reply["answer"])
                 self.assertEqual(items[name]["status"], "PARTIAL")
             self.assertIn("테이커 매수", answer(initial, "FLOW", "수급은?")["answer"])
+            private = answer(initial, "FLOW", "개인 모의 매수 체결 여부 확인")["answer"]
+            self.assertIn("개인 모의 원장", private)
+            self.assertNotIn("테이커", private)
             names = ("WHALE", "FLOW", "NOVA")
             self.assertEqual(session.verify_saved(initial, names), dict.fromkeys(names, "MATCH"))
             verdict = session.research(dict(body, action="review"), current, events)

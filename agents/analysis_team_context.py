@@ -150,14 +150,22 @@ def _secretary(obs, news):
 
 def _memory(obs):
     from agents.analysis_audit_stats import coverage, valid_memory
+    from agents.analysis_review_memory import describe, matches, valid as valid_review
 
     records = obs["inputs"].get("memory", [])
     if not isinstance(records, list):
         return unavailable("과거 기록의 형식을 검증할 수 없습니다.")
     cutoff = min(obs["asof_ms"], obs["close_ms"])
     fields = {"seq", "created_ms", "source", "close_ms", "symbol", "kind", "decision"}
-    usable, audits, batches = {}, {}, {}
+    usable, audits, batches, reviews = {}, {}, {}, {}
     for row in records:
+        if isinstance(row, dict) and row.get("kind") == "REVIEW":
+            if (obs["status"] != "CURRENT" or not valid_review(row, cutoff)
+                    or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]):
+                continue
+            if reviews.setdefault(row["seq"], row) != row:
+                return unavailable("같은 검토 번호의 종료 기록이 충돌합니다.", error=True)
+            continue
         if isinstance(row, dict) and row.get("kind") == "AUDIT":
             if (obs["status"] != "CURRENT" or not valid_memory(row, cutoff)
                     or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]):
@@ -181,16 +189,31 @@ def _memory(obs):
         if row["seq"] in usable and usable[row["seq"]] != row:
             return unavailable("기록 순번이 충돌해 원장 재검증이 필요합니다.", error=True)
         usable[row["seq"]] = row
-    if not usable and not audits:
+    if not usable and not audits and not reviews:
         return unavailable("기준 봉 마감 전에 생성된 동일 종목·출처의 과거 기록")
-    if batches.keys() & (usable.keys() | audits.keys()):
+    if batches.keys() & (usable.keys() | audits.keys() | reviews.keys()):
         return unavailable("회의와 평가의 기록 순번이 충돌합니다.", error=True)
+    if reviews:
+        links = {r[k] for r in reviews.values() for k in ("initial_seq", "seq", "finish_seq")}
+        if (len(links) != 3*len(reviews) or links & (usable.keys() | batches.keys())
+                or len({r["current_regime"] for r in reviews.values()}) != 1):
+            return unavailable("검토 기록의 참조 번호 또는 현재 시장 국면이 일치하지 않습니다.", error=True)
+        for r in reviews.values():
+            assessed = audits.get(r["seq"])
+            original = audits.get(r["initial_seq"])
+            if original and (original["subject_kind"] not in ("RESEARCH", "REVISE")
+                             or original["published_ms"] > r["created_ms"]
+                             or any(original[k] != r[k] for k in ("close_ms", "regime"))):
+                return unavailable("초기 의견 평가와 위원회 검토가 일치하지 않습니다.", error=True)
+            if r["finish_seq"] in audits or (assessed and not matches(r, assessed)):
+                return unavailable("평가와 종료한 위원회 기록이 일치하지 않습니다.", error=True)
     for seq in audits.keys() & usable.keys():
         old, assessed = usable[seq], audits[seq]
         if (old["kind"] != assessed["subject_kind"] or old["close_ms"] != assessed["close_ms"]
                 or old["created_ms"] != assessed["published_ms"] or old["decision"] != assessed["decision"]):
             return unavailable("평가와 원래 제출 의견이 일치하지 않습니다.", error=True)
-    previous = sorted([*usable.values(), *audits.values()],
+    # An evaluated committee is a single decision even with two receipts.
+    previous = sorted([*usable.values(), *audits.values(), *(r for k, r in reviews.items() if k not in audits)],
                       key=lambda r: (r["created_ms"], r["seq"], r.get("subject_seq", 0)))
     submitted = [r for r in previous if r["kind"] == "SUBMIT" and r["decision"] is not None]
     latest = (submitted or previous)[-1]
@@ -204,6 +227,11 @@ def _memory(obs):
         evidence.append(f'마지막으로 제출한 최종 의견은 {label}입니다.')
     metrics = dict(records=len(previous), closes=close_count, submissions=len(submitted), reference_seq=latest["seq"])
     summary = f'기존 기록 {len(previous)}건에서 서로 다른 마감 봉 {close_count}개를 확인했습니다.'
+    if reviews:
+        details, facts = describe(reviews, audits)
+        metrics.update(details)
+        evidence.extend(facts)
+        summary += f' 종료한 15인 검토는 {len(reviews)}건입니다.'
     outcomes = [row["outcome"] for row in submitted if "outcome" in row]
     if outcomes:
         last = max(outcomes, key=lambda x: (x["closed_ms"], x["sync_seq"]))
@@ -221,6 +249,8 @@ def _memory(obs):
         evidence.append(f'회의 제출 {last["submission"]}번 · 개인 모의 청산 기록 {last["sync_seq"]}번 · '
                         f'비용 전 {last["gross"]:+.8g}, 비용 {cost:.8g}, 비용 후 {last["net"]:+.8g} USDT. {why}')
     counter = ["같은 봉의 반복 기록을 독립적인 판단으로 집계할 수 없습니다."]
+    if reviews:
+        counter.append("종가·20봉·50봉 평균의 배열만 대조했습니다. 같은 국면이 같은 결과를 보장하지 않습니다.")
     if audits:
         windows, overlaps = coverage(audits.values())
         last = max(audits.values(), key=lambda r: (r["seq"], r["subject_seq"]))
@@ -239,9 +269,11 @@ def _memory(obs):
                         f'BTC 가격이 {last["change_pct"]:+.5g}% 변했습니다.')
         counter.append(f'앞선 구간과 겹치는 구간은 {overlaps}개입니다. 표본 수와 중복을 감안해야 하며 '
                        '가격 변동을 개인 매매 손익으로 해석하거나 투표 가중치에 적용하지 않습니다.')
-    return finding(summary, metrics=metrics, evidence=evidence, counter=counter,
-                   scenarios=["이전 제출 의견의 근거와 현재 자료를 대조하세요." if submitted else
-                              "최종 제출 기록을 확인한 뒤 이전 회의와 비교하세요."],
+    scenario = ("이전 제출 의견의 근거와 현재 자료를 대조하세요." if submitted else
+                "최종 제출 기록을 확인한 뒤 이전 회의와 비교하세요.")
+    if reviews:
+        scenario = "시장 국면이 같아도 현재 위험 한도와 자료 누락 여부를 다시 확인하세요."
+    return finding(summary, metrics=metrics, evidence=evidence, counter=counter, scenarios=[scenario],
                    invalid_if=["기록 출처나 기준 시각이 달라지면 조회 범위를 다시 확인합니다."],
                    uncertainty="과거 의견만으로 이후 성과를 판단할 수 없습니다.", family="MEMORY")
 

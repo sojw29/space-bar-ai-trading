@@ -8,7 +8,7 @@ import re
 from typing import Protocol
 
 from agents.analysis_desk_evidence import NAMES
-from agents.analysis_team_answers import CHANNELS, TASKS
+from agents.analysis_team_answers import CHANNELS, TASKS, personal_fill, meeting_query
 from agents.analysis_team_roles import ROLES
 
 
@@ -86,7 +86,11 @@ def route(question, *, provider: TopicClassifier | None = None):
     if name in NAMES and (name not in ROLES or "7인" in text or "V26" in text):
         return dict(view="LEGACY", agent=name)
     peer = "HUNTER" if other or "상대강도" in text else "FLOW" if "OKX" in text else None
-    agent = name or _topic(text, _TEAM) or peer or _topic(text, _TOPICS)
+    # Public taker volume cannot establish the user's private order status.
+    if personal_fill(text):
+        return dict(view="PAPER")
+    earlier = "MEMORY" if meeting_query(text) else None
+    agent = name or _topic(text, _TEAM) or peer or earlier or _topic(text, _TOPICS)
     if agent:
         return _brief(agent, _topic(text, _TASKS) or "ASK")
     if provider is not None:
