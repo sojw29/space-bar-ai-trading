@@ -96,6 +96,42 @@ class DeskHTTPTests(unittest.TestCase):
                 self.assertEqual(raw, b"")
             return json.loads(raw) if raw else None, response.headers
 
+    def test_only_same_origin_dashboard_get_can_signal_optional_public_read(self):
+        before = self.request(200, dict(action="view"))[0]
+        base = self.report()
+        marker = {"X-Research-Page": "dashboard"}
+        other = {"Origin": "https://invalid.example"}
+
+        def poll(method="GET", headers=None, extra=(), address=None):
+            result, _ = self.request(200, method=method, path="/api/analysis",
+                                     headers={"Cookie": None, **(headers or {})}, extra=extra, address=address)
+            if method == "HEAD":
+                self.assertIsNone(result)
+            else:
+                self.assertTrue(result["paper_only"])
+                self.assertFalse(result["orders_enabled"])
+                self.assertTrue({"sources", "owner", "peers"}.isdisjoint(result))
+            return result
+
+        def report(*, dashboard=False):
+            return dict(base, sources={"trades": {}}, source_refresh_ms=3000) if dashboard else base
+
+        with patch.object(self, "report", side_effect=report):
+            self.assertNotIn("source_refresh_ms", poll(headers=marker))
+            with patch.object(self, "sources", object(), create=True):
+                with self.server(None) as public:
+                    self.assertNotIn("source_refresh_ms", poll(headers=marker, address=public))
+                for headers in ({}, {"X-Research-Page": "other"}, {**marker, **other},
+                                {**marker, "Sec-Fetch-Site": "cross-site"}):
+                    self.assertNotIn("source_refresh_ms", poll(headers=headers))
+                self.assertNotIn("source_refresh_ms", poll(headers=marker, extra=marker.items()))
+                poll("HEAD", marker)
+                self.report.assert_called_with()
+                self.assertEqual(poll(headers=marker)["source_refresh_ms"], 3000)
+                self.assertEqual(poll(headers=dict(marker, Origin=self.accounts.origin,
+                                                  **{"Sec-Fetch-Site": "same-origin"}))["source_refresh_ms"], 3000)
+        self.assertEqual(self.request(200, dict(action="view"))[0], before)
+
     def test_archive_is_an_owner_scoped_read_with_no_scheduler_or_private_inputs(self):
         self.request(200, self.ask)
         before = self.request(200, dict(action="view"))[0]

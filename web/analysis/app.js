@@ -2800,6 +2800,27 @@ async function loadTrials(next,signal,started) {
   }
 }
 
+// One optional dashboard read near the next close. A local observer's
+// scheduled chart check is independent of the trade page. Provider waits
+// and the regular refresh deadlines remain under server control.
+let lastSourceClose=0
+function sourceRefresh(report,delay,latency) {
+  const hint=report.source_refresh_ms, book=report.observations?.bybit
+  if (!Number.isSafeInteger(hint) || hint<=1000 || hint>63000 || report.source!=='BYBIT' ||
+      report.sandbox!==true || book?.close_ms!==report.market.close_ms ||
+      !['CURRENT','DELAYED'].includes(book.status)) return null
+  const wait=report.market_waits?.bybit
+  if (wait && (wait.source!=='SCHEDULE' || wait.reason!=='POLL_SCHEDULE' ||
+      !Number.isSafeInteger(wait.remaining_seconds) || wait.remaining_seconds<=0)) return null
+  const close=report.market.close_ms, target=close+freshnessMs
+  const until=target-Date.parse(report.asof)
+  if (target<=lastSourceClose || until>60000 || until<=-2000 || Math.abs(hint-(until+3000))>1) return null
+  if (until>0 ? report.status!=='CURRENT' || report.source_coverage?.close_ms!==close :
+      report.status!=='DELAYED' || !wait) return null
+  const ms=Math.max(2500,hint-Math.min(5000,Math.max(0,Math.floor(latency))))
+  return ms<delay?{target,ms}:null
+}
+
 async function refresh() {
   if (request || document.hidden) return
   clearTimeout(timer)
@@ -2809,12 +2830,14 @@ async function refresh() {
   const wall=Date.now()
   const deadline=setTimeout(()=>controller.abort(),10000)
   const started=performance.now()
-  let issue=''
+  let issue='', responseAt
   try {
     const previous=data?.observations?.bybit
     const sent=!lost && !checking && previous?.chart_ballots && ballotVersion
-    const headers=sent?{'X-Chart-Ballots':sent}:{}
+    const headers={'X-Research-Page':'dashboard'}
+    if (sent) headers['X-Chart-Ballots']=sent
     const response=await fetch('/api/analysis',{cache:'no-store',headers,signal:controller.signal})
+    responseAt=performance.now()
     if (!response.ok) throw Error()
     const next=await response.json()
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
@@ -2905,7 +2928,15 @@ async function refresh() {
       }
     }
     if (!lost && data.trialIssue) delay=Math.min(delay,30000)
-    timer=setTimeout(refresh,delay)
+    // The upstream part of the round trip can precede asof. Credit at most
+    // half a second of it, plus measured body verification and rendering.
+    const early=!lost && sourceRefresh(data,delay,performance.now()-responseAt+Math.min(500,responseAt-started))
+    timer=setTimeout(()=>{
+      // A cancelled timer must not consume this slot. A replay of the same
+      // response after the read must not keep shortening the ordinary poll.
+      if (early) lastSourceClose=early.target
+      refresh()
+    },early?early.ms:delay)
   }
 }
 function choose(id, callback) {

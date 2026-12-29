@@ -578,6 +578,82 @@ def check_refresh_recovery(page, app):
         expect(page.locator("#health")).to_have_text("확정봉 확인")
 
 
+def check_source_refresh(browser, app, url):
+    """A warm paired chart can miss the early page by polling one second too soon."""
+    report = deepcopy(app.report())
+    close = report["market"]["close_ms"]
+    target = datetime.fromtimestamp(close // 1000, timezone.utc) + timedelta(minutes=5)
+    report.update(source="BYBIT", asof=(target-timedelta(seconds=59)).isoformat(),
+                  pending=[], refresh_deferred=[], journal_refresh_ms=None, market_waits={},
+                  source_coverage=dict(close_ms=close, collecting=False, trades="READY", macro="READY"),
+                  source_refresh_ms=62000)
+    book = report["observations"]["bybit"]
+    book.update(status="CURRENT", close_ms=close)
+    page = browser.new_page(service_workers="block")
+    calls, errors = [], []
+    page.on("request", lambda req: calls.append(req))
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    refresh = page.locator("#refresh")
+
+    def read(ms=None):
+        with page.expect_response("**/api/analysis", timeout=6000) as reply:
+            if ms is None:
+                refresh.evaluate("b=>b.click()")
+            else:
+                page.clock.fast_forward(ms)
+        assert reply.value.ok
+        expect(refresh).to_be_enabled()
+
+    def idle(ms):
+        count = sum(r.url.endswith("/api/analysis") for r in calls)
+        page.clock.fast_forward(ms)
+        assert page.evaluate("!document.getElementById('refresh').disabled")
+        assert sum(r.url.endswith("/api/analysis") for r in calls) == count
+
+    try:
+        page.clock.install(time=NOW)
+        page.clock.pause_at(NOW+timedelta(seconds=60))
+        with patch.object(app, "report", return_value=report):
+            page.goto(url)
+            expect(page.locator("#health")).to_have_text("확정봉 확인")
+            expect(refresh).to_be_enabled()
+            idle(59999)
+            # The ordinary one-minute timer arrives at close + 1s. The
+            # observer is scheduled at +22s, before which no source data
+            # is published. No opt-in hint means no new early poll.
+            wait = dict(source="SCHEDULE", reason="POLL_SCHEDULE", remaining_seconds=21)
+            report.update(status="DELAYED", asof=(target+timedelta(seconds=1)).isoformat(),
+                          market_waits={"bybit":wait})
+            del report["source_coverage"], report["source_refresh_ms"]
+            book["status"] = "DELAYED"
+            read(1)
+            idle(20999)
+            report["source_refresh_ms"] = 2000
+            report["market_waits"]["bybit"] = dict(source="OBSERVER", reason="MARKET_RATE_LIMITED",
+                                                    remaining_seconds=120)
+            read(1)
+            idle(6000)
+            report["market_waits"]["bybit"] = wait
+            for invalid in ("2000", 1000, 1600, 63001):
+                report["source_refresh_ms"] = invalid
+                read()
+                idle(6000)
+            report["source_refresh_ms"] = 2000
+            read()
+            idle(2499)
+            read(1)
+            # The exact same successful response cannot cause a fast loop.
+            idle(20999)
+            report.pop("source_refresh_ms")
+            read(1)
+        assert not errors, errors
+        for r in calls:
+            expected = "dashboard" if r.url.endswith("/api/analysis") else None
+            assert r.headers.get("x-research-page") == expected
+    finally:
+        page.close()
+
+
 def check_journal_refresh(page, app):
     """Only the audit changes. Keep the current meeting and any issued report intact."""
     response = deepcopy(app.report())
@@ -1846,6 +1922,7 @@ def run_workspace(observers,mobile_webkit):
             errors, resources = [], []
             page.on("pageerror",lambda exc:errors.append(str(exc)))
             page.on("request",lambda request:resources.append(request.url))
+            check_source_refresh(browser, app, f"http://127.0.0.1:{server.server_port}/")
             page.goto(f"http://127.0.0.1:{server.server_port}/")
             page.locator("#health.good").wait_for()
             assert page.evaluate("navigator.serviceWorker.ready.then(r=>Boolean(r.active))")

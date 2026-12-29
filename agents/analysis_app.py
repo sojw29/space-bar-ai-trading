@@ -31,7 +31,7 @@ from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
 from agents.analysis_peers import Peers
-from agents.analysis_sources import Sources
+from agents.analysis_sources import EARLY_END_MS, EARLY_START_MS, Sources
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests, headline_lists
 from agents.analysis_observers import ObservationLog, ballot_version, observation_status
@@ -730,15 +730,48 @@ class Research:
             return
         with self.lock:
             now = self.clock()
-            if slot_ms(now) != close:
-                return
-            tick = monotonic()
-            if self.peers is not None:
-                self.market_waits.peers(*self.peers.wait, tick)
-            if "market" not in self.pending and not (self.peers and self.peers.pending):
-                self.sources.prime(now, blocked=self.market_waits.active("bybit", tick))
+            if slot_ms(now) == close:
+                self._prime_sources_locked(now, monotonic())
 
-    def report(self):
+    def _prime_sources_locked(self, now, tick):
+        """The dashboard and scheduler share the same per-close admission."""
+        if self.pending.intersection(("market", "bybit")):
+            return
+        if self.peers is not None:
+            # A finishing ETH/SOL worker may just have learned a Retry-After.
+            # Check for completion before sampling its deadline, under the
+            # same Research lock used to start any subsequent peer worker.
+            if self.peers.pending:
+                return
+            self.market_waits.peers(*self.peers.wait, tick)
+        self.market_waits.peers(*self.sources.wait, tick)
+        self.sources.prime(now, blocked=self.market_waits.active("bybit", tick))
+
+    def _dashboard_sources_locked(self, now, slot, tick, book):
+        """Only a warm paired dashboard can anticipate the next trade page.
+
+        The local BTC observer still gets the first chart read. Never advance
+        a chart deadline, expose a provisional sample, or start a meeting.
+        """
+        age_ms = int(now.timestamp()*1000) - slot
+        if EARLY_END_MS <= age_ms < INTERVAL_MS - 60_000:
+            return None
+        target = slot if age_ms < EARLY_END_MS else slot + INTERVAL_MS
+        previous = target - INTERVAL_MS
+        if (not self.latest or self.latest["close_ms"] != previous
+                or book.get("close_ms") != previous or book.get("status") not in ("CURRENT", "DELAYED")
+                or self.pending.intersection(("market", "bybit"))
+                or "market" in self.failed or "market" in self.deferred
+                or self.market_waits.active("bybit", tick)):
+            return None
+        if target == slot and age_ms >= EARLY_START_MS:
+            self._prime_sources_locked(now, tick)
+            return None
+        # Hint only the existing browser timer. A poll immediately before
+        # +2s must not sleep through the window waiting for the +22s chart.
+        return target - slot + EARLY_START_MS + 1000 - age_ms
+
+    def report(self, *, dashboard=False):
         with self.lock:
             now = self.clock()
             slot = slot_ms(now)
@@ -855,6 +888,10 @@ class Research:
                             observations[venue]["status"]=="CURRENT" and "_chart_blocker" in audit):
                         waits[venue]["local_blocker"] = audit["_chart_blocker"]
             news, news_health = self.news_view(now)
+            if dashboard and self.sources is not None and "bybit" in paired:
+                hint = self._dashboard_sources_locked(now, slot, tick, observations["bybit"])
+                if hint is not None:
+                    extra["source_refresh_ms"] = hint
             # Never accelerate a request for a missing primary or comparison chart.
             refresh = None
             if self.public and active and (not self.compare_okx or reference_current):
@@ -1130,7 +1167,15 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 if encoding == "gzip":
                     content = encoded[self.path]
             else:
-                report = dict(research.report(), sandbox=accounts is not None, office=bool(three))
+                # This fixed same-origin marker opts a dashboard poll into
+                # public data timing only. It grants no account access.
+                dashboard = (accounts is not None and self.command == "GET"
+                             and self.headers.get_all("X-Research-Page") == ["dashboard"]
+                             and self.headers.get_all("Sec-Fetch-Site", ["same-origin"]) == ["same-origin"]
+                             and self.headers.get_all("Origin", [accounts.origin]) == [accounts.origin]
+                             and getattr(research, "sources", None) is not None)
+                current = research.report(dashboard=True) if dashboard else research.report()
+                report = dict(current, sandbox=accounts is not None, office=bool(three))
                 report["snapshot_id"] = snapshot_id(snapshot(report))
                 report["desk"] = desk_summary(report, getattr(research, "archive_checked", None))
                 content, version = _analysis_response(report, self.headers.get_all("X-Chart-Ballots"))

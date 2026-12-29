@@ -1,14 +1,17 @@
 """The optional receipts may change explanations, never paper execution."""
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from agents import analysis_team as btc
 from agents import analysis_team_session as session
 from agents.analysis_app import Research, _analysis_response, market_view
 from agents.analysis_audit_score import target
+from agents.analysis_market_waits import MarketWaits
+from agents.analysis_peers import Peers
+from agents.analysis_sources import Sources
 from agents.analysis_team_answers import answer
 from agents.analysis_team_instructions import route
 from agents.analysis_team_review import review
@@ -18,14 +21,16 @@ from agents.paper_room_advisors import TRAIN_BARS
 
 if __package__:
     from .test_paper_room import candles
-    from .test_paper_room_observer import NOW, market
+    from .test_paper_room_observer import END, NOW, market
     from .test_paper_room_peer_frame import source
+    from .test_paper_room_sources import prints
     from .test_paper_room_team_controls import report
     from .test_paper_room_workspace import history, workspace_seed
 else:
     from test_paper_room import candles
-    from test_paper_room_observer import NOW, market
+    from test_paper_room_observer import END, NOW, market
     from test_paper_room_peer_frame import source
+    from test_paper_room_sources import prints
     from test_paper_room_team_controls import report
     from test_paper_room_workspace import history, workspace_seed
 
@@ -38,6 +43,130 @@ def sample(data):
                            effr_revision="EMPTY", sofr_revision="FLAGGED"),
                 trades=dict(received_ms=close+3000, source="BYBIT", symbol="BTCUSDT", provider_ms=close+1800,
                             rows=[[close-i, "Buy" if i % 2 else "Sell", str(i/1000)] for i in range(1, 101)]))
+
+
+class DashboardSample(TestCase):
+    """One source page per close, even when the manual poll precedes the BTC chart."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.archive = Research(history(TRAIN_BARS), public=True, clock=lambda: NOW,
+                               observers={"bybit": (None, None)}, compare_peers=True,
+                               research_sources=True)
+
+    def setUp(self):
+        app = self.app = copy(self.archive)
+        app.clock = lambda: self.now
+        app.sources, app.peers = Sources(app.clock), Peers(app.clock)
+        app.next_attempt = dict.fromkeys(app.next_attempt, float("inf"))
+        app.pending, app.market_waits = set(), MarketWaits()
+        self.primary = self.enterContext(patch("agents.analysis_app.Thread"))
+        self.enterContext(patch.object(app.peers, "start"))
+        self.worker = self.enterContext(patch("agents.analysis_sources.Thread"))
+        self.fetch = self.enterContext(patch("agents.analysis_sources._fetch", return_value=prints(END)))
+        for module in ("analysis_app", "analysis_sources"):
+            self.enterContext(patch("agents."+module+".monotonic", side_effect=lambda: self.tick))
+        self.at(-300000+22000)
+        self.publish(-1)
+
+    def publish(self, index):
+        bars = completed_bars("BTCUSDT", lambda _: market(index), now=self.now, strict=True)
+        self.app.publish_market("market", market_view(bars))
+        self.app.observations = {"bybit": dict(checked=self.now.isoformat(), incident=None,
+                                              close_ms=self.app.latest["close_ms"])}
+
+    def at(self, ms):
+        self.tick = 100 + ms / 1000
+        self.now = datetime.fromtimestamp(END // 1000, timezone.utc) + timedelta(milliseconds=ms)
+
+    def dashboard(self, ms):
+        self.at(ms)
+        return self.app.report(dashboard=True)
+
+    def test_early_page_shared_with_scheduler_and_withheld_until_active_chart(self):
+        self.assertEqual(self.dashboard(0)["source_refresh_ms"], 3000)
+        self.assertEqual(self.dashboard(1999)["source_refresh_ms"], 1001)
+        self.worker.assert_not_called()
+        initial = self.dashboard(2000)
+        self.assertIsNone(initial.get("source_refresh_ms"))
+        self.assertNotIn("sources", initial)
+        self.worker.assert_called_once()
+        job = self.worker.call_args.kwargs
+        self.assertEqual(job["args"][:2], ("trades", END))
+        self.app.prime_sources(END)
+        self.dashboard(3000)
+        job["target"](*job["args"])
+        self.app.prime_sources(END)
+        self.assertNotIn("sources", self.dashboard(4000))
+        self.worker.assert_called_once()
+        self.fetch.assert_called_once_with("trades")
+
+        self.at(22000)
+        self.publish(0)
+        result = self.app.report(dashboard=True)
+        self.assertEqual(result["sources"]["trades"]["received_ms"], END+3000)
+        self.assertEqual(result["source_coverage"]["trades"], "READY")
+        self.assertEqual([c.kwargs["args"][0] for c in self.worker.call_args_list], ["trades", "macro"])
+        self.assertNotIn("sources", json.loads(_analysis_response(result, None)[0]))
+        self.assertIsNone(self.dashboard(239999).get("source_refresh_ms"))
+        self.assertEqual(self.dashboard(240000)["source_refresh_ms"], 63000)
+        self.assertIsNone(self.app.report().get("source_refresh_ms"))
+        self.assertEqual(self.dashboard(299999)["source_refresh_ms"], 3001)
+        self.at(302000)
+        self.app.prime_sources(END+300000)
+        self.assertEqual(self.worker.call_count, 3)
+        self.assertNotIn("sources", self.dashboard(303000))
+        self.assertEqual(self.worker.call_count, 3)
+
+    def test_dashboard_respects_admission_until_last_eligible_millisecond(self):
+        self.app.next_attempt.update(market=0, bybit=0)
+        deadlines = self.app.next_attempt.copy()
+        self.app.peers._wait = (104, "HTTP_RATE_LIMITED")
+        self.assertIsNone(self.dashboard(1000).get("source_refresh_ms"))
+        self.assertEqual(self.dashboard(2000)["market_waits"]["bybit"]["remaining_seconds"], 2)
+        self.app.pending.add("market")
+        self.dashboard(5000)
+        self.app.pending.clear()
+        self.app.peers._worker = Mock()
+        self.app.peers._worker.is_alive.return_value = True
+        self.dashboard(8000)
+        self.app.peers._worker = None
+        self.worker.assert_not_called()
+        self.dashboard(8999)
+        self.worker.assert_called_once()
+        self.primary.assert_not_called()
+        self.assertEqual(self.app.next_attempt, deadlines)
+
+    def test_dashboard_early_read_requires_opt_in_pair_and_explicit_poll(self):
+        self.at(0)
+        self.assertIsNone(self.app.report().get("source_refresh_ms"))
+        with patch.object(self.app, "observers", {}):
+            self.assertIsNone(self.dashboard(1000).get("source_refresh_ms"))
+        with patch.object(self.app, "sources", None):
+            self.assertIsNone(self.dashboard(1500).get("source_refresh_ms"))
+        self.at(2000)
+        self.app.report()
+        with patch.object(self.app, "observers", {}):
+            self.dashboard(3000)
+        with patch.object(self.app, "sources", None):
+            self.dashboard(4000)
+        self.assertIsNone(self.dashboard(9000).get("source_refresh_ms"))
+        self.worker.assert_not_called()
+
+    def test_cold_missing_mismatched_or_unhealthy_pair_skips_wakeup_and_read(self):
+        book = self.app.observations["bybit"]
+        future = NOW.isoformat()
+        for key, value in (
+                ("latest", None), ("observations", {}),
+                ("observations", {"bybit": dict(book, close_ms=END-600000)}),
+                ("observations", {"bybit": dict(book, checked=future)}),
+                ("observations", {"bybit": dict(book, incident=dict(recovery="PENDING"))}),
+                ("pending", {"bybit"}), ("pending", {"market"}), ("failed", {"market"}),
+                ("failed", {"bybit"}), ("deferred", {"bybit": 150}), ("deferred", {"market": 150})):
+            with self.subTest(key=key), patch.object(self.app, key, value):
+                self.assertIsNone(self.dashboard(1000).get("source_refresh_ms"))
+                self.dashboard(3000)
+        self.worker.assert_not_called()
 
 
 class SupplementaryRound(TestCase):
@@ -149,7 +278,7 @@ class SupplementaryRound(TestCase):
         self.assertEqual(route("표본 검산")["agent"], "QUANT")
 
     def test_early_page_respects_market_admission_and_schedule_close(self):
-        now = NOW + timedelta(seconds=4)
+        now = datetime.fromtimestamp(END // 1000, timezone.utc) + timedelta(seconds=4)
         app = Research(history(TRAIN_BARS), training=workspace_seed(), clock=lambda: now,
                        public=True, compare_peers=True, research_sources=True)
         close = int(now.timestamp())//300*300000
@@ -164,6 +293,17 @@ class SupplementaryRound(TestCase):
             app.peers._wait = (52, "HTTP_RATE_LIMITED")
             app.prime_sources(close)
             prime.assert_called_with(now, blocked=True)
+
+        def just_finished():
+            app.peers._wait = (620, "HTTP_RATE_LIMITED")
+            return False
+
+        app.peers._wait = (0, None)
+        app.market_waits = MarketWaits()
+        with patch.object(Peers, "pending", new_callable=PropertyMock, side_effect=just_finished), \
+                patch.object(app.sources, "prime") as prime, patch("agents.analysis_app.monotonic", return_value=10):
+            app.prime_sources(close)
+            prime.assert_called_once_with(now, blocked=True)
 
     def test_opt_in_shared_cooldown_and_public_boundary(self):
         with self.assertRaisesRegex(ValueError, "PUBLIC_READS_REQUIRED"):

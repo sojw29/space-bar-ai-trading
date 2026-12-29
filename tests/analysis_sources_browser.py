@@ -216,6 +216,8 @@ def exercise(browser, mobile, folder):
             team.tap()
             expect(q("#team-sources [data-feed=macro]")).to_contain_text("자료 만료")
             expect(q("#team-sources [data-feed=trades]")).to_contain_text("요청 제한")
+            expect(q("#team-sources")).to_contain_text("요청 제한이 풀리고")
+            expect(q("#team-sources")).not_to_contain_text("거래량이 0")
             cards()
             q("#brief-open").tap()
             expect(latest).to_contain_text(roles["NOVA"]["opinion_id"][:12])
@@ -226,6 +228,16 @@ def exercise(browser, mobile, folder):
             metrics = {o["agent"]: o["metrics"] for o in json.loads(raw)["opinions"]}
             assert all(metrics[name] == roles[name]["metrics"] for name in ("NOVA", "WHALE", "FLOW"))
             assert not any(k in raw for k in (b'"rows"', b'"bars"', b'"owner"', b"private-test-", b"excluded-block"))
+            report["source_coverage"] = dict(coverage, macro="EXPIRED", trades="EMPTY")
+            page.reload()
+            assert command(opener, "view")["team"] == meeting["team"]
+            team.tap()
+            expect(q("#team-sources [data-feed=trades]")).to_contain_text("표본 없음")
+            for text in ("최근 최대 1,000건", "거래량이 0", "다음 5분봉"):
+                expect(q("#team-sources")).to_contain_text(text)
+            expect(q("#team-sources")).not_to_contain_text("요청 제한")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            cards()
             new = command("#desk-research", "research")
             plain = {o["agent"]: o for o in new["team"]["opinions"]}
             expect(q("#desk-team .source-report")).to_have_count(0)
@@ -237,7 +249,7 @@ def exercise(browser, mobile, folder):
                 ask(plain[role])
             assert new["paper"] == meeting["paper"] and not errors, errors
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
-                  "12 review turns, vote exclusions, NY Fed rates, partial trades, saved citations and export OK")
+                  "12 review turns, vote exclusions, NY Fed rates, partial trades, empty vs rate limit, saved citations and export OK")
         finally:
             page.close()
             server.shutdown()

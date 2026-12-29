@@ -1462,10 +1462,15 @@ export function createDesk({time,decision,refresh}) {
       label.dataset.feed=key
       label.dataset.status=status
     }
-    if (coverage.collecting) add(box,'small','수집 중인 자료는 수신 후 새 회의에서 확인할 수 있습니다.')
-    else if (feeds.some(k=>coverage[k]!=='READY'))
-      add(box,'small',(feeds.some(k=>coverage[k]==='RATE_LIMIT')?'요청 제한이 풀린 뒤 ':'')+
-        '새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
+    if (coverage.trades==='EMPTY') {
+      add(box,'small','최근 최대 1,000건 중 직전 5분봉에 해당하는 일반 체결을 찾지 못했습니다. 거래량이 0이라는 뜻은 아닙니다.')
+      add(box,'small','다음 5분봉이 마감될 때 대시보드를 열어 두고, 체결 수신 후 새 회의를 시작하세요.')
+    }
+    if (feeds.some(k=>coverage[k]==='RATE_LIMIT'))
+      add(box,'small','요청 제한이 풀리고 새 자료가 도착한 뒤 회의를 시작하세요. 저장된 근거는 유지됩니다.')
+    else if (coverage.collecting) add(box,'small','수집 중인 자료는 수신 후 새 회의에서 확인할 수 있습니다.')
+    else if (coverage.macro!=='READY' || !['READY','EMPTY'].includes(coverage.trades))
+      add(box,'small','새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
   }
   function teamSources(parent,opinion) {
     const {metrics,agent}=opinion
