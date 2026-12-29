@@ -18,7 +18,7 @@ from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
-from agents.analysis_team_store import REQUEST_ID, TeamStore
+from agents.analysis_team_store import REQUEST_ID, TeamStore, scheduled_links
 from agents.analysis_team_session import research, summary
 from agents.paper_room import LOOKBACK
 from agents.paper_room_timing import slot_ms
@@ -224,7 +224,7 @@ class DeskStore:
             raise PermissionError()
         return row
 
-    def handle(self, cookie, body, report):
+    def handle(self, cookie, body, report, schedule_refs=None):
         _validate(body)
         owner, expires, created = self._session(cookie)
         if body.get("owner", owner) != owner:
@@ -346,6 +346,8 @@ class DeskStore:
             if str(exc) != "AUDIT_MISMATCH":
                 raise
             assessment = None
+        if schedule_refs is not None:
+            schedule_refs.update(scheduled_links(owner, events, audits_valid=assessment is not None))
         team = summary(events)
         # A damaged or legacy scene must not hide a risk stop or disrupt
         # authenticated access to the existing journal and minutes.

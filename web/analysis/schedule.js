@@ -38,6 +38,68 @@ function add(parent,kind,text='') {
   parent.append(node)
   return node
 }
+// The same scheduled batch may grade earlier opinions. Only the REVIEW's
+// own later receipt in this authenticated audit snapshot grades this meeting.
+function assessment(h,journal) {
+  const rows=journal.audit?.items
+  // desk.validAudit checks individual prices and score calculations. Match
+  // only adjacent subjects in the newest-first projection, never by time alone.
+  if (journal.audit_error || !Array.isArray(rows) || rows.length>30 ||
+      !rows.every((r,i)=>seq(r?.seq) && r.seq<=journal.version && (!i || r.seq<rows[i-1].seq) &&
+        r.seq!==h.review_seq+1 && r.seq!==h.audit_seq)) return null
+  const i=rows.findIndex(r=>r.seq===h.review_seq)
+  const review=rows[i], initial=rows[i+1]
+  if (review?.kind!=='REVIEW' || initial?.kind!=='RESEARCH' || initial.seq!==h.seq ||
+      !instant(review.published_ms) || !h.close_ms || h.close_ms%300000 ||
+      review.published_ms!==initial.published_ms || review.published_ms<h.close_ms ||
+      review.published_ms>=h.close_ms+300000 ||
+      ![review,initial].every(r=>r.source==='BYBIT' && r.close_ms===h.close_ms &&
+        r.start_ms===h.close_ms+300000 && r.end_ms===r.start_ms+1800000 &&
+        ['PENDING','READY','SCORED'].includes(r.status))) return null
+  if (review.status==='SCORED') {
+    if (review.prior_seq!==h.seq || !seq(review.audit_seq) || review.audit_seq>journal.version ||
+        review.audit_seq<=h.review_seq+1 || review.audit_seq===h.audit_seq ||
+        !instant(review.recorded_ms) || review.recorded_ms<review.end_ms ||
+        !Number.isFinite(review.change_pct) || review.change_pct<=-100 ||
+        rows.some(r=>r.seq===review.audit_seq ||
+          (r.audit_seq===review.audit_seq && r.recorded_ms!==review.recorded_ms) ||
+          (r.status==='SCORED' && r.start_ms===review.start_ms &&
+            (r.open!==review.open || r.close!==review.close || r.change_pct!==review.change_pct)))) return null
+  }
+  return review
+}
+function records(li,h,journal) {
+  if (h.state!=='DONE' || !count(journal.version)) return
+  const graded=seq(h.audit_seq) && h.audit_seq<=journal.version
+  const hint='회의 성과 감사 → 전체 감사 조회에서 확인하세요.'
+  if (!h.topics.some(k=>k!=='audit' && known(labels,k))) {
+    if (graded && !h.seq && !h.review_seq && h.topics.length===1 && h.topics[0]==='audit')
+      add(li,'div','평가 #'+h.audit_seq).className='schedule-records'
+    else add(li,'small','기록 번호 확인 불가 · '+hint)
+    return
+  }
+  const analysis=seq(h.seq) && h.seq+2<=journal.version
+  const linked=analysis && h.review_seq===h.seq+1
+  const ids=analysis?['분석 #'+h.seq]:[]
+  if (linked) ids.push('회의 #'+h.review_seq)
+  if (analysis && graded && h.audit_seq===h.seq+3) ids.push('이전 의견 평가 #'+h.audit_seq)
+  if (ids.length) add(li,'div',ids.join(' · ')).className='schedule-records'
+  const review=linked && assessment(h,journal)
+  const line=add(li,'div')
+  line.className='schedule-assessment'
+  if (!review) {
+    line.textContent='이번 회의 평가 확인 불가'
+    add(li,'small','최근 감사 30건에서 대조하지 못했습니다. '+hint)
+  } else if (review.status==='SCORED') {
+    line.textContent='이번 회의 평가 #'+review.audit_seq+' · BTC 6봉 '
+    const move=(review.change_pct>=0?'+':'')+review.change_pct.toFixed(4)+'%'
+    add(line,'span',move).className='audit-move'
+    add(li,'small','게시 다음 5분 경계부터 30분간 가격 변화입니다. 개인 손익이나 적중률을 뜻하지 않습니다.')
+  } else {
+    line.textContent=review.status==='READY'?'이번 회의 평가 시점 도달':'이번 회의 평가 대기'
+    add(li,'small',stamp(review.end_ms)+' 평가 구간 종료')
+  }
+}
 export function createSchedule({submit,refresh}) {
   const panel=document.getElementById('team-schedule')
   const $=key=>document.getElementById('schedule-'+key)
@@ -143,8 +205,7 @@ export function createSchedule({submit,refresh}) {
         const li=add(history,'li')
         li.dataset.state=h.state
         add(li,'b',states[h.state]+' · '+h.attempts+'회 시도')
-        if (h.seq || h.audit_seq) add(li,'div',[h.seq && '회의 #'+h.seq,h.audit_seq && '평가 #'+h.audit_seq]
-          .filter(Boolean).join(' · ')).className='schedule-records'
+        records(li,h,journal)
         add(li,'small',stamp(h.close_ms)+' 마감')
         if (h.topics.length) add(li,'div',h.topics.map(k=>labels[k]).join(' / '))
         if (h.message) add(li,'small',h.message)

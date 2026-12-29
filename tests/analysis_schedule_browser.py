@@ -62,11 +62,33 @@ def exercise(browser, mobile, folder, capture=None):
             assert "audit" not in config or config["audit"] is True
             return res.value.json()
 
-        def screenshot(label):
+        def advance(step):
+            clock[0] = NOW + timedelta(minutes=5*step)
+            observation(folder, "bybit", step)
+            with patch("agents.analysis_app.fetch_public", return_value=market(step)):
+                app.update("market")
+                app.update("bybit")
+
+        def meeting(index, analysis, assessment, previous=None):
+            row = q("#schedule-history li").nth(index)
+            text = f"분석 #{analysis} · 회의 #{analysis+1}"
+            if previous:
+                text += f" · 이전 의견 평가 #{previous}"
+            expect(row.locator(".schedule-records")).to_have_text(text)
+            expect(row.locator(".schedule-assessment")).to_have_text("이번 회의 평가 "+assessment)
+            assert row.evaluate("n=>n.scrollWidth<=n.clientWidth")
+            return row
+
+        def scored(review, receipt):
+            assert review["kind"] == "REVIEW" and review["status"] == "SCORED"
+            assert review["prior_seq"] == review["seq"]-1 and review["audit_seq"] == receipt
+            return f'#{receipt} · BTC 6봉 {review["change_pct"]:+.4f}%'
+
+        def screenshot(label, anchor=None):
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             if capture:
                 assert not q("#sandbox").is_visible() and not q("#account-body code").is_visible()
-                q("#schedule-assessment").evaluate("""node=>{
+                (anchor or q("#schedule-assessment")).evaluate("""node=>{
                     const body=document.getElementById('desk-body')
                     body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top-8
                 }""")
@@ -113,10 +135,11 @@ def exercise(browser, mobile, folder, capture=None):
                 panel("ACTIVE")
                 expect(q("#schedule-history li")).to_have_count(1)
                 expect(q("#schedule-history li")).to_have_attribute("data-state", "DONE")
-                expect(q("#schedule-history")).to_contain_text("회의 #1")
+                meeting(0, 1, "대기")
                 expect(q("#schedule-history")).to_contain_text("15인 검토")
                 expect(q("#schedule-history")).to_contain_text("아침 브리핑")
                 expect(q("#schedule-history")).to_contain_text("일일 마감")
+                screenshot("meeting-pending", q("#schedule-history"))
                 q("#schedule-movement").fill("0.01")
                 paused = save("pause")
                 assert paused["schedule"]["status"] == "PAUSED"
@@ -124,6 +147,9 @@ def exercise(browser, mobile, folder, capture=None):
                 assert paused["team"]["finished"] and len(paused["team"]["opinions"]) == 15
                 assert not paused["paper"]["history"] and not paused["orders_enabled"]
                 assert paused["version"] == 3 and paused["scene"]["phase"] == "FINISHED"
+                run, = paused["schedule"]["history"]
+                assert run["seq"] == 1 and run["review_seq"] == 2 and run.get("audit_seq") is None
+                assert [(a["seq"], a["status"]) for a in paused["audit"]["items"]] == [(2, "PENDING"), (1, "PENDING")]
                 expect(q("#schedule-save")).to_be_disabled()
                 q("#schedule-reset").tap()
                 resumed = save()
@@ -148,6 +174,7 @@ def exercise(browser, mobile, folder, capture=None):
                 page.reload()
                 panel("PAUSED")
                 expect(q("#schedule-history li")).to_have_count(1)
+                meeting(0, 1, "대기")
                 expect(q("#schedule-audit")).to_be_checked()
                 q("#schedule-interval").select_option("0")
                 for off in q("#schedule-times button").all():
@@ -175,11 +202,7 @@ def exercise(browser, mobile, folder, capture=None):
                 assert not context.pages
                 # The publication bar is excluded. Six full bars mature at the seventh close.
                 for step in range(1, 8):
-                    clock[0] = NOW + timedelta(minutes=5*step)
-                    observation(folder, "bybit", step)
-                    with patch("agents.analysis_app.fetch_public", return_value=market(step)):
-                        app.update("market")
-                        app.update("bybit")
+                    advance(step)
                     clock[0] += timedelta(seconds=20)
                     before = app.report()["observations"]["bybit"]["ledger"]
                     workspace.scheduler.tick()
@@ -194,6 +217,7 @@ def exercise(browser, mobile, folder, capture=None):
                 runs = result["schedule"]["history"]
                 assert len(runs) == 8 and runs[0]["state"] == "DONE"
                 assert runs[0]["topics"] == ["audit"] and runs[0]["seq"] is None and runs[0]["audit_seq"] == 4
+                assert all(r["review_seq"] is None for r in runs[:7]) and runs[-1]["review_seq"] == 2
                 assert all(r["state"] == "SKIPPED" and r["seq"] is None and r.get("audit_seq") is None
                            for r in runs[1:7])
                 assert result["version"] == 4 and result["team"] == saved["team"]
@@ -205,9 +229,32 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(latest).to_contain_text("21:35:00 KST")
                 expect(latest).to_contain_text("사후 평가")
                 expect(latest.locator(".schedule-records")).to_have_text("평가 #4")
-                expect(q("#schedule-history li").last.locator(".schedule-records")).to_have_text("회의 #1")
+                expect(latest.locator(".schedule-assessment")).to_have_count(0)
+                expect(q("#schedule-history .schedule-assessment")).to_have_count(1)
+                review = result["audit"]["items"][0]
+                assert review["seq"] == 2
+                row = meeting(-1, 1, scored(review, 4))
+                screenshot("meeting-scored", row)
                 expect(q("#schedule-audit")).to_be_checked()
                 screenshot("audit-done")
+                # A lost pointer on a read-only response must never let the
+                # receipt for the analysis substitute for the chair's own.
+                original = workspace.scheduler.handle
+
+                def orphan(cookie, body):
+                    projection = original(cookie, body)
+                    if body["action"] == "view":
+                        projection["audit"]["items"][0]["prior_seq"] = None
+                    return projection
+
+                with patch.object(workspace.scheduler, "handle", orphan):
+                    q("#schedule-refresh").tap()
+                    assessment = row.locator(".schedule-assessment")
+                    expect(assessment).to_contain_text("이번 회의 평가 확인 불가")
+                    expect(assessment).not_to_contain_text("#4")
+                    expect(assessment).not_to_contain_text("%")
+                q("#schedule-refresh").tap()
+                meeting(-1, 1, scored(review, 4))
                 # Turning off this optional check restores the original request shape.
                 q("#schedule-interval").select_option("60")
                 q("#schedule-audit").tap()
@@ -224,11 +271,7 @@ def exercise(browser, mobile, folder, capture=None):
                 assert set(requests) - {"watch"} == {"schedule", "view"}, requests
                 requests.clear()
                 for step in (8, 9):
-                    clock[0] = NOW + timedelta(minutes=5*step)
-                    observation(folder, "bybit", step)
-                    with patch("agents.analysis_app.fetch_public", return_value=market(step)):
-                        app.update("market")
-                        app.update("bybit")
+                    advance(step)
                 clock[0] += timedelta(seconds=20)
                 with page.expect_response(lambda r: r.url.endswith("/api/desk")
                                           and r.request.post_data_json["action"] == "view", timeout=20000) as synced:
@@ -238,15 +281,58 @@ def exercise(browser, mobile, folder, capture=None):
                 assert latest["version"] == 7 and latest["team"]["seq"] == 5
                 assert latest["team"]["finished"] and latest["scene"]["phase"] == "FINISHED"
                 assert latest["paper"] == saved["paper"] and latest["orders_enabled"] is False
-                expect(q("#schedule-history li").first).to_contain_text("회의 #5")
+                assert latest["schedule"]["history"][0]["review_seq"] == 6
+                meeting(0, 5, "대기")
                 expect(q("#floor-phase")).to_contain_text("회의 종료")
                 assert set(requests) == {"watch", "view"} and requests.count("view") == 1, requests
-                print("Visible tab followed scheduled meeting #5 without writing", flush=True)
+                print("Visible tab followed analysis #5 and meeting #6 without writing", flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-schedule")).to_be_hidden()
                 expect(q("#schedule-history li")).to_have_count(0)
                 expect(q("#schedule-mode")).to_be_empty()
                 assert not errors and set(requests) == {"watch", "view"}, (errors, requests)
+                page.close()
+
+                # The next closing report and independently opted-in audit
+                # coincide. Its receipt belongs to #6, never the new #9.
+                page = open_tab()
+                q = page.locator
+                panel("ACTIVE")
+                q("#schedule-evening").fill("22:20")
+                q("#schedule-interval").select_option("0")
+                q("#schedule-audit").tap()
+                assert save()["schedule"]["config"]["audit"]
+                page.close()
+                for step in range(10, 17):
+                    advance(step)
+                    if step < 16:
+                        clock[0] += timedelta(seconds=20)
+                        workspace.scheduler.tick()
+                # The candles have matured but this slot's 30 s lag has not.
+                page = open_tab()
+                q = page.locator
+                panel("ACTIVE")
+                meeting(6, 5, "시점 도달")
+                page.close()
+                clock[0] += timedelta(seconds=20)
+                workspace.scheduler.tick()
+                workspace.scheduler.tick()
+                page = open_tab()
+                q = page.locator
+                with page.expect_response(lambda r: r.url.endswith("/api/desk")
+                                          and r.request.post_data_json["action"] == "view") as view:
+                    panel("ACTIVE")
+                mixed = view.value.json()
+                current = mixed["schedule"]["history"][0]
+                assert current["topics"] == ["evening", "audit"]
+                assert (current["seq"], current["review_seq"], current["audit_seq"]) == (8, 9, 11)
+                assert mixed["version"] == 11 and mixed["paper"] == saved["paper"] and not mixed["orders_enabled"]
+                subjects = {item["seq"]: item for item in mixed["audit"]["items"]}
+                assert subjects[9]["status"] == "PENDING" and "audit_seq" not in subjects[9]
+                row = meeting(0, 8, "대기", previous=11)
+                meeting(7, 5, scored(subjects[6], 11))
+                screenshot("meeting-mixed", row)
+                assert not errors and set(requests) <= {"schedule", "watch", "view"}, (errors, requests)
                 print("WebKit 320" if mobile else "Chromium 1320",
                       "KST / no tab / 15 / pause / conflict / reload / audit-only +7 / opt-out / offline")
         finally:

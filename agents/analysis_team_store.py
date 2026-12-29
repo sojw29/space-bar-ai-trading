@@ -54,6 +54,51 @@ def _digest(previous, seq, request_id, kind, created_ms, raw):
     return sha256((header + raw).encode("utf-8")).hexdigest()
 
 
+def _scheduled_key(owner, close_ms, kind):
+    return sha256(f"schedule-v1:{owner}:{close_ms}:{kind}".encode()).hexdigest()[:32]
+
+
+def scheduled_links(owner, events, *, audits_valid):
+    """Only numbers from authenticated, verified events. Never trust a schedule_runs pointer alone."""
+    from agents.analysis_review_memory import _completed
+
+    links = {}
+    indexed = {e["seq"]: e for e in events}
+    for event in reversed(events):
+        seq, kind = event["seq"], event["kind"]
+        if kind not in ("RESEARCH", "AUDIT"):
+            continue
+        close = event["data"].get("close_ms")
+        stamp = event["created_ms"]
+        if (type(close) is not int or not close <= stamp < close + INTERVAL_MS
+                or event["request_id"] != _scheduled_key(owner, close, kind)):
+            continue
+        if kind == "AUDIT":
+            if audits_valid:
+                links[close] = (None, None, seq)
+            continue
+        # The UI shows only the latest twelve slots, including non-meetings.
+        if len(links) > 12:
+            break
+        group = events[seq-1:seq+2]
+        if (tuple(e["kind"] for e in group) != ("RESEARCH", "REVIEW", "FINISH")
+                or any(e["request_id"] != _scheduled_key(owner, close, e["kind"])
+                       or e["created_ms"] != stamp or e["data"].get("asof") != event["data"].get("asof")
+                       for e in group)):
+            continue
+        try:
+            review = _completed(group, indexed, stamp+1)
+        except (ValueError, TypeError, LookupError, ArithmeticError, AttributeError):
+            continue
+        if review is None:
+            continue
+        receipt = links.get(close, (None, None, None))[2]
+        if receipt and (receipt != review["finish_seq"]+1 or indexed[receipt]["created_ms"] != stamp):
+            receipt = None
+        links[close] = (seq, review["seq"], receipt)
+    return links
+
+
 def _invalid():
     return sqlite3.DatabaseError("TEAM_HISTORY_INVALID")
 
@@ -291,7 +336,7 @@ class TeamStore:
                     or (kind in ("REVIEW", "FINISH") and data["initial_seq"] != len(events)+1)
                     or (kind == "AUDIT" and data["asof_ms"] != asof)):
                 raise ValueError("SCHEDULE_SCOPE")
-            key = sha256(f"schedule-v1:{owner}:{close_ms}:{kind}".encode()).hexdigest()[:32]
+            key = _scheduled_key(owner, close_ms, kind)
             raw, size = _payload(key, kind, data)
             self._check_private(owner, None, session, raw)
             total += size

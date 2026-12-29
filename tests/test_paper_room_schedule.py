@@ -135,6 +135,8 @@ class ScheduleTests(ScheduleFixture):
             run, = desk["schedule"]["history"]
             self.assertEqual((run["topics"], run["seq"], run["attempts"], run["state"]),
                              (["morning", "evening"], 1, 1, "DONE"))
+            self.assertEqual(run["review_seq"], 2)
+            self.assertNotIn("audit_seq", run)
             self.assertEqual(desk["version"], 3)
             self.assertEqual(len(desk["team"]["opinions"]), 15)
             self.assertTrue(desk["team"]["finished"])
@@ -297,6 +299,18 @@ class ScheduleTests(ScheduleFixture):
                 desk = self.view()
                 self.assertEqual(desk["audit"]["scored"], 0 if step < 7 else 2)
                 self.assertFalse(desk["audit"]["used_for_book"])
+                latest, *_, first = desk["schedule"]["history"]
+                self.assertEqual(first["review_seq"], 2)
+                self.assertNotIn("audit_seq", first)
+                self.assertNotIn("audit", latest["topics"])
+                if step == 7:
+                    # A legacy meeting can grade prior work without the
+                    # independent catch-up switch. This is not its own grade.
+                    self.assertEqual((latest["seq"], latest["review_seq"], latest["audit_seq"]), (7, 8, 10))
+                    self.assertEqual({r["seq"] for r in desk["audit"]["items"] if r.get("audit_seq") == 10},
+                                     {1, 2})
+                else:
+                    self.assertNotIn("audit_seq", latest)
                 records = self.desk.journal.read(self.cookie, self.owner)
                 last = next(e for e in reversed(records) if e["kind"] == "RESEARCH")
                 memory = last["data"]["frame"]["inputs"].get("memory", [])

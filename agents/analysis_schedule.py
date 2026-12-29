@@ -12,6 +12,7 @@ from agents.analysis_accounts import ACCOUNT_TTL
 from agents.analysis_sources import EARLY_START_MS, EARLY_END_MS
 from agents.analysis_desk_store import EXPORTS, _market
 from agents.analysis_schedule_reports import prepare
+from agents.analysis_team_store import scheduled_links
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -37,16 +38,18 @@ _MESSAGES = {
 }
 
 
-def _history_row(close, attempts, state, raw, message, seq):
+def _history_row(close, attempts, state, raw, message, seq, *, links):
     topics = json.loads(raw)
-    # The stored number is the first event in the atomic batch. Keep the
-    # meeting link stable on old records and never link a lone audit as a vote.
-    row = dict(close_ms=close, attempts=attempts, state=state, topics=topics, message=message, seq=seq)
-    if state == "DONE" and "audit" in topics:
-        if topics == ["audit"]:
-            row.update(seq=None, audit_seq=seq)
-        else:
-            row["audit_seq"] = seq + 3
+    row = dict(close_ms=close, attempts=attempts, state=state, topics=topics, message=message,
+               seq=None, review_seq=None)
+    if state == "DONE" and close in links:
+        initial, review, receipt = links[close]
+        # An audit in the same batch grades earlier work, never this review.
+        # Legacy batches can contain a receipt without the newer audit topic.
+        if ((initial is None) == (topics == ["audit"]) and seq == (initial or receipt)):
+            row.update(seq=initial, review_seq=review)
+            if receipt:
+                row["audit_seq"] = receipt
     return row
 
 
@@ -141,17 +144,32 @@ class Scheduler:
                         session if enabled else None, due, ready))
             self.accounts.session_window(*window)
 
-    def view(self, cookie, owner):
+    def view(self, cookie, owner, *, version=None, links=None):
         with self._reader() as db:
             window, session = self.desk.journal._authorize(db, cookie, owner)
+            if version is not None:
+                head = db.execute("SELECT seq FROM team_heads WHERE owner=?", (owner,)).fetchone()
+                if version != (head[0] if head else 0):
+                    raise OverflowError("TEAM_VERSION_CONFLICT")
             row = db.execute("SELECT revision,config,enabled,session,ready_ms FROM schedules WHERE owner=?",
                              (owner,)).fetchone()
             revision, config, enabled, grant, ready = row or (0, None, False, None, None)
             status = ("OFFLINE" if not self.available else "OFF" if not revision else
                       "PAUSED" if not enabled else "REAUTHORIZE" if grant != session else "ACTIVE")
             rows = db.execute("""SELECT close_ms,attempts,state,topics,message,seq FROM schedule_runs
-                                 WHERE owner=? ORDER BY close_ms DESC LIMIT 12""", (owner,))
-            history = [_history_row(*entry) for entry in rows]
+                                 WHERE owner=? ORDER BY close_ms DESC LIMIT 12""", (owner,)).fetchall()
+            if links is None:
+                # Direct scheduler readers lack DeskStore's verified snapshot.
+                links = {}
+                if any(entry[2] == "DONE" for entry in rows):
+                    events = self.desk.journal._verified(db, owner, window)[0]
+                    try:
+                        audit.recorded(events)
+                    except ValueError:
+                        links = scheduled_links(owner, events, audits_valid=False)
+                    else:
+                        links = scheduled_links(owner, events, audits_valid=True)
+            history = [_history_row(*entry, links=links) for entry in rows]
             expires = self.accounts.session_window(*window)["session_expires"]*1000
             return dict(available=self.available, status=status, revision=revision, expires_ms=expires,
                         config=timing.validate(json.loads(config)) if config else dict(timing.DEFAULTS),
@@ -161,14 +179,20 @@ class Scheduler:
         if type(body) is dict and body.get("action") == "schedule":
             self._configure(cookie, body)
             body = {"action": "view"}
-        result = self.desk.handle(cookie, body, self.research.report)
+        links = {}
+        result = self.desk.handle(cookie, body, self.research.report, links)
         if body["action"] not in ("assist", "watch", *EXPORTS):
-            status = self.view(cookie, result["owner"])
-            if any((h["seq"] and h["seq"]+2 > result["version"]) or
-                   h.get("audit_seq", 0) > result["version"] for h in status["history"]):
+            owner = result["owner"]
+            try:
+                status = self.view(cookie, owner, version=result["version"], links=links)
+            except OverflowError as exc:
+                if str(exc) != "TEAM_VERSION_CONFLICT":
+                    raise
                 # A worker committed between the two snapshots. Refresh only
                 # the projection, never the command or the public market.
-                result = self.desk.handle(cookie, {"action": "view"}, None)
+                links = {}
+                result = self.desk.handle(cookie, {"action": "view"}, None, links)
+                status = self.view(cookie, owner, version=result["version"], links=links)
             result["schedule"] = status
         return result
 

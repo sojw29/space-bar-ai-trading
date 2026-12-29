@@ -58,6 +58,7 @@ class CatchUpTests(ScheduleFixture):
             saved = self.view()
             run = saved["schedule"]["history"][0]
             self.assertEqual((run["topics"], run["seq"], run["audit_seq"]), (["audit"], None, 3))
+            self.assertIsNone(run["review_seq"])
             self.assertIn("개인 모의 보유 없음", run["message"])
             self.assertEqual(saved["audit"]["scored"], 1)
             self.assertIsNone(saved["team"])
@@ -79,6 +80,7 @@ class CatchUpTests(ScheduleFixture):
                 self.scheduler.tick()
             self.assertEqual(self.view()["version"], 2)
             self.assertEqual([r["state"] for r in self.view()["schedule"]["history"]], ["SKIPPED"]*6)
+            self.assertTrue(all(r["review_seq"] is None for r in self.view()["schedule"]["history"]))
             self.source.prime_sources.assert_not_called()
             fetch.assert_not_called()
 
@@ -105,7 +107,7 @@ class CatchUpTests(ScheduleFixture):
             events = self.events()
             self.assertEqual([e["kind"] for e in events[2:]], ["RESEARCH", "REVIEW", "FINISH", "AUDIT"])
             first = self.view()["schedule"]["history"][0]
-            self.assertEqual((first["seq"], first["audit_seq"]), (3, 6))
+            self.assertEqual((first["seq"], first["review_seq"], first["audit_seq"]), (3, 4, 6))
             self.assertEqual(first["topics"], ["morning", "evening", "audit"])
             old = events[2]["data"]["frame"]["inputs"]["memory"]
             self.assertEqual([r["kind"] for r in old], ["SUBMIT"])
@@ -115,6 +117,38 @@ class CatchUpTests(ScheduleFixture):
             later = self.events()[6]["data"]["frame"]["inputs"]["memory"]
             self.assertEqual([(r["seq"], r["subject_seq"]) for r in later if r["kind"]=="AUDIT"], [(6, 2)])
             self.assertEqual(self.events()[:6], events)
+            self.advance(14)
+            self.start(ONLY, 2)
+            self.scheduler.tick()
+            view = self.view()
+            graded, _, earlier = view["schedule"]["history"]
+            self.assertEqual(earlier, first)
+            self.assertIsNone(graded["review_seq"])
+            actual = next(row for row in view["audit"]["items"] if row["seq"] == earlier["review_seq"])
+            self.assertEqual((actual["kind"], actual["prior_seq"], actual["audit_seq"]),
+                             ("REVIEW", 3, graded["audit_seq"]))
+            self.assertNotEqual(earlier["audit_seq"], actual["audit_seq"])
+
+    def test_only_the_owners_scheduled_batch_can_supply_a_review_number(self):
+        with self.running():
+            self.start(self.config())
+            self.scheduler.tick()
+            for action in ("research", "review", "finish"):
+                self.post(action)
+            original = self.events()
+            self.assertEqual([e["kind"] for e in original], ["RESEARCH", "REVIEW", "FINISH"]*2)
+            self.assertEqual(self.view()["schedule"]["history"][0]["review_seq"], 2)
+            calls = self.source.calls
+            # A manual round can have exactly the same close and timestamp.
+            # An altered scheduling index cannot relabel it as automatic.
+            with self.accounts._writer() as (db, _):
+                db.execute("UPDATE schedule_runs SET seq=4 WHERE owner=?", (self.owner,))
+            row, = self.view()["schedule"]["history"]
+            self.assertIsNone(row["seq"])
+            self.assertIsNone(row["review_seq"])
+            self.assertNotIn("audit_seq", row)
+            self.assertEqual(self.source.calls, calls)
+            self.assertEqual(self.events(), original)
 
     def test_user_pause_is_neither_resumed_nor_modified_by_audit(self):
         self.submit()
