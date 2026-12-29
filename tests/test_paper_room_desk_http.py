@@ -224,7 +224,17 @@ class DeskHTTPTests(unittest.TestCase):
             reply = asked["team"]["questions"][0]
             self.assertEqual(reply["reference"], reference["opinion_id"])
             self.assertIn(reference["counter"][0], reply["answer"])
-            self.assertTrue(self.request(200, body("pause", 2))[0]["team"]["paused"])
+            self.assertEqual(asked["scene"]["entries"][-1]["turns"][0]["reference"], reply["reference"])
+            self.assertNotIn(question["question"], json.dumps(asked["scene"],ensure_ascii=False))
+            with patch("agents.analysis_desk_store.scene", side_effect=ValueError("SCENE_MISMATCH")):
+                paused, _ = self.request(200, body("pause", 2))
+                self.assertTrue(paused["team"]["paused"])
+                self.assertIsNone(paused["scene"])
+                self.assertEqual(paused["scene_error"], "SCENE_MISMATCH")
+                self.assertFalse(paused["orders_enabled"])
+            recovered, _ = self.request(200, {"action": "view"})
+            self.assertIsNone(recovered["scene_error"])
+            self.assertEqual(recovered["scene"]["phase"], "PAUSED")
             blocked, _ = self.request(400, body("consult", 3, agent="SHIELD", question="거부 이유"))
             self.assertEqual(blocked["reason"], "RESEARCH_PAUSED")
             self.assertFalse(self.request(200, body("resume", 3))[0]["team"]["paused"])
@@ -239,6 +249,10 @@ class DeskHTTPTests(unittest.TestCase):
         private = self.request(200, {"action": "view"}, headers=cookie)[0]
         self.assertEqual(private["owner"], other["id"])
         self.assertIsNone(private["team"])
+        self.assertIsNone(private["scene"])
+        self.assertNotIn("scene", public)
+        self.assertNotIn(reference["opinion_id"], json.dumps([public, private]))
+        self.assertEqual(ended["scene"]["phase"], "FINISHED")
         self.assertNotIn(question["question"], json.dumps([public, private], ensure_ascii=False))
         self.assertNotIn(question["question"], self.access.getvalue())
 

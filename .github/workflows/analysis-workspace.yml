@@ -10,6 +10,7 @@ on:
       - 'agents/multi_agent_v26.py'
       - 'agents/ohlcv_indicators_v225.py'
       - 'tests/analysis_*browser.py'
+      - 'tests/research-*.mjs'
       - 'tests/test_paper_room*.py'
       - 'web/analysis/**'
       - 'web/office_scene.js'
@@ -50,12 +51,16 @@ jobs:
             test_paper_room_desk_store test_paper_room_desk_http \
             test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
             test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review \
-            test_paper_room_team_session test_paper_room_team_intervention \
+            test_paper_room_team_session test_paper_room_team_intervention test_paper_room_team_scene \
             test_paper_room_risk_policy test_paper_room_risk_controls
       - name: Install bindings for the bundled browsers and local scene
         run: |
           python -m pip install playwright==1.62.0
           npm install --prefix web/e2e --ignore-scripts --no-audit --no-fund
+      - name: Check research room paths and articulated poses
+        run: |
+          node tests/research-layout.mjs
+          node tests/research-avatar.mjs
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py
       - name: WebKit mobile viewport and touch input
@@ -64,3 +69,5 @@ jobs:
         run: python tests/analysis_office_browser.py
       - name: Seven analyst desks and private committee on desktop and mobile
         run: python tests/analysis_desk_browser.py
+      - name: Authenticated research replay, WebGL recovery and text-only mobile
+        run: python tests/analysis_research_browser.py

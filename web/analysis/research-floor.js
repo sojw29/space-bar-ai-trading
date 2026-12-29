@@ -1,0 +1,393 @@
+// An authenticated, read-only view of the most recent published round.
+// Entries carry references only. Keep just one record's text in the DOM.
+const roles=['ATLAS','NOVA','CHART','WHALE','PULSE','QUANT','FLOW','HUNTER','STRATEGY',
+  'SHIELD','DEVIL','EXECUTOR','AUDITOR','MEMORY','SECRETARY']
+const phases={PUBLISHED:'의견 제출 완료',REVIEWED:'검토 완료',PAUSED:'회의 일시정지',FINISHED:'회의 종료'}
+const kinds={RESEARCH:'최초 서면 의견',REVISE:'수정 서면 의견',REVIEW:'상호 검토',CONSULT:'사용자 질문 답변',
+  PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료'}
+const states={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
+const votes={LONG:'상승',SHORT:'하락',WAIT:'관망'}
+const digest=v=>typeof v==='string' && /^[0-9a-f]{64}$/.test(v)
+const positive=n=>Number.isSafeInteger(n) && n>0
+const text=v=>typeof v==='string' && v.trim().length>0
+const utc=n=>new Date(n).toISOString().slice(0,19).replace('T',' ')+' UTC'
+const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
+
+function timeline(scene,team,version) {
+  const {seq,round,source,close_ms,frame_id,agents,entries}=scene
+  check(positive(version) && positive(seq) && seq===team.seq && positive(round) && round<=4 && round===team.round &&
+    ['BYBIT','CSV'].includes(source) && source===team.source && positive(close_ms) && close_ms===team.close_ms &&
+    digest(frame_id) && Array.isArray(scene.closes) && scene.closes.length===45 &&
+    scene.closes.every(n=>Number.isFinite(n) && n>0) && Array.isArray(agents) && agents.length===roles.length &&
+    Array.isArray(team.opinions) && team.opinions.length===roles.length &&
+    Array.isArray(team.questions) && team.questions.length<=12 && Array.isArray(entries) && entries.length>0)
+  const review=team.review
+  check(review===null || (review.frame_id===frame_id && review.paper_only===true &&
+    review.orders_enabled===false && review.used_for_book===false && Array.isArray(review.exchanges)))
+  const references=new Map()
+  for (const [i,name] of roles.entries()) {
+    const a=agents[i], o=team.opinions[i]
+    check(a.agent===name && o.agent===name && a.agent_id==='organization:'+name && a.agent_id===o.agent_id &&
+      o.frame_id===frame_id && o.source===source && o.close_ms===close_ms && o.symbol==='BTCUSDT' &&
+      digest(a.reference) && a.reference===o.opinion_id && !references.has(a.reference) &&
+      typeof a.verifiable==='boolean' && a.verifiable===o.verifiable &&
+      typeof a.status==='string' && Object.hasOwn(states,a.status) && a.status===o.status &&
+      typeof o.direction==='string' && Object.hasOwn(votes,o.direction) && text(o.summary))
+    const qualified=a.verifiable && a.status==='OBSERVED'
+    check(a.vote===(review && qualified?o.direction:null))
+    if (review) check(review.votes[name]===(qualified?o.direction:'WAIT'))
+    references.set(a.reference,name)
+  }
+  // Questions from a preceding round may still exist in the meeting summary.
+  const questions=team.questions.filter(q=>references.has(q.reference))
+  let paused=false, finished=false, reviewed=false, answered=0, last=0, stamp=close_ms
+  const steps=[]
+  for (const [i,entry] of entries.entries()) {
+    const {kind,turns,created_ms}=entry
+    check(!finished && positive(entry.seq) && entry.seq>last && entry.seq<=version &&
+      positive(created_ms) && created_ms>=stamp && created_ms<=8640000000000000 && Array.isArray(turns))
+    last=entry.seq
+    stamp=created_ms
+    if (i===0) {
+      check(last===seq && kind===(round===1?'RESEARCH':'REVISE') && turns.length===roles.length)
+      for (const [j,turn] of turns.entries()) {
+        check(turn.speaker===roles[j] && turn.target===null && turn.reference===agents[j].reference)
+        steps.push({entry,turn,record:team.opinions[j]})
+      }
+    } else if (kind==='REVIEW') {
+      check(!paused && !reviewed && review && turns.length===review.exchanges.length)
+      reviewed=true
+      for (const [j,turn] of turns.entries()) {
+        const record=review.exchanges[j]
+        check(roles.includes(turn.speaker) && roles.includes(turn.target) && turn.speaker!==turn.target &&
+          [turn.speaker,turn.target].includes(references.get(turn.reference)) && text(record.text) &&
+          record.speaker===turn.speaker && record.target===turn.target && record.reference===turn.reference)
+        steps.push({entry,turn,record})
+      }
+    } else if (kind==='CONSULT') {
+      const record=questions[answered++], turn=turns[0]
+      check(!paused && turns.length===1 && turn.target==='OWNER' && references.get(turn.reference)===turn.speaker &&
+        record.agent===turn.speaker && record.reference===turn.reference && record.created_ms===created_ms &&
+        text(record.question) && text(record.answer))
+      steps.push({entry,turn,record})
+    } else {
+      check(!turns.length && (kind==='FINISH' || kind===(paused?'RESUME':'PAUSE')))
+      paused=kind==='PAUSE'
+      finished=kind==='FINISH'
+    }
+  }
+  check(answered===questions.length && reviewed===!!review && paused===team.paused && finished===team.finished &&
+    scene.phase===(finished?'FINISHED':paused?'PAUSED':reviewed?'REVIEWED':'PUBLISHED'))
+  return steps
+}
+
+function add(parent,tag,id,value) {
+  const node=document.createElement(tag)
+  if (id) node.id=id
+  if (value!=null) node.textContent=value
+  if (tag==='button') node.type='button'
+  parent.append(node)
+  return node
+}
+
+// The text controls remain usable without WebGL, including while an import
+// is pending. No renderer module or context is requested until a direct click.
+function graphics(parent,listen,live,move) {
+  const tools=add(parent,'div','research-graphics')
+  const toggle=add(tools,'button','research-3d','3D 켜기')
+  toggle.setAttribute('aria-controls','research-view')
+  toggle.setAttribute('aria-expanded','false')
+  const wide=add(tools,'button','research-wide','전체')
+  const table=add(tools,'button','research-table','회의탁자')
+  const status=add(parent,'small','research-graphics-status')
+  status.setAttribute('role','status')
+  const view=add(parent,'div','research-view')
+  const caption=add(parent,'div','research-caption')
+  wide.hidden=table.hidden=view.hidden=caption.hidden=true
+  let viewer=null, loading=false, frame=null, zones=null, epoch=0
+  function release(instance) {
+    try {instance?.dispose()} catch { /* A lost context can already be gone. */ }
+  }
+  function close(error=false) {
+    epoch++
+    loading=false
+    zones=null
+    const previous=viewer
+    viewer=null
+    release(previous)
+    view.replaceChildren()
+    caption.replaceChildren()
+    wide.hidden=table.hidden=view.hidden=caption.hidden=true
+    toggle.setAttribute('aria-expanded','false')
+    toggle.textContent=error?'3D 재시도':'3D 켜기'
+    status.textContent=error?'3D를 열 수 없습니다. 아래에서 담당자를 선택하거나 기록을 재생할 수 있습니다.':''
+  }
+  function update(next) {
+    frame=next
+    if (!viewer || !live()) return
+    const {speaker,target,playing,index,total,phase}=frame
+    const who=target==='OWNER'?'사용자':target
+    caption.replaceChildren()
+    add(caption,'b',null,speaker+(who?' → '+who:''))
+    add(caption,'small',null,'담당 구역 · '+zones.get(speaker))
+    add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
+    try {viewer.update(frame)} catch {close(true)}
+  }
+  function focus(zoom) {
+    if (!viewer) return
+    wide.setAttribute('aria-pressed',String(!zoom))
+    table.setAttribute('aria-pressed',String(zoom))
+    try {viewer.focus(zoom)} catch {close(true)}
+  }
+  listen(wide,'click',()=>focus(false))
+  listen(table,'click',()=>focus(true))
+  listen(toggle,'click',async()=>{
+    if (loading || viewer) return close()
+    const attempt=++epoch
+    const current=()=>attempt===epoch && live()
+    loading=true
+    toggle.textContent='3D 취소'
+    status.textContent='3D 회의실을 불러오는 중입니다.'
+    try {
+      const [{createResearchOffice},{stations}]=await Promise.all([
+        import('./research-office.js'),import('./research-layout.js')
+      ])
+      if (!current()) return
+      zones=new Map(stations.map(s=>[s.name,s.zone]))
+      check(roles.every(name=>text(zones.get(name))))
+      view.hidden=false
+      const instance=createResearchOffice(view,{
+        onSelect(name){if (current() && roles.includes(name)) move(roles.indexOf(name))},
+        onError(){if (current()) close(true)}
+      })
+      // A factory may report context loss before it returns its handle.
+      if (!current()) return release(instance)
+      viewer=instance
+      loading=false
+      check(viewer && ['focus','update','dispose'].every(k=>typeof viewer[k]==='function'))
+      toggle.textContent='3D 끄기'
+      toggle.setAttribute('aria-expanded','true')
+      status.textContent=''
+      wide.hidden=table.hidden=caption.hidden=false
+      update(frame)
+      focus(false)
+    } catch {
+      if (current()) close(true)
+    }
+  })
+  return {update,cancelLoad(){if (loading) close()},dispose(){close();frame=null}}
+}
+
+export function createResearchFloor(root,options={}) {
+  let current=null
+  // Optional graphics must never interrupt the accessible record controls.
+  function notify(frame) {
+    try {options.onFrame?.(frame)}
+    catch { /* Keep text playback available when a renderer cannot start. */ }
+  }
+  function clear() {
+    const old=current
+    if (!old) return
+    current=null
+    old.dispose()
+  }
+  function show(scene,team,version) {
+    let steps
+    try {steps=timeline(scene,team,version)}
+    catch {clear();return false}
+    if (document.hidden || root.closest('[hidden]')) {clear();return false}
+    if (current && version<current.version) return false
+    if (current && current.scene===scene && current.team===team && current.version===version) return true
+    if (current && current.scene.seq===scene.seq && current.scene.frame_id===scene.frame_id) {
+      // Only an append to the same verified publication can retain the WebGL
+      // context. A changed round starts collapsed, with no playback or camera.
+      const prior=current.scene
+      if (prior.source!==scene.source || prior.close_ms!==scene.close_ms || prior.round!==scene.round ||
+          prior.closes.some((n,i)=>n!==scene.closes[i]) ||
+          !prior.entries.every((e,i)=>e.seq===scene.entries[i]?.seq && e.kind===scene.entries[i].kind &&
+            e.created_ms===scene.entries[i].created_ms) ||
+          !prior.agents.every((a,i)=>a.reference===scene.agents[i].reference)) {
+        clear()
+        return false
+      }
+      current.replace(scene,team,version,steps)
+      return true
+    }
+    clear()
+    let index=0
+    const panel=add(root,'details','research-floor')
+    const summary=add(panel,'summary',null,'연구 회의실 · 15명 ')
+    const phaseLabel=add(summary,'span','floor-phase',phases[scene.phase])
+    const body=add(panel,'div','floor-body')
+    const controller=new AbortController()
+    const active={get scene(){return scene},get team(){return team},get version(){return version},replace,dispose}
+    current=active
+    let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
+    const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
+    function replace(next,records,revision,links) {
+      if (version!==revision) office?.cancelLoad()
+      scene=next
+      team=records
+      version=revision
+      steps=links
+      phaseLabel.textContent=phases[scene.phase]
+      if (!live()) return hide()
+      stop()
+      if (refresh) refresh()
+      else mount()
+    }
+    function stop() {
+      generation++
+      clearTimeout(timer)
+      timer=null
+    }
+    function hide() {
+      stop()
+      office?.dispose()
+      office=null
+      controls?.abort()
+      controls=null
+      refresh=null
+      body.replaceChildren()
+      if (visible) {
+        visible=false
+        notify(null)
+      }
+    }
+    function dispose() {
+      controller.abort()
+      panel.remove()
+      hide()
+    }
+    function mount() {
+      if (current!==active) return
+      if (!live()) return hide()
+      if (visible) return
+      visible=true
+      controls=new AbortController()
+      const listen=(node,type,handler)=>node.addEventListener(type,()=>{
+        if (live()) handler()
+      },{signal:controls.signal})
+      const {seq,round,source,close_ms,frame_id}=scene
+      let agents,closes
+      add(body,'b','floor-round','기록 #'+seq+' · '+round+'차 · '+source+' BTC/USDT')
+      add(body,'small',null,'기준 봉 마감 '+utc(close_ms))
+      add(body,'p',null,'저장된 이번 회차 기록입니다. 서면 의견은 명단 순으로 표시하며 재생해도 실제 회의 상태는 바뀌지 않습니다.')
+      const recent=add(body,'small')
+      const votesLabel=add(body,'small','floor-votes')
+      office=graphics(body,listen,live,move)
+      const position=add(body,'label','floor-position')
+      position.htmlFor='floor-index'
+      const select=add(body,'select','floor-index')
+      listen(select,'change',()=>move(select.selectedIndex))
+      const bar=add(body,'div','floor-controls')
+      const prev=add(bar,'button','floor-prev','이전')
+      const play=add(bar,'button','floor-play')
+      const next=add(bar,'button','floor-next','다음')
+      const card=add(body,'article','floor-turn')
+      card.setAttribute('aria-atomic','true')
+      const detail=add(body,'button','floor-detail')
+      const seats=add(body,'div','floor-agents')
+      seats.setAttribute('role','group')
+      seats.setAttribute('aria-label','담당자별 서면 의견 선택')
+      const buttons=roles.map((name,i)=>{
+        const button=add(seats,'button',null,name)
+        button.dataset.agent=name
+        listen(button,'click',()=>move(i))
+        return button
+      })
+      const seatLabels=buttons.map(button=>add(button,'small'))
+      listen(prev,'click',()=>move(index-1))
+      listen(next,'click',()=>move(index+1))
+      listen(play,'click',()=>{
+        if (timer!==null) return move(index)
+        if (index===steps.length-1) index=0
+        advance()
+      })
+      listen(detail,'click',()=>{
+        move(index)
+        if (live()) options.onSelect?.(steps[index].turn.speaker)
+      })
+      function move(i) {
+        if (!steps[i]) return
+        stop()
+        index=i
+        paint()
+      }
+      function advance() {
+        const ticket=++generation
+        if (index<steps.length-1) timer=setTimeout(()=>{
+          if (ticket!==generation || current!==active) return
+          if (!live()) return hide()
+          timer=null
+          index++
+          advance()
+        },5000)
+        paint()
+      }
+      function paint() {
+        const {entry,turn,record}=steps[index], playing=timer!==null
+        const {speaker,target,reference}=turn
+        const agent=agents.find(a=>a.agent===speaker)
+        for (const button of buttons) {
+          button.setAttribute('aria-pressed',String(button.dataset.agent===speaker))
+          button.toggleAttribute('data-target',button.dataset.agent===target)
+        }
+        prev.disabled=index===0
+        next.disabled=index===steps.length-1
+        play.textContent=playing?'재생 멈춤':next.disabled?'다시 재생':'기록 재생'
+        position.textContent=(playing?'5초 간격 재생 중':'기록 선택')+' · '+(index+1)+' / '+steps.length
+        select.selectedIndex=index
+        detail.textContent=speaker+' 분석 상세'
+        card.setAttribute('aria-live',playing?'off':'polite')
+        card.replaceChildren()
+        add(card,'b',null,speaker+(target?' → '+(target==='OWNER'?'사용자':target):''))
+        add(card,'small',null,kinds[entry.kind]+' · '+utc(entry.created_ms))
+        if (entry.kind==='CONSULT') {
+          add(card,'p',null,'질문 · '+record.question)
+          const suffix='의견 ID '+reference
+          add(card,'p',null,record.answer.endsWith(suffix)?record.answer.slice(0,-suffix.length).trimEnd():record.answer)
+        } else add(card,'p',null,entry.kind==='REVIEW'?record.text:record.summary)
+        const cited=agents.find(a=>a.reference===reference)
+        add(card,'small',null,states[agent.status]+' · '+(agent.verifiable?'검증 가능':'검증 보류')+
+          ' · 참조 '+cited.agent+' '+reference.slice(0,12))
+        const frame=Object.freeze({phase:scene.phase,seq,round,source,close_ms,frame_id,agents,closes,selected:speaker,speaker,target,reference,
+          kind:entry.kind,entry_seq:entry.seq,created_ms:entry.created_ms,index,total:steps.length,playing})
+        office.update(frame)
+        if (live()) notify(frame)
+      }
+      refresh=()=>{
+        // Graphics receive no statements, questions, profile or journal data.
+        agents=Object.freeze(scene.agents.map(({agent,agent_id,status,reference,verifiable,vote})=>
+          Object.freeze({agent,agent_id,status,reference,verifiable,vote})))
+        closes=Object.freeze(scene.closes.slice())
+        const last=scene.entries.at(-1)
+        recent.textContent='최근 기록 · '+kinds[last.kind]+' · '+utc(last.created_ms)
+        const counts=Object.entries(votes).map(([code,label])=>label+' '+agents.filter(a=>a.vote===code).length)
+        counts.push('집계 제외 '+agents.filter(a=>a.vote===null).length)
+        votesLabel.textContent=team.review?'저장된 투표 · '+counts.join(' · '):''
+        for (const [i,a] of agents.entries()) {
+          const state=a.verifiable || a.status!=='OBSERVED'?states[a.status]:'검증 보류'
+          seatLabels[i].textContent=a.vote?'투표 · '+votes[a.vote]:state
+        }
+        select.replaceChildren()
+        for (const [i,{turn,entry}] of steps.entries())
+          add(select,'option',null,(i+1)+'. '+turn.speaker+' · '+kinds[entry.kind]).value=String(i)
+        index=Math.min(index,steps.length-1)
+        paint()
+      }
+      refresh()
+    }
+    const lifecycle={signal:controller.signal}
+    panel.addEventListener('toggle',mount,lifecycle)
+    document.addEventListener('visibilitychange',()=>{if (document.hidden) clear()},lifecycle)
+    window.addEventListener('pagehide',clear,lifecycle)
+    if (window.MutationObserver) {
+      const hidden=new MutationObserver(()=>{if (current===active && root.closest('[hidden]')) clear()})
+      for (let node=root;node;node=node.parentElement) hidden.observe(node,{attributes:true,attributeFilter:['hidden']})
+      controller.signal.addEventListener('abort',()=>hidden.disconnect(),{once:true})
+    }
+    return true
+  }
+  return {show,clear}
+}

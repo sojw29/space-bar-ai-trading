@@ -1,0 +1,274 @@
+// Optional rendering of a validated, private recording. Never reads the public
+// market view, advances a meeting, requests data or persists selected records.
+import * as THREE from '/three/three.module.min.js'
+import {stations, pose, validateRoster, room, chair} from './research-layout.js'
+import {createAvatar} from './research-avatar.js'
+
+const palette=[0x51e7c7,0x68adff,0x788eff,0x63c8e3,0xd1a1ff,
+  0xffbc69,0x62d5cd,0xf8e18e,0xc8a6fd,0xff795f,0xee9ab2,
+  0x55bbed,0x9d98ff,0xa5d27e,0xffaf88]
+const active=0x63ffe0, destination=0xffc17d
+const phaseLabel={PUBLISHED:'의견 제출',REVIEWED:'검토 완료',PAUSED:'정지',FINISHED:'종료'}
+const TWO_PI=2*Math.PI
+
+function structure(scene) {
+  const box=new THREE.BoxGeometry(), disk=new THREE.CylinderGeometry(1,1,1,96)
+  const part=new THREE.Object3D(), items=[]
+  const piece=(geometry,color,x,y,z,w,h,d,yaw=0,lit=false)=>{
+    part.position.set(x,y,z)
+    part.rotation.y=yaw
+    part.scale.set(w,h,d)
+    part.updateMatrix()
+    items.push({geometry,lit,color,matrix:part.matrix.clone()})
+  }
+  const circle=(radius,y,height,color,lit=false)=>piece(disk,color,0,y,0,radius,height,radius,0,lit)
+  const panel=(anchor,color,distance,y,w,h,d,lit=false)=>{
+    const {x,z,yaw}=anchor
+    piece(box,color,x+distance*Math.sin(yaw),y,z+distance*Math.cos(yaw),w,h,d,yaw,lit)
+  }
+
+  // Radial workstations, a full aisle on each side and open-sided chairs.
+  circle(room.halfSize,-.55,.48,0x253858)
+  circle(room.halfSize-.01,-.29,.05,0x477cac,true)
+  circle(room.halfSize-.02,-.15,.24,0x1b304b)
+  circle(9.87,-.031,.018,0x4f6883)
+  circle(9.82,-.02,.014,0x293e5a)
+  circle(7.21,-.012,.012,0x547798)
+  circle(7.17,-.007,.01,0x182a43)
+  circle(5.05,-.002,.01,0x3c658b)
+  circle(5,.002,.01,0x263e5c)
+  circle(room.tableRadius-.55,.32,.62,0x0f223a)
+  circle(room.tableRadius-.1,.64,.07,0x479dc2,true)
+  circle(room.tableRadius,.72,.13,0x365678)
+  circle(room.tableRadius-.12,.79,.03,0x7598b5)
+  circle(room.tableRadius-.16,.81,.02,0x253e5a)
+  circle(2.63,.825,.02,0x101e35)
+  circle(2.48,.836,.01,0x456180)
+  circle(2.45,.84,.01,0x091827)
+  stations.forEach(({desk,home,meeting},i)=>{
+    const c=palette[i], {width,depth}=desk
+    panel(desk,0x0f2035,0,.355,width-.24,.7,depth-.2)
+    panel(desk,c,0,.67,width+.01,.05,depth,true)
+    panel(desk,0x52708d,0,.733,width,.083,depth)
+    panel(desk,0x122236,.17,.858,.14,.27,.09)
+    panel(desk,0x182b41,.18,1.15,1.32,.64,.086)
+    panel(desk,0x13243a,.128,1.15,1.23,.55,.03,true)
+    panel(desk,c,.1,.922,1.16,.034,.012,true)
+    panel(desk,c,.23,1.392,.83,.056,.016,true)
+    panel(desk,0x233752,-.18,.797,.63,.033,.19)
+    panel(meeting,c,1.21,.84,.34,.036,.22,true)
+    for (const seat of [home,meeting]) {
+      panel(seat,0x0c192c,0,.045,.41,.079,.4)
+      panel(seat,0x65809e,0,.208,.14,.34,.15)
+      panel(seat,0x15283f,0,chair.seatHeight-.05,chair.width,.1,chair.depth)
+      panel(seat,0x364f70,-chair.backOffset,.585,chair.width,.585,chair.backDepth)
+      panel(seat,c,-chair.backOffset,.902,chair.width,.049,chair.backDepth,true)
+    }
+  })
+  for(const geometry of [box,disk]) for(const lit of [false,true]) {
+    const batch=items.filter(p=>p.geometry===geometry && p.lit===lit)
+    const mesh=new THREE.InstancedMesh(geometry,lit?new THREE.MeshBasicMaterial():new THREE.MeshLambertMaterial(),batch.length)
+    batch.forEach(({matrix,color},i)=>{
+      mesh.setMatrixAt(i,matrix)
+      mesh.setColorAt(i,new THREE.Color(color))
+    })
+    scene.add(mesh)
+  }
+}
+
+function monitor(scene) {
+  const image=document.createElement('canvas')
+  image.width=768
+  image.height=512
+  const ctx=image.getContext('2d')
+  const map=new THREE.CanvasTexture(image)
+  map.colorSpace=THREE.SRGBColorSpace
+  const screen=new THREE.Mesh(new THREE.PlaneGeometry(3.92,2.84),new THREE.MeshBasicMaterial({map}))
+  screen.rotation.x=-Math.PI/2
+  screen.position.y=.85
+  scene.add(screen)
+  const text=(label,color,size,y)=>{
+    ctx.fillStyle=color
+    ctx.font='bold '+size+'px sans-serif'
+    ctx.fillText(label,384,y,745)
+  }
+  ctx.textAlign='center'
+  return ({phase,speaker,target,agents,closes})=>{
+    ctx.fillStyle='#091827'
+    ctx.fillRect(0,0,image.width,image.height)
+    text('기록   /   '+phaseLabel[phase],'#9bbde2',49,58)
+    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',78,155)
+    if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
+      const lo=Math.min(...closes), hi=Math.max(...closes)
+      const line=new Path2D()
+      for(const [i,v] of closes.entries()) {
+        const y=lo===hi?250:319-137*(v-lo)/(hi-lo)
+        line.lineTo(24+i*720/44,y)
+      }
+      ctx.strokeStyle='#7bbcff'
+      ctx.lineWidth=9
+      ctx.lineJoin='round'
+      ctx.stroke(line)
+      text('BTC  5분   '+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',53,397)
+    }
+    const count=vote=>agents.filter(a=>a.vote===vote).length
+    text(count(null)===agents.length?'집계된 표 없음':
+      '상승 '+count('LONG')+'   하락 '+count('SHORT')+'   관망 '+count('WAIT'),'#ffd69d',50,484)
+    map.needsUpdate=true
+  }
+}
+
+export function createResearchOffice(root,{onSelect,onError}) {
+  const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'low-power'})
+  const canvas=renderer.domElement
+  const scene=new THREE.Scene(), camera=new THREE.OrthographicCamera(-10,10,10,-10,.1,100)
+  scene.background=new THREE.Color(0x091726)
+  scene.add(new THREE.HemisphereLight(0xdff4ff,0x98b0cf,1.72))
+  const light=new THREE.DirectionalLight(0xffeedb,2.15)
+  light.position.set(-6,14,8)
+  scene.add(light)
+  camera.position.set(0,23,16)
+  camera.lookAt(0,.55,0)
+  canvas.setAttribute('aria-hidden','true')
+  canvas.style.display='block'
+  canvas.style.width=canvas.style.height='100%'
+  root.append(canvas)
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)')
+  const people=new Map()
+  let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint
+  const observer=new ResizeObserver(resize)
+  function dispose() {
+    if (stopped) return
+    stopped=true
+    observer.disconnect()
+    canvas.removeEventListener('webglcontextlost',fail)
+    canvas.removeEventListener('click',select)
+    cancelAnimationFrame(task)
+    current=null
+    const resources=new Set()
+    scene.traverse(node=>{
+      if(node.isInstancedMesh) resources.add(node)
+      if(node.geometry) resources.add(node.geometry)
+      if(node.material) {
+        resources.add(node.material)
+        if(node.material.map) resources.add(node.material.map)
+      }
+    })
+    resources.forEach(r=>r.dispose())
+    people.clear()
+    renderer.dispose()
+    if (!renderer.getContext().isContextLost()) renderer.forceContextLoss()
+    canvas.remove()
+  }
+  function fail() {
+    if (stopped) return
+    dispose()
+    onError()
+  }
+  function select(event) {
+    if (!current || stopped) return
+    const r=canvas.getBoundingClientRect()
+    let best=Infinity, picked
+    for(const [name,{person}] of people) {
+      const point=person.group.position.clone()
+      point.y+=.82
+      point.project(camera)
+      const x=r.left+(point.x+1)*r.width/2, y=r.top+(1-point.y)*r.height/2
+      const dist=Math.hypot(event.clientX-x,event.clientY-y)
+      if (dist<best && dist<Math.max(15,.62*r.width/camera.right/2)) {
+        picked=name
+        best=dist
+      }
+    }
+    if (picked) onSelect(picked)
+  }
+  function schedule() {
+    if (!task && !stopped && current) task=requestAnimationFrame(draw)
+  }
+  function resize() {
+    if (stopped) return
+    const w=root.clientWidth, h=root.clientHeight
+    if (!w || !h) return
+    const aspect=w/h
+    const half=Math.max(focused?5.33:10.54,(focused?4.8:8.92)*aspect)
+    camera.left=-half
+    camera.right=half
+    camera.top=half/aspect
+    camera.bottom=-half/aspect
+    camera.updateProjectionMatrix()
+    renderer.setPixelRatio(Math.min(devicePixelRatio,2,1440/w))
+    renderer.setSize(w,h,false)
+    schedule()
+  }
+  function draw(now) {
+    task=0
+    if (!current || stopped || document.hidden || !canvas.isConnected) return
+    try {
+      const {phase,speaker,target}=current
+      // Movement illustrates a recorded transition. Paused records never
+      // advance. A finished session returns to desks, including after reload.
+      const goal=phase==='FINISHED'?0:1
+      const delta=goal-progress
+      if (reduced.matches || phase==='PAUSED') progress=goal
+      else if (delta) progress+=Math.sign(delta)*Math.min(Math.abs(delta),Math.max(0,now-last)/2350)
+      last=now
+      const poses=new Map()
+      for (const name of people.keys()) poses.set(name,pose(name,progress,{reverse:delta<0}))
+      for (const [name,{person,ring,yaw}] of people) {
+        const p=poses.get(name), selected=speaker===name
+        const address=poses.get(selected?target:speaker)
+        let look=0
+        if (address && progress===1) {
+          const turn=Math.atan2(address.x-p.x,address.z-p.z)-p.yaw
+          look=Math.max(-.78,Math.min(.78,Math.atan2(Math.sin(turn),Math.cos(turn))))
+        }
+        const eased=reduced.matches?look:yaw+(look-yaw)*.25
+        people.get(name).yaw=eased
+        if (Math.abs(look-eased)>.015) schedule()
+        person.group.position.set(p.x,0,p.z)
+        person.group.rotation.y=p.yaw
+        person.update(p,eased,selected)
+        ring.position.set(p.x,.023,p.z)
+        ring.visible=selected || target===name
+        ring.material.color.setHex(selected?active:destination)
+      }
+      renderer.render(scene,camera)
+      if (progress!==goal) schedule()
+    } catch {fail()}
+  }
+  try {
+    structure(scene)
+    paint=monitor(scene)
+    const shape=new THREE.RingGeometry(.51,.59,36)
+    for(const [i,{name}] of stations.entries()) {
+      const person=createAvatar(THREE,palette[i])
+      const ring=new THREE.Mesh(shape,new THREE.MeshBasicMaterial())
+      ring.rotation.x=-Math.PI/2
+      scene.add(person.group,ring)
+      people.set(name,{person,ring,yaw:0})
+    }
+    canvas.addEventListener('webglcontextlost',fail)
+    canvas.addEventListener('click',select)
+    observer.observe(root)
+    resize()
+  } catch (error) {
+    dispose()
+    throw error
+  }
+  return {
+    dispose,
+    focus(value) {focused=Boolean(value);resize()},
+    update(frame) {
+      if (stopped) return
+      try {
+        validateRoster(frame.agents.map(a=>a.agent))
+        if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
+        if (!current || current.seq!==frame.seq) progress=0
+        current=frame
+        paint(frame)
+        last=performance.now()
+        schedule()
+      } catch {fail()}
+    }
+  }
+}

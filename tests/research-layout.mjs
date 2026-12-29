@@ -1,0 +1,145 @@
+// Run with node tests/research-layout.mjs. Load the browser ES module even in
+// workspaces without package.json or a Node default module type.
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+const source = readFileSync(new URL("../web/analysis/research-layout.js", import.meta.url), "utf8");
+const {names, room, chair, stations, validateRoster, pose} =
+  await import("data:text/javascript;charset=utf-8," + encodeURIComponent(source));
+
+const roles = ["ATLAS", "NOVA", "CHART", "WHALE", "PULSE", "QUANT", "FLOW", "HUNTER",
+               "STRATEGY", "SHIELD", "DEVIL", "EXECUTOR", "AUDITOR", "MEMORY", "SECRETARY"];
+assert.deepEqual(names, roles);
+assert.deepEqual(stations.map(s => s.name), roles);
+assert.equal(new Set(stations.map(s => s.zone)).size, 8);
+assert.equal(validateRoster([...roles].reverse()), true);
+for (const roster of [null, roles.slice(1), roles.concat("SECRETARY"), roles.slice(1).concat("NOVA"),
+                      roles.slice(1).concat("COMMANDER"), roles.slice(1).concat(undefined)]) {
+  assert.throws(() => validateRoster(roster), /INVALID_RESEARCH_ROSTER/);
+}
+for (const name of ["ORBIT", "__proto__", "organization:ATLAS", undefined]) {
+  assert.throws(() => pose(name), /UNKNOWN_RESEARCH_ROLE/);
+}
+for (const p of [NaN, -0.1, 1.1, Infinity, "1", null]) {
+  assert.throws(() => pose("ATLAS", p), /INVALID_RESEARCH_PROGRESS/);
+}
+assert.throws(() => { stations[0].desk.depth = 10; }, TypeError);
+
+const tiny = 1e-10;
+const dot = (a, b) => a.x*b.x + a.z*b.z;
+const delta = (a, b) => ({x: a.x-b.x, z: a.z-b.z});
+const distance = (a, b) => Math.hypot(a.x-b.x, a.z-b.z);
+const forward = yaw => ({x: Math.sin(yaw), z: Math.cos(yaw)});
+const right = yaw => ({x: Math.cos(yaw), z: -Math.sin(yaw)});
+const along = (a, d, n) => ({x: a.x+n*d.x, z: a.z+n*d.z});
+const corners = rect => [-1, 1].flatMap(x => [-1, 1].map(z =>
+  along(along(rect, right(rect.yaw), x * rect.width/2), forward(rect.yaw), z * rect.depth/2)));
+const separation = (a, b, axis) => Math.min(...b.map(v => dot(v, axis))) - Math.max(...a.map(v => dot(v, axis)));
+const origin = {x: 0, z: 0};
+
+// Euclidean clearance to an oriented rectangle in its own local frame.
+function gap(point, rect) {
+  const diff = delta(point, rect);
+  return Math.hypot(Math.max(0, Math.abs(dot(diff, right(rect.yaw)))-rect.width/2),
+                    Math.max(0, Math.abs(dot(diff, forward(rect.yaw)))-rect.depth/2));
+}
+
+const objects = [];
+for (const s of stations) {
+  objects.push({...s.desk, name:s.name, kind:"desk"});
+  for (const seat of ["home", "meeting"]) {
+    const base = s[seat];
+    const pad = {...base, name:s.name, seat, kind:"pad", width:chair.width, depth:chair.depth};
+    objects.push(pad, {...pad, ...along(base, forward(base.yaw), -chair.backOffset),
+                       kind:"backrest", depth:chair.backDepth});
+  }
+}
+assert.equal(objects.length, 75);
+for (const [i, a] of objects.entries()) {
+  assert.ok(gap(origin, a) > room.tableRadius);
+  for (const p of corners(a)) assert.ok(Math.max(Math.abs(p.x), Math.abs(p.z)) < room.halfSize);
+  for (const b of objects.slice(i+1)) {
+    const axes = [forward(a.yaw), right(a.yaw), forward(b.yaw), right(b.yaw)];
+    const ca = corners(a), cb = corners(b);
+    assert.ok(axes.some(axis => Math.max(separation(ca, cb, axis), separation(cb, ca, axis)) > 0));
+  }
+}
+
+// Every line and arc lies inside the closed [4.15,7.8] x [0,.82] corridor.
+// Project *whole* corridors, so agents moving at different speeds, reversing
+// and pausing at arbitrary times are covered, not only simultaneous samples.
+const lanes = stations.map(s => [s.home, s.meeting].flatMap(p => [p, along(p, right(s.home.yaw), .82)]));
+let minimumAgentGap = Infinity;
+let routePairs = 0;
+for (let i = 0; i < stations.length; i++) {
+  for (let j = i+1; j < stations.length; j++) {
+    const v = delta(stations[j].meeting, stations[i].meeting);
+    const axis = along(origin, v, 1 / Math.hypot(v.x, v.z));
+    const bound = separation(lanes[i], lanes[j], axis);
+    minimumAgentGap = Math.min(minimumAgentGap, bound - 2*room.personRadius);
+    routePairs++;
+  }
+}
+assert.equal(routePairs, 105);
+assert.ok(minimumAgentGap > .25);
+
+const steps = 1024;
+let minimumFurnitureGap = Infinity, minimumWallGap = Infinity, minimumTableGap = Infinity;
+for (const station of stations) {
+  const {name, home, meeting, desk, zone} = station;
+  const idle = pose(name);
+  const arrived = pose(name, 1);
+  assert.deepEqual(idle, {...home, seated:1, walking:false, zone, progress:0});
+  assert.deepEqual(arrived, {...meeting, seated:1, walking:false, zone:"투자위원회 회의실", progress:1});
+  assert.deepEqual(pose(name, 0, {reverse:true}), idle);
+  assert.deepEqual(pose(name, 1, {reverse:true}), arrived);
+  assert.ok(dot(delta(desk, home), forward(home.yaw)) > .84);
+  assert.ok(dot(delta(origin, meeting), forward(meeting.yaw)) > 4.14);
+  assert.ok(Math.abs(distance(home, origin)-7.8) < tiny && Math.abs(distance(meeting, origin)-4.15) < tiny);
+
+  let last = null, lastReturn = null, curved = false, straight = false;
+  for (let i = 0; i <= steps; i++) {
+    const progress = i/steps;
+    const p = pose(name, progress);
+    const back = pose(name, progress, {reverse:true});
+    assert.deepEqual(pose(name, progress, {paused:true}), {...p, walking:false});
+    assert.deepEqual(pose(name, progress, {reducedMotion:true}), progress < .5 ? idle : arrived);
+    assert.equal(back.x, p.x);
+    assert.equal(back.z, p.z);
+    assert.equal(back.seated, p.seated);
+    assert.ok(p.seated >= 0 && p.seated <= 1);
+    if (p.walking) {
+      assert.equal(p.seated, 0);
+      assert.ok(dot(forward(p.yaw), forward(back.yaw)) < -.999999);
+    }
+    const r = dot(p, forward(home.yaw)), t = dot(p, right(home.yaw));
+    assert.ok(r >= 4.15-tiny && r <= 7.8+tiny && t >= -tiny && t <= .82+tiny);
+    if (last) {
+      assert.ok(distance(p, last) < .008);
+      assert.ok(Math.abs(p.yaw-last.yaw) < .05 && Math.abs(back.yaw-lastReturn.yaw) < .05);
+      assert.ok(r <= dot(last, forward(home.yaw)) + tiny);
+      if (p.walking && last.walking) {
+        const motion = delta(p, last);
+        assert.ok(dot(motion, forward(p.yaw)) > .998 * distance(p, last));
+        if (Math.abs(p.yaw-last.yaw) > .001) curved = true;
+        if (Math.abs(p.yaw-last.yaw) < tiny) straight = true;
+      }
+    }
+    const radius = room.personRadius;
+    minimumWallGap = Math.min(minimumWallGap, room.halfSize-Math.max(Math.abs(p.x), Math.abs(p.z))-radius);
+    minimumTableGap = Math.min(minimumTableGap, distance(p, origin)-room.tableRadius-radius);
+    for (const obj of objects) {
+      // Only intentional seat contact while rising or sitting. No exemption
+      // for the backrest, other pads, desks or any walking posture.
+      if (obj.kind === "pad" && obj.name === name && p.seated > 0 &&
+          obj.seat === (progress < .5 ? "home" : "meeting")) continue;
+      minimumFurnitureGap = Math.min(minimumFurnitureGap, gap(p, obj)-radius);
+    }
+    last = p;
+    lastReturn = back;
+  }
+  assert.ok(curved && straight);
+}
+// The maximum displacement per sample is <8 mm, smaller than the margin.
+assert.ok(minimumFurnitureGap > .02 && minimumTableGap > .4 && minimumWallGap > 1.9);
+console.log(JSON.stringify({roles:roles.length, routePairs, furniture:objects.length,
+  samples:roles.length*(steps+1), minimumAgentGap, minimumFurnitureGap, minimumTableGap, minimumWallGap}));

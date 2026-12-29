@@ -187,6 +187,22 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
         q("#desk-review").tap()
     assert response.value.ok
     reviewed=response.value.json()["team"]
+    projection=response.value.json()["scene"]
+    assert projection["phase"]=="REVIEWED" and projection["seq"]==reviewed["seq"]
+    assert len(projection["closes"])==45
+    q("#research-floor>summary").tap()
+    expect(q("#floor-agents button")).to_have_count(15)
+    expect(q("#research-view canvas")).to_have_count(0)
+    q("#floor-agents [data-agent=QUANT]").tap()
+    expect(q("#floor-turn")).to_contain_text(ref["opinion_id"][:12])
+    q("#floor-detail").tap()
+    expect(q("#desk-team [data-agent=QUANT]")).to_have_attribute("open","")
+    for index,exchange in enumerate(reviewed["review"]["exchanges"],15):
+        q("#floor-index").select_option(index=index)
+        expect(q("#floor-turn")).to_contain_text(exchange["text"])
+    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+    q("#research-floor>summary").tap()
+    expect(q("#floor-turn")).to_have_count(0)
     assert reviewed["opinions"]==team["opinions"]
     verdict=reviewed["review"]
     assert verdict["entry_blocked"] and not verdict["orders_enabled"]

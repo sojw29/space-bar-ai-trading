@@ -1,5 +1,7 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
+import {createResearchFloor} from './research-floor.js'
+
 const $=id=>document.getElementById(id)
 const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
 const labels={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
@@ -635,6 +637,33 @@ export function createDesk({time,decision,refresh}) {
   }
 
   const auditPanel=$('team-audit')
+  const floorRoot=$('private-floor')
+  const room=createResearchFloor(floorRoot,{onSelect(name){
+    const row=Array.from(content.querySelectorAll('#desk-team details[data-agent]')).find(n=>n.dataset.agent===name)
+    if (row && tab==='team') {
+      row.open=true
+      row.querySelector('summary').focus({preventScroll:true})
+      const body=$('desk-body')
+      body.scrollTop+=row.getBoundingClientRect().top-body.getBoundingClientRect().top-8
+    }
+  }})
+  let roomOwner=null
+  function hideRoom() {
+    room.clear()
+    roomOwner=null
+    floorRoot.replaceChildren()
+    floorRoot.hidden=true
+  }
+  function drawRoom() {
+    if (tab!=='team' || !journal?.team || document.hidden) return hideRoom()
+    if (roomOwner!==journal.owner || !floorRoot.firstElementChild) hideRoom()
+    roomOwner=journal.owner
+    floorRoot.hidden=false
+    if (!journal.scene || journal.scene_error || !room.show(journal.scene,journal.team,journal.version)) {
+      room.clear()
+      floorRoot.textContent='저장된 회의와 재생 정보를 대조할 수 없습니다. 아래 회의록을 확인하거나 데스크를 다시 여세요.'
+    }
+  }
   let auditData=null, auditZone=''
   function hideAudit() {
     if (auditPanel.hidden) return
@@ -1123,6 +1152,7 @@ export function createDesk({time,decision,refresh}) {
     drawRisk()
     drawPaper()
     drawAudit()
+    drawRoom()
     $('desk-login').hidden=access!=='login'
     $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
     $('desk-retry').disabled=!!op
@@ -1192,6 +1222,7 @@ export function createDesk({time,decision,refresh}) {
     hideRisk()
     hidePaper()
     hideAudit()
+    hideRoom()
     clearBrief()
     for (const key of ['answer','notice','meta','content','state']) text(key,'')
   }

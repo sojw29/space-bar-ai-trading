@@ -13,6 +13,7 @@ from agents import analysis_team_dialogue as dialogue
 from agents import analysis_team_instructions as instructions
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_roles import ROLES
+from agents.analysis_team_scene import scene
 from agents.analysis_team_store import REQUEST_ID, TeamStore
 from agents.analysis_team_session import research, summary
 from agents.paper_room import LOOKBACK
@@ -273,10 +274,20 @@ class DeskStore:
             if str(exc) != "AUDIT_MISMATCH":
                 raise
             assessment = None
+        team = summary(events)
+        # A damaged or legacy scene must not hide a risk stop or disrupt
+        # authenticated access to the existing journal and minutes.
+        try:
+            projection = scene(events, team) if team else None
+        except ValueError as exc:
+            if str(exc) != "SCENE_MISMATCH":
+                raise
+            projection = None
         return dict(owner=owner, version=len(events), total=len(desk), events=visible,
+                    scene=projection, scene_error="SCENE_MISMATCH" if team and not projection else None,
                     paper=personal.Personal(events).view(events, now), audit=assessment,
                     audit_error="AUDIT_MISMATCH" if assessment is None else None,
-                    active=_active(desk), team=summary(events), dialogue=dialogue.summary(events),
+                    active=_active(desk), team=team, dialogue=dialogue.summary(events),
                     risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,
                     **self.accounts.session_window(expires, created))
