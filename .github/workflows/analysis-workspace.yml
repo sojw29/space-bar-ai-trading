@@ -87,3 +87,5 @@ jobs:
         run: python tests/analysis_sources_browser.py
       - name: Authenticated audits and read-only committee text exports on desktop and mobile
         run: python tests/analysis_audit_browser.py
+      - name: Private paper fills, costs and submission reviews on desktop and mobile
+        run: python tests/analysis_personal_browser.py
