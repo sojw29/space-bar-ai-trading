@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import unittest
 from unittest.mock import patch
 
+from agents import analysis_team_session as session
 from agents.analysis_audit import prepare, recorded
 from agents.analysis_audit_score import score
 from agents.analysis_audit_stats import project, statistics
@@ -178,8 +179,20 @@ class AuditMemoryTests(unittest.TestCase):
 
     def test_non_directional_assessment_and_personal_cost_questions_cite_distinct_outcomes(self):
         data = self.round_with(self.events)
-        for question in ("어제 회의 결과가 맞았어?", "사후 평가해줘", "적중했어?"):
-            response = answer(data, "MEMORY", question)["answer"]
+        # A price receipt may precede FINISH. Query the next day's memory
+        # about the actual KST finish day, not today's unfinished review.
+        finish = session.research(dict(action="finish", source="BYBIT",
+                                       close_ms=self.events[0]["data"]["close_ms"]), None, self.events)
+        ended = [*self.events, dict(seq=4, kind="FINISH", created_ms=self.recorded+1000, data=finish)]
+        tomorrow = candles(80)
+        for bar in tomorrow:
+            bar["timestamp_ms"] += 86_400_000
+        frozen = session.frame(report(tomorrow), events=ended)
+        later = dict(frame=frozen, opinions=first_round(frozen, calculate))
+        self.assertIn("연구 검토 2번", answer(later, "MEMORY", "어제 회의 결과가 맞았어?")["answer"])
+        for source, question in ((later, "어제 회의 결과가 맞았어?"), (data, "지난 회의 결과가 맞았어?"),
+                                 (data, "사후 평가해줘"), (data, "적중했어?")):
+            response = answer(source, "MEMORY", question)["answer"]
             self.assertIn("평가 기록 3번 · 원본 2번", response)
             self.assertIn("5분봉 6개", response)
             self.assertIn("적중 여부를 판정하지 않습니다", response)
@@ -195,6 +208,15 @@ class AuditMemoryTests(unittest.TestCase):
             self.assertIn("비용 후 -1.5", response)
             self.assertNotIn("적중 여부", response)
             self.assertNotIn("BTC 가격이", response)
+
+    def test_dated_meeting_requires_finish_even_when_a_price_receipt_exists(self):
+        frozen = session.frame(self.report, events=self.events)
+        current = dict(frame=frozen, opinions=first_round(frozen, calculate))
+        self.assertIn("평가 기록 3번", answer(current, "MEMORY", "사후 평가해줘")["answer"])
+        for question in ("어제 회의 결과가 맞았어?", "오늘 회의 결과는?", "회의 #2가 맞았어?"):
+            response = answer(current, "MEMORY", question)["answer"]
+            self.assertIn("찾지 못했습니다", response)
+            self.assertNotRegex(response, "원본 2번|평가 기록 3번|%")
 
     def test_submitted_long_direction_checked_against_rising_and_falling_windows(self):
         signal = report(candles(55))

@@ -84,6 +84,7 @@ class ReviewMemoryTests(unittest.TestCase):
                 self.assertIn("연구 검토 2번", reply)
                 self.assertIn("2024-02-29 23:50:10 KST", reply)
                 self.assertIn("평가 기록 4번", reply)
+                self.assertIn("2024-02-29 23:55~2024-03-01 00:25 KST", reply)
                 self.assertNotIn("연구 검토 6번", reply)
         for text in ("회의 #6 결과가 맞았어?", "오늘 회의 결과", "오늘 15인 회의 #6 결과"):
             with self.subTest(text=text):

@@ -172,8 +172,13 @@ def _committee(data, row, text):
     if target["audit_seq"] is None:
         yield "이 검토에 연결된 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
     else:
-        yield (f'연결된 평가 기록 {target["audit_seq"]}번에서 이후 6개 확정봉의 BTC 가격은 '
-               f'{target["change_pct"]:+.5g}% 변했습니다. 방향 예측이나 개인 매매 손익으로 집계하지 않습니다.')
+        start = datetime.fromtimestamp(target["start_ms"]/1000, kst)
+        end = datetime.fromtimestamp(target["end_ms"]/1000, kst)
+        yield (f'연결된 평가 기록 {target["audit_seq"]}번 · 원본 {target["seq"]}번 발표 후 '
+               f'{start:%Y-%m-%d %H:%M}~{end:%Y-%m-%d %H:%M} KST에 확정된 5분봉 6개에서 '
+               f'BTC 가격이 {target["change_pct"]:+.5g}% 변했습니다.')
+        yield ("방향 적중 여부를 판정하지 않습니다. "
+               "가격 변동을 개인 매매 손익이나 투표 가중치에 반영하지 않습니다.")
 
 
 def _opinions(data, review):
