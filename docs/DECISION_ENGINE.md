@@ -1,0 +1,103 @@
+# 판단 근거와 의사결정 권한
+
+## 현재 7인 데스크의 판단 규칙
+
+[7인 회의](MEETING_ENGINE.md)는 BTCUSDT의 마감된 5분봉 55개를 사용한다. [개별 계산](../agents/analysis_desk_evidence.py)은 여섯 담당자에게 같은 봉을 전달하고, [기존 V26](../agents/multi_agent_v26.py)의 표와 [모의 연구실](../agents/paper_room.py)의 후속 검토를 대조한다. COMMANDER는 여섯 의견을 집계하며 추가 방향표를 행사하지 않는다.
+
+| 담당자 | 계산과 판정 |
+|---|---|
+| ATLAS | 현재 종가를 포함해 20봉과 50봉 단순이동평균을 계산한다. 종가 > 20봉선 > 50봉선이면 상승, 반대의 엄격한 순서면 하락, 나머지는 관망한다. |
+| ORBIT | 현재 봉을 뺀 직전 20봉 평균 거래량의 1.3배 이상일 때 종가가 시가보다 높으면 상승, 낮으면 하락이다. 시가와 종가가 같으면 관망한다. 분모가 0이면 배수를 만들지 않고 자료 부족으로 처리한다. |
+| ECHO | 직전 20봉의 최고가 위로 종가가 올라가면 상승, 최저가 아래로 내려가면 하락이다. 경계와 같으면 관망한다. |
+| PULSE | 현재 종가를 5봉 전 종가로 나눈 값에서 1을 뺀다. +0.3% 초과는 상승, −0.3% 미만은 하락이다. 1봉 수익률도 함께 표시해 기간 차이를 비교한다. |
+| QUANT | 55개 종가에서 인접한 54개 수익률의 상승·하락 횟수, 평균, 최솟값을 구한다. 검증된 독립 예측 모델이 없어 기권한다. |
+| APEX | 최근 20개 5분 수익률의 제곱 평균에 제곱근을 취한다. 반올림 전 값이 2%를 초과하면 거부한다. 방향표는 항상 관망이며 거부권은 별도로 기록한다. |
+| COMMANDER | APEX가 거부하면 `VOLATILITY_VETO`로 관망한다. 같은 방향 3표 이상이고 반대가 0표여야 방향을 제안한다. 그 외에는 `NO_CONSENSUS`다. 상승 제안에 ORBIT의 상승 확인이 없으면 `VOLUME_UNCONFIRMED`로 관망한다. 나머지 합의는 `CONSENSUS`다. |
+
+각 담당자의 계산 상태는 완료(`COMPLETE`), 기권(`ABSTAIN`), 자료 부족(`INSUFFICIENT`), 계산 오류(`ERROR`)로 표시한다. 방향은 상승(`LONG`), 하락(`SHORT`), 관망(`WAIT`)으로 별도 기록한다. 봉 수가 부족하거나 한 담당자의 계산 오류가 감지되면 의장 판단을 보류한다. 봉의 중복·누락, 미완성 봉, 잘못된 가격이나 마감 시각은 입력 검증에서 거부한다.
+
+`inspect_market`은 서버가 만든 회의와 원자료를 검산한다. `run(market, "ALL")`은 봉에서 다시 계산한다. 두 경로 모두 [개별 근거 검산](../agents/paper_room_rule_evidence.py)과 [표결 검산](../agents/paper_room_minutes.py)을 거쳐 방향과 거부권의 일치 여부를 확인한다. 검토 전 방향과 최종 판단을 구분한다. 선택형 일별 모델의 표는 데스크 집계에 추가하지 않는다. 데스크의 하락 판단만으로 숏 포지션을 열거나 기존 원장을 변경할 수 없다.
+
+## 과거 5,945개 구간의 일치 검사
+
+로컬 `btc.csv`의 연속 5분봉 5,999개에서 처음 54개를 준비 구간으로 사용했다. 봉 시작 시각은 2026년 11월 29일 06시 50분부터 12월 20일 02시 40분까지 UTC 기준이다. 각 기준 봉까지의 55개만 잘라 기존 재생 기록과 새 계산을 대조했다. **5,945개 구간 모두 일치**했다.
+
+| 기존 검토 사유 | 최종 방향 | 구간 수 |
+|---|---|---:|
+| `CONSENSUS` | 상승 | 255 |
+| `CONSENSUS` | 하락 | 357 |
+| `NO_CONSENSUS` | 관망 | 5,320 |
+| `VOLUME_UNCONFIRMED` | 관망 | 13 |
+| `VOLATILITY_VETO` | 관망 | 0 |
+
+이 자료에는 APEX 거부 사례가 없었다. 별도 합성 경계값 검사에서 화면에 같은 2%로 표시되는 두 표본을 만들고, 반올림 전 값이 기준을 초과한 경우에만 거부함을 확인했다. 5,945개 구간은 이웃 구간끼리 54개 봉을 공유한다. 이 비교로 검증한 범위는 구현 간 일치 여부다. 원본 거래소의 진위, 독립 표본 수, 승률과 수익성은 입증하지 않는다.
+
+### 재현 방법
+
+저장소 루트에서 아래 코드를 실행한다. 사용한 CSV는 작업 환경에 보관한 파일로 저장소에 포함되지 않는다. 같은 파일의 위치가 다르면 `BTC_CSV`를 변경한다. 다른 기간의 파일은 해시와 집계가 달라진다. 아래 코드로 표의 결과를 재현했다.
+
+```sh
+BTC_CSV=/workspace/scratch/paper-room/btc.csv PYTHONDONTWRITEBYTECODE=1 python - <<'PY'
+from collections import Counter
+from hashlib import sha256
+from os import environ
+from pathlib import Path
+from agents.analysis_desk_evidence import inspect_market, run
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history, validate_candles
+from agents.paper_room import LOOKBACK, replay
+
+path = Path(environ["BTC_CSV"])
+if sha256(path.read_bytes()).hexdigest() != "ea60a03f7e6c28b4b0887605da9116b53525dedcbc5f2335173b43f73d5abd39":
+    raise ValueError("다른 CSV입니다.")
+bars = read_history(path)
+validate_candles(bars)
+counts = Counter()
+for end, step in enumerate(replay(bars, trace=True)["timeline"], start=LOOKBACK):
+    window = bars[end-LOOKBACK:end]
+    market = dict(bars=window, close_ms=window[-1]["timestamp_ms"] + INTERVAL_MS,
+                  meeting=step["meeting"])
+    audited = inspect_market(market)
+    decision = audited["COMMANDER"]["decision"]
+    if run(market, "ALL") != audited or decision != step["meeting"]["verdict"]:
+        raise ValueError(f"{end}번째 봉의 판단 불일치")
+    counts[step["meeting"]["review"], decision] += 1
+print(len(bars), sum(counts.values()), counts)
+PY
+```
+
+CSV 없이도 실행 가능한 계산·검산·모의 원장 회귀 검사 25건이 통과했다. 이 중 데스크 계산 8건은 [회의 검사](MEETING_ENGINE.md)와 중복된다.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:tests python -m unittest -q \
+  test_paper_room_desk_evidence test_paper_room_rule_evidence test_paper_room
+```
+
+## PHASE 1 · 기존 판단 경로
+
+[개발 현황](MASTER_PROGRESS.md)의 기준 커밋 `f12a2db`에서 **찬성표만으로 모의 진입이나 자동 운용을 승인할 수 없다.**
+
+1. `agents/multi_agent_v26.py`의 `analyze()`는 BTCUSDT 5분봉에서 방향 일치 3표 이상, 반대 0표, APEX의 변동성 거부 없음이 모두 성립할 때 방향을 제안한다. QUANT는 기권한다. 기존 `confidence`에는 규칙별 고정값이 있어 승률이나 판단 가중치로 사용할 수 없다.
+2. `agents/paper_room.py`의 `meeting()`은 가격 기반 지표들이 모두 매수를 지지해도 ORBIT의 거래량 확인이 없으면 `VOLUME_UNCONFIRMED`로 관망한다. 매도 의견은 기존 롱 청산에만 쓰인다. [위험 제한](RISK_MANAGEMENT.md)과 체결 검사는 뒤에서 다시 적용된다.
+3. `paper_room_advisors.Advisor.predict()`는 방향이 최상위이며 추정 확률 50% 이상, 차순위와의 차이 10%p 이상일 때만 방향표를 낸다. `Panel.discuss()`는 위험 거부, 증거 누락, 명시적 반대, 제안과 일치하는 표 2개 미만 또는 관망 제안을 차례로 걸러낸다. 패널 적용 재생에서는 신규 매수만 거부할 수 있다. 별도 사전 예측 기록은 관측 원장을 바꾸지 않는다.
+4. 모델 회의의 `ai_meeting_runtime.meeting_final_verdict()`는 데이터 부족을 최우선으로, GUARDIAN의 재검토 요구를 그다음으로 적용한다. 의장 발언과 실제 연구 상태를 구분해 보관한다.
+
+## 후속 검증
+
+`paper_room_vote_bounds.joint_vote_limits()`는 서로 다른 두 모델이 방향표 조건을 충족할 수 없는지 계산한다. 제외되지 않은 방향도 합의를 보장하지 않는다. [계수별 상한](paper_room.md#bound-probability-and-the-lead-over-both-rivals)과 [과거 검증 결과](PERFORMANCE_REPORT.md)를 함께 확인한다.
+
+조직의 9개 최종 상태, 재검토 시각과 변경 조건, 비용 차감 기대값, 표본 크기·자료 최신성·근거 중복을 반영한 종합 판단은 후속 검증 대상이다. 기존 결론과 수정 이유를 따로 보존하고 SHIELD가 거부한 제안은 재투표로도 진입하지 못해야 한다.
+
+## 오프라인 회귀 검사
+
+기준 커밋에서 가격 지표만의 합의 거부, 훈련 시점, 표결 경계와 패널 권한 등 29건이 통과했다. [기존 신호·체결 순서](paper_room.md#causal-sequence-and-assumptions)를 참조한다. 저장소 루트에서 재실행한다.
+
+```sh
+PYTHONPATH=.:tests python -m unittest test_paper_room test_paper_room_advisors \
+  test_paper_room_daily test_paper_room_vote_bounds
+```
+
+## 연구팀의 보수적 판단
+
+[검토 엔진](../agents/analysis_team_review.py)은 15개 역할 ID, 의견 해시, 공통 근거의 일치 여부를 검증한다. 가격을 공통 근거로 사용하는 지표는 같은 묶음으로 기록한다. DEVIL은 CHART의 관측에 과거 실패 사례를 대조한다. ATLAS는 FLOW의 거래량 한계와 SHIELD의 거부 사유를 확인한다. 자료가 없는 역할의 발언은 만들지 않는다.
+
+현재 지원하는 결과는 중지, 위험 제한, 자료 부족, 추가 분석, 관망이다. SHIELD의 일일 손실·낙폭 정지, 비용 검증 오류, 과거 시점과 누락된 필수 자료를 먼저 확인한다. 방향 의견이 있어도 독립 검증이 부족하면 추가 분석을 요청한다. 모든 연구 결과에 주문 차단이 적용되며, 기존 7인 회의의 결론이나 별도 모의 원장을 덮어쓰지 않는다.

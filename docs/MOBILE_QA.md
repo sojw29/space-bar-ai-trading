@@ -1,0 +1,59 @@
+# 모바일·웹 검증 기록
+
+## PHASE 1 · 기존 기능 기준선
+
+기준은 [초안 PR #1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)의 `work/refresh-start-recovery` 브랜치와 커밋 `f12a2db`다. 아래 결과는 2026년 12월 23일의 검증 기록이다. 이후 변경분은 별도로 재검증한다.
+
+| 화면 | 구현과 데이터 | 보존할 동작 |
+|---|---|---|
+| 비공개 분석 앱 | `agents/analysis_app.py`와 `web/analysis/`에서 `/api/analysis` 및 해시로 식별하는 과거 검증 결과를 읽는다. | `#home`, `#meeting`, `#paper`, `#test`, `#news`, `#report`의 직접 링크, 선택한 캔들, 기준 시각이 고정된 보고서를 유지한다. |
+| 설치와 재접속 | `app.webmanifest`, `app.css`, `worker.js`가 홈 화면 실행, 화면 가장자리 여백, 오프라인 안내를 담당한다. | 비공개 자료를 캐시하지 않는다. 응답 코드와 전용 헤더로 서버를 확인한 뒤 원래 경로로 돌아간다. |
+| 선택형 3D | `#office`에서 `office.js`와 검증된 로컬 Three.js를 불러온다. `web/office_scene.js`의 여섯 규칙 분석가와 COMMANDER가 차트와 같은 시점의 판단을 표시한다. | WebGL 중단 시 차트와 분석 근거를 계속 읽을 수 있어야 한다. 이전 신호를 최신으로 표시하지 않는다. |
+| 기존 데스크톱 | `agents/dashboard_api_v28.py`는 별도 서버다. `/dashboard`는 `web/command_center.html`의 CSS 기반 2.5D 화면이며 `/office3d`는 `web/office_3d.html`과 CDN 의존성을 사용한다. | 기존 좌석 ID, `/api/v1/meeting/workflow-status`와 `/api/v1/meeting/transcript`의 실행 ID 대조를 보존한다. |
+
+## 확인한 결과와 한계
+
+- [분석 앱 CI](https://github.com/sojw29/space-bar-ai-trading/actions/runs/51331792667)에서 Chromium, 모바일 WebKit, 소프트웨어 WebGL이 통과했다. 로컬 모바일 WebKit 전체 검사는 동시 실행 중 MA 20 버튼이 12초 안에 안정화되지 않아 한 차례 실패했다. 제한 시간을 유지하고 단독 재실행해 통과했다. 고부하에서의 지연 원인은 미확정이다.
+- 기본 브라우저 회귀 검사는 폭 320, 390, 768, 851, 1024, 1440px을 순회한다. 별도 갱신 지연 재현에서는 320~1440px 12종을 확인했다. 첫 응답 뒤 자동 재조회까지 Chromium 15.581초, 모바일 WebKit 15.810초가 걸렸다. 계정, 3D, 서비스 워커를 끈 상태에서 캡처한 응답을 재생한 단일 측정이다.
+- 과거 CSV와 임시 프로필 8개로 로컬 HTTP 요청 1,544건을 600.6초간 처리했다. 같은 저장소로 앱과 서버를 다시 생성한 뒤 문서 및 모의 구독 상태를 확인했다. 실제 결제와 외부 서비스 과금은 없었다.
+- **실물 iPhone의 Safari와 설치형 PWA는 미검증이다.** WebKit에서 터치, 회전, 안전 영역을 모의했다. 인증 게이트웨이를 거치는 설치, 화면 잠금·복귀, Wi-Fi와 셀룰러 전환, 실제 기기의 메모리와 발열, 서버 중단 중 작업 처리 여부는 추가 확인이 필요하다.
+
+## 회귀 검사 재실행
+
+저장소 루트에서 실행한다. 브라우저와 시스템 라이브러리 준비는 [분석 앱 검사 절차](analysis_workspace.md#checks)와 [CI 설정](../.github/workflows/analysis-workspace.yml)을 따른다. 테스트는 루프백 연결이 가능한 환경에서 순차 실행한다. WebGL에는 `web/e2e/package.json`에 고정한 Three.js 0.180.0이 필요하다.
+
+```sh
+set -e
+export PYTHONPATH=.:tests
+export THREE_DIR=web/e2e/node_modules/three
+for script in web/analysis/*.js web/office_scene.js
+do
+  node --input-type=module --check < "$script"
+done
+python -m unittest test_paper_room_workspace test_paper_room_accounts \
+  test_paper_room_evaluation test_paper_room_observation_log
+python tests/analysis_browser.py
+python tests/analysis_browser.py --mobile-webkit
+python tests/analysis_office_browser.py
+```
+
+## 후속 통합의 합격 조건
+
+- [ ] 홈·트레이딩룸·회의·모의투자·관리 하단 메뉴를 연결한다. 기존 링크와 `worker.js`의 복귀 경로까지 검증한다. 가로 회전과 키보드 표시 후에도 입력창, 회의 제어, 중지 버튼이 가려지지 않아야 한다.
+- [ ] 3D를 끈 상태로 사용자 소집부터 질문, 중단·재개, 반박, 재투표, 회의록 내보내기까지 수행한다. 새로고침과 네트워크 복구 후 같은 회의와 마지막 처리 이벤트를 복원하고 중복 명령을 거부한다.
+- [ ] `app.js`의 `refresh()`에서 차트 식별자가 같아도 새 회의 이벤트를 반영한다. 회의 변경이 기존 보고서, 열린 근거, 키보드 초점을 바꾸지 않는지 검사한다.
+- [ ] 개인 대화와 지시를 공용 분석 응답에서 분리한다. 기존 `/api/sandbox`의 출처·세션 확인을 참고해 서버에서 소유자 권한을 검사한다. 로그와 캐시에 원문, 쿠키, 비밀값이 남지 않도록 한다.
+- [ ] 15개 역할과 기존 일곱 좌석의 대응 관계를 명시한다. 실시간 업무 상태와 이동은 실제 이벤트가 있을 때만 표시한다. 미수신·만료·오류는 별도로 표시하고 그래픽 장애가 업무 처리를 막지 않는지 확인한다.
+- [ ] 실물 iPhone에서 소유자 전용 HTTPS 접속, 설치, 세션 만료, 화면 잠금·복귀, 오프라인 후 재접속을 검증한다. iOS와 Safari 버전, 기기, 브랜치·커밋, 실패와 재시도 결과를 함께 기록한다.
+
+## 2026-12-29 · 7인 분석가 데스크
+
+이전 프리뷰의 보관본으로 Chromium 390×844 화면에서 기존 7개 책상을 직접 선택했다. 규칙 결과와 별개인 모델 미제공 표시를 재현했다. 별도 V28 서버에서는 기본 CSV 누락과 V244 헤더 오류를 각각 503으로 확인했다.
+
+수정 후 Chromium과 WebKit에서 임시 계정을 만들고 7명 개별 분석, 전체 비교, 직접 질문, 회의 소집, 13개 발언, 추가 분석, 최종 의견 제출과 복구까지 실행했다. 최초 분석과 제출 후 기준 시각과 근거가 일치했다. 회의 도중과 제출 후 각각 새로고침하고 오프라인·온라인 이벤트를 보낸 후 기록을 다시 열었다. 모바일 세로 390×844, 320×688, 가로 844×390에서 본문과 기록의 가로 넘침을 검사했다.
+
+WebKit에서 별도 루프백 서버의 **실제 Bybit 20시 55분 KST 마감 봉**으로도 같은 흐름을 통과했다. ATLAS 종가 48,277.7, 20봉 평균 48,343.725, 50봉 평균 48,523.23으로 하락이었다. 전체 회의는 합의 미달로 관망이었다. 실물 단말 및 사용자 개인 계정은 사용하지 않았다. 로컬 Chromium 소프트웨어 WebGL에서 7개 책상과 API의 직무·수치·판단·반론·위험·재검토 조건 대조도 통과했다.
+
+재현 명령은 `PYTHONPATH=.:tests python tests/analysis_desk_browser.py`다. 이 명령은 외부 시세 없이 시험용 봉으로 검증한다. Chromium·WebKit과 Playwright 설치가 필요하다.
+
+`27558de`에서 연구 탭을 추가한 뒤 Chromium과 모바일 WebKit에서 같은 7인 절차와 15개 전문 역할의 최초 의견 저장, 새로고침 후 재검산·검토를 실행했다. 선행 자료가 없는 과거 CSV 시험에서 연구 결론은 자료 부족이었다. 이것은 모의 계좌 연결이나 수익성 검증을 의미하지 않는다.
