@@ -70,8 +70,25 @@
 #team-questions .desk-speech small{display:block;margin:5px 0}
 #team-questions{margin-bottom:14px}
 #desk-meta #team-round{color:var(--signal)}
+#team-risk{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:9px 12px;font-size:13px}
+#team-risk .desk-heading small,#risk-history small{display:block}
+#team-risk button{white-space:nowrap;padding:8px}
+#team-risk #risk-stop{color:#ffd2d5;background:#572438;border-color:#9b495c}
+#team-risk #risk-resume:enabled,#team-risk #risk-set:enabled{color:#092736;background:var(--signal);border-color:transparent}
+#team-risk button:disabled{cursor:default}
+#team-risk #risk-note,#team-conclusion .desk-limit{color:#ffce87}
+#risk-panel summary{color:#b7d5ff;cursor:pointer;padding:13px 0 8px;min-height:44px}
+#risk-form{margin:12px 0}
+#risk-limits label{display:grid;grid-template-columns:minmax(0,1fr) 92px;align-items:center;gap:6px;margin:7px 0}
+#risk-limits small{display:block}
+#risk-limits input{width:100%;min-width:0;font-size:16px;background:#0a1729;text-align:right}
+#risk-limits input:invalid{border-color:#ff9a9a}
+#risk-set{width:100%}
+#risk-history{padding:0;list-style:none;margin:5px 0}
+#risk-history li{border-top:1px solid #365576;padding:8px 0}
 #team-conclusion{background:var(--card);border:1px solid #365576;border-radius:12px;padding:12px 14px;margin-bottom:8px}
 #team-conclusion h3{color:var(--signal);font-size:19px}
+#team-conclusion small{display:block}
 #team-conclusion b{display:block;margin-top:14px;font-size:13px}
 #desk-content .team-subtitle{font-size:16px;margin-top:12px}
 #desk-team summary{display:grid;align-items:center;grid-template-columns:12px minmax(0,1fr) auto;gap:7px;list-style:none}

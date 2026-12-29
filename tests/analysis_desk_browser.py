@@ -156,6 +156,9 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     verdict=reviewed["review"]
     assert verdict["entry_blocked"] and not verdict["orders_enabled"]
     expect(q("#team-conclusion")).to_contain_text(verdict["reason"])
+    abstained = [o["agent"] for o in team["opinions"] if o["status"]!="OBSERVED" or not o["verifiable"]]
+    if abstained:
+        expect(q("#team-conclusion")).to_contain_text(f"판단 유보 {len(abstained)}명 · "+", ".join(abstained))
     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
     if advance:
         stage = "research controls"
@@ -296,6 +299,97 @@ def check_trial_outage(browser, base, mobile):
         page.close()
 
 
+def check_research_policy(browser, base, mobile):
+    """Personal SHIELD controls on historical CSV, where release must stay locked."""
+    page = browser.new_page(viewport={"width":320,"height":688} if mobile else {"width":1320,"height":880},
+                            has_touch=True, is_mobile=mobile)
+    page.set_default_timeout(15000)
+    q = page.locator
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+    def open_team():
+        q("#ballots [data-inspect=COMMANDER]").tap()
+        q("#desk-tabs [value=team]").tap()
+
+    def command(selector, action):
+        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"]==action, timeout=32000) as received:
+            q(selector).tap()
+        response = received.value
+        assert response.ok, (action, response.status, response.text()[:80])
+        expect(q("#desk-notice")).to_contain_text("저장했습니다")
+        if action.startswith("risk_"):
+            fields = {"action","expected","owner","request_id"}
+            if action == "risk_set":
+                fields.add("limits")
+            assert set(response.request.post_data_json) == fields
+        return response.json()
+
+    try:
+        page.goto(base+"/dashboard")
+        open_team()
+        expect(q("#desk-login")).to_be_visible()
+        expect(q("#team-risk")).to_be_hidden()
+        q("#desk-login").tap()
+        page.get_by_text("체험 계정 생성", exact=True).tap()
+        q("#account-body code").wait_for()
+        q("#close-account").tap()
+        open_team()
+        expect(q("#risk-status")).to_contain_text("v0")
+        first = command("#desk-research","research")
+        expect(q("#desk-review")).to_be_enabled()
+        q("#risk-panel summary").tap()
+        expect(q("#risk-limits input")).to_have_count(5)
+        daily = q("#risk-limits [name=daily_bps]")
+        expect(daily).to_have_value("2.00")
+        for invalid in ("0","2.01","1.001"):
+            daily.fill(invalid)
+            expect(q("#risk-set")).to_be_disabled()
+        limits = dict(daily_bps=125, drawdown_bps=421, volatility_bps=179,
+                      exposure_bps=1575, participation_bps=29)
+        for key, value in limits.items():
+            q(f"#risk-limits [name={key}]").fill(f"{value/100:.2f}")
+        changed = command("#risk-set","risk_set")
+        assert changed["risk"]["limits"] == limits and changed["team"] == first["team"]
+        expect(q("#risk-stale")).to_be_visible()
+        expect(q("#desk-review")).to_be_disabled()
+        stopped = command("#risk-stop","risk_stop")
+        assert stopped["risk"]["halted"] and stopped["risk"]["version"] == stopped["version"]
+        expect(q("#risk-resume")).to_be_disabled()
+        page.reload()
+        open_team()
+        expect(q("#risk-status")).to_contain_text("긴급 정지")
+        expect(q("#risk-resume")).to_be_disabled()
+        expect(q("#desk-review")).to_be_disabled()
+        q("#risk-panel summary").tap()
+        expect(daily).to_have_value("1.25")
+        history = q("#risk-history li")
+        expect(history).to_have_count(2)
+        expect(history.first).to_contain_text("긴급 정지")
+        expect(history.first).to_contain_text("KST")
+        expect(history.last).to_contain_text("0.29%")
+        assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+        fresh = command("#desk-research","research")
+        assert fresh["team"]["policy_version"] == stopped["risk"]["version"]
+        expect(q("#risk-stale")).to_have_count(0)
+        voted = command("#desk-review","review")
+        assert voted["team"]["review"]["decision"] == "HALTED"
+        daily.fill("1.21")
+        saved = command("#risk-set","risk_set")
+        assert saved["team"] == voted["team"] and saved["risk"]["halted"]
+        expect(q("#team-conclusion")).to_contain_text("과거 판단")
+        expect(q("#risk-resume")).to_be_disabled()
+        q("#desk-tabs [value=detail]").tap()
+        expect(q("#team-risk")).to_be_hidden()
+        expect(q("#risk-history li")).to_have_count(0)
+        assert not errors, errors
+        print("SHIELD: tighter limits, stopped, restored, stale review, CSV lock",
+              "mobile" if mobile else "desktop", flush=True)
+    finally:
+        page.close()
+
+
 def run():
     samples = history(TRAIN_BARS+1)
     research = Research(samples[:-1])
@@ -316,6 +410,7 @@ def run():
                     try:
                         check_trial_outage(browser,base,mobile)
                         exercise(browser,base,mobile,advance=advance)
+                        check_research_policy(browser,base,mobile)
                     finally:
                         browser.close()
             finally:

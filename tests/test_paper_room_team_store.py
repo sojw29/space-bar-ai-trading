@@ -157,6 +157,24 @@ class TeamStoreTests(unittest.TestCase):
                 self.append(2)
             self.assertEqual(self.read(), [first, second])
 
+    def test_emergency_reserve_and_clearance_expiry_inside_commit(self):
+        with patch.object(journal, "MAX_EVENTS", 1), patch.object(journal, "MAX_TOTAL_BYTES", 2):
+            first = self.append(data={})
+            for kind, data in (("RESEARCH", {}), ("RISK_RESUME", {}), ("RISK_STOP", {"extra": 1})):
+                with self.assertRaisesRegex(OverflowError, "TEAM_CAPACITY"):
+                    self.append(1, kind=kind, data=data)
+            stop = self.append(1, kind="RISK_STOP", data={})
+            self.assertEqual(self.append(1, kind="RISK_STOP", data={}), stop)
+            with self.assertRaisesRegex(OverflowError, "TEAM_CAPACITY"):
+                self.append(2, kind="RISK_STOP", data={})
+            self.assertEqual(self.read(), [first, stop])
+        now = int(self.now*1000)
+        close = now - now % journal.INTERVAL_MS
+        self.now = (close + journal.INTERVAL_MS) / 1000
+        with self.assertRaisesRegex(ValueError, "RISK_RESUME_BLOCKED"):
+            self.append(2, kind="RISK_RESUME", data=dict(close_ms=close, asof_ms=now))
+        self.assertEqual(self.read(), [first, stop])
+
     def test_tamper_head_loss_and_valid_prefix_truncation_fail_closed(self):
         first, second = self.append(), self.append(1)
         for sql in ("UPDATE team_events SET data='{}' WHERE seq=1",

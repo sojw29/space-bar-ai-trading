@@ -6,6 +6,7 @@ functions only project existing events or prepare one new event payload.
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
+from agents.analysis_risk_policy import state as risk_state, trip
 from agents.analysis_team import Agent, canonical, calculate, frame, first_round, identity
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
@@ -100,7 +101,9 @@ def summary(events):
     return dict(seq=state.item["seq"], source=data["source"], close_ms=data["close_ms"],
                 asof=data["asof"], opinions=opinions, review=state.result, paused=state.paused,
                 finished=state.finished, questions=state.questions, revisions=revisions,
-                previous_seq=state.previous_seq, round=state.round)
+                previous_seq=state.previous_seq, round=state.round,
+                policy_version=data.get("policy_version", 0),
+                trip_version=state.item["seq"] if data.get("trip") else None)
 
 
 def _answer(data, name, question):
@@ -158,7 +161,8 @@ def _new_round(body, report, events, state):
     if not _CAPACITY.acquire(blocking=False):
         raise OverflowError("RESEARCH_BUSY")
     try:
-        frozen = frame(report, events=events)
+        policy = risk_state(events)
+        frozen = frame(report, events=events, policy=policy if policy["version"] else None)
         if (frozen["source"] != body["source"] or frozen["close_ms"] != body["close_ms"]
                 or frozen["status"] == "DELAYED"):
             raise ValueError("DESK_MARKET_CHANGED")
@@ -173,7 +177,7 @@ def _new_round(body, report, events, state):
                 raise ValueError("DESK_MARKET_CHANGED")
         # All specialists submit independently before we compare any two rounds.
         opinions = first_round(frozen)
-        payload = dict(frame=frozen, opinions=opinions)
+        payload = dict(frame=frozen, opinions=opinions, policy_version=policy["version"], trip=trip(opinions))
         if state:
             originals = {o["agent"]: o for o in state.data["opinions"]}
             revisions = []
@@ -197,6 +201,11 @@ def _review(initial, report):
         raise ValueError("DESK_MARKET_CHANGED")
     # Use the recorded cutoff even if newer headlines have arrived. Reproduce
     # non-faulted opinions only. A failed analyst cannot acquire a vote on retry.
+    if frozen["status"] == "CURRENT":
+        policy = frozen["inputs"].get("risk", {}).get("policy")
+        latest = frame(report, policy=policy)
+        if any(frozen["inputs"].get(k) != latest["inputs"].get(k) for k in ("ledger", "risk")):
+            raise ValueError("RESEARCH_LEDGER_CHANGED")
     originals = initial["opinions"]
     valid = [o for o in originals if o["status"] != "ERROR"]
     replayed = first_round(frozen, calculate, [o["agent"] for o in valid]) if valid else []
@@ -233,5 +242,15 @@ def research(body, report, events):
         raise ValueError("DESK_MARKET_CHANGED")
     base["asof"] = report["asof"]
     if action == "review":
-        return dict(base, initial_seq=state.item["seq"], review=_review(state.data, report))
+        policy = risk_state(events)
+        own_stop = state.data.get("trip") and state.item["seq"] == policy["version"]
+        if not own_stop and state.data.get("policy_version", 0) != policy["version"]:
+            raise ValueError("RISK_RESEARCH_STALE")
+        result = _review(state.data, report)
+        # The manual latch survives a missing ledger, an unavailable SHIELD
+        # worker and historical playback. No past opinion is edited.
+        if policy["halted"] and result["decision"] != "HALTED":
+            result.update(decision="HALTED", shield_veto=True,
+                          reason="관리자 긴급 정지 중입니다. 최신 원장과 위험 한도를 검증한 뒤 직접 재개하세요.")
+        return dict(base, initial_seq=state.item["seq"], review=result)
     return dict(base, **_new_round(body, report, events, state if action == "revise" else None))

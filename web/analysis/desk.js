@@ -4,10 +4,24 @@ const $=id=>document.getElementById(id)
 const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
 const labels={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
 const actions={CONVENE:'회의 소집',RUN:'분석 실행',ASK:'질문',SUBMIT:'최종 의견 제출',RESEARCH:'15명 독립 분석',
-  REVIEW:'의견 검토',REVISE:'새 봉 재분석',CONSULT:'담당자 답변',PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료'}
+  REVIEW:'의견 검토',REVISE:'새 봉 재분석',CONSULT:'담당자 답변',PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료',
+  RISK_SET:'위험 한도 변경',RISK_STOP:'SHIELD 긴급 정지',RISK_RESUME:'SHIELD 검증 후 재개'}
+const riskActions=['risk_set','risk_stop','risk_resume']
+const tripReasons={DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'낙폭 정지'}
+const riskCaps={daily_bps:200,drawdown_bps:500,volatility_bps:200,exposure_bps:2000,participation_bps:100}
+const riskLabels={daily_bps:'일일 손실',drawdown_bps:'최대 낙폭',volatility_bps:'변동성',
+  exposure_bps:'비용 포함 자산 노출',participation_bps:'거래량 참여'}
+const percent=bps=>(bps/100).toFixed(2)
 const storedActions=['consult','pause','resume','finish']
 const maxRounds=4, maxQuestions=12
 const reasons={
+  RISK_INVALID:'위험 한도가 유효하지 않습니다. 각 항목의 허용 범위를 확인하세요.',
+  RISK_UNCHANGED:'이미 적용한 위험 설정입니다. 변경 이력을 확인하세요.',
+  RISK_RESUME_BLOCKED:'SHIELD가 재개를 거부했습니다. 정지 상태와 최근 확정봉, 원장, 한도를 다시 확인하세요.',
+  RISK_RESEARCH_STALE:'위험 정책이 변경되었습니다. 새 회의에서 다시 분석하세요.',
+  RISK_REPORT_STALE:'시장 자료가 위험 정책 적용보다 앞섭니다. 최신 자료를 다시 확인하세요.',
+  RESEARCH_LEDGER_CHANGED:'최초 분석 이후 모의 원장 또는 위험 상태가 달라졌습니다. 자료를 확인하고 새 회의를 여세요.',
+  TEAM_CAPACITY:'개인 기록 저장 한도에 도달했습니다. 이미 저장된 회의록은 다시 열어 내보낼 수 있습니다.',
   RESEARCH_REQUIRED:'같은 기준 봉의 독립 분석을 먼저 실행하세요.',
   RESEARCH_PAUSED:'일시정지한 회의입니다. 기록을 확인하고 회의를 재개하세요.',
   RESEARCH_FINISHED:'이미 종료한 회의입니다. 최신 기록을 확인하세요.',
@@ -35,7 +49,8 @@ const issues={
   TIMEOUT:'분석 시간 초과',ANALYSIS_FAILED:'계산 실패',WORKER_START:'분석 시작 실패',
   STALE_MARKET:'최근 봉과 불일치',MISSING_BARS:'확정봉 누락',INVALID_BARS:'봉 검증 실패',
   MISSING_LEDGER:'모의 원장 누락',INVALID_LEDGER:'모의 원장 불일치',MISSING_RISK:'위험 한도 누락',
-  INVALID_RISK:'한도 검증 실패',DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'최대 낙폭 정지',
+  INVALID_RISK:'한도 검증 실패',INVALID_POLICY:'위험 정책 불일치',ADMIN_STOP:'관리자 긴급 정지',
+  DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'최대 낙폭 정지',
   POSITION_OPEN:'이미 보유 중',VOLATILITY_VETO:'변동성 한도 초과',CAPACITY_REJECTED:'거래량 한도 초과',
   EXPOSURE_REJECTED:'진입 비용 한도 초과',CALCULATION_FAILED:'계산 오류',CLOSED_TRADES:'완료 거래',
   FORECAST_ATLAS:'ATLAS 예측 성과',FORECAST_ECHO:'ECHO 예측 성과',FORECAST_ORBIT:'ORBIT 예측 성과',
@@ -53,8 +68,10 @@ const measures={
   change5_pct:'최근 5봉 변화 (%)',previous5_pct:'앞선 5봉 변화 (%)',prior_high:'이전 고점',prior_low:'이전 저점',
   guards:'위험 정지',agenda:'안건',tested_breaks:'검토한 이탈',failed_breaks:'이탈 유지 실패',
   reasons:'차단 사유',equity:'모의 평가액 (USDT)',cash:'모의 현금 (USDT)',held:'보유량 (BTC)',
-  exposure_pct:'노출 비율 (%)',entry_cost_cap:'진입 비용 한도',basis:'검토 대상',quantity:'수량 (BTC)',
+  exposure_pct:'노출 비율 (%)',entry_cost_cap:'진입 총액 한도 (USDT)',all_in_cost:'비용 포함 진입 총액 (USDT)',
+  basis:'검토 대상',quantity:'수량 (BTC)',
   capacity:'거래량 한도 (BTC)',daily_margin:'일일 손실 여유',drawdown_margin:'낙폭 한도 여유',
+  daily_floor:'일일 손실선 (USDT)',drawdown_floor:'최대 낙폭선 (USDT)',entry_capacity:'신규 진입 한도 (BTC)',
   volatility_pct:'변동성 (%)',fee:'수수료',slippage:'슬리피지',spread:'스프레드',cost:'예상 비용',
   veto:'거부권 발동',entry_blocked:'신규 진입 차단',closed_trades:'완료 거래',net_pnl:'실현 손익 (USDT)',
   net_wins:'순이익 거래',net_win_rate:'순이익 비율',forecast_scores:'예측 평가',scored:'표본 수',
@@ -63,15 +80,29 @@ const measures={
   submissions:'최종 제출',reference_seq:'참조 순번',source_count:'매체 수',article_count:'기사 수',
   cluster_count:'제목 묶음',potentially_repeated_articles:'중복 후보',btc_mentions:'BTC 언급',
   etf_mentions:'ETF 언급',security_mentions:'보안 언급',regulation_mentions:'규제 언급',
-  macro_clusters:'거시 기사 묶음',monetary_policy:'통화정책',inflation:'물가'
+  macro_clusters:'거시 기사 묶음',monetary_policy:'통화정책',inflation:'물가',
+  policy_version:'위험 정책 버전',policy_effective_ms:'정책 적용 시각',policy_halted:'긴급 정지',limits:'위험 한도',
+  ...riskLabels
 }
 for (const [key,label] of [['15m','15분'],['1h','1시간'],['4h','4시간']]) {
   measures['change_'+key+'_pct']=label+' 변화 (%)'
   measures['close_'+key+'_ms']=label+' 마감'
 }
 
+function validRisk(risk,version) {
+  const valid=entry=>Number.isSafeInteger(entry.version) && entry.version>=0 && entry.version<=version &&
+    typeof entry.halted==='boolean' && (entry.version===0?entry.effective_ms===null:
+      Number.isSafeInteger(entry.effective_ms) && entry.effective_ms>0) &&
+    Object.entries(riskCaps).every(([k,max])=>Number.isSafeInteger(entry.limits[k]) &&
+      entry.limits[k]>=1 && entry.limits[k]<=max)
+  return risk && valid(risk) && Array.isArray(risk.history) && risk.history.length<=20 &&
+    risk.history.every(entry=>valid(entry) && (riskActions.includes(entry.action) ||
+      (entry.action==='risk_trip' && entry.halted && Object.hasOwn(tripReasons,entry.reason))))
+}
+
 function validStudy(team) {
   if (!Number.isSafeInteger(team.seq) || team.seq<1 || !Array.isArray(team.opinions) ||
+      !Number.isSafeInteger(team.policy_version) || team.policy_version<0 ||
       team.opinions.length!==researchers.length || !['BYBIT','CSV'].includes(team.source) ||
       !Number.isSafeInteger(team.close_ms) || !Number.isSafeInteger(team.round) ||
       team.round<1 || team.round>maxRounds || typeof team.finished!=='boolean' ||
@@ -103,7 +134,7 @@ function minutes(team) {
   const {review,opinions}=team
   return {
     paper_only:true,orders_enabled:false,used_for_book:false,
-    ...pick(team,['seq','previous_seq','source','close_ms','asof','round','paused','finished']),
+    ...pick(team,['seq','previous_seq','source','close_ms','asof','round','paused','finished','policy_version','trip_version']),
     opinions:opinions.map(o=>({
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
@@ -139,10 +170,21 @@ export function createDesk({time,decision,refresh}) {
   const text=(key,value)=>{$('desk-'+key).textContent=value}
   for (const name of names) add(select,'option',name).value=name
   for (const name of researchers) add($('team-agent'),'option',name).value=name
+  const limits=$('risk-form').elements
+  for (const [key,max] of Object.entries(riskCaps)) {
+    const label=add($('risk-limits'),'label')
+    add(add(label,'span',riskLabels[key]+' (%)'),'small','기본 한도 '+percent(max)+'%')
+    Object.assign(add(label,'input'),{name:key,type:'number',min:'0.01',step:'0.01',
+      max:percent(max),inputMode:'decimal',required:true})
+  }
   let data, health, journal, op, expiry, tab, message='', access='', rendered
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
   const study=()=>journal?.team
+  const triggeredStop=()=>study()?.trip_version && study().trip_version===journal.risk.version
+  const oldPolicy=()=>study() && !triggeredStop() && (study().policy_version!==journal.risk.version ||
+    study().opinions[0].asof_ms<journal.risk.effective_ms)
+  const oldReport=()=>journal?.risk.effective_ms!=null && !(Date.parse(data.asof)>=journal.risk.effective_ms)
   const active=()=>matches(journal?.active)
   const recent=()=>journal?.events.slice().reverse()||[]
   const row=()=>data?.desk?.rows[select.value]
@@ -163,7 +205,7 @@ export function createDesk({time,decision,refresh}) {
     if (tab==='team') {
       const saved=study()
       return [!saved?'연구 대기':saved.finished?'회의 종료':saved.paused?'일시정지':
-        saved.review?'검토 완료':saved.round>1?'수정 의견 저장':'최초 의견 저장','']
+        oldPolicy()?'이전 정책':saved.review?'검토 완료':saved.round>1?'수정 의견 저장':'최초 의견 저장','']
     }
     return [labels[row().status],row().status==='INSUFFICIENT'?row().invalid_if:'']
   }
@@ -181,12 +223,83 @@ export function createDesk({time,decision,refresh}) {
       return !saved.paused && (action!=='consult' || saved.questions.length<maxQuestions)
     }
     // Only commands that recalculate market evidence require a fresh bar.
-    if (saved?.paused || displayState()[1]) return false
+    if (saved?.paused || displayState()[1] || (oldReport() && !(action==='review' && triggeredStop()))) return false
     if (action==='research') return true
     if (!saved || saved.finished) return false
-    if (action==='review') return matches(saved) && !saved.review
+    if (action==='review') return matches(saved) && !saved.review && !oldPolicy()
     return action==='revise' && !!saved.review && saved.round<maxRounds &&
       saved.source===source() && saved.close_ms<data.market.close_ms
+  }
+
+  function requestedLimits() {
+    const result={}
+    for (const key of Object.keys(riskCaps)) {
+      const input=limits.namedItem(key), value=input.valueAsNumber
+      const bps=Math.round(value*100)
+      if (!input.validity.valid || bps/100!==value || bps<1 || bps>riskCaps[key]) return null
+      result[key]=bps
+    }
+    return result
+  }
+  function riskAllowed(action) {
+    if (tab!=='team' || !journal || op || access || document.hidden) return false
+    const risk=journal.risk
+    if (action==='risk_stop') return !risk.halted
+    if (action==='risk_set') {
+      const next=requestedLimits()
+      return next && Object.keys(next).some(k=>next[k]!==risk.limits[k])
+    }
+    // Only a fresh, matched paper ledger qualifies for a server-side check.
+    // SHIELD enforces all thresholds again before lifting the stop.
+    const book=data.observations?.bybit
+    return action==='risk_resume' && risk.halted && !oldReport() && !health.lost &&
+      !health.checking && !health.fault && health.current && data.status==='CURRENT' &&
+      data.source==='BYBIT' && book?.status==='CURRENT' && book.chart_check?.status==='MATCHED' &&
+      book.paper_only===true && book.orders_enabled===false && book.close_ms===data.market.close_ms &&
+      book.ledger?.levels?.daily_stopped===false && book.ledger.levels.drawdown_halted===false &&
+      book.ledger.quantity===0
+  }
+  let shownPolicy
+  function hideRisk() {
+    $('team-risk').hidden=true
+    if (shownPolicy==null) return
+    shownPolicy=null
+    $('risk-panel').open=false
+    $('risk-form').reset()
+    for (const id of ['risk-history','risk-status','risk-effective','risk-note']) $(id).replaceChildren()
+  }
+  function drawRisk() {
+    if (tab!=='team' || !journal) return hideRisk()
+    const risk=journal.risk
+    $('team-risk').hidden=false
+    $('risk-stop').hidden=risk.halted
+    $('risk-resume').hidden=!risk.halted
+    $('risk-stop').disabled=!riskAllowed('risk_stop')
+    $('risk-resume').disabled=!riskAllowed('risk_resume')
+    for (const key of Object.keys(riskCaps)) limits.namedItem(key).disabled=!!op
+    // A market refresh must not overwrite a partially edited limit.
+    if (shownPolicy!==risk.version) {
+      shownPolicy=risk.version
+      const lastStop=risk.history.find(e=>e.action!=='risk_set')
+      const reason=lastStop?.action==='risk_trip'?lastStop.reason:null
+      $('risk-status').textContent='SHIELD · '+(risk.halted?tripReasons[reason]||'긴급 정지':'연구 한도')+' v'+risk.version
+      $('risk-note').textContent=risk.halted?'신규 모의 진입 검토를 중지했습니다. '+
+        (reason==='DAILY_STOP'?'다음 UTC 거래일의 확정봉부터 재개를 검토합니다. ':'')+
+        '현재 시세와 모의 원장이 일치하고 SHIELD 검증을 통과해야 재개됩니다.':''
+      $('risk-effective').textContent=risk.effective_ms?stamp(risk.effective_ms)+' 적용':'기본 정책'
+      for (const key of Object.keys(riskCaps)) limits.namedItem(key).value=percent(risk.limits[key])
+      const history=$('risk-history')
+      history.replaceChildren()
+      if (!risk.history.length) add(history,'li','변경 이력이 없습니다.')
+      for (const item of risk.history) {
+        const li=add(history,'li')
+        const label=item.action==='risk_trip'?tripReasons[item.reason]:actions[item.action.toUpperCase()]
+        add(li,'b','v'+item.version+' · '+label)
+        add(li,'small',stamp(item.effective_ms)+(item.halted?' · 정지 중':''))
+        add(li,'p',Object.keys(riskCaps).map(k=>riskLabels[k]+' '+percent(item.limits[k])+'%').join(' · '))
+      }
+    }
+    $('risk-set').disabled=!riskAllowed('risk_set')
   }
 
   function teamMetrics(parent,metrics) {
@@ -202,7 +315,7 @@ export function createDesk({time,decision,refresh}) {
       const format=v=>typeof v==='boolean'?(v?'예':'아니요'):
         typeof v==='string' && Object.hasOwn(issues,v)?issues[v]:display(v)
       add(item,'dd',value==null?'미산출':Array.isArray(value)?value.map(format).join(' · ')||'없음':
-        key.endsWith('_ms')?stamp(value):format(value))
+        key.endsWith('_ms')?stamp(value):Object.hasOwn(riskCaps,key)?percent(value)+'%':format(value))
     }
     for (const [key,value] of Object.entries(metrics)) entry(key,value)
     if (!list.childElementCount) list.remove()
@@ -233,14 +346,24 @@ export function createDesk({time,decision,refresh}) {
     if (review) {
       const result=add(content,'div')
       result.id='team-conclusion'
+      if (oldPolicy()) add(result,'small','과거 판단 · 위험 정책 v'+saved.policy_version+' 기준','desk-limit')
       add(result,'small',saved.round+'차 의견 검토 결과 · '+stamp(saved.close_ms)+' 마감')
       add(result,'h3',conclusions[review.decision])
       add(result,'p',review.reason)
+      const shield=opinions.find(o=>o.agent==='SHIELD').metrics
+      if (shield.reasons?.includes('EXPOSURE_REJECTED') &&
+          Number.isFinite(shield.all_in_cost) && Number.isFinite(shield.entry_cost_cap)) {
+        add(result,'p','비용 포함 진입 총액 '+display(shield.all_in_cost)+' USDT · 상한 '+
+          display(shield.entry_cost_cap)+' USDT','desk-limit')
+      }
       add(result,'b','방향 투표 · 주문 권한 없음')
+      const eligible=opinions.filter(o=>o.verifiable && o.status==='OBSERVED').map(o=>o.agent)
       for (const direction of ['LONG','SHORT','WAIT']) {
-        const group=researchers.filter(name=>review.votes[name]===direction)
+        const group=eligible.filter(name=>review.votes[name]===direction)
         if (group.length) add(result,'p',decision[direction]+' '+group.length+'명 · '+group.join(', '))
       }
+      const abstain=researchers.filter(name=>!eligible.includes(name))
+      if (abstain.length) add(result,'p','판단 유보 '+abstain.length+'명 · '+abstain.join(', '))
       add(result,'b','재검토 조건')
       for (const condition of review.invalid_if) add(result,'p',condition)
       const debate=add(content,'details')
@@ -385,14 +508,21 @@ export function createDesk({time,decision,refresh}) {
     if (limited) add(meta,'span','Bybit 요청 제한 · '+(wait.remaining_seconds===null?
       '자동 요청 중지':'허용 시각 이후 접속 중 자동 재확인'),'desk-limit')
     if (team) {
+      if (triggeredStop()) add(meta,'span','이 회의의 위험 한도 초과로 자동 정지했습니다. 같은 회차의 근거를 검토할 수 있습니다.','desk-limit')
+      else if (oldReport()) add(meta,'span','정책 적용 이후의 시장 자료를 기다립니다. 다시 확인을 눌러 갱신하세요.','desk-limit')
       if (saved) {
         add(meta,'span',saved.round+'차 회의 · 기록 '+saved.seq+'번 · 분석 기준 '+stamp(saved.opinions[0].asof_ms)).id='team-round'
+        if (oldPolicy()) {
+          const nextStep=saved.review && !saved.finished && saved.round<maxRounds?
+            '새 회의나 다음 봉 재분석에서 최신 한도를 적용합니다.':'새 회의를 시작해 최신 한도를 적용하세요.'
+          add(meta,'span','이전 위험 정책 v'+saved.policy_version+'의 기록입니다. '+nextStep,'desk-limit').id='risk-stale'
+        }
         if (!matches(saved)) {
           const newer=saved.source===source() && saved.close_ms<data.market.close_ms
           const nextStep=saved.finished?'종료된 회의입니다.':!saved.review || !newer || saved.round>=maxRounds?
             '현재 봉의 검토는 새 회의로 시작하세요.':'재분석하면 새 봉을 적용합니다.'
           add(meta,'span','이전 자료 · '+saved.source+' '+stamp(saved.close_ms)+' 마감 기준입니다. '+nextStep,'desk-limit').id='team-stale'
-        } else if (!saved.finished && saved.review) {
+        } else if (!saved.finished && saved.review && !oldPolicy()) {
           add(meta,'span',saved.round>=maxRounds?'4차 검토 완료 · 다음 분석은 새 회의로 시작하세요.':
             '같은 출처의 다음 확정봉부터 재분석과 재투표가 가능합니다.')
         }
@@ -410,8 +540,9 @@ export function createDesk({time,decision,refresh}) {
       team && access==='login'?'내 보관함에 로그인하면 연구를 실행하고 결과를 다시 열 수 있습니다.':
       access==='login'?'근거는 바로 볼 수 있습니다. 분석 요청과 회의는 내 보관함 로그인 후 자동 저장됩니다.':''
     text('notice',[why,message,prompt].filter(Boolean).join(' '))
+    drawRisk()
     $('desk-login').hidden=access!=='login'
-    $('desk-retry').hidden=!why && !['offline','error'].includes(access)
+    $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
     $('desk-retry').disabled=!!op
     $('desk-controls').hidden=!data.sandbox && !why
     for (const k of ['run','all','submit','convene']) {
@@ -471,6 +602,7 @@ export function createDesk({time,decision,refresh}) {
     $('team-agent').selectedIndex=0
     $('team-session').hidden=true
     $('team-count').textContent=''
+    hideRisk()
     for (const key of ['answer','notice','meta','content','state']) text(key,'')
   }
   function close() {
@@ -480,13 +612,16 @@ export function createDesk({time,decision,refresh}) {
   async function send(action,agent) {
     if (op || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
+    const policy=riskActions.includes(action)
     const newRound=action==='research' || action==='revise', team=pinned || newRound || action==='review'
     const saved=study()
     const payload={action}
     if (writing) {
-      if (team?!teamAllowed(action):!canWrite(displayState()[0])) return
-      Object.assign(payload,{agent,owner:journal.owner,expected:journal.version,request_id:id(),
-        source:pinned?saved.source:source(),close_ms:pinned?saved.close_ms:data.market.close_ms})
+      if (policy?!riskAllowed(action):team?!teamAllowed(action):!canWrite(displayState()[0])) return
+      Object.assign(payload,{owner:journal.owner,expected:journal.version,request_id:id()})
+      if (action==='risk_set') payload.limits=requestedLimits()
+      if (!policy) Object.assign(payload,{agent,source:pinned?saved.source:source(),
+        close_ms:pinned?saved.close_ms:data.market.close_ms})
       if (action==='ask') payload.question=$('desk-question').value.trim()
       if (action==='consult') payload.question=$('team-question').value.trim()
     }
@@ -500,7 +635,24 @@ export function createDesk({time,decision,refresh}) {
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
       if (!response.ok) {
-        const reason=[400,409].includes(response.status)?(await response.json().catch(()=>({})))?.reason:null
+        const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
+        const reason=error?.reason
+        if (action==='risk_resume' && reason==='RISK_RESUME_BLOCKED' && journal?.risk.halted &&
+            op?.controller===controller) {
+          const checks=Array.isArray(error.checks)?error.checks.filter(k=>Object.hasOwn(issues,k)):[]
+          if (error.recorded===true) {
+            // A newly observed loss can advance the journal even on a refusal.
+            // Fetch the committed version before offering further controls.
+            op=null
+            await send('view')
+            if (!journal || op || !dialog.open) return
+          }
+          message=checks.length?'재개 거부 · '+checks.map(k=>issues[k]).join(' · ')+
+            '. 정지 상태를 유지합니다.':reasons.RISK_RESUME_BLOCKED
+          $('desk-body').scrollTop=0
+          draw()
+          return
+        }
         throw Error(Object.hasOwn(reasons,reason)?reason:String(response.status))
       }
       const result=await response.json()
@@ -509,7 +661,12 @@ export function createDesk({time,decision,refresh}) {
           typeof result.owner!=='string' || !result.owner || (journal && journal.owner!==result.owner) ||
           !Number.isSafeInteger(result.version) || !Number.isSafeInteger(result.session_remaining_ms) ||
           (writing && (payload.owner!==result.owner || result.version<=payload.expected))) throw Error('503')
-      if (result.team!=null && !validStudy(result.team)) throw Error('503')
+      if (!validRisk(result.risk,result.version) || (result.team!=null &&
+          (!validStudy(result.team) || result.team.policy_version>result.risk.version))) throw Error('503')
+      if (policy && (result.risk.version!==payload.expected+1 || result.risk.history[0]?.action!==action ||
+          result.risk.halted!==(action==='risk_set'?journal.risk.halted:action==='risk_stop') ||
+          Object.keys(riskCaps).some(k=>result.risk.limits[k]!== (payload.limits || journal.risk.limits)[k])))
+        throw Error('503')
       const next=result.team
       if (team && (!next || next.close_ms!==payload.close_ms || next.source!==payload.source ||
             next.seq!==(newRound?payload.expected+1:saved.seq) || (newRound && next.review) ||
@@ -525,7 +682,8 @@ export function createDesk({time,decision,refresh}) {
       expiry=setTimeout(close,remaining)
       if (writing) {
         message=actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
-        if (!pinned && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
+        if ((policy || newRound) && oldReport()) refresh()
+        if (!pinned && !policy && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
           ' 기준 봉이 바뀌었습니다. 이전 결과는 기록에서 확인하세요.'
         if (action==='ask') $('desk-question').value=''
         if (newRound || action==='consult' || action==='finish') $('team-question').value=''
@@ -540,7 +698,7 @@ export function createDesk({time,decision,refresh}) {
       $('team-question').value=''
       access=error.message==='403'?'login':reasons[error.message]?'error':'offline'
       message=reasons[error.message] || (access==='offline'?'저장 여부는 기록을 다시 확인하세요.':'')
-      if (error.message==='DESK_MARKET_CHANGED') refresh()
+      if (['DESK_MARKET_CHANGED','RISK_REPORT_STALE','RESEARCH_LEDGER_CHANGED'].includes(error.message)) refresh()
     } finally {
       clearTimeout(timeout)
       if (op?.controller===controller) {op=null;draw()}
@@ -565,6 +723,10 @@ export function createDesk({time,decision,refresh}) {
   $('desk-submit').onclick=()=>send('submit','ALL')
   $('desk-research').onclick=()=>send('research','ALL')
   $('desk-review').onclick=()=>send('review','ALL')
+  $('risk-stop').onclick=()=>send('risk_stop')
+  $('risk-resume').onclick=()=>send('risk_resume')
+  $('risk-form').onsubmit=e=>{e.preventDefault();send('risk_set')}
+  $('risk-form').oninput=()=>{$('risk-set').disabled=!riskAllowed('risk_set')}
   for (const action of ['pause','resume','finish','revise']) $('team-'+action).onclick=()=>send(action,'ALL')
   $('team-ask').onsubmit=e=>{e.preventDefault();send('consult',$('team-agent').value)}
   $('desk-ask').onsubmit=e=>{e.preventDefault();send('ask',select.value)}

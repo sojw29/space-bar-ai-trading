@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from math import isfinite
 
 from agents.analysis_desk_evidence import run as desk_calculation
+from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team import finding
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 from agents.offline_paper_execution_v145 import simulate_fill
@@ -15,6 +16,7 @@ _REASONS = {
     "STALE_MARKET": "현재 확정봉과 일치하지 않음", "MISSING_BARS": "확정봉 누락",
     "INVALID_BARS": "확정봉 검증 실패", "MISSING_LEDGER": "검증된 모의 원장 누락",
     "INVALID_LEDGER": "잔고 또는 손익 불일치", "MISSING_RISK": "위험 한도 자료 누락",
+    "INVALID_POLICY": "사용자 위험 설정 또는 적용 시각 검증 실패", "ADMIN_STOP": "관리자 긴급 정지",
     "INVALID_RISK": "위험 한도 검증 실패", "DAILY_STOP": "일일 손실 정지",
     "DRAWDOWN_HALT": "최대 낙폭 정지", "POSITION_OPEN": "추가 매수 금지",
     "VOLATILITY_VETO": "변동성 한도 초과", "CAPACITY_REJECTED": "거래량 한도 초과",
@@ -22,8 +24,30 @@ _REASONS = {
 }
 
 
-def _blocked(name, reasons, *, error=False):
-    metrics = {"reasons": reasons}
+def _policy(risk, asof):
+    """Optional per-owner limits can only tighten the existing paper guard."""
+    if not isinstance(risk, dict) or "policy" not in risk:
+        return None
+    policy = risk["policy"]
+    validate_policy(policy)
+    if type(asof) is not int or policy["effective_ms"] > asof:
+        raise ValueError("INVALID_POLICY_TIME")
+    return policy
+
+
+def _policy_metrics(policy):
+    # Omit all new fields when replaying journals predating personal policies.
+    if policy is None:
+        return {}
+    return dict(policy_version=policy["version"], policy_effective_ms=policy["effective_ms"],
+                policy_halted=policy["halted"], limits=dict(policy["limits"]))
+
+
+def _blocked(name, reasons, *, error=False, policy=None):
+    missing = reasons
+    if policy and policy["halted"]:
+        reasons = ["ADMIN_STOP", *reasons]
+    metrics = dict(reasons=reasons, **_policy_metrics(policy))
     if name == "SHIELD":
         metrics["veto"] = True
     if name == "EXECUTOR":
@@ -31,7 +55,7 @@ def _blocked(name, reasons, *, error=False):
     action = "신규 모의 진입 차단" if name in ("SHIELD", "EXECUTOR") else "검토 보류"
     return finding(action + " · " + ", ".join(_REASONS[r] for r in reasons),
                    family="RISK" if name == "SHIELD" else "NONE", metrics=metrics,
-                   status="ERROR" if error else "INSUFFICIENT", missing=reasons, evidence=[],
+                   status="ERROR" if error else "INSUFFICIENT", missing=missing, evidence=[],
                    counter=[], scenarios=[], invalid_if=["검증된 같은 시각의 자료가 필요합니다."],
                    uncertainty="입력 검증을 통과하지 못했습니다.")
 
@@ -62,7 +86,7 @@ def _check_book(book):
         raise ValueError("INVALID_LEDGER")
 
 
-def _guards(risk, equity=None):
+def _guards(risk, equity=None, *, with_levels=False):
     if (type(risk["daily_stopped"]) is not bool or type(risk["drawdown_halted"]) is not bool
             or not all(_number(risk[k]) for k in ("daily_floor", "day_pnl", "drawdown_floor",
                                                    "current_drawdown_pct"))
@@ -80,15 +104,25 @@ def _guards(risk, equity=None):
             or not _matches(risk["current_drawdown_pct"], 100 * (1 - equity / peak))
             or (peak < minimum_peak and not _matches(peak, minimum_peak))):
         raise ValueError("INVALID_RISK")
+    # Reconcile the ledger against its original policy before applying the
+    # owner's stricter floors. Never clear the ledger's latched stops.
+    daily, drawdown = risk["daily_floor"], risk["drawdown_floor"]
+    policy = risk.get("policy")
     reasons = []
-    if risk["daily_stopped"] or equity <= risk["daily_floor"]:
+    if policy:
+        limits = policy["limits"]
+        if policy["halted"]:
+            reasons.append("ADMIN_STOP")
+        daily = max(daily, day_open * (1 - limits["daily_bps"] / 10_000))
+        drawdown = max(drawdown, peak * (1 - limits["drawdown_bps"] / 10_000))
+    if risk["daily_stopped"] or equity <= daily:
         reasons.append("DAILY_STOP")
-    if risk["drawdown_halted"] or equity <= risk["drawdown_floor"]:
+    if risk["drawdown_halted"] or equity <= drawdown:
         reasons.append("DRAWDOWN_HALT")
-    return reasons
+    return (reasons, daily, drawdown) if with_levels else reasons
 
 
-def _entry(name, obs, bars, book, risk, reasons):
+def _entry(name, obs, bars, book, policy, reasons, daily, drawdown):
     price, volume = bars[-1]["close"], bars[-1]["volume"]
     mark, held = book["equity"], book["quantity"]
     if held:
@@ -98,13 +132,25 @@ def _entry(name, obs, bars, book, risk, reasons):
     apex = desk_calculation(dict(bars=bars, close_ms=obs["close_ms"]), "APEX")
     if apex["status"] != "COMPLETE" or apex["metrics"]["거부권"] not in ("발동", "미발동"):
         raise ValueError("INVALID_VOLATILITY")
-    if apex["metrics"]["거부권"] == "발동":
+    volatility = apex["metrics"]["20봉 변동성(%)"]
+    participation = POLICY["max_participation"]
+    exposure = POLICY["entry_cost_cap"]
+    if policy:
+        limits = policy["limits"]
+        exposure = min(exposure, limits["exposure_bps"] / 10_000)
+        participation = min(participation, limits["participation_bps"] / 10_000)
+        if not _number(volatility) or volatility < 0:
+            raise ValueError("INVALID_VOLATILITY")
+    if apex["metrics"]["거부권"] == "발동" or (policy and volatility > limits["volatility_bps"] / 100):
         reasons.append("VOLATILITY_VETO")
     quantity = held or mark * POLICY["allocation"] / price
-    cap = mark * POLICY["entry_cost_cap"]
+    cap = mark * exposure
+    # Personal entry limits must not obstruct a protective close. The existing
+    # capacity constraint and paper costs still apply to an exit estimate.
+    quote_participation = POLICY["max_participation"] if held else participation
     # A cost estimate at the observed close, never a same-bar simulated trade.
     quote = simulate_fill(side="SELL" if held else "BUY", quantity=quantity, reference_price=price,
-                          available_volume=volume, max_participation=POLICY["max_participation"],
+                          available_volume=volume, max_participation=quote_participation,
                           **{k: POLICY[k] for k in ("spread_bps", "slippage_bps", "fee_bps")})
     if quote is None:
         reasons.append("CAPACITY_REJECTED")
@@ -113,8 +159,13 @@ def _entry(name, obs, bars, book, risk, reasons):
     metrics = dict(reasons=reasons, equity=mark, cash=mark - held * price, held=held,
                    exposure_pct=100 * (held * price / mark), entry_cost_cap=cap,
                    basis="EXIT" if held else "ENTRY", quantity=quantity, close=price,
-                   capacity=volume * POLICY["max_participation"], daily_margin=mark-risk["daily_floor"],
-                   drawdown_margin=mark-risk["drawdown_floor"], volatility_pct=apex["metrics"]["20봉 변동성(%)"])
+                   capacity=volume * quote_participation, daily_margin=mark-daily,
+                   drawdown_margin=mark-drawdown, volatility_pct=volatility)
+    if policy:
+        metrics.update(**_policy_metrics(policy), daily_floor=daily, drawdown_floor=drawdown,
+                       entry_capacity=volume * participation)
+        if quote and not held:
+            metrics["all_in_cost"] = quote.notional + quote.fee
     if quote:
         metrics.update(fee=quote.fee, slippage=quote.slippage_cost, spread=quote.spread_cost,
                        cost=quote.fee+quote.slippage_cost+quote.spread_cost)
@@ -132,6 +183,19 @@ def _entry(name, obs, bars, book, risk, reasons):
                     f'종가 기준 수수료·스프레드·슬리피지 합계는 {metrics["cost"]:.6g} USDT입니다.'
                     if quote else "참여 한도를 넘어서 비용을 산정하지 않습니다."]
     evidence.append(f'검토 수량은 {quantity:.8g} BTC, 거래량 기준 한도는 {metrics["capacity"]:.8g} BTC입니다.')
+    if policy:
+        # The legacy APEX sentence cites only its original 2% boundary.
+        if shield:
+            evidence[0] = (f'최근 20개 5분 수익률의 변동성은 {volatility:.10g}%입니다. '
+                           f'{limits["volatility_bps"]/100:g}% 초과 시 신규 모의 진입을 거부합니다.')
+        evidence.append(f'사용자 위험 설정 버전 {policy["version"]} · 일일 손실 {limits["daily_bps"]/100:g}%, '
+                        f'최대 낙폭 {limits["drawdown_bps"]/100:g}%, 변동성 {limits["volatility_bps"]/100:g}%, '
+                        f'비용 포함 노출 {100*exposure:g}%, 거래량 참여 {100*participation:g}%입니다.')
+        if held:
+            evidence.append("신규 진입 한도와 관계없이 보유분의 보호 청산 비용은 기존 모의 기준으로 검토합니다.")
+        elif quote:
+            evidence.append(f'수수료와 가격 영향을 포함한 진입 총액은 {metrics["all_in_cost"]:.8g} USDT, '
+                            f'상한은 {cap:.8g} USDT입니다.')
     return finding(summary, family="RISK" if shield else "LEDGER", metrics=metrics, evidence=evidence,
                    counter=["한도 검토만으로 진입이 승인되지 않습니다."],
                    scenarios=["다음 시가로 다시 계산하면 허용 비용을 넘을 수 있습니다."],
@@ -173,6 +237,8 @@ def _review(name, bars, risk):
     guards = _guards(risk) if risk is not None else []
     missing = ["MISSING_RISK"] if risk is None else []
     metrics = dict(close=close, prior_high=high, prior_low=low, guards=guards)
+    if risk is not None:
+        metrics.update(_policy_metrics(risk.get("policy")))
     evidence = [f'현재 종가는 {close:.8g} USDT, 이전 20봉 범위는 {low:.8g}~{high:.8g} USDT입니다.']
     if name == "ATLAS":
         topic = ("위험 상태 자료 확인" if missing else "위험 정지 검토" if guards else
@@ -210,14 +276,17 @@ def analyze(obs):
     review = name in ("ATLAS", "DEVIL")
     needed = ["bars"] if review else ["ledger"] if name == "AUDITOR" else ["bars", "ledger", "risk"]
     missing = ["MISSING_" + key.upper() for key in needed if not data.get(key)]
-    failure = "STALE_MARKET"
+    failure = "INVALID_POLICY"
+    policy = None
     try:
+        policy = _policy(data.get("risk"), obs.get("asof_ms"))
+        failure = "STALE_MARKET"
         if not review and (obs["symbol"] != "BTCUSDT" or obs["source"] != "BYBIT" or obs["status"] != "CURRENT"
                            or type(obs["close_ms"]) is not int or type(obs["asof_ms"]) is not int
                            or not obs["close_ms"] <= obs["asof_ms"] < obs["close_ms"] + INTERVAL_MS):
             missing.append("STALE_MARKET")
         if missing:
-            return _blocked(name, missing)
+            return _blocked(name, missing, policy=policy)
         if name != "AUDITOR":
             failure = "INVALID_BARS"
             bars = data["bars"]
@@ -236,8 +305,8 @@ def analyze(obs):
         if book["close"] != bars[-1]["close"]:
             raise ValueError("INVALID_MARK")
         failure = "INVALID_RISK"
-        reasons = _guards(data["risk"], book["equity"])
+        reasons, daily, drawdown = _guards(data["risk"], book["equity"], with_levels=True)
         failure = "CALCULATION_FAILED"
-        return _entry(name, obs, bars, book, data["risk"], reasons)
+        return _entry(name, obs, bars, book, policy, reasons, daily, drawdown)
     except (ArithmeticError, ValueError, LookupError, TypeError, AttributeError, OSError):
-        return _blocked(name, [failure], error=True)
+        return _blocked(name, [failure], error=True, policy=policy)

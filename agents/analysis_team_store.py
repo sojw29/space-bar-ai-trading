@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from agents.analysis_accounts import Accounts
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
 MAX_EVENTS = 1000
@@ -55,6 +56,13 @@ def _invalid():
     return sqlite3.DatabaseError("TEAM_HISTORY_INVALID")
 
 
+def _fits(seq, total, kind, raw):
+    # Existing accounts may already be at the normal cap. Allow exactly one
+    # empty emergency latch beyond it, never analysis or a release.
+    reserve = int(kind == "RISK_STOP" and raw == "{}")
+    return seq <= MAX_EVENTS + reserve and total <= MAX_TOTAL_BYTES + 2 * reserve
+
+
 class TeamStore:
     def __init__(self, accounts: Accounts):
         self.accounts = accounts
@@ -101,7 +109,7 @@ class TeamStore:
         rows = db.execute("""SELECT seq,kind,data,request_id,created_ms,digest
                             FROM team_events WHERE owner=? ORDER BY seq""", (owner,))
         for seq, kind, raw, request_id, stamp, digest in rows:
-            if (type(seq) is not int or seq != len(events) + 1 or seq > MAX_EVENTS
+            if (type(seq) is not int or seq != len(events) + 1
                     or type(stamp) is not int or stamp < last_ms
                     or type(raw) is not str or len(raw) > MAX_EVENT_BYTES):
                 raise _invalid()
@@ -111,7 +119,7 @@ class TeamStore:
             except (ValueError, OverflowError, RecursionError):
                 raise _invalid() from None
             total += size
-            if (canonical != raw or total > MAX_TOTAL_BYTES
+            if (canonical != raw or not _fits(seq, total, kind, raw)
                     or digest != _digest(previous, seq, request_id, kind, stamp, raw)):
                 raise _invalid()
             events.append(dict(seq=seq, kind=kind, data=data, request_id=request_id,
@@ -150,8 +158,14 @@ class TeamStore:
                     return event
             if expected != len(events):
                 raise OverflowError("TEAM_VERSION_CONFLICT")
-            if expected >= MAX_EVENTS or total + size > MAX_TOTAL_BYTES:
+            if not _fits(expected + 1, total + size, kind, raw):
                 raise OverflowError("TEAM_CAPACITY")
+            # A blocked SQLite writer can cross a close while waiting. Never
+            # release the latch using a clearance that has since expired.
+            if kind == "RISK_RESUME" and not (
+                    type(data.get("asof_ms")) is int and type(data.get("close_ms")) is int
+                    and data["close_ms"] <= data["asof_ms"] <= now < data["close_ms"] + INTERVAL_MS):
+                raise ValueError("RISK_RESUME_BLOCKED")
             seq = expected + 1
             digest = _digest(previous, seq, request_id, kind, now, raw)
             db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)

@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 
@@ -73,7 +74,7 @@ def _paper(report, close, asof):
     return inputs
 
 
-def frame(report, *, events=()):
+def frame(report, *, events=(), policy=None):
     """Freeze server-validated BTC candles. No client data or analyst conclusions."""
     if (report["orders_enabled"] is not False or report["paper_only"] is not True
             or report["live_trading_approved"] is not False or report["symbol"] != "BTCUSDT"):
@@ -100,6 +101,14 @@ def frame(report, *, events=()):
                 # Independent evidence is optional. Never reuse an older ledger.
                 continue
     source = "CSV" if state == "HISTORY" else "BYBIT"
+    # Only a journal-derived policy may enter the control roles. A missing
+    # ledger must remain missing; policy settings cannot serve as evidence.
+    if policy is not None:
+        validate_policy(policy)
+        if state == "CURRENT" and policy["effective_ms"] > asof:
+            raise ValueError("RISK_REPORT_STALE")
+        if "risk" in inputs:
+            inputs["risk"]["policy"] = policy
     # Project only a completed earlier committee's verdict for MEMORY. Never
     # disclose questions, identifiers of accounts, or a current peer's analysis.
     memory = []

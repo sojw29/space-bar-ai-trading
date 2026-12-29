@@ -25,3 +25,7 @@ PYTHONPATH=.:tests python -m unittest test_paper_room_delayed test_paper_room_ba
   test_paper_room_forward_votes.ForwardVotesTests.test_restart_and_retries_leave_unique_immutable_forecasts \
   test_paper_room_forward_votes.ForwardVotesTests.test_no_early_scoring_and_fixed_nonoverlapping_grid
 ```
+
+## 연구 회의와의 경계
+
+개인 위험 한도는 연구용 모의 진입 비용과 수량을 검토한다. 기존 관측 원장의 잔고, 비용과 한도를 읽어 원장 검증 후 개인 제한을 추가한다. 연구팀의 정지·재개는 공개 시세 수집과 독립 모의 원장의 기존 관측을 중단하지 않는다. 재개 여부와 관계없이 연구 결과의 `orders_enabled`와 `used_for_book`은 false다. 기존 주문과 신규 회의의 연결은 [출시 조건 08·10](RELEASE_CHECKLIST.md)에서 별도로 검증한다.

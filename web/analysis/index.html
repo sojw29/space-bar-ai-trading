@@ -310,6 +310,25 @@
   <div id="desk-body">
     <div id="desk-meta"></div>
     <p id="desk-notice" role="status"></p>
+    <div id="team-risk" aria-label="SHIELD 연구 위험 관리" role="group" hidden>
+      <div class="desk-heading">
+        <div><b id="risk-status" role="status"></b><small id="risk-effective"></small></div>
+        <button id="risk-stop" disabled>긴급 정지</button>
+        <button id="risk-resume" hidden disabled>검증 후 재개</button>
+      </div>
+      <p id="risk-note"></p>
+      <details id="risk-panel">
+        <summary>위험 한도와 변경 이력</summary>
+        <p>15명 연구팀의 신규 모의 진입 검토에만 적용합니다. 독립 관측 원장과 실제 주문에는 영향이 없습니다.</p>
+        <form id="risk-form" autocomplete="off">
+          <small>단위는 %이며 0.01부터 각 기본 한도까지 입력할 수 있습니다.</small>
+          <div id="risk-limits"></div>
+          <button id="risk-set" disabled>한도 저장</button>
+        </form>
+        <b>최근 변경 이력 · 최대 20건</b>
+        <ol id="risk-history"></ol>
+      </details>
+    </div>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
       <button id="desk-retry">다시 확인</button>

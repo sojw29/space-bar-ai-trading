@@ -23,6 +23,7 @@ from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_desk_evidence import inspect_market
 from agents.analysis_desk_store import DeskStore
+from agents.analysis_risk_policy import ReleaseDenied
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
@@ -1081,16 +1082,23 @@ def handler(research, accounts=None, *, three_dir=None):
                 content = json.dumps(result,allow_nan=False,ensure_ascii=False).encode()
             except (PermissionError,CookieError):
                 return self.reply(403)
+            except ReleaseDenied as exc:
+                content = json.dumps(dict(reason=str(exc), checks=exc.checks, recorded=exc.recorded)).encode()
+                return self.reply(400, content, "application/json")
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
                     "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
                     "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID",
                     "RESEARCH_REQUIRED", "RESEARCH_REPLAY_MISMATCH", "RESEARCH_PAUSED",
-                    "RESEARCH_FINISHED", "RESEARCH_LIMIT", "RESEARCH_UNCHANGED"
+                    "RESEARCH_FINISHED", "RESEARCH_LIMIT", "RESEARCH_UNCHANGED",
+                    "RISK_INVALID", "RISK_UNCHANGED", "RISK_RESUME_BLOCKED",
+                    "RISK_RESEARCH_STALE", "RISK_REPORT_STALE", "RESEARCH_LEDGER_CHANGED"
                 ):
                     return self.reply(400, json.dumps({"reason": str(exc)}).encode(), "application/json")
                 return self.reply(400)
             except OverflowError as exc:
+                if self.path == "/api/desk" and str(exc) == "TEAM_CAPACITY":
+                    return self.reply(409, b'{"reason":"TEAM_CAPACITY"}', "application/json")
                 if self.path == "/api/desk" and str(exc) == "RESEARCH_BUSY":
                     return self.reply(409, b'{"reason":"RESEARCH_BUSY"}', "application/json")
                 return self.reply(409)

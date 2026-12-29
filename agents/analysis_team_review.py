@@ -6,6 +6,7 @@ never the wall clock when a historical committee is read again.
 """
 import re
 
+from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team import Agent, _validated, unavailable
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -86,18 +87,33 @@ def _decision(rows, votes, conflicts):
     risk, executor = rows["SHIELD"], rows["EXECUTOR"]
     if risk["status"] == "ERROR":
         return "HALTED", f"SHIELD 계산이 실패해 신규 모의 진입을 중지합니다. {risk['summary']}"
+    # Historical rounds have no override metadata. For a configured owner,
+    # both independent checks must use exactly the same effective limits.
+    checks = risk["metrics"]
+    other = executor["metrics"]
+    keys = {"policy_version", "policy_effective_ms", "policy_halted", "limits"}
+    if keys.intersection(checks) or keys.intersection(other):
+        try:
+            for metrics in (checks, other):
+                validate_policy(dict(version=metrics["policy_version"], effective_ms=metrics["policy_effective_ms"],
+                                     halted=metrics["policy_halted"], limits=metrics["limits"]))
+            if checks["policy_effective_ms"] > risk["asof_ms"] or any(checks[k] != other[k] for k in keys):
+                raise ValueError("POLICY_MISMATCH")
+        except (KeyError, ValueError):
+            return "HALTED", "SHIELD와 EXECUTOR가 적용한 위험 설정과 적용 시각을 검증할 수 없습니다."
+        if checks["policy_halted"]:
+            return "HALTED", "관리자 긴급 정지로 신규 모의 진입을 중지합니다. 보유분의 보호 청산은 유지합니다."
     if risk["market_status"] != "CURRENT" or risk["asof_ms"] >= risk["close_ms"] + INTERVAL_MS:
         return "INSUFFICIENT", "현재 기준 시각과 일치하는 확정봉과 위험 자료가 필요합니다."
     if (risk["status"] != "OBSERVED" or risk["missing"] or risk["family"] != "RISK"
             or set(risk["input_ids"]) != {"bars", "ledger", "risk"}):
         return "INSUFFICIENT", f"SHIELD의 필수 근거를 확인할 수 없습니다. {risk['summary']}"
-    checks = risk["metrics"]
     reasons = checks.get("reasons")
     if (type(checks.get("veto")) is not bool or not isinstance(reasons, list)
             or checks["veto"] != bool(reasons)):
         return "HALTED", "SHIELD의 거부권과 위험 사유가 일치하지 않아 검토를 중지합니다."
     if checks["veto"]:
-        stop = "DAILY_STOP" in reasons or "DRAWDOWN_HALT" in reasons
+        stop = "DAILY_STOP" in reasons or "DRAWDOWN_HALT" in reasons or "ADMIN_STOP" in reasons
         return ("HALTED" if stop else "RISK_LIMIT"), f"SHIELD 거부권 적용 · {risk['summary']}"
     if executor["status"] == "ERROR":
         return "HALTED", "모의 체결 비용 검증이 실패했습니다."
