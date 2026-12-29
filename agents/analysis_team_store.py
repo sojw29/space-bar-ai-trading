@@ -1,0 +1,164 @@
+"""Private sandbox meeting journal. Hashes detect damage, not a rewritten database."""
+from contextlib import closing
+from hashlib import sha256
+from http.cookies import CookieError, SimpleCookie
+import json
+import re
+import sqlite3
+
+from agents.analysis_accounts import Accounts
+
+
+MAX_EVENTS = 1000
+MAX_EVENT_BYTES = 1024 * 1024
+MAX_TOTAL_BYTES = 32 * MAX_EVENT_BYTES
+REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+KIND = re.compile(r"[A-Z][A-Z_]{0,63}")
+
+
+def _validate_json(value, depth=0):
+    # json.dumps silently converts tuples and non-string keys. Reject lossy
+    # conversions so the event returned now agrees with the one read later.
+    if depth > 48:
+        raise ValueError("TEAM_DATA_DEPTH")
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("TEAM_DATA_KEY")
+            _validate_json(item, depth + 1)
+    elif type(value) is list:
+        for item in value:
+            _validate_json(item, depth + 1)
+    elif value is not None and type(value) not in (str, int, float, bool):
+        raise ValueError("TEAM_DATA_TYPE")
+
+
+def _payload(request_id, kind, data):
+    if (type(request_id) is not str or not REQUEST_ID.fullmatch(request_id)
+            or type(kind) is not str or not KIND.fullmatch(kind) or type(data) is not dict):
+        raise ValueError("TEAM_EVENT_INVALID")
+    _validate_json(data)
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    size = len(raw.encode("utf-8"))
+    if size > MAX_EVENT_BYTES:
+        raise OverflowError("TEAM_EVENT_TOO_LARGE")
+    return raw, size
+
+
+def _digest(previous, seq, request_id, kind, created_ms, raw):
+    # Every header field uses a restricted alphabet, the arbitrary body is last.
+    header = f"{previous}:{seq}:{request_id}:{kind}:{created_ms}:"
+    return sha256((header + raw).encode("utf-8")).hexdigest()
+
+
+def _invalid():
+    return sqlite3.DatabaseError("TEAM_HISTORY_INVALID")
+
+
+class TeamStore:
+    def __init__(self, accounts: Accounts):
+        self.accounts = accounts
+        with accounts._writer() as (db, _):
+            db.execute("""CREATE TABLE IF NOT EXISTS team_events(
+                owner TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL,
+                request_id TEXT NOT NULL, created_ms INTEGER NOT NULL, digest TEXT NOT NULL,
+                PRIMARY KEY(owner,seq), UNIQUE(owner,request_id))""")
+            # The separate head must still match even after truncation to a
+            # perfectly valid prefix (including deletion of all event rows).
+            db.execute("""CREATE TABLE IF NOT EXISTS team_heads(
+                owner TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL, digest TEXT NOT NULL, payload_bytes INTEGER NOT NULL)""")
+
+    def _authorize(self, db, cookie, owner):
+        if type(cookie) is not str or type(owner) is not str:
+            raise PermissionError()
+        try:
+            session = self.accounts.session(cookie)
+        except CookieError:
+            raise PermissionError() from None
+        row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?", (session,)).fetchone()
+        if not row or row[0] != owner:
+            raise PermissionError()
+        self.accounts.session_window(row[1], row[2])
+        return (row[1], row[2]), session
+
+    def _check_private(self, owner, cookie, session, raw):
+        # An accidental copy of the request or an internal error into the
+        # evidence must not become part of downloadable minutes.
+        token = SimpleCookie(cookie)[self.accounts.name].value
+        private = (owner, token, session, str(self.accounts.path), str(self.accounts.path.absolute()))
+        if any(json.dumps(s, ensure_ascii=False)[1:-1] in raw for s in private):
+            raise ValueError("TEAM_PRIVATE_DATA")
+
+    def _verified(self, db, owner, window):
+        previous = sha256(("team-v1:" + owner).encode("utf-8")).hexdigest()
+        last_ms = window[1] * 1000
+        events = []
+        total = 0
+        head = db.execute("SELECT seq,digest,payload_bytes FROM team_heads WHERE owner=?",
+                          (owner,)).fetchone()
+        rows = db.execute("""SELECT seq,kind,data,request_id,created_ms,digest
+                            FROM team_events WHERE owner=? ORDER BY seq""", (owner,))
+        for seq, kind, raw, request_id, stamp, digest in rows:
+            if (type(seq) is not int or seq != len(events) + 1 or seq > MAX_EVENTS
+                    or type(stamp) is not int or stamp < last_ms
+                    or type(raw) is not str or len(raw) > MAX_EVENT_BYTES):
+                raise _invalid()
+            try:
+                data = json.loads(raw)
+                canonical, size = _payload(request_id, kind, data)
+            except (ValueError, OverflowError, RecursionError):
+                raise _invalid() from None
+            total += size
+            if (canonical != raw or total > MAX_TOTAL_BYTES
+                    or digest != _digest(previous, seq, request_id, kind, stamp, raw)):
+                raise _invalid()
+            events.append(dict(seq=seq, kind=kind, data=data, request_id=request_id,
+                               created_ms=stamp, digest=digest))
+            previous, last_ms = digest, stamp
+        if head != ((len(events), previous, total) if events else None):
+            raise _invalid()
+        # Recheck after decoding. Never authorize an expired session, accept
+        # future observations or move the journal back in time.
+        now = int(self.accounts.clock() * 1000)
+        if now < last_ms:
+            raise sqlite3.DatabaseError("TEAM_CLOCK_ROLLBACK")
+        self.accounts.session_window(*window)
+        return events, previous, total, now
+
+    def read(self, cookie, owner):
+        uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
+            window, _ = self._authorize(db, cookie, owner)
+            return self._verified(db, owner, window)[0]
+
+    def append(self, cookie, owner, *, expected: int, request_id: str, kind: str, data: dict):
+        """Compare against the last observed seq. Exact retries return the original event."""
+        with self.accounts._writer() as (db, _):
+            window, session = self._authorize(db, cookie, owner)
+            if type(expected) is not int or expected < 0:
+                raise ValueError("TEAM_EXPECTED_INVALID")
+            raw, size = _payload(request_id, kind, data)
+            self._check_private(owner, cookie, session, raw)
+            events, previous, total, now = self._verified(db, owner, window)
+            for event in events:
+                if event["request_id"] == request_id:
+                    if event["kind"] != kind or _payload(request_id, kind, event["data"])[0] != raw:
+                        raise OverflowError("TEAM_REQUEST_CONFLICT")
+                    return event
+            if expected != len(events):
+                raise OverflowError("TEAM_VERSION_CONFLICT")
+            if expected >= MAX_EVENTS or total + size > MAX_TOTAL_BYTES:
+                raise OverflowError("TEAM_CAPACITY")
+            seq = expected + 1
+            digest = _digest(previous, seq, request_id, kind, now, raw)
+            db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)
+                          VALUES(?,?,?,?,?,?,?)""", (owner, seq, kind, raw, request_id, now, digest))
+            db.execute("""INSERT INTO team_heads(owner,seq,digest,payload_bytes) VALUES(?,?,?,?)
+                          ON CONFLICT(owner) DO UPDATE SET seq=excluded.seq,digest=excluded.digest,
+                          payload_bytes=excluded.payload_bytes""", (owner, seq, digest, total + size))
+            self.accounts.session_window(*window)
+            return dict(seq=seq, kind=kind, data=json.loads(raw), request_id=request_id,
+                        created_ms=now, digest=digest)

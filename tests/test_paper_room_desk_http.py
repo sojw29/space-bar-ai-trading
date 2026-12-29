@@ -1,0 +1,168 @@
+"""Loopback HTTP integration for the private desk. No external data providers."""
+from contextlib import closing, contextmanager, redirect_stderr
+from datetime import datetime, timezone
+from http.client import HTTPConnection
+from io import StringIO
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+
+from agents.analysis_accounts import Accounts, SESSION_TTL
+from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
+from agents.analysis_desk_evidence import NAMES
+if __package__:
+    from .test_paper_room import candles
+else:
+    from test_paper_room import candles
+
+
+class DeskHTTPTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.market = market_view(candles(200))
+        self.now = self.market["close_ms"] / 1000 + 2
+        self.accounts = Accounts(Path(temp.name), "https://preview.example", clock=lambda: self.now)
+        self.status = "HISTORY"
+        self.access = StringIO()
+        self.enterContext(redirect_stderr(self.access))
+        self.address = self.enterContext(self.server(self.accounts))
+        data, headers = self.request(200, {"action": "create"}, path="/api/sandbox")
+        self.cookie = headers["Set-Cookie"].split(";")[0]
+        self.owner = data["id"]
+        self.ask = dict(action="ask", owner=self.owner, expected=0, request_id="a"*32,
+                        agent="ATLAS", source="CSV", close_ms=self.market["close_ms"],
+                        question="나만의 질문 721104, 추세 판단 근거는?")
+
+    def report(self):
+        return dict(**SAFETY, symbol="BTCUSDT", market=self.market, status=self.status,
+                    source="CSV", asof=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                    observations={}, trials_path="/api/trials/fixture")
+
+    @contextmanager
+    def server(self, accounts):
+        with WorkspaceServer(("127.0.0.1", 0), handler(self, accounts)) as server:
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+            worker.start()
+            try:
+                yield server.server_address
+            finally:
+                server.shutdown()
+                worker.join(3)
+
+    def request(self, status, payload=None, *, method="POST", path="/api/desk",
+                headers=None, extra=(), address=None):
+        body = payload if type(payload) is bytes else json.dumps(payload, ensure_ascii=False).encode()
+        fields = {"Origin": self.accounts.origin, "Content-Type": "application/json",
+                  "Content-Length": str(len(body)), "Sec-Fetch-Site": "same-origin"}
+        if method != "POST":
+            fields = {}
+            body = None
+        if hasattr(self, "cookie"):
+            fields["Cookie"] = self.cookie
+        fields.update(headers or {})
+        with closing(HTTPConnection(*(address or self.address), timeout=5)) as client:
+            client.putrequest(method, path)
+            for key, value in (*fields.items(), *extra):
+                if value is not None:
+                    client.putheader(key, value)
+            client.endheaders(body)
+            response = client.getresponse()
+            raw = response.read()
+            self.assertEqual(response.status, status, raw[:100])
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertEqual(response.getheader("Cross-Origin-Resource-Policy"), "same-origin")
+            self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+            self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
+            if path != "/api/sandbox":
+                self.assertIsNone(response.getheader("Set-Cookie"))
+            if path == "/api/desk":
+                self.assertIsNone(response.getheader("Content-Encoding"))
+            if status not in (200, 400):
+                self.assertEqual(raw, b"")
+            return json.loads(raw) if raw else None, response.headers
+
+    def test_authenticated_roundtrip_cannot_leak_to_get_or_other_account(self):
+        data, _ = self.request(200, self.ask, headers={"Accept-Encoding": "gzip, br"})
+        self.assertEqual(data["owner"], self.owner)
+        self.assertEqual(data["events"][0]["data"]["question"], self.ask["question"])
+        self.assertEqual(self.request(200, {"action": "view"})[0], data)
+        self.assertEqual(self.request(200, self.ask)[0], data)
+        self.request(404, method="GET")
+        self.request(404, method="HEAD")
+        self.request(404, method="GET", path="/api/desk?" + self.ask["request_id"])
+        analysis, _ = self.request(200, method="GET", path="/api/analysis")
+        self.assertEqual(set(analysis["desk"]["rows"]), set(NAMES))
+        self.assertEqual(analysis["desk"]["status"], "READY")
+        anonymous, _ = self.request(200, method="GET", path="/api/analysis", headers={"Cookie": None})
+        self.assertEqual(analysis, anonymous)
+        other, token = self.accounts.handle({"action": "create"}, "", None)
+        headers = {"Cookie": token.split(";")[0]}
+        self.request(403, self.ask, headers=headers)
+        view, _ = self.request(200, {"action": "view"}, headers=headers)
+        self.assertEqual(view["owner"], other["id"])
+        self.assertEqual(view["events"], [])
+        for secret in (self.cookie, self.owner, self.ask["question"], self.ask["request_id"],
+                       data["events"][0]["digest"], str(self.accounts.path)):
+            self.assertNotIn(secret, json.dumps([analysis, view], ensure_ascii=False))
+            self.assertNotIn(secret, self.access.getvalue())
+
+    def test_no_session_invalid_origin_and_duplicate_session_tokens(self):
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        for fields in ({"Cookie": None}, {"Cookie": "x=not-a-session"}, {"Origin": None},
+                       {"Origin": "https://preview.example.invalid"}, {"Sec-Fetch-Site": "cross-site"},
+                       {"Content-Type": "text/plain"}, {"Transfer-Encoding": "chunked"},
+                       {"Cookie": other + "; " + self.cookie}, {"Cookie": self.cookie + "; " + other}):
+            with self.subTest(fields=tuple(fields)):
+                self.request(403, self.ask, headers=fields)
+        for key, value in (("Origin", self.accounts.origin), ("Content-Type", "application/json"),
+                           ("Sec-Fetch-Site", "cross-site"), ("Cookie", other)):
+            self.request(403, self.ask, extra=[(key, value)])
+        view, _ = self.request(200, {"action": "view"}, headers={"Cookie": "theme=dark; " + self.cookie})
+        self.assertEqual(view["version"], 0)
+        with self.server(None) as address:
+            self.request(405, self.ask, address=address)
+
+    def test_json_validation_payload_limits_and_field_injection(self):
+        self.request(413, b"x"*513)
+        self.request(413, self.ask, extra=[("Content-Length", "0")])
+        for bad in (b"\xff", b"{}", b"{", b"[]", b'{"action":"submit","action":"view"}',
+                    b'{"action":"ask","act\\u0069on":"view"}', dict(self.ask, decision="LONG"),
+                    dict(self.ask, rows={}), dict(self.ask, expected=True)):
+            data, _ = self.request(400, bad)
+            self.assertIsNone(data)
+        invalid, _ = self.request(400, dict(self.ask, question="가"*81))
+        self.assertEqual(invalid, {"reason": "DESK_QUESTION_INVALID"})
+        data, _ = self.request(200, dict(self.ask, question="가"*80))
+        self.assertEqual(data["version"], 1)
+
+    def test_stale_requests_and_changed_market_do_not_mutate_history(self):
+        data, _ = self.request(200, self.ask)
+        self.request(409, dict(self.ask, question="다른 내용"))
+        self.request(409, dict(self.ask, request_id="b"*32))
+        request = dict(self.ask, request_id="b"*32, expected=1)
+        changed, _ = self.request(400, dict(request, close_ms=1))
+        self.assertEqual(changed, {"reason": "DESK_MARKET_CHANGED"})
+        missing, _ = self.request(400, {**self.ask, "action": "view"})
+        self.assertIsNone(missing)
+        self.status = "DELAYED"
+        delayed, _ = self.request(400, request)
+        self.assertEqual(delayed, {"reason": "DESK_DELAYED"})
+        self.assertEqual(self.request(200, {"action": "view"})[0], data)
+        self.now += SESSION_TTL
+        self.request(403, {"action": "view"})
+        self.request(403, self.ask)
+
+    def test_tampered_journal_fails_closed_without_disclosing_internal_errors(self):
+        self.request(200, self.ask)
+        with closing(sqlite3.connect(self.accounts.path)) as db, db:
+            db.execute("UPDATE team_events SET data='{}'")
+        self.request(503, {"action": "view"})
+        self.request(503, self.ask)
+        analysis, _ = self.request(200, method="GET", path="/api/analysis")
+        self.assertEqual(analysis["desk"]["status"], "READY")
+        for secret in (self.ask["question"], self.owner, self.cookie, "TEAM_HISTORY", str(self.accounts.path)):
+            self.assertNotIn(secret, self.access.getvalue())

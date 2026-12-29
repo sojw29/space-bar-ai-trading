@@ -1,5 +1,16 @@
 # SPACE BAR AI TRADING
 
+## 비공개 트레이딩룸
+
+[비공개 분석 앱](docs/analysis_workspace.md)에서 **분석가 회의 → 이름 → 상세 분석 · 질문**을 선택한다.
+3D 룸에서는 책상 선택 후 같은 화면을 열 수 있다. COMMANDER는 최종 판단을 담당한다.
+기존 6개 규칙 판단은 별도 AI 모델이 만료돼도 사용할 수 있다.
+
+보관함이 활성화된 서버에서 체험 계정으로 로그인하면 개별·전체 분석, 질문, 회의 소집,
+추가 분석과 최종 의견을 자동 저장한다. 질문은 80자 이내의 규칙 기반 처리이며 체험 기록은
+계정 생성 7일 후 만료된다. [회의 절차](docs/MEETING_ENGINE.md)와
+[검증 현황](docs/MASTER_PROGRESS.md)을 참고한다. 이 명령은 주문을 만들지 않는다.
+
 A local-first, read-only multi-agent crypto market **research prototype** with historical BTC 5-minute candles, a browser dashboard, and an optional Three.js 3D research office. **Not a live trading bot**: no broker orders, private exchange accounts, or demonstrated investment returns.
 
 ## Easy start on Windows (V58)

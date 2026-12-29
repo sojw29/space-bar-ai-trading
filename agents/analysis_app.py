@@ -21,6 +21,8 @@ from time import monotonic
 
 from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
+from agents.analysis_desk_evidence import inspect_market
+from agents.analysis_desk_store import DeskStore
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
@@ -66,6 +68,8 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/desk.js": ("desk.js", "text/javascript"),
+    "/desk.css": ("desk.css", "text/css"),
     "/office.js": ("office.js", "text/javascript"),
     "/office_scene.js": ("../office_scene.js", "text/javascript"),
     "/account.js": ("account.js", "text/javascript"),
@@ -292,6 +296,7 @@ class Research:
                 if self.history.get(stamp, row) != row or self.training.get(stamp, row) != row:
                     raise ValueError("EVALUATION_HISTORY_CONFLICT")
         self.archive = market_view(history)
+        self.archive_checked = clock().isoformat()
         self.trials = [simulation(history, stress) for stress in (False, True)]
         # Both cost settings are assessed together. Keep a single copy under
         # the same digest as the two replays, never on the polling path.
@@ -909,8 +914,28 @@ def _analysis_response(report, requested):
     return json.dumps(report, allow_nan=False, separators=(",", ":")).encode(), version
 
 
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("DUPLICATE_REQUEST_FIELD")
+    return result
+
+
+def desk_summary(report, archive_checked):
+    """Only public evidence belongs in a shared GET response."""
+    market = report["market"]
+    checked = archive_checked if report["status"] == "HISTORY" else market.get("checked")
+    try:
+        rows = inspect_market(market)
+    except (ValueError, ArithmeticError, KeyError, TypeError, IndexError):
+        # A display audit failure must not suppress chart recovery or the original minutes.
+        return dict(status="ERROR", rows={}, checked=None)
+    return dict(status="READY", rows=rows, checked=checked)
+
+
 def handler(research, accounts=None, *, three_dir=None):
     three = three_assets(three_dir) if three_dir else {}
+    private = DeskStore(accounts) if accounts is not None else None
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.
     files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
@@ -954,7 +979,7 @@ def handler(research, accounts=None, *, three_dir=None):
         def log_request(self, code="-", size="-"):
             method = self.command if self.command in ("GET", "HEAD", "POST") else "OTHER"
             path = getattr(self, "path", "")
-            if path in ("/api/analysis", "/api/sandbox"):
+            if path in ("/api/analysis", "/api/sandbox", "/api/desk"):
                 route = path[5:]
             elif path in files:
                 route = "trials" if path.startswith("/api/trials/") else "asset"
@@ -967,8 +992,11 @@ def handler(research, accounts=None, *, three_dir=None):
             # arguments or network exception messages into the access log.
             self.log_message("Request interrupted")
 
-        def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None, ballots=None):
+        def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None, ballots=None,
+                  location=None):
             self.send_response(code)
+            if location:
+                self.send_header("Location", location)
             if code == 200 and self.command == "HEAD" and self.path == "/":
                 self.send_header("X-Space-Bar-Workspace", "1")
             if encoding or code == 406:
@@ -992,6 +1020,8 @@ def handler(research, accounts=None, *, three_dir=None):
                 self.wfile.write(content)
 
         def do_GET(self):
+            if self.path in ("/dashboard", "/office3d"):
+                return self.reply(302, location="/#office" if self.path == "/office3d" and three else "/#home")
             if self.path not in files and self.path != "/api/analysis":
                 return self.reply(404)
             encoding = _response_encoding(self.headers.get_all("Accept-Encoding", []),
@@ -1006,6 +1036,7 @@ def handler(research, accounts=None, *, three_dir=None):
             else:
                 report = dict(research.report(), sandbox=accounts is not None, office=bool(three))
                 report["snapshot_id"] = snapshot_id(snapshot(report))
+                report["desk"] = desk_summary(report, getattr(research, "archive_checked", None))
                 content, version = _analysis_response(report, self.headers.get_all("X-Chart-Ballots"))
                 mime = "application/json"
                 if encoding == "gzip":
@@ -1015,10 +1046,10 @@ def handler(research, accounts=None, *, three_dir=None):
         do_HEAD = do_GET
 
         def do_POST(self):
-            if not accounts or self.path != "/api/sandbox":
+            if not accounts or self.path not in ("/api/sandbox", "/api/desk"):
                 return self.reply(405)
             if (self.headers.get_all("Origin") != [accounts.origin]
-                    or self.headers.get("Sec-Fetch-Site","same-origin") != "same-origin"
+                    or self.headers.get_all("Sec-Fetch-Site", ["same-origin"]) != ["same-origin"]
                     or self.headers.get_all("Content-Type") != ["application/json"]
                     or self.headers.get("Transfer-Encoding") is not None):
                 return self.reply(403)
@@ -1039,12 +1070,23 @@ def handler(research, accounts=None, *, three_dir=None):
             if len(body)!=length:
                 return self.reply(400)
             try:
-                request = json.loads(body.decode("utf-8"))
-                result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
-                content = json.dumps(result,allow_nan=False).encode()
+                request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+                if self.path == "/api/desk":
+                    if len(self.headers.get_all("Cookie", [])) != 1:
+                        return self.reply(403)
+                    result = private.handle(self.headers["Cookie"], request, research.report)
+                    cookie = None
+                else:
+                    result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
+                content = json.dumps(result,allow_nan=False,ensure_ascii=False).encode()
             except (PermissionError,CookieError):
                 return self.reply(403)
-            except (ValueError,RecursionError):
+            except (ValueError,RecursionError) as exc:
+                if self.path == "/api/desk" and str(exc) in (
+                    "DESK_MEETING_OPEN", "DESK_MEETING_REQUIRED", "DESK_MARKET_CHANGED",
+                    "DESK_DELAYED", "DESK_QUESTION_INVALID", "DESK_REPORT_INVALID"
+                ):
+                    return self.reply(400, json.dumps({"reason": str(exc)}).encode(), "application/json")
                 return self.reply(400)
             except OverflowError:
                 return self.reply(409)

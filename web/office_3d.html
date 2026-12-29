@@ -245,6 +245,7 @@ const status=document.getElementById("stage-status");
 const buttons=document.getElementById("agent-buttons");
 const events=new Map();
 let selected="COMMANDER",hasValid=false,sourceMode="unknown";
+let blockedReason="분석 자료를 확인하고 있습니다.";
 let webglContextLost=false,frame=0;
 // Coalesce camera, material and texture changes within the same browser frame.
 function requestRender(){
@@ -542,7 +543,7 @@ function renderInspector(){
  document.getElementById("selected-role").textContent=roles[selected];
  const decision=data?data.decision:"WAIT";
  const target=document.getElementById("selected-decision");target.textContent=decision;target.className=decision;
- document.getElementById("selected-reason").textContent=data?String(data.reason||"근거 없음"):"확인된 분석 없음";
+ document.getElementById("selected-reason").textContent=data?String(data.reason||"근거 없음"):blockedReason;
  document.getElementById("selected-time").textContent=hasValid?lastObserved:"—";
  const ageField=document.getElementById("selected-candle-age");
  if(!data){ageField.textContent="OFFLINE · 검증 데이터 없음";}
@@ -577,8 +578,9 @@ function renderInspector(){
 let lastObserved="—";
 function resetResearch(reason){
  opsRealtime=false;
+ blockedReason=String(reason);
  setOpsField("ops-research","분석 불가 · "+String(reason),"error");
- setOpsField("ops-candle-age","확인된 분석 없음","warn");
+ setOpsField("ops-candle-age","봉 시각 확인 대기","warn");
  resetCommanderConsensus();
  clearMarketWall("분석 연결 종료 / 데이터 무효");
  events.clear();hasValid=false;lastObserved="—";
@@ -643,7 +645,7 @@ function updateOpsClock(){
  document.getElementById("ops-now").textContent=new Date(now).toLocaleString();
  const ageField=document.getElementById("ops-candle-age");
  if(!hasValid||lastObserved==="—"){
-  setOpsField("ops-candle-age","확인된 분석 없음","warn");
+  setOpsField("ops-candle-age","봉 시각 확인 대기","warn");
   return;
  }
  const age=now-Date.parse(lastObserved);
@@ -693,6 +695,19 @@ async function verifyFeedStatus(){
  throw Error("Unknown feed mode or state");
 }
 
+async function agentResponseError(response){
+ // Show only local guidance. Never echo a server message, file name or response body.
+ if(response.status===503){
+  const issue=await response.json().catch(()=>null);
+  switch(issue?.history_status){
+   case "MISSING": return Error("과거 CSV가 없습니다. 서버 실행 시 --history로 BTCUSDT 5분봉 CSV를 지정하세요.");
+   case "UNREADABLE": return Error("과거 CSV를 읽을 수 없습니다. 파일의 읽기 권한을 확인하세요.");
+   case "INVALID": return Error("과거 CSV 검증 실패. timestamp(초) 또는 timestamp_ms(밀리초)와 연속된 BTCUSDT 5분 확정봉 55개 이상을 확인하세요.");
+  }
+ }
+ if(response.status===404)return Error("분석 API가 없습니다. 로컬 연구 서버에서 화면을 여세요.");
+ return Error("연구 API 오류 HTTP "+response.status+" · 서버와 데이터 연결을 확인하세요.");
+}
 let refreshActive=false;
 async function refresh(){
  if(webglContextLost||refreshActive)return;
@@ -702,7 +717,7 @@ async function refresh(){
  try{
   const feedIsLive=await verifyFeedStatus();
   const response=await fetch("/api/v1/agents",{cache:"no-store"});
-  if(!response.ok)throw Error("연구 서버 대기 "+response.status);
+  if(!response.ok)throw await agentResponseError(response);
   const payload=await response.json();
   const verified=verifyEnvelope(payload);
   if(verified.realtime!==feedIsLive)throw Error("Feed/agent provenance mismatch");
@@ -726,7 +741,7 @@ async function refresh(){
   renderInspector();
   await refreshMarketWall(verified);
  }catch(error){
-  resetResearch(error instanceof Error?error.message:"API 오류");
+  resetResearch(error?.constructor===Error?error.message:"연구 서버의 연결과 응답을 확인하세요.");
   setOpsField("ops-feed","연결 확인 실패 / 사용 불가","error");
  }finally{
   opsCheckedAt=Date.now();

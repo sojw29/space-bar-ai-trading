@@ -1,4 +1,5 @@
 import {plot, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
+import {createDesk} from './desk.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -21,6 +22,7 @@ const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" str
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon))
 const role = {ATLAS:'추세',ORBIT:'거래량',ECHO:'돌파',PULSE:'모멘텀',QUANT:'통계 검증',APEX:'리스크'}
 const decision = {LONG:'상승',WAIT:'관망',SHORT:'하락'}
+const desk=createDesk({time,decision,refresh})
 const outcomeLabel = {...decision,WAIT:'중립'}
 const reason = {
   NO_CONSENSUS:'한 방향으로 3표 이상 모이고 반대가 없어야 합니다.',
@@ -661,7 +663,8 @@ function ballotRow(rule,note,models) {
     '" aria-label="'+accessible+'"><span class="analyst-id"><i>'+icon(agent)+'</i><span><b>'+agent+'</b><small>'+
     role[agent]+'</small></span></span><span class="signal '+side+'">'+decision[side]+'</span>'+
     '<span class="model-side '+(model?model.decision:'absent')+'">'+label+'</span></summary>'+
-    '<div class="ballot-detail">'+details.join('')+'</div></details>'
+    '<div class="ballot-detail">'+details.join('')+
+    '<button type="button" class="inspect" data-inspect="'+agent+'">상세 분석 · 질문</button></div></details>'
 }
 
 let homeSnapshot
@@ -690,6 +693,7 @@ function homeBallots() {
   const focus=list.querySelector('summary:focus')?.parentElement.dataset.agent
   const notes=analysisNotes(data.market)
   list.innerHTML=agents.map(v=>ballotRow(v,notes[v.agent],models)).join('')
+  desk.explain(list,reviewMessage(data.market))
   for (const row of list.children) {
     if (row.dataset.agent===selected) row.open=true
     if (row.dataset.agent===focus) row.firstElementChild.focus({preventScroll:true})
@@ -711,7 +715,9 @@ function meeting() {
   const notes=analysisNotes(data.market)
   const rule = '<section><h2>규칙별 근거</h2><p>상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
-  $('meeting').innerHTML=reviewSteps(data.market)+rule+modelReview(data.market)
+  $('meeting').innerHTML='<div class="desk-launch"><button data-inspect="ATLAS" data-tab="compare">7명 분석 비교</button>'+
+    '<button data-inspect="COMMANDER" data-tab="meeting">회의 소집 · 진행 기록</button></div>'+
+    reviewSteps(data.market)+rule+modelReview(data.market)
   if (models) {
     updateModelWindow(document.querySelector('#model-review .model-window'))
     const tracks=$('model-review').querySelectorAll('article')
@@ -2479,6 +2485,7 @@ function setStatusText(id,text) {
 }
 
 function health() {
+  desk.update(data,{lost,checking,fault:chartFault,current:data && currentBar()})
   if (data) {
     previousTick=viewTime()
     nextChange=nextClockChange(previousTick)
@@ -2684,7 +2691,8 @@ async function refresh() {
     checking=false
     lost=true
     health()
-    $('loading').textContent='데이터 확인 실패 · 새로고침으로 다시 시도하세요.'
+    $('loading').textContent=issue?'분석 오류 · '+issue+' 새로고침으로 다시 확인하세요.':
+      '서버 연결 실패 · 비공개 프리뷰와 네트워크를 확인한 뒤 새로고침하세요.'
   } finally {
     clearTimeout(deadline)
     if (request!==controller) return

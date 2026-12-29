@@ -172,6 +172,7 @@ export function attach(current, format, helpers) {
       element('h3','체험 계정 만들기')
       element('p','이메일 없이 체험 코드로 로그인합니다. 세션은 최대 8시간 유지되며 새로 로그인하면 이전 세션이 종료됩니다.')
       element('p','계정 생성 7일 후 접근이 만료됩니다. 서버가 실행 중이면 5분마다, 서버가 다시 시작될 때도 만료된 계정과 회의록, 모의 결제 내역을 삭제합니다.')
+      element('p','분석가 데스크의 분석 요청과 질문도 계정에 저장되며 함께 삭제됩니다. 질문에 비밀번호나 개인정보를 입력하지 마세요.')
       button('체험 계정 생성','create').className='primary'
       element('h3','기존 계정으로 로그인')
       const label=element('label','SPACE BAR 체험 코드')

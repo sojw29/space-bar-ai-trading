@@ -1,0 +1,182 @@
+"""Authenticated, rule-based desk commands for the seven paper-room analysts."""
+from contextlib import closing
+from datetime import datetime
+from http.cookies import CookieError
+import re
+import sqlite3
+
+from agents.analysis_desk_evidence import NAMES, discussion, run
+from agents.analysis_team_store import REQUEST_ID, TeamStore
+from agents.paper_room_timing import slot_ms
+
+
+ACTIONS = ("run", "ask", "convene", "submit")
+KINDS = tuple(action.upper() for action in ACTIONS)
+FIELDS = {"action", "owner", "expected", "request_id", "agent", "close_ms", "source"}
+
+
+def _validate(body):
+    if type(body) is not dict or type(body.get("action")) is not str:
+        raise ValueError("DESK_REQUEST_INVALID")
+    action = body["action"]
+    if action == "view" and set(body) == {"action"}:
+        return
+    if (action not in ACTIONS or set(body) != (FIELDS | {"question"} if action == "ask" else FIELDS)
+            or type(body["owner"]) is not str or type(body["request_id"]) is not str
+            or not REQUEST_ID.fullmatch(body["request_id"])
+            or type(body["expected"]) is not int or body["expected"] < 0
+            or type(body["close_ms"]) is not int or not 0 < body["close_ms"] < 2**53
+            or body["source"] not in ("CSV", "BYBIT") or body["agent"] not in (*NAMES, "ALL")
+            or (action in ("convene", "submit") and body["agent"] != "ALL")):
+        raise ValueError("DESK_REQUEST_INVALID")
+    if action == "ask":
+        question = body["question"]
+        if (body["agent"] == "ALL" or type(question) is not str or not question.strip()
+                or len(question) > 80 or not question.isprintable() or "<" in question or ">" in question):
+            raise ValueError("DESK_QUESTION_INVALID")
+
+
+def _active(events):
+    for event in reversed(events):
+        if event["kind"] == "SUBMIT":
+            return None
+        if event["kind"] == "CONVENE":
+            return {key: event["data"][key] for key in ("meeting_id", "source", "close_ms")}
+    return None
+
+
+def _retry(body, events):
+    # Do not rerun research on a transport retry. The clock, market or even
+    # the active meeting may have changed since the original commit.
+    for event in reversed(events):
+        if event["request_id"] == body["request_id"]:
+            if (event["kind"] == body["action"].upper() and event["seq"] == body["expected"] + 1
+                    and all(event["data"].get(k) == body.get(k)
+                            for k in ("agent", "source", "close_ms", "question"))):
+                return True
+            raise OverflowError("TEAM_REQUEST_CONFLICT")
+    if len(events) != body["expected"]:
+        raise OverflowError("TEAM_VERSION_CONFLICT")
+    return False
+
+
+def _market(report, body):
+    if type(report) is not dict or report.get("status") not in ("CURRENT", "HISTORY", "DELAYED"):
+        raise ValueError("DESK_REPORT_INVALID")
+    if report["status"] == "DELAYED":
+        raise ValueError("DESK_DELAYED")
+    market = report.get("market")
+    if (report.get("symbol") != "BTCUSDT" or report.get("source") not in ("CSV", "BYBIT")
+            or report.get("paper_only") is not True or report.get("orders_enabled") is not False
+            or report.get("live_trading_approved", False) is not False
+            or type(market) is not dict or type(market.get("bars")) is not list
+            or type(market.get("close_ms")) is not int
+            or type(report.get("asof")) is not str):
+        raise ValueError("DESK_REPORT_INVALID")
+    # The public workspace can still be displaying the CSV archive while
+    # waiting for its first public close. It must never be labelled live.
+    history = report["status"] == "HISTORY"
+    source = "CSV" if history else report["source"]
+    if source != body["source"] or market["close_ms"] != body["close_ms"]:
+        raise ValueError("DESK_MARKET_CHANGED")
+    try:
+        slot = slot_ms(datetime.fromisoformat(report["asof"]))
+    except (ValueError, OverflowError):
+        raise ValueError("DESK_REPORT_INVALID") from None
+    if slot < market["close_ms"] or (not history and (source != "BYBIT" or slot != market["close_ms"])):
+        raise ValueError("DESK_REPORT_INVALID")
+    return market
+
+
+def _answer(row, question):
+    """Match bounded topics to evidence fields, without executing the text."""
+    parts = [f'{row["agent"]} 규칙 기반 답변 · {row["decision"]} · {row["result"]}']
+    for words, field in (
+        (("근거", "왜", "이유", "판단"), "evidence"),
+        (("반대", "반박", "반례", "약점"), "counter"),
+        (("위험", "리스크", "거부"), "risk"),
+        (("무효", "변경", "조건", "바뀌", "재검토"), "invalid_if"),
+        (("역할", "업무", "담당"), "task"),
+    ):
+        if any(word in question for word in words):
+            parts.append(row[field])
+    if any(word in question for word in ("계산", "지표", "수치", "값", "데이터")):
+        metrics = ", ".join(f"{key} {value}" for key, value in row["metrics"].items())
+        parts.append(metrics or "확인 가능한 지표가 없습니다.")
+    if len(parts) == 1:
+        parts.extend((row["evidence"], "근거, 지표, 반대 의견, 위험, 무효 조건을 질문할 수 있습니다."))
+    return " ".join(parts)
+
+
+def _analyze(body, report, active):
+    market = _market(report, body)
+    action, agent = body["action"], body["agent"]
+    same = active and all(active[k] == body[k] for k in ("close_ms", "source"))
+    meeting_id = active["meeting_id"] if same else None
+    if action == "convene":
+        if same:
+            raise ValueError("DESK_MEETING_OPEN")
+        meeting_id = body["request_id"]
+    if action == "submit" and not same:
+        raise ValueError("DESK_MEETING_REQUIRED")
+
+    # A re-run in committee must update the objections and COMMANDER's
+    # conclusion from one fresh snapshot, without combining old peer rows.
+    committee = action in ("convene", "submit") or (action == "run" and same)
+    rows = run(market, "ALL") if committee or agent == "ALL" else {agent: run(market, agent)}
+    question = body.get("question")
+    return dict(agent=agent, source=body["source"], close_ms=market["close_ms"], symbol=report["symbol"],
+                asof=report["asof"], status=report["status"], rows=rows, meeting_id=meeting_id,
+                discussion=discussion(rows) if committee else [], question=question,
+                answer=_answer(rows[agent], question) if action == "ask" else None)
+
+
+class DeskStore:
+    def __init__(self, accounts):
+        self.accounts = accounts
+        self.journal = TeamStore(accounts)
+
+    def _session(self, cookie):
+        # Resolve the owner for a cookie-only view. Never create a session,
+        # touch the archive or renew a cookie. TeamStore rechecks authorization
+        # inside its read snapshot and again inside the write transaction.
+        # SimpleCookie otherwise takes the last of two session tokens in
+        # one header. Never resolve an ambiguous request to either account.
+        key = rf"(?:^|[;\s]){re.escape(self.accounts.name)}\s*="
+        if type(cookie) is not str or len(re.findall(key, cookie)) != 1:
+            raise PermissionError()
+        try:
+            session = self.accounts.session(cookie)
+        except CookieError:
+            raise PermissionError() from None
+        uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?", (session,)).fetchone()
+        if not row:
+            raise PermissionError()
+        return row
+
+    def handle(self, cookie, body, report):
+        _validate(body)
+        owner, expires, created = self._session(cookie)
+        if body.get("owner", owner) != owner:
+            raise PermissionError()
+        events = self.journal.read(cookie, owner)
+        if body["action"] != "view" and not _retry(body, events):
+            data = _analyze(body, report(), _active(events))
+            try:
+                event = self.journal.append(cookie, owner, expected=body["expected"],
+                                            request_id=body["request_id"], kind=body["action"].upper(),
+                                            data=data)
+            except OverflowError:
+                # Simultaneous identical requests can have different report
+                # timestamps. Only the already committed command may win.
+                events = self.journal.read(cookie, owner)
+                if not _retry(body, events):
+                    raise
+            else:
+                events.append(event)
+        desk = [e for e in events if e["kind"] in KINDS]
+        return dict(owner=owner, version=len(events), total=len(desk), events=desk[-30:],
+                    active=_active(desk), paper_only=True, orders_enabled=False,
+                    **self.accounts.session_window(expires, created))

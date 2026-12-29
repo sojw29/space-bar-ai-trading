@@ -235,6 +235,7 @@ const roomNodes=new Map();
 let latestEvents=new Map();
 let latestCandle="—";
 let lastFailure=true;
+let blockedReason="";
 let selectedAgent="COMMANDER";
 let isLiveTransport=false;
 let officePhase="WAITING";
@@ -354,7 +355,7 @@ function renderInspector(){
   String(Math.round(event.confidence*100))+" / 100 (주관적 점수)":"제공되지 않음";
  document.getElementById("inspector-time").textContent=event?latestCandle:"—";
  document.getElementById("inspector-connection").textContent=event?(isLiveTransport?"공개 시장 스트림":"과거 CSV 데이터"):"연결 끊김 / 대기";
- document.getElementById("inspector-reason").textContent=event?String(event.reason||"판단 근거 없음"):"분석 결과를 표시할 수 없습니다.";
+ document.getElementById("inspector-reason").textContent=event?String(event.reason||"판단 근거 없음"):blockedReason||"분석 자료를 확인하고 있습니다.";
  document.getElementById("inspector-votes").textContent=
   event&&selectedAgent==="COMMANDER"?
   "찬성 집계 · LONG "+event.long_votes+" / SHORT "+event.short_votes:"";
@@ -474,6 +475,19 @@ async function refreshAnalytics(){
     "최근 최대 500개 기록만 분석 · 전체 기간 성과 아님";
  }catch(error){reset("기록을 확인할 수 없습니다: "+error.message);}
 }
+async function agentResponseError(response){
+ // Show only local guidance. Never echo a server message, file name or response body.
+ if(response.status===503){
+  const issue=await response.json().catch(()=>null);
+  switch(issue?.history_status){
+   case "MISSING": return Error("과거 CSV가 없습니다. 서버 실행 시 --history로 BTCUSDT 5분봉 CSV를 지정하세요.");
+   case "UNREADABLE": return Error("과거 CSV를 읽을 수 없습니다. 파일의 읽기 권한을 확인하세요.");
+   case "INVALID": return Error("과거 CSV 검증 실패. timestamp(초) 또는 timestamp_ms(밀리초)와 연속된 BTCUSDT 5분 확정봉 55개 이상을 확인하세요.");
+  }
+ }
+ if(response.status===404)return Error("분석 API가 없습니다. 로컬 연구 서버에서 화면을 여세요.");
+ return Error("연구 API 오류 HTTP "+response.status+" · 서버와 데이터 연결을 확인하세요.");
+}
 let marketRefreshPending=false;
 async function refresh(){
  if(marketRefreshPending)return;
@@ -483,7 +497,7 @@ async function refresh(){
  setOfficePhase("FETCHING","공개/과거 데이터 API 응답 대기 · 신호 계산 중이라는 의미 아님");
  try{
   const response=await fetch("/api/v1/agents",{cache:"no-store",signal:controller.signal});
-  if(!response.ok)throw Error("HTTP "+response.status);
+  if(!response.ok)throw await agentResponseError(response);
   const data=await response.json();
   if(data.orders_enabled!==false||data.paper_only!==true||typeof data.realtime!=="boolean"||data.live_trading_approved!==false)throw Error("안전 플래그 검증 실패");
   const envelope=data.events;
@@ -517,6 +531,7 @@ async function refresh(){
   latestCandle=envelope.observed_candle_utc;
   updateTenRoleMarketFeed(envelope,data.realtime,ageMinutes);
   lastFailure=false;
+  blockedReason="";
   isLiveTransport=data.realtime;
   latestValidObservation=envelope.observed_candle_utc;
   renderInspector();
@@ -532,12 +547,15 @@ async function refresh(){
    "과거 CSV 스냅샷 표시 · 실시간 추론 아님");
   setOfficePhase("WAITING","마지막 관측: "+latestValidObservation+" · 30초마다 갱신 확인");
  }catch(error){
-  document.getElementById("status").textContent="데이터를 표시할 수 없습니다: "+error.message;
+  blockedReason=error?.constructor===Error?error.message:"연구 서버의 연결과 응답을 확인하세요.";
+  document.getElementById("status").textContent="데이터를 표시할 수 없습니다 · "+blockedReason;
+  document.getElementById("candle").textContent="마지막 완료 캔들 확인 대기";
   document.getElementById("decision").textContent="WAIT";
   document.getElementById("decision").className="value WAIT";
   let feedState="연결 오류";
-  try{const stateResponse=await fetch("/api/v1/feed",{cache:"no-store"});
+  try{const stateResponse=await fetch("/api/v1/feed",{cache:"no-store",signal:controller.signal});
    if(stateResponse.ok){const feedInfo=await stateResponse.json();
+    if(feedInfo.state==="HISTORICAL")feedState="과거 CSV 확인 필요";
     if(feedInfo.mode==="public_market_data_research")feedState="공개 스트림 · "+String(feedInfo.state||"대기");}}
   catch(_){}
   document.getElementById("feed-state").textContent=feedState;
@@ -556,7 +574,7 @@ async function refresh(){
   isLiveTransport=false;
   renderInspector();
   renderSpotlight();
-  setOfficePhase("BLOCKED","사용 가능한 새 분석 결과 없음 · "+error.message);
+  setOfficePhase("BLOCKED",blockedReason);
  }finally{
   clearTimeout(timeout);
   marketRefreshPending=false;

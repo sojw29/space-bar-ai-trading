@@ -9,6 +9,7 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/desk.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -108,7 +109,11 @@
         <div id="votes"></div>
         <div class="ballot-columns ballot-head" aria-hidden="true"><span>분석가별 근거</span><span>규칙</span><span>AI</span></div>
         <div id="agents"></div>
-        <p id="ballot-note">AI 의견은 모의매매에 반영하지 않습니다. ‘—’는 해당 AI 모델이 없다는 뜻입니다.</p>
+        <div class="desk-launch">
+          <button type="button" data-inspect="COMMANDER">COMMANDER · 최종 판단</button>
+          <button type="button" data-inspect="ATLAS" data-tab="meeting">회의 소집</button>
+        </div>
+        <p id="ballot-note">규칙 분석 6건과 최종 판단은 별도 AI 모델 없이도 확인할 수 있습니다. AI 열의 ‘—’는 규칙 전용입니다. AI 의견은 모의매매에 반영하지 않습니다.</p>
       </section>
       <section id="observation-panel" hidden>
         <div class="row"><h2><i data-icon="shield"></i>모의 운용</h2><a href="#paper">모의 원장 <i data-icon="arrow"></i></a></div>
@@ -209,6 +214,7 @@
       <section id="desk">
         <div class="row"><h2><i data-icon="spark"></i>판단 근거</h2><a href="#meeting">회의록 <i data-icon="arrow"></i></a></div>
         <div id="focus-note" aria-live="polite"></div>
+        <button type="button" class="inspect" id="focus-inspect" data-inspect="COMMANDER">상세 분석 · 질문</button>
         <div id="stations" role="group" aria-label="분석가 선택"></div>
         <p>기존 규칙 기반 분석 6개와 거래량·위험 검토 후의 최종 의견입니다. 로컬 AI 검토 결과는 회의록에서 볼 수 있습니다.</p>
       </section>
@@ -284,6 +290,37 @@
   <div class="install-actions">
     <button id="close-guide">닫기</button>
     <button id="install-app" hidden>앱 설치</button>
+  </div>
+</dialog>
+<dialog id="research-desk" aria-labelledby="desk-title">
+  <div class="desk-top">
+    <div><small>BTC / USDT · 5분봉</small><h2 id="desk-title">분석가 데스크</h2></div>
+    <button id="desk-close" aria-label="분석가 데스크 닫기">닫기</button>
+  </div>
+  <div class="desk-tools">
+    <select id="desk-name" aria-label="담당 분석가"></select>
+    <span id="desk-state" role="status"></span>
+  </div>
+  <div id="desk-tabs" role="group" aria-label="분석 보기">
+    <button value="detail">상세</button><button value="compare">비교</button>
+    <button value="meeting">회의</button><button value="history">기록</button>
+  </div>
+  <div id="desk-body">
+    <div id="desk-meta"></div>
+    <p id="desk-notice" role="status"></p>
+    <div id="desk-controls">
+      <button id="desk-login">내 보관함 열기</button>
+      <button id="desk-retry">다시 확인</button>
+      <button id="desk-run">개별 분석 실행</button><button id="desk-all">전체 분석 실행</button>
+      <button id="desk-convene">회의 소집</button><button id="desk-submit">최종 의견 제출</button>
+    </div>
+    <form id="desk-ask">
+      <label for="desk-question">직접 질문 · 규칙 기반</label>
+      <div><input id="desk-question" maxlength="80" autocomplete="off" required placeholder="반대 근거와 위험은?">
+        <button>질문</button></div>
+    </form>
+    <p id="desk-answer" hidden></p>
+    <div id="desk-content"></div>
   </div>
 </dialog>
 <dialog id="sandbox" aria-labelledby="account-heading">

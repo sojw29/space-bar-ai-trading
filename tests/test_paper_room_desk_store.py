@@ -1,0 +1,218 @@
+"""Exercise signed-in desk commands against local closed candles only."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import unittest
+from unittest.mock import Mock
+
+from agents.analysis_accounts import Accounts, SESSION_TTL
+from agents.analysis_app import SAFETY, market_view
+from agents.analysis_desk_evidence import NAMES
+from agents.analysis_desk_store import DeskStore
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+if __package__:
+    from .test_paper_room import candles
+else:
+    from test_paper_room import candles
+
+
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        bars = candles(200)
+        bars[-1]["volume"] = 2000.
+        self.market = market_view(bars)
+        self.close = self.market["close_ms"]
+        self.now = self.close/1000 + 20.125
+        self.accounts = Accounts(Path(folder.name), "https://preview.example", clock=lambda: self.now)
+        user, self.cookie = self.accounts.handle({"action": "create"}, "", None)
+        self.owner = user["id"]
+        self.store = DeskStore(self.accounts)
+
+    def report(self, **changes):
+        result = dict(**SAFETY, symbol="BTCUSDT", source="CSV", status="HISTORY", market=self.market,
+                      asof=datetime.fromtimestamp(self.now, timezone.utc).isoformat())
+        return dict(result, **changes)
+
+    def command(self, action="run", version=0, **changes):
+        body = dict(action=action, agent="ALL", owner=self.owner, source="CSV", close_ms=self.close,
+                    request_id=f"{version:032x}", expected=version)
+        return dict(body, **changes)
+
+    def execute(self, *args, **changes):
+        return self.store.handle(self.cookie, self.command(*args, **changes), self.report)
+
+    def view(self):
+        return self.store.handle(self.cookie, {"action": "view"}, None)
+
+    def test_convene_recalculate_ask_and_submit_without_an_order(self):
+        start = self.execute("convene")
+        first = start["events"][0]
+        meeting = first["request_id"]
+        self.assertEqual(first["kind"], "CONVENE")
+        self.assertEqual(first["created_ms"], int(self.now*1000))
+        self.assertEqual(start["active"], dict(meeting_id=meeting, close_ms=self.close, source="CSV"))
+        self.assertEqual(first["data"]["rows"]["COMMANDER"]["decision"], "LONG")
+        self.assertEqual(start["session_remaining_ms"], SESSION_TTL*1000-125)
+        self.assertEqual(start["session_expires"], int(self.now)+SESSION_TTL)
+        with self.assertRaisesRegex(ValueError, "DESK_MEETING_OPEN"):
+            self.execute("convene", 1)
+
+        # A revised server snapshot must replace the volume confirmation for
+        # committee review, while the first stored opinion remains unchanged.
+        self.now += 1
+        self.market = market_view(candles(200))
+        updated = self.execute("run", 1, agent="ORBIT")["events"][-1]["data"]
+        self.assertEqual(updated["agent"], "ORBIT")
+        self.assertEqual(set(updated["rows"]), set(NAMES))
+        self.assertEqual(updated["rows"]["ORBIT"]["decision"], "WAIT")
+        self.assertTrue(any(turn["target"] == "ORBIT" for turn in updated["discussion"]))
+        question = "왜 판단을 바꿨어? 반대 근거와 위험, 무효 조건, 지표도 알려 줘."
+        asked = self.execute("ask", 2, agent="ORBIT", question=question)["events"][-1]["data"]
+        self.assertEqual(asked["question"], question)
+        self.assertEqual(set(asked["rows"]), {"ORBIT"})
+        row = asked["rows"]["ORBIT"]
+        for key in ("result", "evidence", "counter", "risk", "invalid_if"):
+            self.assertIn(row[key], asked["answer"])
+        self.assertIn("거래량 배수", asked["answer"])
+
+        finish = self.execute("submit", 3)
+        self.assertEqual(finish, self.view())
+        self.assertEqual(finish["events"][0], first)
+        self.assertIsNone(finish["active"])
+        self.assertTrue(finish["paper_only"])
+        self.assertFalse(finish["orders_enabled"])
+        self.assertEqual([e["kind"] for e in finish["events"]], ["CONVENE", "RUN", "ASK", "SUBMIT"])
+        self.assertTrue(all(e["data"]["meeting_id"] == meeting for e in finish["events"]))
+        final = finish["events"][-1]["data"]
+        chair = final["rows"]["COMMANDER"]
+        self.assertEqual(chair["decision"], "WAIT")
+        self.assertIn("거래량", chair["result"])
+        self.assertIn(chair["result"], final["discussion"][-1]["text"])
+        with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
+            self.execute("submit", 4)
+        self.assertEqual(self.view()["version"], 4)
+
+    def test_single_and_organization_runs_are_separate_from_meetings(self):
+        first = self.execute(agent="ATLAS")["events"][0]["data"]
+        self.assertEqual(set(first["rows"]), {"ATLAS"})
+        self.assertEqual(first["discussion"], [])
+        self.assertIsNone(first["meeting_id"])
+        second = self.execute("run", 1)["events"][1]["data"]
+        self.assertEqual(set(second["rows"]), set(NAMES))
+        self.assertFalse(second["discussion"])
+        with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
+            self.execute("submit", 2)
+        self.assertIsNone(self.view()["active"])
+
+    def test_closed_candle_and_venue_scope_are_mandatory(self):
+        # BYBIT may have been enabled but still be displaying the CSV archive.
+        history = self.store.handle(self.cookie, self.command("convene"),
+                                    lambda: self.report(source="BYBIT"))
+        self.assertEqual(history["events"][0]["data"]["source"], "CSV")
+        current = lambda: self.report(status="CURRENT", source="BYBIT")
+        with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
+            self.store.handle(self.cookie, self.command("submit", 1, source="BYBIT"), current)
+        live = self.store.handle(self.cookie, self.command("convene", 1, source="BYBIT"), current)
+        self.assertEqual(live["active"]["source"], "BYBIT")
+        self.now += INTERVAL_MS / 1000
+        self.market = market_view(candles(201))
+        with self.assertRaisesRegex(ValueError, "DESK_MARKET_CHANGED"):
+            self.store.handle(self.cookie, self.command("submit", 2, source="BYBIT"), current)
+        self.close = self.market["close_ms"]
+        with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
+            self.store.handle(self.cookie, self.command("submit", 2, source="BYBIT"), current)
+        self.assertEqual(self.view()["version"], 2)
+
+    def test_delayed_unsafe_or_malformed_reports_do_not_commit(self):
+        body = self.command(source="BYBIT")
+        for change in (dict(status="DELAYED"), dict(status="UNKNOWN"), dict(source="CSV"),
+                       dict(orders_enabled=True), dict(paper_only=False), dict(live_trading_approved=True),
+                       dict(market={"close_ms": self.close}), dict(symbol="ETHUSDT"), dict(asof="invalid"),
+                       dict(asof="2021-12-01T00:00:00"), dict(asof="2020-01-01T00:00:00+00:00"),
+                       dict(asof="2025-01-01T00:00:00+00:00")):
+            report = dict(self.report(status="CURRENT", source="BYBIT"), **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.store.handle(self.cookie, body, lambda: report)
+        self.assertEqual(self.view()["events"], [])
+
+    def test_no_client_computation_or_free_form_commands(self):
+        report = Mock(side_effect=AssertionError("Unexpected market retrieval"))
+        bad = [None, [], {"action": "submit"}, {"action": "view", "owner": self.owner},
+               self.command("ask"), self.command("ask", question="근거는?"), self.command("trade"),
+               self.command("submit", agent="APEX"), self.command("convene", agent="ORBIT")]
+        for change in (dict(rows={}), dict(decision="LONG"), dict(expected=False), dict(expected=-1),
+                       dict(agent="FAKE"), dict(agent=[]), dict(source="OKX"), dict(question="질문"),
+                       dict(close_ms=True), dict(close_ms=1.0), dict(request_id="f"*33), dict(owner=None)):
+            bad.append(self.command(**change))
+        for text in (None, "", " ", 1, "\n", "가"*81, "<script>", "\ud800"):
+            bad.append(self.command("ask", agent="ATLAS", question=text))
+        for body in bad:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                self.store.handle(self.cookie, body, report)
+        self.assertEqual(self.view()["total"], 0)
+        asked = self.execute("ask", agent="ATLAS", question="가"*80)
+        self.assertIn("규칙 기반", asked["events"][0]["data"]["answer"])
+
+    def test_session_isolation_and_expiry_during_research(self):
+        other, cookie = self.accounts.handle({"action": "create"}, "", None)
+        for token, body in (("", {"action": "view"}), (None, self.command()), (cookie, self.command()),
+                            (self.cookie, self.command(owner=other["id"]))):
+            with self.assertRaises(PermissionError):
+                self.store.handle(token, body, None)
+        self.execute(agent="QUANT")
+        self.assertEqual(self.store.handle(cookie, {"action": "view"}, None)["events"], [])
+
+        def expire():
+            self.now += SESSION_TTL
+            return self.report()
+
+        with self.assertRaises(PermissionError):
+            self.store.handle(self.cookie, self.command("convene", 1), expire)
+        with self.assertRaises(PermissionError):
+            self.view()
+        self.now -= SESSION_TTL
+        self.assertEqual(self.view()["version"], 1)
+
+    def test_restart_and_replay_do_not_read_a_new_report_or_duplicate(self):
+        body = self.command("ask", agent="QUANT", question="어떤 위험이 있어?")
+        saved = self.store.handle(self.cookie, body, self.report)
+        self.store = DeskStore(Accounts(self.accounts.path.parent, self.accounts.origin, clock=lambda: self.now))
+        self.assertEqual(self.store.handle(self.cookie, body, None), saved)
+        for change in (dict(expected=1), dict(agent="APEX"), dict(question="다시 말해 줘"),
+                       dict(close_ms=1), dict(source="BYBIT"), dict(request_id="f"*32)):
+            with self.assertRaises(OverflowError):
+                self.store.handle(self.cookie, dict(body, **change), None)
+        self.assertEqual(self.view(), saved)
+
+    def test_concurrent_identical_commands_with_distinct_report_times(self):
+        gate = Barrier(2, timeout=5)
+        body = self.command("convene")
+
+        def compute():
+            stamp = self.now + gate.wait()
+            return self.report(asof=datetime.fromtimestamp(stamp, timezone.utc).isoformat())
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(self.store.handle, self.cookie, body, compute) for _ in range(2)]
+        self.assertEqual(tasks[0].result(), tasks[1].result())
+        self.assertEqual(self.view()["version"], 1)
+
+    def test_history_window_retains_active_meeting_and_filters_other_journal_kinds(self):
+        self.store.journal.append(self.cookie, self.owner, expected=0, request_id="f"*32,
+                                  kind="OPINION", data={"other": "private opinion"})
+        opened = self.execute("convene", 1)
+        for i in range(2, 32):
+            self.execute("ask", i, agent="ECHO", question="어떤 조건이야?")
+        latest = self.view()
+        self.assertEqual(latest["active"], opened["active"])
+        self.assertEqual((latest["version"], latest["total"]), (32, 31))
+        self.assertEqual([e["seq"] for e in latest["events"]], list(range(3, 33)))
+        self.assertNotIn("private opinion", json.dumps(opened))
+        closed = self.execute("submit", 32)
+        self.assertIsNone(closed["active"])
+        self.assertEqual(closed["events"][-1]["data"]["meeting_id"], opened["active"]["meeting_id"])
