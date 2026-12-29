@@ -1,4 +1,5 @@
 """Bounded meeting-only evidence outside the registered BTC strategy modules."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -6,6 +7,8 @@ import subprocess
 import sys
 
 from agents.analysis_peers import valid
+from agents.analysis_research_roles import ROLES, ResearchAgent
+from agents.analysis_sources import accepted
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents import analysis_team as team
 
@@ -25,8 +28,10 @@ def frame(report, *, events=(), policy=None):
     """
     frozen = team.frame(report, events=events, policy=policy)
     peers = report.get("peers")
-    if frozen["status"] != "CURRENT" or type(peers) is not dict:
+    sources = report.get("sources")
+    if frozen["status"] != "CURRENT" or (type(peers) is not dict and type(sources) is not dict):
         return frozen
+    peers = peers if type(peers) is dict else {}
     close, asof = frozen["close_ms"], frozen["asof_ms"]
     previous = {}
     # A fresh collector after restart cannot detect a prior amendment on
@@ -39,6 +44,8 @@ def frame(report, *, events=(), policy=None):
         if not close - 21*INTERVAL_MS < old["close_ms"] <= close or old["asof_ms"] > asof:
             continue
         inputs = old["inputs"]
+        if old["close_ms"] == close and "trades" in inputs:
+            previous.setdefault("trades", inputs["trades"])
         if "flow" in inputs:
             previous.setdefault("OKX", inputs["flow"])
         for symbol, item in inputs.get("universe", {}).items():
@@ -52,6 +59,15 @@ def frame(report, *, events=(), policy=None):
     flow = peers.get("flow")
     if valid(flow, "OKX", "BTCUSDT", close, asof) and _unchanged(flow, previous.get("OKX")):
         frozen["inputs"]["flow"] = deepcopy(flow)
+    if type(sources) is dict:
+        for key in ("macro", "trades"):
+            # Never splice two overlapping Bybit pages into a larger sample.
+            # Use the first saved sample again for a same-close reconvening.
+            if not accepted(key, sources.get(key), close, asof, frozen["inputs"]["bars"][-1]):
+                continue
+            row = previous.get(key, sources[key])
+            if accepted(key, row, close, asof, frozen["inputs"]["bars"][-1]):
+                frozen["inputs"][key] = deepcopy(row)
     frozen["id"] = team.identity({k: v for k, v in frozen.items() if k != "id"})
     return frozen
 
@@ -59,15 +75,23 @@ def frame(report, *, events=(), policy=None):
 def calculate(obs):
     if obs["inputs"].keys() & {"flow", "universe"}:
         from agents.analysis_peer_signals import calculate as supplemental
-        return supplemental(obs)
-    return team.calculate(obs)
+        base = supplemental(obs)
+    else:
+        base = team.calculate(obs)
+    if "macro" in obs["inputs"]:
+        from agents.analysis_rates import calculate as rates
+        return rates(obs, base)
+    if "trades" in obs["inputs"]:
+        from agents.analysis_prints import calculate as prints
+        return prints(obs, base)
+    return base
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
-    # Only the two allowlisted specialists can receive these projections.
+    # Only the allowlisted specialists can receive these projections.
     start = ("import json,sys;sys.path.insert(0,sys.argv[1]);"
              "from agents.analysis_peer_frame import calculate,team;"
              "sys.stdout.buffer.write(team.canonical(calculate(json.load(sys.stdin.buffer))).encode())")
@@ -79,4 +103,21 @@ def _worker(obs):
 
 
 def first_round(frozen, compute=_worker, names=None):
-    return team.first_round(frozen, compute, names)
+    if "trades" not in frozen["inputs"]:
+        return team.first_round(frozen, compute, names)
+    # The registered runner cannot authorize new sources. Keep its pinned
+    # permissions and execution model, extending only the research projection.
+    names = tuple(ROLES if names is None else names)
+    if not names or len(set(names)) != len(names) or not set(names) <= ROLES.keys():
+        raise ValueError("INVALID_ROSTER")
+    agents = [ResearchAgent(k) for k in names]
+    work = [(agent, agent.observe(frozen)) for agent in agents]
+    jobs = []
+    with ThreadPoolExecutor(max_workers=min(4, len(work))) as pool:
+        for agent, data in work:
+            try:
+                jobs.append(pool.submit(agent.analyze, data, compute))
+            except (RuntimeError, OSError):
+                jobs.append(None)
+        return [job.result() if job else agent.analyze(data, lambda _: team.unavailable("WORKER_START", error=True))
+                for job, (agent, data) in zip(jobs, work)]

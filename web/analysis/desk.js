@@ -309,6 +309,45 @@ function validStudy(team) {
 
 const pick=(item,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(item,k)).map(k=>[k,item[k]]))
 const comparisons=['ETHUSDT','SOLUSDT']
+const feedLabels={READY:'수신 완료',WAITING:'수신 대기',COLLECTING:'수집 중',RATE_LIMIT:'요청 제한',
+  FAILED:'연결 실패',INVALID:'검증 실패',EXPIRED:'자료 만료',EMPTY:'표본 없음'}
+const revisions={EMPTY:'표시 없음',FLAGGED:'수정 표시',UNKNOWN:'확인 불가'}
+const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','target_low_pct','target_high_pct',
+  'effr_revision','sofr_revision','spread_bps']
+const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
+const printRoles={WHALE:['median_btc','p99_btc','max_btc'],FLOW:['buy_count','buy_btc','sell_count','sell_btc']}
+const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
+  FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
+
+// Only signed-off aggregate fields belong in a report. Keep the provider's
+// rows, trade identifiers and any additional payload out of the UI and JSON.
+function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
+  if (source!=='BYBIT' || asof_ms<close_ms || asof_ms>=close_ms+300000) return {}
+  const instant=n=>Number.isSafeInteger(n) && n>0 && n<=asof_ms && n<8640000000000000-32400000
+  const flag=k=>typeof k==='string' && Object.hasOwn(revisions,k)
+  if (agent==='NOVA' && m.source==='NYFED' && instant(m.received_ms) && asof_ms-m.received_ms<=7200000 &&
+      typeof m.effective_date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(m.effective_date) &&
+      Date.parse(m.effective_date)<m.received_ms &&
+      [m.effr_pct,m.sofr_pct,m.spread_bps,m.target_low_pct,m.target_high_pct].every(Number.isFinite) &&
+      Math.abs((m.sofr_pct-m.effr_pct)*100-m.spread_bps)<1e-8 && m.target_low_pct<=m.target_high_pct &&
+      flag(m.effr_revision) && flag(m.sofr_revision))
+    return pick(m,rateKeys)
+  const p=m.prints
+  if (!Object.hasOwn(printRoles,agent) || !p || p.source!=='BYBIT' || p.symbol!=='BTCUSDT' ||
+      ![p.received_ms,p.provider_ms,p.first_ms,p.last_ms].every(instant) ||
+      p.first_ms<close_ms-300000 || p.first_ms>p.last_ms || p.last_ms>=close_ms ||
+      p.provider_ms<close_ms || p.provider_ms>p.received_ms ||
+      !Number.isSafeInteger(p.count) || p.count<1 || p.count>1000 || !Number.isFinite(p.volume_btc) || p.volume_btc<=0 ||
+      !printRoles[agent].every(k=>Number.isFinite(p[k]) && p[k]>=0)) return {}
+  if (agent==='WHALE' && (p.count<100 || p.median_btc<=0 || p.median_btc>p.p99_btc ||
+      p.p99_btc>p.max_btc || p.max_btc>p.volume_btc)) return {}
+  if (agent==='FLOW' && (!Number.isSafeInteger(p.buy_count) || !Number.isSafeInteger(p.sell_count) ||
+      p.buy_count+p.sell_count!==p.count || Math.abs((p.buy_btc+p.sell_btc)/p.volume_btc-1)>1e-10)) return {}
+  return {prints:pick(p,[...printKeys,...printRoles[agent]])}
+}
+function baseMetrics({agent,metrics}) {
+  return pick(metrics,Object.hasOwn(baseKeys,agent)?baseKeys[agent].filter(k=>Number.isFinite(metrics[k])):Object.keys(measures))
+}
 // Use only the immutable meeting projection. Current coverage is not evidence
 // for an older round, and raw venue bars never enter the minutes.
 function peerMetrics({agent,source,close_ms,asof_ms,metrics:{universe,peer}}) {
@@ -350,7 +389,7 @@ function minutes(team) {
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
-      metrics:{...pick(o.metrics,Object.keys(measures)),...peerMetrics(o)}
+      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -794,7 +833,8 @@ export function createDesk({time,decision,refresh}) {
     auditItems(audit)
   }
 
-  function teamMetrics(parent,metrics) {
+  function teamMetrics(parent,opinion) {
+    const {metrics,agent}=opinion
     const list=add(parent,'dl',null,'desk-values')
     function entry(key,value,prefix='') {
       const label=prefix+(prefix && key==='cost'?'총비용 (USDT)':Object.hasOwn(measures,key)?measures[key]:key)
@@ -815,12 +855,76 @@ export function createDesk({time,decision,refresh}) {
       add(item,'dd',value==null?'미산출':Array.isArray(value)?value.map(format).join(' · ')||'없음':
         key.endsWith('_ms')?stamp(value):Object.hasOwn(riskCaps,key)?percent(value)+'%':format(value))
     }
-    for (const [key,value] of Object.entries(metrics)) {
+    const values=Object.hasOwn(baseKeys,agent)?baseMetrics(opinion):metrics
+    for (const [key,value] of Object.entries(values)) {
       if (key==='universe' || key==='peer') continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
     if (!list.childElementCount) list.remove()
+  }
+  function sourceCoverage(meta) {
+    const coverage=data.source_coverage
+    if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
+    const feeds=['macro','trades']
+    if (!feeds.every(k=>typeof coverage[k]==='string' && Object.hasOwn(feedLabels,coverage[k]))) return
+    const box=add(meta,'div')
+    box.id='team-sources'
+    add(box,'span','새 회의 자료')
+    for (const key of feeds) {
+      const status=coverage[key]
+      const text=key==='trades' && status==='READY'?'일부 수신':feedLabels[status]
+      const label=add(box,'span',(key==='macro'?'뉴욕 연은 금리':'Bybit 체결')+' · '+text)
+      label.dataset.feed=key
+      label.dataset.status=status
+    }
+    if (coverage.collecting) add(box,'small','수집 중인 자료는 수신 후 새 회의에서 확인할 수 있습니다.')
+    else if (feeds.some(k=>coverage[k]!=='READY'))
+      add(box,'small',(feeds.some(k=>coverage[k]==='RATE_LIMIT')?'요청 제한이 풀린 뒤 ':'')+
+        '새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
+  }
+  function teamSources(parent,opinion) {
+    const {metrics,agent}=opinion
+    if (!(agent==='NOVA' && metrics.source==='NYFED') && !metrics.prints) return
+    const result=sourceMetrics(opinion), p=result.prints
+    if (!p && !result.source) return add(parent,'p','회의에 저장된 추가 자료를 검증하지 못했습니다.','desk-limit')
+    const panel=add(parent,'div',null,'source-report '+(p?'source-prints':'source-rates'))
+    const heading=add(panel,'b',agent+(p?' · Bybit BTCUSDT 체결 표본':' · 뉴욕 연은 일일 금리'))
+    const stats=add(panel,'dl')
+    function row(label,value) {
+      const cell=add(stats,'div')
+      add(cell,'dt',label)
+      add(cell,'dd',value)
+    }
+    if (!p) {
+      const pct=n=>n.toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:6})+'%'
+      add(heading,'small','적용일 · '+result.effective_date+' 뉴욕 기준')
+      row('EFFR · 실효 연방기금금리',pct(result.effr_pct))
+      row('SOFR · 담보부 익일물금리',pct(result.sofr_pct))
+      row('SOFR − EFFR',(result.spread_bps>0?'+':'')+display(result.spread_bps)+' bp')
+      row('연방기금금리 목표 범위',pct(result.target_low_pct)+' ~ '+pct(result.target_high_pct))
+      add(panel,'small','수정 여부 · EFFR '+revisions[result.effr_revision]+' / SOFR '+revisions[result.sofr_revision])
+      add(panel,'small','NYFED 수신 · '+stamp(result.received_ms))
+      add(panel,'small','적용일의 관측치입니다. 금리 전망이나 자산 가격의 방향을 단정할 수 없습니다.')
+      return
+    }
+    const btc=n=>display(n)+' BTC'
+    const precise=n=>time(n,true,true)+'.'+String(n%1000).padStart(3,'0')+' '+$('zone').textContent
+    add(heading,'small','직전 5분봉 일부 · '+p.count+'건 · 총 '+btc(p.volume_btc))
+    if (agent==='WHALE') {
+      row('중앙값',btc(p.median_btc))
+      row('99백분위',btc(p.p99_btc))
+      row('최대 체결',btc(p.max_btc))
+    } else {
+      row('테이커 매수 · '+p.buy_count+'건',btc(p.buy_btc))
+      row('테이커 매도 · '+p.sell_count+'건',btc(p.sell_btc))
+    }
+    add(panel,'small','첫 체결 · '+precise(p.first_ms))
+    add(panel,'small','마지막 체결 · '+precise(p.last_ms))
+    add(panel,'small','거래소 시각 · '+precise(p.provider_ms))
+    add(panel,'small','Bybit 수신 · '+precise(p.received_ms))
+    add(panel,'small',agent==='WHALE'?'이 표본으로 온체인 이동이나 특정 투자자의 의도를 식별할 수 없습니다.':
+      '표본의 체결 방향만 집계합니다. 전체 봉의 매수·매도량이나 호가를 보여주지 않습니다.')
   }
   function teamPeers(parent,opinion) {
     if (!Object.hasOwn(opinion.metrics,'universe') && !Object.hasOwn(opinion.metrics,'peer')) return
@@ -1062,7 +1166,8 @@ export function createDesk({time,decision,refresh}) {
       add(heading,'span',findings[r.status],r.status)
       add(item,'p',r.task)
       add(item,'b',decision[r.direction]+' · '+r.summary,'desk-verdict')
-      teamMetrics(item,r.metrics)
+      teamMetrics(item,r)
+      teamSources(item,r)
       teamPeers(item,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],
         ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',r.missing]]) {
@@ -1192,6 +1297,7 @@ export function createDesk({time,decision,refresh}) {
         add(meta,'span',peers.length?'새 회의 비교 가능 · '+peers.join(' · ')+(waiting?' · 추가 자료 수집 중':''):
           waiting?'이번 봉의 비교 자료를 수집하고 있습니다.':'이번 봉 비교 자료 미수신 · 새 회의는 BTC만 분석합니다.').id='team-coverage'
       }
+      sourceCoverage(meta)
       if (triggeredStop()) add(meta,'span','이 회의의 위험 한도 초과로 자동 정지했습니다. 같은 회차의 근거를 검토할 수 있습니다.','desk-limit')
       else if (oldReport()) add(meta,'span','정책 적용 이후의 시장 자료를 기다립니다. 다시 확인을 눌러 갱신하세요.','desk-limit')
       if (saved) {

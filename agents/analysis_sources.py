@@ -1,0 +1,199 @@
+"""Opt-in public evidence for the private research workspace only.
+
+Do not expose any address, retry policy or authentication input to callers.
+Each venue is read on a separate worker. Reports never wait on network I/O.
+"""
+from copy import deepcopy
+from decimal import Decimal
+from http.client import HTTPException
+import json
+from math import isfinite
+from threading import Lock, Thread
+from time import monotonic
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from agents import analysis_prints, analysis_rates
+from agents.analysis_peers import _ms
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
+from agents.paper_room_http import http_wait
+from agents.paper_room_observer import POLL_OFFSET, check_market_status
+from agents.paper_room_timing import slot_ms
+
+
+_FEEDS = {"macro": (analysis_rates, 65536), "trades": (analysis_prints, 1048576)}
+_TIMEOUT = 6
+EARLY_START_MS = 2_000
+EARLY_END_MS = (POLL_OFFSET - _TIMEOUT) * 1000
+
+
+class _FixedURL(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(pairs) != len(result):
+        raise ValueError("DUPLICATE_FIELD")
+    return result
+
+
+def _number(s):
+    n = float(s)
+    if not isfinite(n):
+        raise ValueError("INVALID_NUMBER")
+    return n
+
+
+def _fetch(key):
+    module, limit = _FEEDS[key]
+    request = Request(module.URL, headers={"Accept": "application/json"})
+    with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
+        if response.status != 200 or response.url != module.URL:
+            raise ValueError("SOURCE_RESPONSE_INVALID")
+        body = response.read(limit+1)
+    if len(body) > limit:
+        raise ValueError("SOURCE_TOO_LARGE")
+    return json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_number, parse_float=_number)
+
+
+def accepted(key, receipt, close, cutoff, bar):
+    """Enforce the candle's total volume even for a structurally valid subset."""
+    if not _FEEDS[key][0].valid(receipt, close, cutoff):
+        return False
+    if key == "macro":
+        return True
+    try:
+        return (type(bar["timestamp_ms"]) is int and bar["timestamp_ms"] + I == close
+                and type(bar["volume"]) in (int, float) and isfinite(bar["volume"])
+                and sum(Decimal(r[2]) for r in receipt["rows"]) <= Decimal(str(bar["volume"])))
+    except (KeyError, ArithmeticError, ValueError, TypeError):
+        return False
+
+
+class Sources:
+    def __init__(self, clock):
+        self.clock = clock
+        self._lock = Lock()
+        self._busy = set()
+        self._blocked = False
+        self._attempted = {}
+        self._wait = {}
+        self._status = {}
+        self._latest = {}
+
+    @property
+    def wait(self):
+        """The chart and ETH/SOL readers share Bybit's admission deadline."""
+        with self._lock:
+            return self._wait.get("trades", (0, None))
+
+    def _start(self, key, close, cutoff):
+        self._attempted[key] = close
+        self._busy.add(key)
+        try:
+            Thread(target=self._read, args=(key, close, cutoff),
+                   name="research-"+key, daemon=True).start()
+            return "COLLECTING"
+        except (RuntimeError, OSError):
+            self._busy.discard(key)
+            self._status[key] = "FAILED"
+            return "FAILED"
+
+    def prime(self, now, *, blocked):
+        """Keep one short-lived page before active trading displaces the last bar.
+
+        This is a read only. Until the primary BTC close is verified, no
+        trades are visible to a meeting. Leave the BTC observer its head start.
+        """
+        close, cutoff = slot_ms(now), _ms(now)
+        with self._lock:
+            self._blocked = blocked is not False
+            if (not self._blocked and "trades" not in self._busy
+                    and EARLY_START_MS <= cutoff-close < EARLY_END_MS
+                    and self._attempted.get("trades", 0) < close
+                    and monotonic() >= self._wait.get("trades", (0,))[0]):
+                self._start("trades", close, cutoff)
+
+    def _read(self, key, close, start):
+        status, receipt, delay, reason = "FAILED", None, 0, None
+        try:
+            before = _ms(self.clock())
+            early = start < close + EARLY_END_MS
+            if not start <= before < close + (EARLY_END_MS if early else I - _TIMEOUT*1000):
+                return
+            with self._lock:
+                if key == "trades" and self._blocked:
+                    status = "RATE_LIMIT"
+                    return
+            raw = _fetch(key)
+            received = _ms(self.clock())
+            if key == "trades":
+                check_market_status(raw, "bybit")
+            if before <= received < close + I:
+                receipt = _FEEDS[key][0].parse(raw, received)
+                status = "READY"
+            else:
+                status = "EXPIRED"
+        except HTTPError as exc:
+            with exc:
+                delay = http_wait(exc, self.clock)
+                reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
+                if exc.code == 429:
+                    status = "RATE_LIMIT"
+        except ValueError as exc:
+            if str(exc) == "MARKET_RATE_LIMITED":
+                delay, reason, status = I//1000, "MARKET_RATE_LIMITED", "RATE_LIMIT"
+            else:
+                status = "EMPTY" if str(exc) == "EMPTY_PRINTS" else "INVALID"
+        except (OSError, HTTPException, RuntimeError, ArithmeticError, TypeError, LookupError, AttributeError):
+            pass
+        finally:
+            with self._lock:
+                if delay:
+                    self._wait[key] = monotonic() + delay, reason
+                if receipt is not None:
+                    self._latest[key] = receipt
+                self._status[key] = status
+                self._busy.discard(key)
+
+    def poll(self, now, primary, *, blocked):
+        """At most one Bybit page per close. Refresh successful rate pairs hourly."""
+        close, cutoff = slot_ms(now), _ms(now)
+        rows, states = {}, {}
+        try:
+            bar = primary["bars"][-1]
+        except (TypeError, IndexError, KeyError):
+            bar = None
+        with self._lock:
+            self._blocked = blocked is not False
+            for key in _FEEDS:
+                attempt = self._attempted.get(key, 0)
+                old = self._latest.get(key)
+                if close < attempt or (old and old["received_ms"] > cutoff):
+                    states[key] = "EXPIRED"
+                    continue
+                if key in self._busy:
+                    states[key] = "COLLECTING"
+                    continue
+                deadline, reason = self._wait.get(key, (0, None))
+                if (not old or old["received_ms"] < close) and (
+                        (key == "trades" and self._blocked) or monotonic() < deadline):
+                    states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
+                    continue
+                due = key == "trades" or not old or cutoff-old["received_ms"] >= 3600000
+                if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
+                    states[key] = self._start(key, close, cutoff)
+                    continue
+                if attempt == close and self._status.get(key) != "READY":
+                    states[key] = self._status[key]
+                elif not old:
+                    states[key] = "WAITING"
+                elif accepted(key, old, close, cutoff, bar):
+                    rows[key] = deepcopy(old)
+                    states[key] = "READY"
+                else:
+                    states[key] = "INVALID" if old["received_ms"] >= close else "EXPIRED"
+        return dict(sources=rows, source_coverage=dict(close_ms=close, collecting="COLLECTING" in states.values(),
+                                                       **states))

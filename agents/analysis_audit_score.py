@@ -11,7 +11,7 @@ from agents.analysis_desk_evidence import NAMES, run
 from agents.analysis_risk_policy import state as risk_state
 from agents.analysis_team import Agent, _ms, canonical, identity
 from agents.analysis_team_review import _decision, _validated_round
-from agents.analysis_team_roles import ROLES
+from agents.analysis_research_roles import ROLES
 from agents.analysis_team_signals import _trend
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
 from agents.paper_room import LOOKBACK

@@ -2,6 +2,7 @@
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
 from agents.analysis_team_roles import ROLES
+from agents.analysis_research_roles import ResearchAgent
 
 
 CHANNELS = {
@@ -87,6 +88,20 @@ def _ask(data, agent, row, text, review):
                 yield f"{symbol}은 이 회차의 순위에서 제외했습니다. 비교 자료 수신 후 새 회의를 시작하세요."
     elif wanted or has("다른종목"):
         yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
+    if name == "NOVA" and has("금리", "연방기금", "뉴욕연은", "effr", "sofr"):
+        if row["verifiable"] and "spread_bps" in row["metrics"]:
+            yield from row["evidence"][:4]
+            yield from row["counter"][:2]
+        else:
+            yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
+    if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
+            or name == "FLOW" and has("수급") and "prints" in row["metrics"]):
+        if row["verifiable"] and "prints" in row["metrics"]:
+            yield row["evidence"][-1]
+            yield row["counter"][0]
+            yield row["uncertainty"]
+        else:
+            yield "직전 5분봉의 공개 체결 표본이 부족합니다. 다음 마감 후 자료 수신 상태를 확인하세요."
     if name == "FLOW" and has("okx", "거래소", "종가차이", "스프레드", "수급"):
         if row["verifiable"] and "peer" in row["metrics"]:
             yield from row["evidence"]
@@ -186,7 +201,7 @@ def _context(row, parent):
 
 def _reply(data, row, task, text, review, parent):
     name = row["agent"]
-    agent = Agent(name)
+    agent = ResearchAgent(name) if "trades" in row["input_ids"] else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "COUNTER":

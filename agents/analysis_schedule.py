@@ -8,6 +8,8 @@ from threading import Event, Lock, Thread
 
 from agents import analysis_audit as audit
 from agents import analysis_schedule_timing as timing
+from agents.analysis_accounts import ACCOUNT_TTL
+from agents.analysis_sources import EARLY_START_MS, EARLY_END_MS
 from agents.analysis_desk_store import _market
 from agents.analysis_schedule_reports import prepare
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -251,7 +253,7 @@ class Scheduler:
         report = self.research.report()
         # A cold report starts the observer check and only then the chart.
         # Once per server and close, poll primary readiness up to eight times.
-        # An optional ETH/SOL pass starts only after BTC arrives, possibly at
+        # Optional research reads start only after BTC arrives, possibly at
         # the last poll. Give it a separate, equally bounded opportunity.
         if self._awaited_close != job.close:
             self._awaited_close = job.close
@@ -259,14 +261,17 @@ class Scheduler:
                 if report.get("status") == "CURRENT" or not {"bybit", "market"}.intersection(report.get("pending", ())):
                     break
                 report = self._refresh(job)
-        if (report.get("status") == "CURRENT" and "peer_coverage" in report
+        if (report.get("status") == "CURRENT" and ("peer_coverage" in report or "source_coverage" in report)
                 and self._awaited_peers != job.close):
             self._awaited_peers = job.close
             for _ in range(8):
                 coverage = report.get("peer_coverage", {})
+                sources = report.get("source_coverage", {})
                 waiting = report.get("observations", {}).get("bybit", {}).get("status") == "PENDING"
                 if (coverage.get("close_ms", job.close) != job.close
-                        or not (coverage.get("collecting") or waiting or "reference" in report.get("pending", ()))):
+                        or sources.get("close_ms", job.close) != job.close
+                        or not (coverage.get("collecting") or sources.get("collecting") or waiting
+                                or "reference" in report.get("pending", ()))):
                     break
                 report = self._refresh(job)
         if report.get("status") != "CURRENT" or report["market"]["close_ms"] != job.close:
@@ -289,13 +294,33 @@ class Scheduler:
                 message += f" · 이전 의견 {len(receipt['records'])}건 사후 평가"
         self._save(job, topics, message, batch=batch, expected=(len(events), previous))
 
+    def _upcoming(self, db, now):
+        # One public page per market close, regardless of the number of
+        # accounts. No private payload, claim, session renewal or early run.
+        age = now % INTERVAL_MS
+        if not EARLY_START_MS <= age < EARLY_END_MS or getattr(self.research, "sources", None) is None:
+            return None
+        close = now - age
+        ready = close + timing.LAG_MS
+        row = db.execute("""SELECT 1 FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
+                            WHERE s.enabled=1 AND s.due_ms=? AND s.ready_ms=?
+                            AND a.expires*1000>? AND (a.created+?)*1000>? LIMIT 1""",
+                         (close, ready, ready, ACCOUNT_TTL, ready)).fetchone()
+        return close if row else None
+
     def tick(self):
         if not self.available or not self._lock.acquire(blocking=False):
             return
         try:
             with self._reader() as db:
                 now = self._now()
+                upcoming = self._upcoming(db, now)
                 owners = list(db.execute("SELECT s.owner " + _READY + " ORDER BY s.ready_ms LIMIT 32", (now, now)))
+            if upcoming is not None and not self._stop.is_set():
+                try:
+                    self.research.prime_sources(upcoming)
+                except Exception:
+                    logging.warning("Early public trade sample unavailable")
             for owner, in owners:
                 if self._stop.is_set():
                     break

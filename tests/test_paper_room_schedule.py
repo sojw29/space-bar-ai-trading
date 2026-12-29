@@ -274,6 +274,59 @@ class ScheduleTests(TestCase):
             shield = next(o for o in self.view()["team"]["opinions"] if o["agent"] == "SHIELD")
             self.assertEqual(shield["status"], "OBSERVED")
 
+    def test_only_a_due_session_can_prepare_the_page_without_claim_or_renewal(self):
+        self.source.sources = object()
+        with self.running(), patch.object(self.source, "prime_sources", create=True) as prepare:
+            self.now = self.close + 2000
+            self.scheduler.tick()
+            prepare.assert_not_called()
+            saved = self.save()
+            self.scheduler.tick()
+            prepare.assert_called_once_with(self.close)
+            self.assertEqual(self.view()["schedule"], saved)
+            self.assertEqual(self.source.calls, 0)
+            self.assertEqual(self.view()["version"], 0)
+            self.save(1, False)
+            self.scheduler.tick()
+            prepare.assert_called_once()
+            self.save(2)
+            self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+            self.scheduler.tick()
+            prepare.assert_called_once()
+
+    def test_failed_early_read_does_not_consume_or_delay_the_scheduled_attempt(self):
+        self.source.sources = object()
+        with self.running(), patch.object(self.source, "prime_sources", create=True, side_effect=OSError) as prepare:
+            scheduled = self.save()
+            self.now = self.close + 1999
+            self.scheduler.tick()
+            prepare.assert_not_called()
+            self.now += 1
+            with self.assertLogs(level="WARNING"):
+                self.scheduler.tick()
+            prepare.assert_called_once_with(self.close)
+            self.now = self.close + 9000
+            self.scheduler.tick()
+            prepare.assert_called_once()
+            self.now = scheduled["next_ms"]
+            self.scheduler.tick()
+            run, = self.view()["schedule"]["history"]
+            self.assertEqual((run["attempts"], run["state"]), (1, "DONE"))
+            self.assertEqual(self.source.calls, 1)
+
+    def test_new_sources_get_one_bounded_wait_even_without_peer_comparisons(self):
+        with self.running():
+            self.now = self.save()["next_ms"]
+            first = dict(self.source.data, source_coverage=dict(collecting=True))
+            later = dict(self.source.data, source_coverage=dict(collecting=False))
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[first, later]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 2)
+            run, = self.view()["schedule"]["history"]
+            self.assertEqual((run["attempts"], run["state"]), (1, "DONE"))
+
     def test_stalled_optional_comparison_has_bounded_grace_and_never_triggers_a_retry(self):
         with self.running():
             self.now = self.save()["next_ms"]

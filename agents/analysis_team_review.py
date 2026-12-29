@@ -8,7 +8,7 @@ import re
 
 from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team import Agent, _validated, unavailable
-from agents.analysis_team_roles import ROLES
+from agents.analysis_research_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -76,7 +76,8 @@ def _exchange(rows, speaker, target, issue):
         challenge = own["evidence"][0]
     reply = Agent(target).respond(question, other)
     text = f"{target}의 근거 · {question['subject'][0]} {challenge} {issue}"
-    answer = f"{reply['summary']} · {reply['evidence'][-1]} {reply['counter'][0]} {reply['invalid_if'][0]}"
+    fact = reply["evidence"][0 if target == "NOVA" and "spread_bps" in other["metrics"] else -1]
+    answer = f"{reply['summary']} · {fact} {reply['counter'][0]} {reply['invalid_if'][0]}"
     return [
         dict(speaker=speaker, target=target, reference=question["reference"], text=text),
         dict(speaker=target, target=speaker, reference=reply["reference"], text=answer),
@@ -155,6 +156,12 @@ def review(opinions):
     if "universe" in rows["HUNTER"]["metrics"]:
         exchanges.extend(_exchange(rows, "ATLAS", "HUNTER",
                                    "같은 시각의 종목별 상대 강도와 후보에서 제외할 조건을 확인해 주세요."))
+    if "spread_bps" in rows["NOVA"]["metrics"]:
+        exchanges.extend(_exchange(rows, "ATLAS", "NOVA",
+                                   "두 금리의 적용일과 수신 시각, 차이를 해석할 때의 한계는 무엇입니까?"))
+    if "prints" in rows["WHALE"]["metrics"]:
+        exchanges.extend(_exchange(rows, "FLOW", "WHALE",
+                                   "이 표본의 큰 체결을 특정 투자자의 매매나 자금 이동으로 볼 수 있습니까?"))
     conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")
                   for condition in rows[name]["invalid_if"]]
     if decision in ("INSUFFICIENT", "HALTED"):

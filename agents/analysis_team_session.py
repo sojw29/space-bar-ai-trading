@@ -12,6 +12,7 @@ from agents.analysis_peer_frame import calculate, frame, first_round
 from agents.analysis_team_answers import answer as _answer
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
+from agents.analysis_research_roles import ROLES as EXTENDED
 
 
 _CAPACITY = BoundedSemaphore(1)
@@ -97,7 +98,8 @@ def summary(events):
     if state is None:
         return None
     data = state.data
-    opinions = [dict(o, title=ROLES[o["agent"]].title, task=ROLES[o["agent"]].assignment)
+    roles = EXTENDED if "trades" in data["frame"]["inputs"] else ROLES
+    opinions = [dict(o, title=roles[o["agent"]].title, task=roles[o["agent"]].assignment)
                 for o in data["opinions"]]
     revisions = [{key: change[key] for key in _REVISION_FIELDS} for change in data.get("revisions", [])]
     return dict(seq=state.item["seq"], source=data["source"], close_ms=data["close_ms"],

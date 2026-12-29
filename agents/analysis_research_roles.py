@@ -1,0 +1,18 @@
+"""Supplemental research permissions. Leave the registered BTC roster intact."""
+from dataclasses import replace
+
+from agents import analysis_team as team
+
+
+ROLES = dict(team.ROLES,
+             WHALE=replace(team.ROLES["WHALE"], sources=("onchain", "trades"),
+                           assignment="공개 체결 크기 분포를 계산하고 온체인 이동과 구분한다.",
+                           algorithm="마감된 봉의 체결 표본에서 중앙값과 99백분위, 최댓값을 비교한다.",
+                           tools=("이동 기록 확인", "체결 표본 검사")),
+             FLOW=replace(team.ROLES["FLOW"], sources=("bars", "flow", "trades")))
+
+
+class ResearchAgent(team.Agent):
+    @property
+    def role(self):
+        return ROLES[self.name]
