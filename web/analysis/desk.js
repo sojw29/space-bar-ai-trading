@@ -420,6 +420,7 @@ function priorEntry(opinion,roundSeq) {
   if (r.status==='OPEN') return !r.filled && r.reason===null && r.at_ms===r.created_ms &&
     r.recorded_ms===r.created_ms && r.event_seq===r.seq?r:null
   if (r.event_seq===r.seq) return null
+  if (['PARTIAL','SETTLE_FIRST'].includes(r.status) && r.at_ms>=r.signal_ms+1200000) return null
   if (r.status==='SETTLE_FIRST') {
     if (r.recorded_ms<Math.max(r.signal_ms+600000,r.at_ms+300000)) return null
     if (!r.filled) return r.reason===null && r.at_ms===r.created_ms?r:null

@@ -237,6 +237,31 @@ class EntryMemoryTests(TestCase):
                     entry["recorded_ms"] = t.bars[58]["timestamp_ms"]
                 self.assertEqual(calculate(changed)["status"], "ERROR")
 
+    def test_compact_memory_rejects_impossible_clocks_and_borrowed_event_ids(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.audit()
+        obs = Agent("MEMORY").observe(self.snapshot(64))
+        row, audit = obs["inputs"]["memory"]
+        self.assertEqual(audit["kind"], "AUDIT")
+        self.assertIn("entry_last", calculate(obs)["metrics"])
+        expiry = row["close_ms"] + 4*I
+        closed = row["outcome"]["closed_ms"]
+        for label, changes in (
+                ("too late to sell", dict(recorded_ms=closed-I)),
+                ("buy on sale", dict(at_ms=closed, recorded_ms=closed)),
+                ("audit", dict(seq=audit["seq"], event_seq=audit["seq"]+1)),
+                ("expired", dict(status="PARTIAL", filled=.5, remaining=row["entry_order"]["quantity"]-.5,
+                                 at_ms=expiry, recorded_ms=expiry))):
+            with self.subTest(label=label):
+                changed = deepcopy(obs)
+                evidence = changed["inputs"]["memory"][0]
+                if label in ("audit", "expired"):
+                    del evidence["outcome"]
+                evidence["entry_order"].update(changes)
+                self.assertEqual(calculate(changed)["status"], "ERROR")
+
     def test_research_only_projection_preserves_legacy_agenda_and_other_fourteen_inputs(self):
         t = self.t
         t.buy()

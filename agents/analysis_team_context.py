@@ -194,9 +194,13 @@ def _memory(obs):
             row = {k: v for k, v in row.items() if k != "outcome"}
         if has_entry and "outcome" in row:
             order, settlement = row["entry_order"], row["outcome"]
+            # Even a protective sell can only queue when the buy transition
+            # is recorded. The already open bar cannot fill the sell.
+            earliest_sale = (order["recorded_ms"] // INTERVAL_MS + 2) * INTERVAL_MS
             if (not order["filled"] or order["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST")
                     or order["event_seq"] >= settlement["sync_seq"]
-                    or order["recorded_ms"] > settlement["created_ms"]
+                    or order["at_ms"] < settlement["opened_ms"]
+                    or earliest_sale > settlement["closed_ms"]
                     or order["fees"] > settlement["fees"] + 1e-8):
                 return unavailable("매수 주문과 전량 청산 기록이 일치하지 않습니다.", error=True)
         if row["seq"] in usable and usable[row["seq"]] != row:
@@ -206,6 +210,7 @@ def _memory(obs):
         return unavailable("기준 봉 마감 전에 생성된 동일 종목·출처의 과거 기록")
     if batches.keys() & (usable.keys() | audits.keys() | reviews.keys()):
         return unavailable("회의와 평가의 기록 순번이 충돌합니다.", error=True)
+    links = set()
     if reviews:
         links = {r[k] for r in reviews.values() for k in ("initial_seq", "seq", "finish_seq")}
         if (len(links) != 3*len(reviews) or links & (usable.keys() | batches.keys())
@@ -248,7 +253,9 @@ def _memory(obs):
     buys = [dict(row["entry_order"], submission=row["seq"], signal_ms=row["close_ms"])
             for row in submitted if "entry_order" in row]
     if buys:
-        if len({r["seq"] for r in buys}) != len(buys) or any(r["seq"] in usable for r in buys):
+        reserved = usable.keys() | audits.keys() | batches.keys() | links
+        reserved.update(r["outcome"]["sync_seq"] for r in submitted if "outcome" in r)
+        if len({r["seq"] for r in buys}) != len(buys) or any(r["seq"] in reserved for r in buys):
             return unavailable("매수 주문 번호가 다른 원장 기록과 충돌합니다.", error=True)
         entry = max(buys, key=lambda r: r["seq"])
         metrics.update(entry_count=len(buys), entry_last=entry)

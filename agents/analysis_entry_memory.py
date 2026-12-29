@@ -61,6 +61,9 @@ def valid(row, cutoff):
         return reason in _REJECT and at >= signal+2*I and at % I == 0
     if status == "EXPIRED":
         return reason == "TTL" and at == signal+4*I
+    # The last executable close immediately expires any unfilled residual.
+    if status in ("PARTIAL", "SETTLE_FIRST") and at >= signal+4*I:
+        return False
     if status == "SETTLE_FIRST":
         if stamp < max(signal+2*I, at+I):
             return False
