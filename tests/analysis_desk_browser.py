@@ -19,7 +19,8 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
                             has_touch=True, is_mobile=mobile)
     errors = []
-    page.on("pageerror",lambda exc:errors.append(str(exc)))
+    stage = "dashboard"
+    page.on("pageerror",lambda exc:errors.append((stage, str(exc))))
     page.set_default_timeout(15000)
     page.goto(base + "/dashboard")
     q = page.locator
@@ -83,6 +84,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-content")).to_contain_text("참석 중")
     if capture:
         page.screenshot(path=str(capture/"committee.png"))
+    stage = "open meeting reload"
     page.reload()
     q("#ballots [data-tab=meeting]").tap()
     expect(q("#desk-submit")).to_be_enabled()
@@ -97,6 +99,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-content")).to_contain_text("최종 의견 제출 완료")
     expect(q("#desk-content")).to_contain_text(final["rows"]["COMMANDER"]["result"])
     expect(q("#desk-submit")).to_be_hidden()
+    stage = "submitted meeting reload"
     page.reload()
     q("#ballots [data-inspect=COMMANDER]").tap()
     expect(q("#desk-run")).to_be_enabled()
@@ -106,6 +109,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-content details").first).to_contain_text(final["rows"]["COMMANDER"]["evidence"])
     if mobile:
         for width,height in ((844,390),(320,688),(390,844)):
+            stage = f"resize {width}x{height}"
             resize(page, {"width":width,"height":height})
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             # The market chart remains mounted under the modal. Check the
@@ -116,6 +120,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
                        c.width===Math.floor(c.clientWidth*scale) &&
                        c.height===Math.floor(c.clientHeight*scale)
             }""")
+    stage = "offline and recovery"
     page.evaluate("window.dispatchEvent(new Event('offline'))")
     expect(q("#desk-state")).to_have_text("서버 연결 실패")
     expect(q("#desk-run")).to_be_hidden()
@@ -124,6 +129,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     q("#desk-retry").tap()
     expect(q("#desk-run")).to_be_enabled()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")
+    stage = "research"
     q("#desk-tabs [value=team]").tap()
     expect(q("#desk-research")).to_be_enabled()
     expect(q("#desk-ask")).to_be_hidden()
@@ -152,6 +158,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#team-conclusion")).to_contain_text(verdict["reason"])
     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
     if advance:
+        stage = "research controls"
         intervene(page, reviewed, advance, capture)
     q("#desk-tabs [value=history]").tap()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")

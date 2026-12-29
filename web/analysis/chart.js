@@ -644,7 +644,7 @@ function followClose(target) {
   })
 }
 
-function draw() {
+function draw(bitmapOnly=false) {
   const w = canvas.clientWidth, h = canvas.clientHeight
   if (!rows.length || !w || !h) return
   const ratio = Math.min(devicePixelRatio || 1, 2)
@@ -659,7 +659,7 @@ function draw() {
   const lines = [[20,'#586bff'],[50,'#e9a132']].map(([n, color]) => {
     const series = bars.map((_,i) => average(rows, rows.length-length+i+1, n))
     const button = document.querySelector('#ma'+n)
-    button.querySelector('b').textContent = number(metrics['sma'+n])
+    if (!bitmapOnly) button.querySelector('b').textContent = number(metrics['sma'+n])
     return {color, series:button.ariaPressed === 'true' ? series : []}
   })
   const values = lines.flatMap(l => l.series)
@@ -722,6 +722,10 @@ function draw() {
   ctx.fillStyle = color
   ctx.fillRect(width,price-10,64,20)
   label(number(end.close),width+32,price+4,'center','white')
+  if (bitmapOnly) {
+    if (selected!==null) stroke([[x(selected),0],[x(selected),bottom]],'#526077')
+    return
+  }
   tip.hidden = selected === null || pinned
   candle.hidden = selected === null || !pinned
   if (candle.hidden && !outcome.hidden) outcomeDetails(null)
@@ -771,7 +775,7 @@ function select(i, pin=false) {
   if (next !== selected || pin !== pinned) {
     selected = next
     pinned = pin
-    requestAnimationFrame(draw)
+    requestAnimationFrame(()=>draw())
   }
 }
 canvas.onpointermove = canvas.onpointerdown = e => {
@@ -819,14 +823,15 @@ document.querySelector('#type').onclick = e => {
   e.currentTarget.ariaLabel = line ? '캔들 차트로 변경' : '선 차트로 변경'
   draw()
 }
-// Drawing updates the canvas backing size and the surrounding indicator
-// labels. Never write these during ResizeObserver's layout delivery loop.
-// Coalesce orientation changes and read the final CSS size in draw().
-let resizeFrame=null
-new ResizeObserver(()=>{
-  if (resizeFrame!==null) return
-  resizeFrame=requestAnimationFrame(()=>{
-    resizeFrame=null
-    draw()
-  })
-}).observe(canvas)
+// The plot owns layout. Its absolute-positioned canvas can adjust the
+// bitmap without changing the observed box, the legend or pinned details.
+// A viewport event alone can arrive before the grid has settled in WebKit.
+function fitChart() {
+  if (!rows.length || document.hidden) return
+  const w=canvas.clientWidth, h=canvas.clientHeight
+  const scale=Math.min(devicePixelRatio || 1,2)
+  if (w && h && (canvas.width!==Math.floor(w*scale) || canvas.height!==Math.floor(h*scale))) draw(true)
+}
+
+new ResizeObserver(fitChart).observe(canvas.parentElement)
+window.addEventListener('resize',fitChart)
