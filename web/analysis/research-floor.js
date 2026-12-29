@@ -161,7 +161,7 @@ export function speechText(parent,text) {
   const body=add(parent,'p')
   if (typeof text!=='string') return
   // Keep the exact, searchable text while grouping each quantity with its unit.
-  const amount=/(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST\.?|(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?)/g
+  const amount=/(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST\.?|\d{1,18}(?:\.\d{1,18})?~\d{1,18}(?:\.\d{1,18})?(?: USDT)?|(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?)/g
   let start=0
   for (const match of text.matchAll(amount)) {
     body.append(text.slice(start,match.index))

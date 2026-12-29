@@ -207,6 +207,9 @@ def exercise(browser, base, samples, mobile, capture):
         for text in ("전략 개발",focus["agent"],focus["reference"][:12]):
             expect(item).to_contain_text(text)
         expect(item.locator("p")).to_have_text(focus["lines"])
+        amount=item.locator(".answer-amount").first
+        expect(amount).to_contain_text("~")
+        assert amount.evaluate("n=>n.scrollWidth<=n.clientWidth && n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1")
         assert item.evaluate("n=>n.scrollWidth<=n.clientWidth")
 
     def minutes():

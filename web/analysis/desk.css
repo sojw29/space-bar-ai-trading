@@ -63,8 +63,8 @@
 #team-agenda h3{margin:5px 0}
 #team-agenda details+details{border-top:1px solid var(--line)}
 #team-agenda summary{min-height:44px;padding:10px 0;cursor:pointer}
-#team-agenda [data-status] span{display:inline-block;font-size:12px;color:#ffce87;margin-left:7px}
-#team-agenda [data-status=READY] span{color:var(--signal)}
+#team-agenda [data-status] :is(h3,summary)>span{display:inline-block;font-size:12px;color:#ffce87;margin-left:7px}
+#team-agenda [data-status=READY] :is(h3,summary)>span{color:var(--signal)}
 #team-agenda button{font-size:13px;padding:6px 10px;cursor:pointer;margin-right:8px}
 #team-agenda button+small{display:inline-block;font-variant-numeric:tabular-nums}
 #team-agenda details[open]{padding-bottom:8px}
