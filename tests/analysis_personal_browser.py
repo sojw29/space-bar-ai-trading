@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 from agents import analysis_trade_review
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_desk_store import DeskStore
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
@@ -78,7 +79,7 @@ def exercise(browser, mobile, folder, capture=None):
                         page.screenshot(path=str(capture / f"{name}-{page.viewport_size['width']}.png"))
 
                 def review(button="review", *, kind="trade"):
-                    action = kind+"_review"
+                    action = "outcomes" if kind=="outcome" else kind+"_review"
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"]==action) as reply:
                         q("#"+kind+"-"+button).tap()
@@ -89,6 +90,123 @@ def exercise(browser, mobile, folder, capture=None):
                                                              expected=body["version"])
                     assert body["paper_only"] and not body["orders_enabled"]
                     return body
+
+                outcome_cards = q("#outcome-items > details")
+
+                def check_outcome(state, book, *orders, settlement=None, latest=None):
+                    current = review(kind="outcome")
+                    doc = current["outcomes"]
+                    assert doc["format"]=="SPACE_BAR_OUTCOMES_V1" and doc["asof_ms"]==int(clock[0].timestamp()*1000)
+                    assert len(doc["audit"]["items"])==doc["audit"]["total"]
+                    submissions = [r for r in doc["audit"]["items"] if r["kind"]=="SUBMIT"]
+                    seq = submitted["proposal"]["seq"]
+                    ids = ([latest["version"]] if latest else [])+[seq]
+                    assert [r["seq"] for r in submissions]==[r["seq"] for r in doc["items"]]==ids
+                    assert [o["seq"] for o in doc["orders"]]==[o["seq"] for o in orders]
+                    assert all(o["submission"]==seq for o in doc["orders"])
+                    assert doc["settlements"]==([settlement] if settlement else [])
+                    if latest:
+                        assert current["owner"]==latest["owner"] and current["version"]==latest["version"]
+                        assert doc["audit"]==latest["audit"] and doc["items"][0]["state"]=="NO_ORDER"
+                    counts = doc["items"][-1]
+                    assert counts["state"]==state and counts["buy_seq"]==(orders[-1]["seq"] if orders else None)
+                    assert counts["sell_seqs"]==[o["seq"] for o in orders if o["side"]=="SELL"]
+                    assert counts["settlement_seq"]==(settlement["sync_seq"] if settlement else None)
+                    for side,key in (("BUY","bought"),("SELL","sold")):
+                        assert abs(counts[key]-sum(r["quantity"] for r in book["history"] if r["side"]==side))<1e-10
+                    assert abs(counts["held"]-book["quantity"])<1e-10 and abs(counts["fees"]-book["fees"])<1e-10
+                    labels = {"NO_ORDER":"주문 없음","PENDING":"체결 대기","UNFILLED":"미체결 종료",
+                              "HELD":"보유 중","EXITING":"청산 진행","CLOSED":"청산 완료"}
+                    expect(outcome_cards).to_have_count(len(ids))
+                    for i,row in enumerate(doc["items"]):
+                        card = outcome_cards.nth(i)
+                        expect(card).to_have_attribute("data-state",row["state"])
+                        expect(card).to_have_attribute("data-seq",str(row["seq"]))
+                        expect(card.locator("summary")).to_contain_text(f'제출 #{row["seq"]}')
+                        expect(card.locator("summary")).to_contain_text(labels[row["state"]])
+                        if not card.evaluate("n=>n.open"):
+                            card.locator("summary").tap()
+                        assert ("순손익" in card.inner_text())==(row["state"]=="CLOSED")
+                    for order in orders:
+                        label = "매수" if order["side"]=="BUY" else "매도"
+                        expect(outcome_cards.last).to_contain_text(f'{label} #{order["seq"]}')
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    assert outcome_cards.evaluate_all("ns=>ns.every(n=>n.scrollWidth<=n.clientWidth+1)")
+                    if latest:
+                        screenshot("outcome-comparison",q("#outcome-status"))
+                    else:
+                        screenshot("outcome-"+state.lower(),outcome_cards.last)
+                    return current
+
+                def check_comparison(latest, settlement):
+                    # A newer, orderless submission must never inherit the older settlement.
+                    session, = [c for c in page.context.cookies(base) if c["name"]==accounts.name]
+                    cookie = accounts.name+"="+session["value"]
+                    journal = DeskStore(accounts).journal
+                    before = journal.read(cookie,latest["owner"])
+                    current = check_outcome("CLOSED",closed,sale,buy,settlement=settlement,latest=latest)
+                    version, owner = current["version"], current["owner"]
+                    fields = dict(owner=owner,expected=version)
+                    for value,state in (("closed","CLOSED"),("active",None),("no_order","NO_ORDER")):
+                        with page.expect_response(lambda r:r.url.endswith("/api/sandbox") and
+                                                  r.request.post_data_json["action"]=="check_session") as session_check:
+                            q("#outcome-filter").select_option(value)
+                        assert session_check.value.request.post_data_json==dict(action="check_session",account=owner)
+                        assert session_check.value.ok and session_check.value.json()["signed_in"] is True
+                        expect(outcome_cards).to_have_count(int(state is not None))
+                        if state:
+                            expect(outcome_cards).to_have_attribute("data-state",state)
+                    with page.expect_download() as download:
+                        assert review("export",kind="outcome")==current
+                    assert download.value.suggested_filename==f"space-bar-outcomes-v{version}.txt"
+                    raw = download.value.path().read_text(encoding="utf-8")
+                    seq = settlement["submission"]
+                    for value in (f"제출 #{version}",f"제출 #{seq}","주문 없음","청산 완료",str(settlement["net"])+" USDT"):
+                        assert value in raw
+                    assert not any(k in raw for k in (owner,"request_id","frame_id","question","meeting_id"))
+
+                    count = len(downloads)
+                    original = analysis_trade_review.outcomes
+                    def tamper(events,now):
+                        result = original(events,now)
+                        result["items"][0]["settlement_seq"] = settlement["sync_seq"]
+                        return result
+                    with patch.object(analysis_trade_review,"outcomes",side_effect=tamper):
+                        q("#outcome-export").tap()
+                        expect(q("#outcome-status")).to_contain_text("저장 실패")
+                        expect(outcome_cards).to_have_count(0)
+                        expect(q("#outcome-export")).to_be_hidden()
+                        # Mobile explicitly halted after the first partial fill.
+                        assert latest["risk"]["halted"] is mobile
+                        if mobile:
+                            expect(q("#risk-stop")).to_be_hidden()
+                            expect(q("#risk-status")).to_contain_text("긴급 정지")
+                        else:
+                            expect(q("#risk-stop")).to_be_enabled()
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="view") as refresh:
+                        q("#outcome-refresh").tap()
+                    assert refresh.value.json()["paper"]==latest["paper"]
+                    for question,target in ((f"7인 제출 #{seq} 체결 결과 보여줘",seq),("7인 제출 결과 비교",None)):
+                        q("#desk-tabs [value=detail]").tap()
+                        expect(outcome_cards).to_have_count(0)
+                        q("#desk-question").fill(question)
+                        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                                  r.request.post_data_json["action"]=="assist") as route, \
+                             page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                                  r.request.post_data_json["action"]=="outcomes") as result:
+                            q("#desk-assist").tap()
+                        assert route.value.request.post_data_json==dict(action="assist",question=question,**fields)
+                        assert route.value.json()["suggestion"]==dict(view="OUTCOMES",seq=target)
+                        assert result.value.request.post_data_json==dict(action="outcomes",**fields)
+                        assert result.value.json()==current
+                        expect(outcome_cards).to_have_count(2)
+                        if target:
+                            expect(outcome_cards.last).to_have_attribute("data-seq",str(target))
+                            expect(outcome_cards.last).to_have_js_property("open",True)
+                            expect(outcome_cards.last.locator("summary")).to_be_in_viewport()
+                            screenshot("outcome-lookup",outcome_cards.last)
+                    assert len(downloads)==count and journal.read(cookie,owner)==before
 
                 def orders(book, *requests, grade="PENDING"):
                     body = review(kind="order")
@@ -310,6 +428,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#trade-review")).to_be_hidden()
                 expect(q("#order-review")).to_be_hidden()
+                expect(q("#outcome-review")).to_be_hidden()
                 expect(q("#memory-entry")).to_have_count(0)
                 q("#desk-login").tap()
                 page.get_by_text("체험 계정 생성", exact=True).tap()
@@ -332,6 +451,7 @@ def exercise(browser, mobile, folder, capture=None):
                     assert not orders(submitted)["order_review"]["items"]
                     expect(q("#order-status")).to_contain_text("모의 주문이 없습니다")
                     expect(q("#order-export")).to_be_hidden()
+                    check_outcome("NO_ORDER",submitted)
                     q("#team-audit > summary").tap()
                 expect(q("#paper-performance")).to_contain_text("전량 매도까지 완료한 모의 거래가 없습니다.")
                 q("#paper-terms summary").tap()
@@ -353,12 +473,14 @@ def exercise(browser, mobile, folder, capture=None):
                     placed, = orders(pending,buy)["order_review"]["items"]
                     assert not placed["history"] and placed["settled_seq"] is None
                     expect(q("#order-items")).to_contain_text("미체결 잔량")
+                    check_outcome("PENDING",pending,buy)
                     cancelled = request("paper_cancel")
                     assert not cancelled["pending"] and cancelled["cash"]==submitted["cash"]
                     assert not cancelled["closed"]
                     expect(q("#paper-history")).to_contain_text("취소")
                     expect(q("#paper-buy")).to_be_disabled()
                     expect(q("#order-items")).to_be_empty()
+                    expect(outcome_cards).to_have_count(0)
                     assert not review()["trade_review"]["items"]
                     expect(q("#trade-status")).to_contain_text("거래가 없습니다")
                     expect(q("#trade-export")).to_be_hidden()
@@ -371,6 +493,9 @@ def exercise(browser, mobile, folder, capture=None):
                     ask_orders("내 주문 3번은 왜 취소됐어?",report,buy["seq"])
                     expect(q("#order-items")).to_contain_text("사용자 취소")
                     expect(q("#order-items")).to_contain_text("취소 잔량")
+                    check_outcome("UNFILLED",cancelled,buy)
+                    q("#outcome-filter").select_option("unfilled")
+                    expect(outcome_cards).to_have_attribute("data-state","UNFILLED")
                 else:
                     advance(1)
                     advance(2)
@@ -404,6 +529,7 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(q("#order-items")).to_contain_text("부분 체결")
                     expect(q("#order-items")).to_contain_text("관리자 긴급 정지" if mobile else "미체결 잔량")
                     screenshot("partial",q("#order-items details"))
+                    check_outcome("HELD",partial,buy)
                     advance(3)
                     reopen()
                     next_sync = request("paper_sync",full=True)
@@ -420,6 +546,8 @@ def exercise(browser, mobile, folder, capture=None):
                     assert sell["pending"]["side"]=="SELL" and sell["pending"]["quantity"]==filled["quantity"]
                     expect(q("#paper-cancel")).to_be_hidden()
                     expect(q("#paper-pending")).to_contain_text("보호 매도")
+                    q("#team-audit > summary").tap()
+                    check_outcome("EXITING",sell,sell["pending"],buy)
                     advance(4)
                     advance(5)
                     reopen()
@@ -446,6 +574,7 @@ def exercise(browser, mobile, folder, capture=None):
                     settled = orders(closed,sale,buy)
                     for order in settled["order_review"]["items"]:
                         assert order["settled_seq"]==settled["version"] and order["change_pct"] is None
+                    check_outcome("CLOSED",closed,sale,buy,settlement=pending_review)
                     advance(6)
                     reopen()
                     expect(result).to_be_visible()
@@ -570,6 +699,13 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(cards).to_have_count(2)
                     expect(q("#order-export")).to_be_visible()
                     assert not downloads
+                    q("#desk-tabs [value=meeting]").tap()
+                    request("convene")
+                    latest = request("submit",full=True)
+                    assert latest["version"]==saved["version"]+2 and latest["paper"]["history"]==closed["history"]
+                    q("#desk-tabs [value=team]").tap()
+                    q("#team-audit > summary").tap()
+                    check_comparison(latest,row)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)
@@ -582,10 +718,18 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#order-status")).to_be_empty()
                 expect(q("#order-export")).to_be_hidden()
                 expect(q("#order-refresh")).to_be_hidden()
+                expect(q("#outcome-items")).to_be_empty()
+                expect(q("#outcome-status")).to_be_empty()
+                expect(q("#outcome-summary")).to_be_empty()
+                expect(q("#outcome-export")).to_be_hidden()
+                expect(q("#outcome-refresh")).to_be_hidden()
                 expect(q("#memory-entry")).to_have_count(0)
                 expect(q("#brief-items")).to_be_empty()
                 page.close()
                 assert not errors, errors
+                print("Submission outcomes", "WebKit 320" if mobile else "Chromium 1320",
+                      "NO_ORDER, PENDING, UNFILLED" if mode=="LIMIT" else
+                      "HELD, EXITING, CLOSED, session filters, TXT, tamper, assist and no writes", "PASS", flush=True)
                 print("Personal paper", mode, "WebKit 320" if mobile else "Chromium 1320",
                       "order review, TXT, Korean lookup, offline",
                       "cancel" if mode=="LIMIT" else "partial, settlement, MEMORY, AUDITOR, minutes, scoring, tamper and recovery",

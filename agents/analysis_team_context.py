@@ -163,7 +163,7 @@ def _memory(obs):
         has_entry = isinstance(row, dict) and "entry_order" in row
         if has_entry and (obs["status"] != "CURRENT" or not entries.valid(row, cutoff)
                           or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
-                          or row.keys() - fields - {"entry_order", "outcome"}):
+                          or row.keys() - fields - {"entry_order", "outcome", "flat_before_cost"}):
             return unavailable("과거 매수 주문과 제출 기록이 일치하지 않습니다.", error=True)
         if isinstance(row, dict) and row.get("kind") == "REVIEW":
             if (obs["status"] != "CURRENT" or not valid_review(row, cutoff)
@@ -183,7 +183,7 @@ def _memory(obs):
                 return unavailable("같은 회차의 평가 기록이 충돌해 재검증이 필요합니다.", error=True)
             continue
         if (not isinstance(row, dict)
-                or row.keys() - fields - {"outcome", "entry_order"} or not fields <= row.keys()
+                or row.keys() - fields - {"outcome", "entry_order", "flat_before_cost"} or not fields <= row.keys()
                 or row["symbol"] != obs["symbol"] or row["source"] != obs["source"]
                 or row["kind"] not in ("CONVENE", "RUN", "ASK", "SUBMIT")
                 or row["decision"] not in (None, "LONG", "SHORT", "WAIT")
@@ -192,6 +192,9 @@ def _memory(obs):
             continue
         if "outcome" in row and not verified_outcome(row, row["outcome"], cutoff):
             row = {k: v for k, v in row.items() if k != "outcome"}
+        if "flat_before_cost" in row and (row["flat_before_cost"] is not True or not has_entry
+                                          or "outcome" not in row or not entries.flat_before_cost(row["outcome"])):
+            return unavailable("비용 전 손익과 청산 근거가 일치하지 않습니다.", error=True)
         if has_entry and "outcome" in row:
             order, settlement = row["entry_order"], row["outcome"]
             # Even a protective sell can only queue when the buy transition
@@ -265,7 +268,9 @@ def _memory(obs):
     if outcomes:
         last = max(outcomes, key=lambda x: (x["closed_ms"], x["sync_seq"]))
         cost = last["fees"] + last["spread"] + last["slippage"]
-        if last["gross"] < 0:
+        if usable[last["submission"]].get("flat_before_cost"):
+            driver, why = "COST_LOSS", "비용 전 손익은 0에 가까우며 수수료와 가격 충격으로 손실이 났습니다."
+        elif last["gross"] < 0:
             driver, why = "PRICE_LOSS", "가격 하락으로 비용 반영 전부터 손실이 났습니다."
         elif last["net"] < 0:
             driver, why = "COST_LOSS", "수수료와 가격 충격의 합계가 가격 변동 이익을 넘어 손실이 났습니다."

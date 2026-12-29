@@ -22,6 +22,11 @@ _REJECT = {"EXPOSURE_REJECTED": "노출 한도 초과", "DAILY_STOP": "일일 �
            "DRAWDOWN_HALT": "낙폭 정지"}
 
 
+def flat_before_cost(outcome):
+    """Use the reconciliation tolerance only for a material net loss."""
+    return abs(outcome["gross"]) <= 1e-8 and outcome["net"] < -1e-8
+
+
 def valid(row, cutoff):
     """Check the compact worker input independently of the authenticated full replay."""
     order = row["entry_order"]

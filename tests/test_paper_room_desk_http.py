@@ -169,6 +169,49 @@ class DeskHTTPTests(unittest.TestCase):
     def test_audit_history_is_a_read_only_owner_snapshot_without_raw_questions(self):
         self.check_report_access("audit_history", "audit_history", "AUDIT_MISMATCH", audit)
 
+    def test_outcomes_share_owner_authentication_and_never_export_private_questions(self):
+        self.check_report_access("outcomes", "outcomes", "OUTCOME_INVALID")
+
+    def test_outcomes_module_is_static_and_needs_no_private_data(self):
+        with patch.object(self, "report", side_effect=AssertionError):
+            _, headers = self.request(200, method="HEAD", path="/outcomes.js", headers={"Cookie": None})
+        self.assertEqual(headers.get_content_type(), "text/javascript")
+        self.assertGreater(int(headers["Content-Length"]), 0)
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+
+    def test_outcomes_replay_requires_an_explicit_read_after_assist_and_no_public_market(self):
+        self._submissions(200)
+        before, _ = self.request(200, dict(action="view"))
+        request = dict(action="outcomes", owner=self.owner, expected=2)
+        with patch.object(self, "report", side_effect=AssertionError), \
+                patch.object(self.scheduler, "view", side_effect=AssertionError):
+            with patch.object(trades, "outcomes", side_effect=AssertionError) as renderer:
+                for text, seq in (("7인 제출 결과 비교", None), ("7인 제출 #2 체결 결과 보여줘", 2)):
+                    answer, _ = self.request(200, dict(request, action="assist", question=text))
+                    self.assertEqual(answer["suggestion"], dict(view="OUTCOMES", seq=seq))
+                    self.assertNotIn("outcomes", answer)
+                for fields in (dict(seq=2), dict(asof_ms=1), dict(now=1), dict(round_seq=1),
+                               dict(audit={}), dict(orders=[]), dict(settlements=[]), dict(source="BYBIT")):
+                    self.request(400, dict(request, **fields))
+                renderer.assert_not_called()
+            result, _ = self.request(200, request)
+            doc = result["outcomes"]
+            self.assertEqual(result, dict(outcomes=doc, owner=self.owner, version=2,
+                                          paper_only=True, orders_enabled=False))
+            self.assertEqual(doc["asof_ms"], int(self.now * 1000))
+            self.assertEqual(doc["audit"], before["audit"])
+            self.assertEqual([(row["seq"], row["state"]) for row in doc["items"]], [(2, "NO_ORDER")])
+            self.assertEqual((doc["orders"], doc["settlements"]), ([], []))
+            self.assertEqual(self.request(200, request)[0], result)
+            for secret in (self.owner, self.cookie, "audit_bars", "request_id", "digest", "evidence_id"):
+                self.assertNotIn(secret, json.dumps(doc))
+        self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        public, _ = self.request(200, method="GET", path="/api/analysis", headers={"Cookie": None})
+        self.assertNotIn("outcomes", public)
+        with closing(sqlite3.connect(self.accounts.path)) as db, db:
+            db.execute("UPDATE team_events SET data='{}' WHERE seq=2")
+        self.request(503, request)
+
     def _recall_target(self):
         self._current(candles(200))
         with patch("agents.analysis_team_session.first_round", lambda f: first_round(f, calculate)):
@@ -240,8 +283,13 @@ class DeskHTTPTests(unittest.TestCase):
         with patch.object(self, "report", side_effect=AssertionError):
             result = self.request(200, body)[0]
         now = int(self.now*1000)
-        empty = (dict(asof_ms=now, audit=audit.summary([], now)) if module is audit else
-                 dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=[]))
+        if module is audit:
+            empty = dict(asof_ms=now, audit=audit.summary([], now))
+        elif action == "outcomes":
+            empty = dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=now, audit=audit.summary([], now),
+                         items=[], orders=[], settlements=[])
+        else:
+            empty = dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=[])
         self.assertEqual(result, {"owner": self.owner, "version": 1, "paper_only": True, "orders_enabled": False,
                                   action: empty})
         with patch.object(module, renderer, side_effect=ValueError(error)):
@@ -291,6 +339,9 @@ class DeskHTTPTests(unittest.TestCase):
     def test_recall_shares_export_budget_and_discards_results_after_emergency_stop(self):
         self.check_concurrent_stop("recall", committees, self._recall_target())
 
+    def test_outcomes_cannot_block_protective_stop_or_return_a_stale_result(self):
+        self.check_concurrent_stop("outcomes", trades)
+
     def check_concurrent_stop(self, action, module, body=None):
         body = body or dict(action=action, owner=self.owner, expected=0)
         fields = dict(owner=self.owner, expected=body["expected"])
@@ -305,7 +356,7 @@ class DeskHTTPTests(unittest.TestCase):
             saving = pool.submit(self.request, 409, body)
             try:
                 self.assertTrue(started.wait(2))
-                for task in ("order_review", "trade_review", "archive", "audit_history"):
+                for task in ("order_review", "trade_review", "archive", "audit_history", "outcomes"):
                     self.assertEqual(self.request(409, dict(fields, action=task))[0], {"reason": "RESEARCH_BUSY"})
                 recall = dict(fields, action="recall", round_seq=1)
                 self.assertEqual(self.request(409, recall)[0], {"reason": "RESEARCH_BUSY"})

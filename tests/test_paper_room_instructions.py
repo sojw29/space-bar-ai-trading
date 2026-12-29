@@ -109,6 +109,30 @@ class Instructions(TestCase):
         provider.classify.return_value = {"view": "ORDERS", "seq": 3}
         self.assertEqual(route("자료를 찾아줘", provider=provider), dict(view="CHOOSE"))
 
+    def test_outcomes_distinguish_paper_execution_from_directional_accuracy_and_order_ids(self):
+        provider = Mock()
+        for question, seq in (("7인 제출 결과 비교", None), ("무주문 포함 7인 성과", None),
+                              ("7인 제출 #7 체결 결과 보여줘", 7), ("제출 7번 모의 손익", 7),
+                              ("7인 제출별 모의 손익 비교해 주세요.", None), ("7인 제출 체결 결과", None),
+                              ("7인 제출 번호 19의 모의 손익을 알려줘", 19),
+                              ("제출 #999999999 체결 결과 확인", 999999999)):
+            with self.subTest(question=question):
+                self.assertEqual(route(question, provider=provider), dict(view="OUTCOMES", seq=seq))
+        provider.classify.assert_not_called()
+        self.assertEqual(route("7인 제출 #2 결과가 맞았어?"), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        self.assertEqual(route("내 주문 7번 체결량"), dict(view="ORDERS", seq=7))
+        self.assertEqual(route("7인 제출 #7 체결 결과 보고 매수해"), dict(view="LOCKED"))
+        self.assertEqual(route("ETH 제출 7번 모의 손익"), dict(view="NO_MARKET"))
+        for question in ("제출 결과 비교", "7인 성과", "7인 제출 #7", "7인 제출 7 모의 손익",
+                         "제출 #0 체결 결과", "제출 #03 모의 손익", "제출 1000000000번 모의 손익",
+                         "제출 #7 1 체결 결과", "제출 #7과 #8 체결 결과 비교", "7인 제출 #7.5 체결 결과",
+                         "주문 #7 체결 결과", "15인 제출 #7 체결 결과", "7인 제출 결과 비교 파일 저장",
+                         "7인 제출 #7 모의 손익과 내 주문 #2", "7인 제출 결과 비교 후 정지"):
+            with self.subTest(question=question):
+                self.assertNotEqual(route(question)["view"], "OUTCOMES")
+        provider.classify.return_value = dict(view="OUTCOMES", seq=7)
+        self.assertEqual(route("자료를 보여줘", provider=provider), dict(view="CHOOSE"))
+
     def test_optional_classifier_has_no_account_context_or_command_authority(self):
         classifier = Mock()
         text = "이 숫자는 뭐지?"

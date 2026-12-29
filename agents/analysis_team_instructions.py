@@ -72,16 +72,23 @@ def _order_lookup(text):
     return None
 
 
-def _recall_lookup(question):
-    """Match a single explicit research ID. Never join space-separated numbers."""
-    query = re.fullmatch(
-        r"(?:15인\s*)?(?:(?:독립|재)\s*)?분석\s*"
-        r"(?:(번호\s*#?|#)\s*)?([1-9][0-9]{0,8})\s*(번)?\s*"
-        r"당시(?:의)?\s*(?:회의(?:\s*기록)?|기억)(?:을|를)?\s*"
-        r"(?:(?:보여|알려)\s*(?:줘|주세요)|확인(?:해\s*(?:줘|주세요))?)?",
-        question.rstrip(".!。?？"))
-    if query and (query[1] or query[3]):
-        return dict(view="RECALL", seq=int(query[2]))
+def _journal_lookup(question):
+    """Only navigate to a stated record or a stated report. Preserve spaces between digits."""
+    question = question.rstrip(".!。?？")
+    show = r"(?:을|를)?\s*(?:(?:보여|알려)\s*(?:줘|주세요)|확인(?:해\s*(?:줘|주세요))?)?"
+    number = r"(?:(번호\s*#?|#)\s*)?([1-9][0-9]{0,8})\s*(번)?\s*"
+    attribution = r"(?:체결\s*결과|모의\s*손익)"
+    comparison = r"비교(?:해\s*(?:줘|주세요))?"
+    report = rf"7인\s*제출(?:별)?\s*(?:결과\s*{comparison}|{attribution}(?:\s*{comparison})?)"
+    if re.fullmatch(rf"(?:{report}|무주문\s*포함\s*7인\s*성과)" + show, question):
+        return dict(view="OUTCOMES", seq=None)
+    for view, subject, topic in (
+        ("OUTCOMES", r"(?:7인\s*)?제출\s*", r"(?:의\s*)?" + attribution),
+        ("RECALL", r"(?:15인\s*)?(?:(?:독립|재)\s*)?분석\s*", r"당시(?:의)?\s*(?:회의(?:\s*기록)?|기억)"),
+    ):
+        query = re.fullmatch(subject + number + topic + show, question)
+        if query and (query[1] or query[3]):
+            return dict(view=view, seq=int(query[2]))
     return None
 
 
@@ -105,7 +112,7 @@ def route(question, *, provider: TopicClassifier | None = None):
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
                   or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
         return dict(view="NO_MARKET")
-    lookup = _order_lookup(text.rstrip("?？")) or _recall_lookup(q)
+    lookup = _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
     named = set(_ROLES.findall(q))

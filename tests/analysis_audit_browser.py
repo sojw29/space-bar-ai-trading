@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from agents import analysis_audit, analysis_committee_archive
+from agents import analysis_audit, analysis_committee_archive, analysis_trade_review
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_desk_store import DeskStore
@@ -131,6 +131,26 @@ def exercise(browser, mobile, folder, capture=None):
             expect(history_items.last.locator(".audit-row").first).to_be_visible()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("seven", history_items.last)
+
+            # Jump by the submission sequence, not its index in the mixed audit.
+            signals = [e for e in all_records["items"] if e["kind"] == "SUBMIT"]
+            oldest = signals[-1]
+            assert oldest["status"] == "SCORED" and oldest not in recent["items"]
+            cards = q("#outcome-items > details")
+            count_label = q("#outcome-count")
+            history_items.last.locator("button.recall-link").tap()
+            expect(count_label).to_contain_text("4 / 4")
+            assert cards.evaluate_all("a=>a.map(e=>+e.dataset.seq)") == [r["seq"] for r in signals[30:]]
+            expect(cards.last).to_have_js_property("open", True)
+            expect(cards.last).to_have_attribute("data-state", "NO_ORDER")
+            expect(cards.last).to_contain_text(f'평가 #{oldest["audit_seq"]}')
+            expect(cards.last.locator("summary")).to_be_in_viewport()
+            expect(q("#outcome-next")).to_be_disabled()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("outcome-oldest", cards.last)
+            q("#outcome-prev").tap()
+            expect(count_label).to_contain_text("3 / 4")
+            assert cards.evaluate_all("a=>a.map(e=>+e.dataset.seq)") == [r["seq"] for r in signals[20:30]]
             with page.expect_download() as download:
                 assert read_history(current, history_export) == expected
             assert download.value.suggested_filename == f'space-bar-audit-all-v{current["version"]}.json'
@@ -144,6 +164,38 @@ def exercise(browser, mobile, folder, capture=None):
             q("#history-close").tap()
             expect(history_items).to_have_count(0)
             expect(items).to_have_count(30)
+
+            # An older verdict must agree with its own scored COMMANDER row
+            # even when it is outside the current report page and the desk's recent 30.
+            outcomes = analysis_trade_review.outcomes
+
+            def wrong_direction(events, now):
+                doc = outcomes(events, now)
+                target = doc["audit"]["items"][-1]
+                assert target == oldest
+                target["decision"] = "SHORT" if target["decision"] == "LONG" else "LONG"
+                return doc
+
+            count = len(downloads)
+            with patch.object(analysis_trade_review, "outcomes", side_effect=wrong_direction) as changed:
+                for button, failure in (("#outcome-export", "저장 실패"), ("#outcome-review", "조회 실패")):
+                    q(button).tap()
+                    expect(q("#outcome-status")).to_contain_text(failure)
+                    expect(cards).to_have_count(0)
+                    expect(q("#outcome-export")).to_be_hidden()
+                    expect(q("#outcome-nav")).to_be_hidden()
+                    expect(q("#risk-stop")).to_be_enabled()
+                assert changed.call_count == 2
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "view") as view:
+                q("#outcome-refresh").tap()
+            assert view.value.json()["audit"] == recent
+            q("#outcome-review").tap()
+            expect(count_label).to_contain_text("1 / 4")
+            expect(cards).to_have_count(10)
+            assert len(downloads) == count
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "oldest submission jump, 4 pages, direction mismatch blocked and refreshed OK", flush=True)
 
             # A bad old record must also invalidate an export from page one.
             assert read_history(current, history_button) == expected

@@ -109,6 +109,10 @@ def _submission(row, prefix, cutoff, entries):
         seq = row["outcome"]["sync_seq"]
         _require(_positive(seq) and data["status"] == "CURRENT" and prefix[seq-1]["kind"] == "PAPER_SYNC")
         _attach_outcome(prefix[seq-1], {event["seq"]: expected}, cutoff)
+        if "flat_before_cost" in row:
+            from agents.analysis_entry_memory import flat_before_cost
+            _require("entry_order" in expected and flat_before_cost(expected["outcome"]))
+            expected["flat_before_cost"] = True
     return expected
 
 

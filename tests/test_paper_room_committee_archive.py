@@ -226,6 +226,43 @@ class CommitteeArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
                 recall(broken, now, 10)
 
+    def test_same_price_round_trip_is_cost_loss_without_repricing_old_rounds(self):
+        tape = _Tape()
+        tape.buy()
+        for i in (56, 58):
+            tape.bars[i].update(open=106., close=106., high=106.01, low=105.99)
+        tape.exit()
+        raw = deepcopy(tape.events[-1]["data"]["outcome"])
+        self.assertTrue(-1e-8 < raw["gross"] < 0 and raw["net"] < -1.)
+        _append(tape.events, report(tape.bars), "research")
+        initial = tape.events[-1]
+        data = initial["data"]
+        frozen = data["frame"]
+        row = frozen["inputs"]["memory"][0]
+        self.assertIs(row["flat_before_cost"], True)
+        self.assertEqual({key: row["outcome"][key] for key in raw}, raw)
+
+        def result():
+            return next(o for o in data["opinions"] if o["agent"] == "MEMORY")
+
+        def refresh():
+            frozen["id"] = identity({k: v for k, v in frozen.items() if k != "id"})
+            data["opinions"] = _local(frozen)
+
+        self.assertEqual(result()["metrics"]["paper_last"]["driver"], "COST_LOSS")
+        self.assertEqual(recall(tape.events, initial["created_ms"], initial["seq"])["memory_count"], 1)
+        row["flat_before_cost"] = False
+        refresh()
+        self.assertEqual(result()["status"], "ERROR")
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            recall(tape.events, initial["created_ms"], initial["seq"])
+        # A pre-upgrade input must still reproduce its original classification.
+        del row["flat_before_cost"]
+        refresh()
+        self.assertEqual(result()["metrics"]["paper_last"]["driver"], "PRICE_LOSS")
+        self.assertEqual(recall(tape.events, initial["created_ms"], initial["seq"])["memory_count"], 1)
+        self.assertEqual(tape.events[-2]["data"]["outcome"], raw)
+
     def test_recall_ineligible_invalid_and_unavailable_ids(self):
         for seq in (True, 0, -1, 1.0, "1", 2, 3, 4, 5):
             with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):

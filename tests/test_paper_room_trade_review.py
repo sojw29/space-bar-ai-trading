@@ -3,20 +3,24 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_audit import prepare
+from agents.analysis_audit import audit_history, plan, prepare, verify_pending
 from agents.analysis_desk_evidence import run
 from agents.analysis_paper_session import Personal, _check
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical
-from agents.analysis_trade_review import review
+from agents.analysis_trade_review import order_review, outcomes, review
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room import INITIAL_EQUITY
 
 if __package__:
     from .test_paper_room import candles
+    from .test_paper_room_audit_score import fixture
+    from .test_paper_room_review_memory import _append
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
+    from test_paper_room_audit_score import fixture
+    from test_paper_room_review_memory import _append
     from test_paper_room_team_controls import report
 
 
@@ -75,6 +79,8 @@ class TradeReviewTests(TestCase):
     def invalid(self, events, now=None):
         with self.assertRaisesRegex(ValueError, "^TRADE_REVIEW_INVALID$"):
             review(events, self.t.now if now is None else now)
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(events, self.t.now if now is None else now)
 
     def test_replay_all_costs_and_independent_price_window(self):
         t = self.t
@@ -128,6 +134,9 @@ class TradeReviewTests(TestCase):
         for key in ("audit_seq", "start_ms", "end_ms", "change_pct"):
             self.assertIsNone(item[key])
         self.assertEqual(item["net"], t.personal.book.snapshot()["realized"])
+        result = outcomes(t.events, t.now)
+        self.assertEqual((result["items"][0]["state"], result["settlements"]), ("CLOSED", [item]))
+        self.assertEqual(result["audit"]["items"][0]["status"], "UNPINNED")
         self.assertNotIn("audit_bars", t.events[0]["data"])
         t.events[0]["data"]["rows"]["ATLAS"]["result"] = "changed"
         self.invalid(t.events)
@@ -167,6 +176,11 @@ class TradeReviewTests(TestCase):
         for key in ("fees", "spread", "slippage"):
             self.assertAlmostEqual(sum(r[key] for r in items), snapshot[key])
         self.assertEqual([r["grade"] for r in items], ["PENDING"]+["READY"]*30)
+        result = outcomes(t.events, t.now)
+        self.assertEqual(result["settlements"], items)
+        self.assertEqual(len(result["orders"]), 62)
+        self.assertEqual([i["seq"] for i in result["items"]], list(range(151, 0, -5)))
+        self.assertEqual({i["state"] for i in result["items"]}, {"CLOSED"})
 
     def test_damaged_evidence_clocks_costs_and_sequences_fail_closed(self):
         t = self.t
@@ -200,3 +214,177 @@ class TradeReviewTests(TestCase):
         events = deepcopy(t.events)
         events[-1]["data"]["records"][0]["bars"][0]["volume"] += 1
         self.invalid(events)
+
+
+class OutcomeTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
+
+    def document(self, t):
+        before = canonical(t.events)
+        doc = outcomes(t.events, t.now)
+        self.assertEqual(canonical(t.events), before)
+        self.assertEqual(doc, dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=t.now,
+                                   audit=audit_history(t.events, t.now)["audit"],
+                                   orders=order_review(t.events, t.now)["items"],
+                                   settlements=t.items(), items=doc["items"]))
+        for private in ("PRIVATE_", "request_id", "digest", "audit_bars", "paper_check",
+                        "opinions", "settlement_id", "event_seq"):
+            self.assertNotIn(private, canonical(doc))
+        book = t.personal.book.snapshot()
+        self.assertAlmostEqual(sum(i["fees"] for i in doc["items"]), book["fees"])
+        self.assertAlmostEqual(sum(i["held"] for i in doc["items"]), book["quantity"])
+        return doc
+
+    def test_identical_forecasts_can_have_six_different_execution_histories(self):
+        changes = set()
+        for case, expected in (("none", "NO_ORDER"), ("cancel", "UNFILLED"), ("expiry", "UNFILLED"),
+                               ("partial_hold", "HELD"), ("partial_exit", "CLOSED"), ("full_exit", "CLOSED")):
+            with self.subTest(case=case):
+                t = _Tape()
+                t.bars[56]["volume"] = 25.
+                entry = t.bars[56]["close"]
+                t.bars[58].update(low=entry, close=entry+.10)
+                _append(t.events, t.market, "research", "review", "finish")
+                other, signal = t.submit(), t.submit()
+                buy = settled = None
+                sales = []
+                if case != "none":
+                    buy = t.command("paper_buy", submission=signal, mode="LIMIT" if case == "expiry" else "MARKET")
+                    self.assertEqual(outcomes(t.events, t.now)["items"][0]["state"], "PENDING")
+                    if case == "cancel":
+                        t.command("paper_cancel")
+                    elif case == "expiry":
+                        t.at(59)
+                        t.command("paper_sync")
+                    else:
+                        full = case == "full_exit"
+                        t.at(58 if full else 57)
+                        t.command("paper_sync")
+                        self.assertEqual(outcomes(t.events, t.now)["items"][0]["state"], "HELD")
+                        if not full:
+                            t.command("paper_cancel")
+                        if case != "partial_hold":
+                            sales.append(t.command("paper_sell"))
+                            t.at(60 if full else 59)
+                            settled = t.command("paper_sync")
+                t.audit()
+                doc = self.document(t)
+                audit = doc["audit"]
+                self.assertEqual((audit["scored"], audit["statistics"]["windows"]), (4, 1))
+                changes.update(r["change_pct"] for r in audit["items"])
+                cmd = next(r for r in audit["statistics"]["agents"] if r["agent"] == "COMMANDER")
+                self.assertEqual((cmd["hits"], cmd["duplicates"]), (1, 1))
+                row, unused = doc["items"]
+                self.assertEqual(unused, dict(seq=other, state="NO_ORDER", buy_seq=None, sell_seqs=[],
+                                              settlement_seq=None, bought=0., sold=0., held=0., fees=0.))
+                qty = 1000/t.bars[54]["close"] if case == "full_exit" else .25 if case.startswith("partial") else 0.
+                self.assertEqual(row, dict(seq=signal, state=expected, buy_seq=buy, sell_seqs=sales,
+                                           settlement_seq=settled, bought=qty, sold=qty if settled else 0.,
+                                           held=qty if not settled else 0., fees=row["fees"]))
+                self.assertEqual(len(doc["settlements"]), int(bool(settled)))
+                if settled:
+                    self.assertEqual(doc["settlements"][0]["net"] < 0, case == "partial_exit")
+                if not qty:
+                    self.assertEqual(row["fees"], 0.)
+        self.assertEqual(len(changes), 1)
+        self.assertGreater(changes.pop(), 0)
+
+    def test_partial_protective_sales_expire_and_reissue_in_order(self):
+        t = _Tape()
+        t.bars = candles(70)
+        t.at(55)
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.bars[57].update(open=105., close=105., low=104., high=106.)
+        sales = []
+        for count, sold in ((58, 0.), (62, .75), (66, 1.5)):
+            if sold:
+                for bar in t.bars[count-3:count]:
+                    bar["volume"] = 25.
+            t.at(count)
+            sales.append(t.command("paper_sync"))
+            row, = self.document(t)["items"]
+            self.assertEqual((row["state"], row["sell_seqs"], row["sold"]), ("EXITING", sales, sold))
+            self.assertIsNone(row["settlement_seq"])
+            self.assertAlmostEqual(row["held"], row["bought"]-sold)
+        t.at(68)
+        last = t.command("paper_sync")
+        doc = self.document(t)
+        row, = doc["items"]
+        self.assertEqual([o["status"] for o in doc["orders"]], ["FILLED", "EXPIRED", "EXPIRED", "FILLED"])
+        self.assertEqual((row["state"], row["sell_seqs"], row["settlement_seq"]), ("CLOSED", sales, last))
+        self.assertAlmostEqual(row["fees"], doc["settlements"][0]["fees"])
+        self.assertEqual(row["held"], 0.)
+
+    def test_overlapping_score_cannot_be_assigned_to_the_buyer_or_override_fills(self):
+        t = _Tape()
+        other = t.submit()
+        t.buy()
+        t.audit()
+        receipt = t.events[-1]["data"]
+        receipt["records"] = receipt["records"][:1]
+        self.assertEqual(receipt["records"][0]["seq"], other)
+        t.at(63)
+        t.command("paper_sync")
+        doc = self.document(t)
+        buyer, unentered = doc["items"]
+        self.assertEqual((buyer["state"], unentered["state"]), ("HELD", "NO_ORDER"))
+        self.assertEqual([r["status"] for r in doc["audit"]["items"]], ["READY", "SCORED"])
+        self.assertEqual(doc["orders"][0]["grade"], "READY")
+        self.assertIsNone(doc["orders"][0]["audit_seq"])
+        # Repricing a different ballot's volume leaves its price-only score
+        # intact, but it contradicts the immutable order bars in this view.
+        receipt["records"][0]["bars"][1]["volume"] += 1.
+        self.assertEqual(audit_history(t.events, t.now)["audit"], doc["audit"])
+        self.assertEqual(order_review(t.events, t.now)["items"], doc["orders"])
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(t.events, t.now)
+
+    def test_delayed_fill_disagrees_only_with_another_scored_ballots_prior_bars(self):
+        t = _Tape()
+        t.bars = candles(115)
+        t.buy()
+        t.at(57)
+        other = t.append("SUBMIT", fixture(t.bars[2:57])[1]["data"])
+        t.at(111)
+        # The chart begins after the buyer's skipped candle. Only the next
+        # ballot can be graded. Its last input is also the first fill bar.
+        receipt = plan(t.events, report(t.bars[56:111]), t.now).receipt
+        self.assertEqual([r["seq"] for r in receipt["records"]], [other])
+        verify_pending(t.events, receipt, t.now)
+        t.append("AUDIT", receipt)
+        self.assertEqual([r["status"] for r in outcomes(t.events, t.now)["audit"]["items"]],
+                         ["SCORED", "READY"])
+        t.bars[56]["volume"] += 1.
+        t.at(112)
+        t.command("paper_sync")
+        self.assertEqual(t.personal.book.snapshot()["pending"]["side"], "SELL")
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(t.events, t.now)
+        t.at(114)
+        t.command("paper_sync")
+        self.assertEqual(t.personal.book.snapshot()["quantity"], 0.)
+        self.assertEqual(len(t.items()), 1)
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(t.events, t.now)
+
+    def test_empty_wait_and_csv_no_order_do_not_invent_trades(self):
+        t = _Tape()
+        self.assertEqual(self.document(t)["items"], [])
+        t.bars[54]["volume"] = 1.
+        t.at(55)
+        t.submit()
+        archived = deepcopy(t.events[0]["data"])
+        archived.update(source="CSV", status="HISTORY")
+        del archived["audit_bars"], archived["paper_check"]
+        t.append("SUBMIT", archived)
+        doc = self.document(t)
+        self.assertEqual([r["state"] for r in doc["items"]], ["NO_ORDER", "NO_ORDER"])
+        self.assertEqual([(r["status"], r["decision"]) for r in doc["audit"]["items"]],
+                         [("ARCHIVE", "WAIT"), ("PENDING", "WAIT")])
+        self.assertFalse(doc["orders"] or doc["settlements"])
+        t.events[0]["data"]["rows"]["COMMANDER"]["decision"] = "LONG"
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(t.events, t.now)

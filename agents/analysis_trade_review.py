@@ -3,7 +3,9 @@
 The caller authenticates the journal. A six-bar price observation and the
 owner's actual close-to-close fills have different clocks and units.
 """
-from agents.analysis_audit import recorded
+from math import fsum, isclose
+
+from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
 from agents.analysis_audit_score import parse
 from agents.analysis_paper_session import KINDS, Personal, _proposal
 from agents.analysis_risk_policy import state
@@ -133,7 +135,7 @@ def _check_paper(event, prefix, paper):
                  and data["bars"][-1]["timestamp_ms"] + I == close)
 
 
-def _replay(events, now, *, include_orders):
+def _replay(events, now, *, include_orders, audit=None):
     _require(type(events) in (list, tuple) and _positive(now))
     indexed, last = {}, 0
     for seq, event in enumerate(events, 1):
@@ -142,7 +144,8 @@ def _replay(events, now, *, include_orders):
                  and last <= stamp <= now)
         indexed[seq], last = event, stamp
 
-    grades = {r["seq"]: r for r in recorded(events) if r["kind"] == "SUBMIT"}
+    assessed = recorded(events) if audit is None else audit["items"]
+    grades = {r["seq"]: r for r in assessed if r["kind"] == "SUBMIT" and r["status"] == "SCORED"}
     windows = {r["seq"]: r["bars"] for e in events if e["kind"] == "AUDIT"
                for r in e["data"]["records"] if r["seq"] in grades}
     paper = Personal([])
@@ -171,8 +174,7 @@ def _replay(events, now, *, include_orders):
         closed = {r["submission"]: r["sync_seq"] for r in settlements}
         for row in orders:
             row["settled_seq"] = closed.get(row["submission"])
-    return dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now,
-                items=(orders if include_orders else settlements)[::-1])
+    return orders[::-1], settlements[::-1], paper.book.snapshot()
 
 
 _ERRORS = (LookupError, ValueError, TypeError, AttributeError, ArithmeticError,
@@ -182,20 +184,105 @@ _ERRORS = (LookupError, ValueError, TypeError, AttributeError, ArithmeticError,
 def review(events, now):
     """Include every verified settlement as of now, newest journal commit first."""
     try:
-        return _replay(events, now, include_orders=False)
+        _, settlements, _ = _replay(events, now, include_orders=False)
+        return dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=settlements)
     except _ERRORS:
         raise ValueError("TRADE_REVIEW_INVALID") from None
+
+
+def _public_orders(orders):
+    for order in orders:
+        del order["event_seq"], order["recorded_ms"]
+    return orders
 
 
 def order_review(events, now):
     """All simulated orders, including never-filled and still open orders."""
     try:
-        result = _replay(events, now, include_orders=True)
-        for order in result["items"]:
-            del order["event_seq"], order["recorded_ms"]
-        return result
+        orders, _, _ = _replay(events, now, include_orders=True)
+        return dict(symbol="BTCUSDT", source="BYBIT", asof_ms=now, items=_public_orders(orders))
     except _ERRORS:
         raise ValueError("ORDER_REVIEW_INVALID") from None
+
+
+def _cycle(signal, orders, settlement):
+    """One V26 submission, never a join by price window or decision alone."""
+    item = dict(seq=signal["seq"], state="NO_ORDER", buy_seq=None, sell_seqs=[],
+                settlement_seq=None, bought=0., sold=0., held=0., fees=0.)
+    if not orders:
+        _require(settlement is None)
+        return item
+    buy, *sales = orders
+    _require(signal["decision"] == "LONG" and signal["source"] == "BYBIT"
+             and buy["side"] == "BUY" and all(s["side"] == "SELL" for s in sales))
+    settled = settlement["sync_seq"] if settlement else None
+    _require(all(o["signal_ms"] == signal["close_ms"] and o["settled_seq"] == settled
+                 and o["grade"] == signal["status"] for o in orders))
+    buys = [h for h in buy["history"] if h["quantity"]]
+    sells = [h for o in sales for h in o["history"] if h["quantity"]]
+    bought = fsum(h["quantity"] for h in buys)
+    sold = fsum(h["quantity"] for h in sells)
+    fees = fsum(h["fee"] for h in buys + sells)
+    held = bought - sold
+    if abs(held) <= 1e-12:  # The personal ledger's flat-position tolerance.
+        held = 0.
+    active = orders[-1]["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST")
+    if settlement:
+        _require(buys and sells and not held and orders[-1]["status"] == "FILLED"
+                 and settlement["opened_ms"] == buys[0]["at_ms"]
+                 and settlement["closed_ms"] == sells[-1]["at_ms"]
+                 and settlement["reason"] == orders[-1]["exit_reason"])
+        # Actual fill prices already include spread and slippage.
+        net = fsum(h["quantity"] * h["price"] for h in sells) - fsum(
+            h["quantity"] * h["price"] for h in buys) - fees
+        _require(isclose(settlement["fees"], fees, abs_tol=1e-9)
+                 and isclose(settlement["net"], net, abs_tol=1e-8))
+        status = "CLOSED"
+    elif bought:
+        _require(held > 0)
+        status = "EXITING" if sales and active else "HELD"
+    else:
+        _require(not sales)
+        status = "PENDING" if active else "UNFILLED"
+    return dict(item, state=status, buy_seq=buy["seq"], sell_seqs=[o["seq"] for o in sales],
+                settlement_seq=settled, bought=bought, sold=sold, held=held, fees=fees)
+
+
+def outcomes(events, now):
+    """Reconcile all submissions and fills against one authenticated journal snapshot."""
+    try:
+        audit = audit_history(events, now)["audit"]
+        _require(all(r["status"] != "INVALID" for r in audit["items"]))
+        orders, settlements, book = _replay(events, now, include_orders=True, audit=audit)
+        if orders and audit["scored"]:
+            # A different ballot may be the only one scored in this window.
+            # Check the same pinned bars as audit admission, never borrowing
+            # that ballot's grade or restricting subsequent protective exits.
+            prices = {}
+            for subject in audit["items"]:
+                if subject["status"] == "SCORED":
+                    # A chair assessment uses its original or revised round.
+                    seq = subject["prior_seq"] if subject["kind"] == "REVIEW" else subject["seq"]
+                    _pin_published(events[seq-1], prices)
+            for event in events:
+                if event["kind"] == "AUDIT":
+                    for record in event["data"]["records"]:
+                        _merge(prices, record["bars"])
+            _pin_orders(events, prices)
+            _require(None not in prices.values())
+        signals = [r for r in audit["items"] if r["kind"] == "SUBMIT"]
+        grouped = {s["seq"]: [] for s in signals}
+        for order in reversed(orders):
+            grouped[order["submission"]].append(order)
+        closed = {r["submission"]: r for r in settlements}
+        _require(len(closed) == len(settlements) and closed.keys() <= grouped.keys())
+        items = [_cycle(s, grouped[s["seq"]], closed.get(s["seq"])) for s in signals]
+        _require(isclose(book["quantity"], fsum(i["held"] for i in items), abs_tol=1e-12)
+                 and isclose(book["fees"], fsum(i["fees"] for i in items), abs_tol=1e-9))
+        return dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=now, audit=audit,
+                    orders=_public_orders(orders), settlements=settlements, items=items)
+    except _ERRORS:
+        raise ValueError("OUTCOME_INVALID") from None
 
 
 def entry_receipts(events, cutoff):
@@ -209,7 +296,7 @@ def entry_receipts(events, cutoff):
             prefix.append(event)
         if not any(e["kind"] == "PAPER_BUY" for e in prefix):
             return {}
-        orders = _replay(prefix, cutoff-1, include_orders=True)["items"]
+        orders, _, _ = _replay(prefix, cutoff-1, include_orders=True)
         receipts = {}
         for order in orders:
             if order["side"] != "BUY":
