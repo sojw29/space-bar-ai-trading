@@ -135,11 +135,26 @@ export function createResearchOffice(root,{onSelect,onError}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint
+  // The desk scrolls independently. Controls above and minutes below it
+  // must not compete with an offscreen WebGL animation for the same frame.
+  let visible=!window.IntersectionObserver
+  const visibility=visible?null:new IntersectionObserver(entries=>{
+    if (stopped) return
+    visible=entries.at(-1).isIntersecting
+    if (visible) {
+      last=performance.now()
+      schedule()
+    } else {
+      cancelAnimationFrame(task)
+      task=0
+    }
+  })
   const observer=new ResizeObserver(resize)
   function dispose() {
     if (stopped) return
     stopped=true
     observer.disconnect()
+    visibility?.disconnect()
     canvas.removeEventListener('webglcontextlost',fail)
     canvas.removeEventListener('click',select)
     cancelAnimationFrame(task)
@@ -182,7 +197,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
     if (picked) onSelect(picked)
   }
   function schedule() {
-    if (!task && !stopped && current) task=requestAnimationFrame(draw)
+    if (!task && !stopped && visible && current) task=requestAnimationFrame(draw)
   }
   function resize() {
     if (stopped) return
@@ -201,15 +216,19 @@ export function createResearchOffice(root,{onSelect,onError}) {
   }
   function draw(now) {
     task=0
-    if (!current || stopped || document.hidden || !canvas.isConnected) return
+    if (!current || stopped || !visible || document.hidden || !canvas.isConnected) return
     try {
       const {phase,speaker,target}=current
       // Movement illustrates a recorded transition. Paused records never
       // advance. A finished session returns to desks, including after reload.
       const goal=phase==='FINISHED'?0:1
       const delta=goal-progress
-      if (reduced.matches || phase==='PAUSED') progress=goal
-      else if (delta) progress+=Math.sign(delta)*Math.min(Math.abs(delta),Math.max(0,now-last)/2350)
+      const elapsed=Math.max(0,now-last)
+      const instant=reduced.matches || phase==='PAUSED'
+      if (instant) progress=goal
+      else if (delta) progress+=Math.sign(delta)*Math.min(Math.abs(delta),elapsed/2350)
+      // Time-based easing also settles promptly on low frame rate renderers.
+      const blend=instant?1:1-Math.exp(-elapsed/58)
       last=now
       const poses=new Map()
       for (const name of people.keys()) poses.set(name,pose(name,progress,{reverse:delta<0}))
@@ -221,7 +240,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
           const turn=Math.atan2(address.x-p.x,address.z-p.z)-p.yaw
           look=Math.max(-.78,Math.min(.78,Math.atan2(Math.sin(turn),Math.cos(turn))))
         }
-        const eased=reduced.matches?look:yaw+(look-yaw)*.25
+        const eased=yaw+(look-yaw)*blend
         people.get(name).yaw=eased
         if (Math.abs(look-eased)>.015) schedule()
         person.group.position.set(p.x,0,p.z)
@@ -249,6 +268,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
     canvas.addEventListener('webglcontextlost',fail)
     canvas.addEventListener('click',select)
     observer.observe(root)
+    visibility?.observe(root)
     resize()
   } catch (error) {
     dispose()
@@ -262,6 +282,10 @@ export function createResearchOffice(root,{onSelect,onError}) {
       try {
         validateRoster(frame.agents.map(a=>a.agent))
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
+        // Text-only playback and an unchanged authenticated refresh can
+        // reuse the same GPU image. Prices are pinned to this frame ID.
+        if (current && ['seq','frame_id','phase','speaker','target','speakerState','citation','ballot']
+          .every(k=>current[k]===frame[k])) return
         if (!current || current.seq!==frame.seq) progress=0
         current=frame
         paint(frame)

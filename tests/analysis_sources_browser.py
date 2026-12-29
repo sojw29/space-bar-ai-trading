@@ -51,9 +51,8 @@ def exercise(browser, mobile, folder):
         server.RequestHandlerClass = handler(app, Accounts(folder / "private", base, clock=NOW.timestamp),
                                              three_dir=assets)
         Thread(target=server.serve_forever, daemon=True).start()
-        # Compare all records at rest. analysis_research_browser covers normal motion.
         page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
-                                has_touch=True, is_mobile=mobile, reduced_motion="reduce")
+                                has_touch=True, is_mobile=mobile)
         page.set_default_timeout(15000)
         errors = []
         graphics = []

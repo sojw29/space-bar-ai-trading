@@ -9,6 +9,7 @@ from unittest.mock import patch
 import json
 
 from agents import analysis_schedule as schedule
+from agents import analysis_team_session as session
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
 from agents.analysis_desk_store import DeskStore
 from agents.analysis_schedule_timing import DEFAULTS, LAG_MS, INTERVAL_MS
@@ -191,6 +192,43 @@ class ScheduleTests(TestCase):
             status = self.view()["schedule"]["history"][0]
             self.assertEqual((status["state"], status["attempts"]), ("DONE", 2))
             self.assertEqual(self.source.calls, 2)
+
+    def test_changed_worker_and_failed_retry_never_publish_partial_committee_or_details(self):
+        from agents.analysis_team import identity
+
+        def conflicting_worker(frozen, compute=calculate, names=None):
+            rows = first_round(frozen, compute, names)
+            if names is None:
+                # A newly started worker and the reviewing server disagree.
+                memory = next(row for row in rows if row["agent"] == "MEMORY")
+                memory["summary"] += " earlier code"
+                memory["opinion_id"] = identity({k:v for k,v in memory.items() if k != "opinion_id"})
+            return rows
+
+        with self.running():
+            self.now = self.save()["next_ms"]
+            with patch.object(session, "first_round", conflicting_worker):
+                self.scheduler.tick()
+            failed = self.view()
+            first, = failed["schedule"]["history"]
+            self.assertEqual((failed["version"], first["state"]), (0, "RETRY"))
+            self.assertIsNone(failed["team"])
+            self.assertIn("재계산", first["message"])
+            self.assertNotIn("earlier code", first["message"])
+            self.now = failed["schedule"]["next_ms"]
+            with patch.object(self.source, "report", side_effect=ValueError("RESEARCH_REPLAY_MISMATCH private")):
+                self.scheduler.tick()
+            second = self.view()
+            self.assertNotIn("private", second["schedule"]["history"][0]["message"])
+            self.assertEqual(second["version"], 0)
+            self.now = second["schedule"]["next_ms"]
+            self.scheduler.tick()
+            self.scheduler.tick()
+            restored = self.view()
+            last, = restored["schedule"]["history"]
+            self.assertEqual((last["state"], last["attempts"], restored["version"]), ("DONE", 3, 3))
+            self.assertTrue(restored["team"]["finished"])
+            self.assertFalse(restored["paper"]["history"])
 
     def test_bad_prices_stale_or_real_scope_never_commit_and_retries_are_finite(self):
         with self.running():
