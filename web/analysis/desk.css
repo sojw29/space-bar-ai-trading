@@ -113,9 +113,37 @@
 #risk-set{width:100%}
 #risk-history{padding:0;list-style:none;margin:5px 0}
 #risk-history li{border-top:1px solid #365576;padding:8px 0}
-:is(#team-paper,#team-audit){margin-top:10px;border:1px solid #365576;border-radius:12px;padding:0 12px;background:#14253b;font-size:13px}
-:is(#team-paper,#team-audit) summary{padding:13px 0;min-height:44px;cursor:pointer;font-weight:700}
-#paper-status,#audit-status{display:inline-block;margin-left:6px;color:var(--signal)}
+:is(#team-paper,#team-audit,#team-schedule){margin-top:10px;border:1px solid #365576;border-radius:12px;padding:0 12px;background:#14253b;font-size:13px}
+:is(#team-paper,#team-audit,#team-schedule) summary{padding:13px 0;min-height:44px;cursor:pointer;font-weight:700}
+#paper-status,#audit-status,#schedule-status{display:inline-block;margin-left:6px;color:var(--signal)}
+#team-schedule:not([data-status=ACTIVE]) #schedule-status{color:var(--soft)}
+#team-schedule small{display:block;line-height:1.55}
+#team-schedule button{padding:7px;font-size:13px;flex:1;min-width:0;cursor:pointer}
+#team-schedule :disabled{cursor:default}
+#team-schedule #schedule-save:enabled{color:#092736;background:var(--signal);border-color:transparent}
+#team-schedule #schedule-pause{color:#ffce87;border-color:#806442;background:#443727}
+#schedule-overview{background:#0c192b;padding:10px;border-radius:9px;font-variant-numeric:tabular-nums}
+#schedule-expiry{margin:3px 0}
+#team-schedule .schedule-actions{display:flex;gap:6px;margin-top:9px}
+#schedule-form{border-block:1px solid #365576;margin:12px 0;padding:12px 0}
+#schedule-fields{border:0;min-width:0;padding:0;margin:0}
+#schedule-fields legend{font-weight:650;padding:0}
+#schedule-fields .schedule-interval{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(110px,45%);gap:6px;margin:8px 0 4px}
+#schedule-fields select,#schedule-fields input{width:100%;min-width:0;max-width:100%;background:#0c192b;font-size:16px;padding:7px}
+#schedule-fields input[type=time]{appearance:none;-webkit-appearance:none}
+#schedule-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,207px),1fr));gap:9px;margin:10px 0}
+#schedule-times label{display:block;color:var(--soft);font-size:12px;margin-bottom:3px}
+#schedule-times .schedule-slot{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:5px}
+#schedule-times .schedule-slot button{padding:4px}
+#schedule-fields .schedule-check{display:flex;align-items:center;gap:9px;min-height:44px;margin-top:4px}
+#schedule-fields #schedule-positions{min-height:22px;width:22px;height:22px;accent-color:var(--signal);flex:none}
+#team-schedule #schedule-notice{color:#ffce87}
+#team-schedule #schedule-notice[data-success]{color:var(--signal)}
+#schedule-conflict button{width:100%;margin-top:6px}
+#schedule-history{padding:0;list-style:none;margin:6px 0}
+#schedule-history li{border-top:1px solid var(--line);padding:9px 0}
+#schedule-history li[data-state=DONE] b{color:var(--signal)}
+#schedule-history li[data-state=FAILED] b{color:#ffb3b9}
 #team-paper #paper-block{color:#ffce87}
 #team-paper small{display:block}
 #paper-proposal,#paper-pending:not(:empty){margin:10px 0;padding:10px 12px;background:#0c192b;border-radius:9px}

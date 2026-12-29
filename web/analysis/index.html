@@ -385,6 +385,49 @@
       <b>회의별 기록 · 최근 30건</b>
       <div id="audit-items"></div>
     </details>
+    <details id="team-schedule" hidden>
+      <summary>서버 자동 회의 <span id="schedule-status" role="status"></span></summary>
+      <div id="schedule-overview">
+        <b id="schedule-next"></b>
+        <small id="schedule-expiry"></small>
+        <small id="schedule-condition"></small>
+        <div class="schedule-actions">
+          <button type="button" id="schedule-refresh">상태 갱신</button>
+          <button type="button" id="schedule-pause" hidden disabled>일시정지</button>
+        </div>
+      </div>
+      <p>창을 닫아도 서버가 실행 중이고 현재 로그인 세션이 유효하면 예약이 유지됩니다. 최신 Bybit 확정봉으로 회의와 이전 의견 평가를 저장합니다. 놓친 구간은 소급하지 않습니다. 주문을 실행하거나 원장을 정산하지 않습니다.</p>
+      <form id="schedule-form" autocomplete="off" novalidate>
+        <fieldset id="schedule-fields" disabled>
+          <legend>실행 기준 · 한국 시간</legend>
+          <label class="schedule-interval">정기 분석
+            <select id="schedule-interval">
+              <option value="0">끔</option><option value="15">15분마다</option>
+              <option value="30">30분마다</option><option value="60">1시간마다</option>
+              <option value="120">2시간마다</option><option value="240">4시간마다</option>
+            </select>
+          </label>
+          <small>정기 분석은 자정 기준입니다. 예약 시각은 5분 단위로 설정하며 빈칸은 실행하지 않습니다.</small>
+          <div id="schedule-times"></div>
+          <label class="schedule-interval">5분 변동 폭 (%)
+            <input id="schedule-movement" type="number" inputmode="decimal" required min="0" max="30" step="0.01" aria-describedby="schedule-move-hint">
+          </label>
+          <small id="schedule-move-hint">상승·하락 모두 적용 · 0.25~30% · 0은 끔</small>
+          <label class="schedule-check"><input id="schedule-positions" type="checkbox">개인 모의 보유 위험을 매 봉 확인</label>
+        </fieldset>
+        <p id="schedule-notice" role="status"></p>
+        <div id="schedule-conflict" hidden>
+          <small id="schedule-current"></small>
+          <button type="button" id="schedule-keep">내 변경 유지</button>
+        </div>
+        <div class="schedule-actions">
+          <button type="button" id="schedule-reset" disabled>저장값 복원</button>
+          <button type="submit" id="schedule-save" disabled>예약 시작</button>
+        </div>
+      </form>
+      <b>최근 실행 이력</b>
+      <ol id="schedule-history"></ol>
+    </details>
     <div id="private-floor" hidden></div>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>

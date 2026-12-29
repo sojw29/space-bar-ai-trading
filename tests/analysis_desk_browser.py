@@ -120,7 +120,11 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     expect(q("#desk-submit")).to_be_hidden()
     stage = "submitted meeting reload"
     page.reload()
-    q("#ballots [data-inspect=COMMANDER]").tap()
+    with page.expect_response(lambda r: r.url.endswith("/api/desk")) as submitted:
+        q("#ballots [data-inspect=COMMANDER]").tap()
+    assert submitted.value.ok and submitted.value.request.post_data_json == {"action":"view"}
+    before = submitted.value.json()
+    assert before["events"][-1]["data"] == final
     expect(q("#desk-run")).to_be_enabled()
     q("#desk-tabs [value=history]").tap()
     expect(q("#desk-content")).to_contain_text("최종 의견 제출")
@@ -140,14 +144,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
                        c.height===Math.floor(c.clientHeight*scale)
             }""")
     stage = "offline and recovery"
-    page.evaluate("window.dispatchEvent(new Event('offline'))")
-    expect(q("#desk-state")).to_have_text("서버 연결 실패")
-    expect(q("#desk-run")).to_be_hidden()
-    assert not q(".desk-speech").count()
-    page.evaluate("window.dispatchEvent(new Event('online'))")
-    q("#desk-retry").tap()
-    expect(q("#desk-run")).to_be_enabled()
-    expect(q("#desk-content")).to_contain_text("최종 의견 제출")
+    check_desk_recovery(page, before)
     stage = "research"
     q("#desk-tabs [value=detail]").tap()
     prompt = "QUANT에게 과거 유사 사례를 물어봐."
@@ -223,6 +220,46 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     print("WebKit mobile" if mobile else "Chromium desktop",final["source"],final["close_ms"],
           len(lines),"speeches,",final["rows"]["COMMANDER"]["result"],"research",verdict["decision"],flush=True)
     page.close()
+
+
+def check_desk_recovery(page, before):
+    """A real transport failure must clear private content and never replay a write."""
+    q = page.locator
+    actions = []
+
+    def track(request):
+        if request.url.endswith("/api/desk"):
+            actions.append(request.post_data_json["action"])
+
+    page.on("request", track)
+    try:
+        page.context.set_offline(True)
+        try:
+            expect(q("#desk-state")).to_have_text("서버 연결 실패")
+            expect(q("#desk-run")).to_be_hidden()
+            assert not q(".desk-speech").count()
+            expect(q("#desk-content details")).to_have_count(0)
+            with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/api/desk")) as failed:
+                q("#desk-retry").tap()
+            assert failed.value.failure and failed.value.post_data_json == {"action":"view"}
+            expect(q("#desk-retry")).to_be_enabled()
+            expect(q("#desk-state")).to_have_text("서버 연결 실패")
+            expect(q("#desk-content details")).to_have_count(0)
+        finally:
+            page.context.set_offline(False)
+        with page.expect_response(lambda r: r.url.endswith("/api/desk")) as restored:
+            q("#desk-retry").tap()
+        assert restored.value.ok and restored.value.request.post_data_json == {"action":"view"}
+        after = restored.value.json()
+        for key in ("owner", "version", "events", "active"):
+            assert after[key] == before[key], key
+        expect(q("#desk-run")).to_be_enabled()
+        expect(q("#desk-content")).to_contain_text("최종 의견 제출")
+        assert actions == ["view", "view"], actions
+        print("Desk network recovery: failed read, authenticated restore, unchanged journal",
+              after["version"], "no repeated writes", flush=True)
+    finally:
+        page.remove_listener("request", track)
 
 
 def intervene(page, reviewed, advance, capture):

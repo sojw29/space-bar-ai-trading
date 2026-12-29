@@ -14,6 +14,7 @@ from unittest.mock import patch
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
 from agents.analysis_desk_evidence import NAMES
+from agents.analysis_schedule_timing import DEFAULTS
 from agents.analysis_team import first_round, calculate
 if __package__:
     from .test_paper_room import candles
@@ -48,6 +49,7 @@ class DeskHTTPTests(unittest.TestCase):
     @contextmanager
     def server(self, accounts):
         with WorkspaceServer(("127.0.0.1", 0), handler(self, accounts)) as server:
+            self.scheduler = server.RequestHandlerClass.scheduler
             worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
             worker.start()
             try:
@@ -84,9 +86,44 @@ class DeskHTTPTests(unittest.TestCase):
                 self.assertIsNone(response.getheader("Set-Cookie"))
             if path == "/api/desk":
                 self.assertIsNone(response.getheader("Content-Encoding"))
-            if status not in (200, 400):
+            if status not in (200, 400) and not (status == 409 and raw == b'{"reason":"SCHEDULE_CONFLICT"}'):
                 self.assertEqual(raw, b"")
             return json.loads(raw) if raw else None, response.headers
+
+    def test_schedule_requires_session_owner_origin_live_worker_and_revision(self):
+        config = dict(DEFAULTS, morning="06:15")
+        body = dict(action="schedule", owner=self.owner, enabled=True, expected=0, config=config)
+        data, _ = self.request(400, body)
+        self.assertEqual(data, dict(reason="SCHEDULE_OFFLINE"))
+        self.public = True
+        self.status, self.source = "CURRENT", "BYBIT"
+        other = self.accounts.handle(dict(action="create"), "", None)[1].split(";")[0]
+        with patch("agents.analysis_schedule.POLL_SECONDS", 3600), self.scheduler.running():
+            for headers in ({"Cookie": other}, {"Origin": "https://example.net"},
+                            {"Sec-Fetch-Site": "cross-site"}, {"Cookie": None}):
+                self.request(403, body, headers=headers)
+            self.request(403, body, extra=[("Cookie", other)])
+            for more in (dict(action="paper_buy"), dict(request_id="c"*32), dict(expected=False),
+                         dict(enabled=1), dict(config=dict(config, owner=self.owner)),
+                         dict(config=dict(config, movement_bps=3)), dict(config=dict(config, morning="05:31"))):
+                self.request(400, dict(body, **more))
+            active, _ = self.request(200, body)
+            self.assertEqual(active["version"], 0)
+            self.assertEqual(active["schedule"]["status"], "ACTIVE")
+            self.assertEqual(self.request(409, body)[0], {"reason": "SCHEDULE_CONFLICT"})
+            self.assertEqual(self.request(200, dict(action="view"), headers={"Cookie": other})[0]
+                             ["schedule"]["status"], "OFF")
+            self.assertNotIn("schedule", self.request(200, path="/api/analysis", method="GET")[0])
+            self.now = active["schedule"]["next_ms"]/1000
+            self.scheduler.tick()
+            stored = self.request(200, dict(action="view"))[0]
+            self.assertEqual(stored["schedule"]["history"][0]["state"], "SKIPPED")
+            self.assertEqual(stored["version"], 0)
+            paused = self.request(200, dict(body, expected=1, enabled=False))[0]
+            self.assertEqual(paused["schedule"]["status"], "PAUSED")
+            self.assertIsNone(paused["schedule"]["next_ms"])
+            self.assertNotIn(self.owner, self.access.getvalue())
+            self.assertNotIn("06:15", self.access.getvalue())
 
     def test_authenticated_roundtrip_cannot_leak_to_get_or_other_account(self):
         data, _ = self.request(200, self.ask, headers={"Accept-Encoding": "gzip, br"})

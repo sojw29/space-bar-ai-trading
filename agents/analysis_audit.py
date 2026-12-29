@@ -92,7 +92,7 @@ def summary(events, now):
                 statistics=statistics(graded.values()), paper_only=True, orders_enabled=False, used_for_book=False)
 
 
-def _market(report, now):
+def validated_market(report, now):
     try:
         market = report["market"]
         close, stamp, bars = market["close_ms"], _ms(report["asof"]), market["bars"]
@@ -131,7 +131,7 @@ def _join(prior, chart, history):
 
 
 def prepare(events, report, now, history=None):
-    close, stamp, chart = _market(report, now)
+    close, stamp, chart = validated_market(report, now)
     by_seq, prices, done = _verified(events)
     _merge(prices, chart)
     records, missing = [], False

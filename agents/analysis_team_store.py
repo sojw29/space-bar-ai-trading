@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from agents.analysis_accounts import Accounts
+from agents.analysis_team import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -103,8 +104,9 @@ class TeamStore:
     def _check_private(self, owner, cookie, session, raw):
         # An accidental copy of the request or an internal error into the
         # evidence must not become part of downloadable minutes.
-        token = SimpleCookie(cookie)[self.accounts.name].value
-        private = (owner, token, session, str(self.accounts.path), str(self.accounts.path.absolute()))
+        private = (owner, session, str(self.accounts.path), str(self.accounts.path.absolute()))
+        if cookie is not None:
+            private += (SimpleCookie(cookie)[self.accounts.name].value,)
         if any(json.dumps(s, ensure_ascii=False)[1:-1] in raw for s in private):
             raise ValueError("TEAM_PRIVATE_DATA")
 
@@ -184,12 +186,50 @@ class TeamStore:
                 finished = int(self.accounts.clock() * 1000)
                 if finished < now or finished // INTERVAL_MS != now // INTERVAL_MS:
                     raise ValueError("AUDIT_STALE" if kind == "AUDIT" else "PAPER_STALE")
-            digest = _digest(previous, seq, request_id, kind, now, raw)
-            db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)
-                          VALUES(?,?,?,?,?,?,?)""", (owner, seq, kind, raw, request_id, now, digest))
-            db.execute("""INSERT INTO team_heads(owner,seq,digest,payload_bytes) VALUES(?,?,?,?)
-                          ON CONFLICT(owner) DO UPDATE SET seq=excluded.seq,digest=excluded.digest,
-                          payload_bytes=excluded.payload_bytes""", (owner, seq, digest, total + size))
+            digest = self._insert(db, owner, seq, previous, request_id, kind, now, raw, total + size)
             self.accounts.session_window(*window)
             return dict(seq=seq, kind=kind, data=json.loads(raw), request_id=request_id,
                         created_ms=now, digest=digest)
+
+    @staticmethod
+    def _insert(db, owner, seq, previous, request_id, kind, now, raw, total):
+        digest = _digest(previous, seq, request_id, kind, now, raw)
+        db.execute("""INSERT INTO team_events(owner,seq,kind,data,request_id,created_ms,digest)
+                      VALUES(?,?,?,?,?,?,?)""", (owner, seq, kind, raw, request_id, now, digest))
+        db.execute("""INSERT INTO team_heads(owner,seq,digest,payload_bytes) VALUES(?,?,?,?)
+                      ON CONFLICT(owner) DO UPDATE SET seq=excluded.seq,digest=excluded.digest,
+                      payload_bytes=excluded.payload_bytes""", (owner, seq, digest, total))
+        return digest
+
+    def _append_scheduled(self, db, owner, window, session, expected, close_ms, batch):
+        """Inside the scheduler's authenticated claim transaction, with no raw cookie.
+
+        Only a complete, non-trading research round and optionally the assessment
+        of earlier rounds can be committed. Never spend the protective reserve.
+        """
+        kinds = tuple(kind for kind, _ in batch)
+        meeting = ("RESEARCH", "REVIEW", "FINISH")
+        if kinds not in (meeting, meeting + ("AUDIT",)):
+            raise ValueError("SCHEDULE_SCOPE")
+        events, previous, total, now = self._verified(db, owner, window)
+        if expected != (len(events), previous):
+            raise OverflowError("TEAM_VERSION_CONFLICT")
+        asof = batch[0][1]["frame"]["asof_ms"]
+        if (type(asof) is not int or not close_ms <= asof <= now < close_ms + INTERVAL_MS
+                or any(_ms(data["asof"]) != asof for _, data in batch[:3])):
+            raise ValueError("SCHEDULE_STALE")
+        seq = len(events)
+        for kind, data in batch:
+            seq += 1
+            if (data["source"] != "BYBIT" or data["close_ms"] != close_ms
+                    or (kind in ("REVIEW", "FINISH") and data["initial_seq"] != len(events)+1)
+                    or (kind == "AUDIT" and data["asof_ms"] != asof)):
+                raise ValueError("SCHEDULE_SCOPE")
+            key = sha256(f"schedule-v1:{owner}:{close_ms}:{kind}".encode()).hexdigest()[:32]
+            raw, size = _payload(key, kind, data)
+            self._check_private(owner, None, session, raw)
+            total += size
+            if not _fits(seq, total, kind, raw) or seq > MAX_EVENTS-16 or total > MAX_TOTAL_BYTES-MAX_EVENT_BYTES:
+                raise OverflowError("TEAM_CAPACITY")
+            previous = self._insert(db, owner, seq, previous, key, kind, now, raw, total)
+        return len(events) + 1, now

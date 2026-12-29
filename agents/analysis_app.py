@@ -24,6 +24,7 @@ from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_desk_evidence import inspect_market
 from agents.analysis_desk_store import DeskStore
 from agents.analysis_risk_policy import ReleaseDenied
+from agents.analysis_schedule import Scheduler
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
@@ -70,6 +71,7 @@ ASSETS = {
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/desk.js": ("desk.js", "text/javascript"),
+    "/schedule.js": ("schedule.js", "text/javascript"),
     "/desk.css": ("desk.css", "text/css"),
     "/office.js": ("office.js", "text/javascript"),
     "/research-floor.css": ("research-floor.css", "text/css"),
@@ -993,6 +995,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                for path,(raw,mime) in files.items() if not mime.startswith("image/")}
 
     class Workspace(BaseHTTPRequestHandler):
+        scheduler = Scheduler(private, research) if private else None
         timeout = 5
         read_budget = 8
 
@@ -1121,7 +1124,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 if self.path == "/api/desk":
                     if len(self.headers.get_all("Cookie", [])) != 1:
                         return self.reply(403)
-                    result = private.handle(self.headers["Cookie"], request, research.report)
+                    result = self.scheduler.handle(self.headers["Cookie"], request)
                     cookie = None
                 else:
                     result,cookie = accounts.handle(request,self.headers.get("Cookie",""),research.report)
@@ -1133,6 +1136,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 return self.reply(400, content, "application/json")
             except (ValueError,RecursionError) as exc:
                 if self.path == "/api/desk" and str(exc) in (
+                    "SCHEDULE_INVALID", "SCHEDULE_OFFLINE",
                     "AUDIT_STALE", "AUDIT_MISMATCH", "AUDIT_GAP", "AUDIT_NOT_DUE",
                     "PAPER_BLOCKED", "PAPER_STALE", "PAPER_CANCEL_LATE", "PAPER_NO_CHANGE",
                     "PAPER_GAP", "PAPER_ORDER_REQUIRED", "PAPER_POSITION_REQUIRED", "PAPER_SETTLE_FIRST",
@@ -1146,6 +1150,8 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                     return self.reply(400, json.dumps({"reason": str(exc)}).encode(), "application/json")
                 return self.reply(400)
             except OverflowError as exc:
+                if self.path == "/api/desk" and str(exc) == "SCHEDULE_CONFLICT":
+                    return self.reply(409, b'{"reason":"SCHEDULE_CONFLICT"}', "application/json")
                 if self.path == "/api/desk" and str(exc) == "TEAM_CAPACITY":
                     return self.reply(409, b'{"reason":"TEAM_CAPACITY"}', "application/json")
                 if self.path == "/api/desk" and str(exc) == "RESEARCH_BUSY":
@@ -1218,8 +1224,10 @@ def main():
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
     accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
-    with WorkspaceServer(address, handler(app,accounts,three_dir=args.three_dir)) as httpd, \
-            (accounts.maintenance() if accounts else nullcontext()):
+    workspace = handler(app, accounts, three_dir=args.three_dir)
+    with WorkspaceServer(address, workspace) as httpd, \
+            (accounts.maintenance() if accounts else nullcontext()), \
+            (workspace.scheduler.running() if accounts else nullcontext()):
         httpd.serve_forever()
 
 

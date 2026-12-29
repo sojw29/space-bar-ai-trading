@@ -52,7 +52,10 @@ jobs:
             test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
             test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review \
             test_paper_room_team_session test_paper_room_team_intervention test_paper_room_team_scene \
-            test_paper_room_risk_policy test_paper_room_risk_controls
+            test_paper_room_risk_policy test_paper_room_risk_controls \
+            test_paper_room_schedule_timing test_paper_room_schedule_reports \
+            test_paper_room_schedule test_paper_room_schedule_races \
+            test_paper_room_restart test_paper_room_organization test_paper_room_committee_path
       - name: Install bindings for the bundled browsers and local scene
         run: |
           python -m pip install playwright==1.62.0
@@ -71,3 +74,5 @@ jobs:
         run: python tests/analysis_desk_browser.py
       - name: Authenticated research replay, WebGL recovery and text-only mobile
         run: python tests/analysis_research_browser.py
+      - name: Session-bound research with the client closed and KST scheduling
+        run: python tests/analysis_schedule_browser.py

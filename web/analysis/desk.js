@@ -1,6 +1,7 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
 import {createResearchFloor} from './research-floor.js'
+import {createSchedule} from './schedule.js'
 
 const $=id=>document.getElementById(id)
 const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
@@ -38,6 +39,9 @@ const reasons={
   AUDIT_GAP:'평가 구간의 확정봉이 부족합니다. 누락 구간 복구 후 다시 평가하세요.',
   AUDIT_MISMATCH:'기준 자료와 감사 기록이 일치하지 않아 평가를 중단했습니다.',
   AUDIT_STALE:'최신 Bybit 시세를 확인한 뒤 다시 평가하세요.',
+  SCHEDULE_INVALID:'예약 시각과 실행 조건을 확인하세요.',
+  SCHEDULE_OFFLINE:'자동 회의 서버에 연결할 수 없습니다. 상태를 갱신하세요.',
+  SCHEDULE_CONFLICT:'예약이 변경되었습니다. 최신 저장값을 확인하세요.',
   PAPER_BLOCKED:'모의 진입 차단 · 최근 의견과 위험 한도를 확인하세요.',
   PAPER_STALE:'모의 기준 자료가 변경되었습니다. 최근 확정봉과 회의 결과를 확인하세요.',
   PAPER_CANCEL_LATE:'체결 가능 봉이 마감되었습니다. 모의 원장을 먼저 갱신하세요.',
@@ -368,6 +372,7 @@ export function createDesk({time,decision,refresh}) {
       max:percent(max),inputMode:'decimal',required:true})
   }
   let data, health, journal, op, expiry, tab, message='', access='', rendered
+  const schedule=createSchedule({submit:enabled=>send('schedule',null,enabled),refresh:()=>send('view')})
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
   const study=()=>journal?.team
@@ -390,6 +395,7 @@ export function createDesk({time,decision,refresh}) {
     if (!data.desk) return ['분석 대기','분석가 정보가 없는 서버 응답입니다. 프리뷰를 다시 여세요.']
     if (data.desk.status!=='READY' || !row() || access==='error')
       return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
+    if (op?.scheduling) return ['예약 저장 중','']
     if (op?.writing) return ['분석 진행 중','서버에서 같은 기준 봉으로 계산하고 있습니다.']
     if (op) return ['분석 대기','개인 기록을 확인하고 있습니다.']
     if (tab==='team') {
@@ -1153,6 +1159,8 @@ export function createDesk({time,decision,refresh}) {
     drawPaper()
     drawAudit()
     drawRoom()
+    if (team && journal && !document.hidden) schedule.show(journal,!!op,paperCurrent())
+    else schedule.clear()
     $('desk-login').hidden=access!=='login'
     $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
     $('desk-retry').disabled=!!op
@@ -1223,6 +1231,7 @@ export function createDesk({time,decision,refresh}) {
     hidePaper()
     hideAudit()
     hideRoom()
+    schedule.clear()
     clearBrief()
     for (const key of ['answer','notice','meta','content','state']) text(key,'')
   }
@@ -1300,15 +1309,16 @@ export function createDesk({time,decision,refresh}) {
       if (op?.controller===controller) {op=null;draw()}
     }
   }
-  async function send(action,agent) {
+  async function send(action,agent,enabled) {
     if (op || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
-    const auditing=action==='audit'
+    const auditing=action==='audit', scheduling=action==='schedule'
     const newRound=action==='research' || action==='revise', team=pinned || newRound || action==='review'
     const saved=study()
-    const payload={action}
-    if (writing) {
+    const payload=scheduling?schedule.request(enabled,journal?.owner):{action}
+    if (!payload) return
+    if (writing && !scheduling) {
       const allowed=auditing?auditPanel.open && auditAllowed():brief?briefEnabled(briefRound()):personal?paper.open && paperAllowed(action):
         policy?riskAllowed(action):team?teamAllowed(action):canWrite(displayState()[0])
       if (!allowed) return
@@ -1332,7 +1342,7 @@ export function createDesk({time,decision,refresh}) {
       if (action==='consult') payload.question=$('team-question').value.trim()
     }
     const controller=new AbortController()
-    op={controller,writing}
+    op={controller,writing,scheduling}
     access=message=''
     draw()
     const started=performance.now()
@@ -1343,15 +1353,16 @@ export function createDesk({time,decision,refresh}) {
       if (!response.ok) {
         const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
         const reason=error?.reason
-        if ((personal || brief || auditing) && [400,409].includes(response.status) && op?.controller===controller) {
+        if ((personal || brief || auditing || scheduling) && [400,409].includes(response.status) && op?.controller===controller) {
           // Never repeat a write after a rejection or a version conflict.
           // Read the latest journal before allowing a new request.
           if (brief && reason==='DESK_QUESTION_PRIVATE') question.value=''
           op=null
           await send('view')
-          if (!journal || op || !dialog.open) return
+          if (!journal || op || !dialog.open || payload.owner!==journal.owner) return
           message=Object.hasOwn(reasons,reason)?reasons[reason]:reasons[response.status]
-          $('desk-body').scrollTop=0
+          if (scheduling) schedule.notice(message)
+          else $('desk-body').scrollTop=0
           draw()
           if (['PAPER_STALE','PAPER_CANCEL_LATE','PAPER_SETTLE_FIRST','AUDIT_STALE'].includes(reason)) refresh()
           return
@@ -1379,7 +1390,8 @@ export function createDesk({time,decision,refresh}) {
       if (result.paper_only!==true || result.orders_enabled!==false || !Array.isArray(result.events) ||
           typeof result.owner!=='string' || !result.owner || (journal && journal.owner!==result.owner) ||
           !Number.isSafeInteger(result.version) || !Number.isSafeInteger(result.session_remaining_ms) ||
-          (writing && (payload.owner!==result.owner || result.version<=payload.expected))) throw Error('503')
+          (writing && (payload.owner!==result.owner ||
+            (scheduling?result.version<journal.version:result.version<=payload.expected)))) throw Error('503')
       if (!validRisk(result.risk,result.version) || (result.team!=null &&
           (!validStudy(result.team) || result.team.policy_version>result.risk.version))) throw Error('503')
       if (personal && !validPaper(result.paper,result.version)) throw Error('503')
@@ -1413,7 +1425,8 @@ export function createDesk({time,decision,refresh}) {
       journal=result
       clearTimeout(expiry)
       expiry=setTimeout(close,remaining)
-      if (writing) {
+      if (scheduling) message=schedule.saved(result,payload,paperCurrent())
+      else if (writing) {
         message=auditing && auditFailed?reasons.AUDIT_MISMATCH:actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
         if ((policy || newRound) && oldReport()) refresh()
         if (!pinned && !policy && !personal && !brief && !auditing && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
