@@ -17,7 +17,7 @@
 #research-desk button:hover{background:#284973}
 #research-desk button:disabled{opacity:.56;cursor:wait}
 #research-desk :focus-visible{outline:2px solid var(--signal);outline-offset:-2px}
-#research-desk .desk-top,#research-desk .desk-tools,#desk-tabs,.desk-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#research-desk .desk-top,#research-desk .desk-tools,#desk-tabs,.desk-heading,.risk-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
 #research-desk .desk-top{padding:16px 20px 10px}
 #research-desk small,#desk-meta,#research-desk dt{color:var(--soft);font-size:12px}
 #research-desk h2{color:white;font-size:20px}
@@ -71,7 +71,7 @@
 #team-questions{margin-bottom:14px}
 #desk-meta #team-round{color:var(--signal)}
 #team-risk{margin-top:10px;border:1px solid var(--line);border-radius:12px;background:var(--card);padding:9px 12px;font-size:13px}
-#team-risk .desk-heading small,#risk-history small{display:block}
+#team-risk .risk-heading small,#risk-history small{display:block}
 #team-risk button{white-space:nowrap;padding:8px}
 #team-risk #risk-stop{color:#ffd2d5;background:#572438;border-color:#9b495c}
 #team-risk #risk-resume:enabled,#team-risk #risk-set:enabled{color:#092736;background:var(--signal);border-color:transparent}
