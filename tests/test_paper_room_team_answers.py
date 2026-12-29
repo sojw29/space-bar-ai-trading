@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity
-from agents.analysis_team_answers import CHANNELS, TASKS, answer, replies
+from agents.analysis_team_answers import CHANNELS, TASKS, answer, replies, _seven, seven_query
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -126,6 +126,41 @@ class TeamAnswerTests(TestCase):
         self.assertIn("독립 관측용", answer(with_closed, "AUDITOR", question)["answer"])
         self.assertIn("우열을 정할 수 없습니다", answer(market, "STRATEGY", "가장 성과가 좋은 전략은?")["answer"])
         self.assertIn("비교 자료는 없습니다", answer(market, "HUNTER", "이더리움과 비트코인 비교")["answer"])
+
+    def test_seven_submission_receipt_and_time_boundaries(self):
+        close = self.data["close_ms"] - 8 * INTERVAL_MS
+        signal = dict(kind="SUBMIT", seq=2, symbol="BTCUSDT", source="BYBIT", close_ms=close,
+                      created_ms=close+1, decision="SHORT")
+        audit = dict(kind="AUDIT", seq=6, subject_seq=2, subject_kind="SUBMIT", symbol="BTCUSDT",
+                     source="BYBIT", close_ms=close, published_ms=close+1, decision="SHORT",
+                     regime="DOWN", start_ms=close+INTERVAL_MS, end_ms=close+7*INTERVAL_MS,
+                     created_ms=close+7*INTERVAL_MS+1, open=100, close=99, change_pct=-1)
+        query = "7인제출#2결과"
+        self.assertTrue(seven_query(query))
+        self.assertFalse(seven_query("17인회의결과"))
+
+        def lookup(records, question=query, digest=None):
+            end = self.data["close_ms"]
+            row = dict(verifiable=True, symbol="BTCUSDT", source="BYBIT", close_ms=end, asof_ms=end+1000,
+                       input_ids={"memory": digest or identity(records)})
+            return " ".join(_seven({"frame": {"inputs": {"memory": records}}}, row, question))
+
+        records = [signal, audit]
+        self.assertIn("방향과 일치했습니다", lookup(records))
+        self.assertIn("일치하지 않았습니다", lookup([signal, dict(audit, close=100, change_pct=0)]))
+        self.assertIn("판정하지 않습니다", lookup([dict(r, decision="WAIT") for r in records]))
+        self.assertNotIn("평가 #6", lookup(records, digest=identity([])))
+        self.assertNotIn("평가 #6", lookup([audit]))
+        self.assertNotIn("평가 #6", lookup([signal, audit, dict(audit, seq=7)]))
+        self.assertNotIn("평가 #6", lookup(records, "어제7인회의결과"))
+        self.assertIn("평가 #6", lookup(records, "오늘7인회의결과"))
+        for text in ("7인평가#2결과", "7인제출#999결과", "7인제출#2와#3비교", "7인제출#x결과"):
+            self.assertNotIn("평가 #6", lookup(records, text))
+        for change in (dict(subject_kind="REVIEW"), dict(subject_seq=3), dict(source="CSV"),
+                       dict(decision="LONG"), dict(created_ms=self.data["close_ms"]),
+                       dict(published_ms=close+2), dict(change_pct=3), dict(end_ms=self.data["close_ms"])):
+            with self.subTest(change=change):
+                self.assertNotIn("평가 #6", lookup([signal, dict(audit, **change)]))
 
     def test_review_bound_to_one_round_and_no_false_claim_of_veto(self):
         market = analysis(56)

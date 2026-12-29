@@ -35,6 +35,78 @@ _VERDICTS = {"WAIT": "관망", "HALTED": "중지", "RISK_LIMIT": "위험 한도 
              "INSUFFICIENT": "자료 부족", "MORE_ANALYSIS": "추가 분석"}
 
 
+def seven_query(text):
+    """A 7-person submission is distinct from the 15-person research committee."""
+    return (re.search(r"(?<![0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])", text.casefold()) is not None
+            and any(key in text for key in ("회의", "제출", "평가", "결과", "맞았", "적중", "판단", "성과")))
+
+
+def _seven(data, row, text):
+    """Resolve the original submission first, then its own frozen price receipt."""
+    from agents.analysis_audit_stats import valid_memory
+    from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+
+    unavailable = "이 회차의 기억에서 해당 7인 제출과 사후 평가를 확인할 수 없습니다."
+    records = data.get("frame", {}).get("inputs", {}).get("memory")
+    if (not row["verifiable"] or type(records) is not list
+            or row["input_ids"].get("memory") != identity(records)):
+        yield unavailable
+        return
+    # The memory projection has journal sequence numbers, not meeting ordinals.
+    numbers = re.findall(r"#([0-9]+)|([0-9]+)번", text)
+    if (len(numbers) > 1 or any(k in text for k in (
+            "15인", "15명", "유사", "비슷", "같은국면", "이번달", "지난달", "이번주", "지난주"))):
+        yield "비교와 기간 집계는 지원하지 않습니다. 7인 제출 번호 하나를 지정하세요."
+        return
+    if (("#" in text and not numbers) or re.search(r"평가(?:기록)?(?:#?[0-9]+번|#[0-9]+)", text)
+            or re.search(r"제출(?:번호)?[0-9]+(?![0-9번])", text)):
+        yield "번호를 지정하려면 ‘7인 제출 #번호’로 질문하세요. 평가 번호로는 제출을 확인할 수 없습니다."
+        return
+    number = int("".join(numbers[0])) if numbers else None
+    zone = timezone(timedelta(hours=9))
+    cutoff = min(row["close_ms"], row["asof_ms"])
+    today = datetime.fromtimestamp(row["asof_ms"]/1000, zone).date()
+    candidates = {}
+    for item in records:
+        if (type(item) is not dict or item.get("kind") != "SUBMIT"
+                or item.get("source") != row["source"] or item.get("symbol") != row["symbol"]
+                or item.get("decision") not in ("LONG", "SHORT", "WAIT")
+                or any(type(item.get(k)) is not int or item[k] <= 0 for k in ("seq", "created_ms", "close_ms"))
+                or item["close_ms"] % INTERVAL_MS or not item["close_ms"] <= item["created_ms"] < cutoff):
+            continue
+        if number is not None and item["seq"] != number:
+            continue
+        day = datetime.fromtimestamp(item["created_ms"]/1000, zone).date()
+        if ("어제" in text and (today-day).days != 1) or ("오늘" in text and day != today):
+            continue
+        if candidates.setdefault(item["seq"], item) != item:
+            yield unavailable
+            return
+    if not candidates:
+        yield unavailable
+        return
+    target = candidates[max(candidates)]
+    published = datetime.fromtimestamp(target["created_ms"]/1000, zone)
+    side = target["decision"]
+    label = {"LONG": "상승", "SHORT": "하락", "WAIT": "관망"}[side]
+    yield f'7인 제출 #{target["seq"]} · {published:%Y-%m-%d %H:%M:%S} KST · COMMANDER {label}.'
+    receipts = [r for r in records if valid_memory(r, cutoff) and r["subject_seq"] == target["seq"]]
+    if (len(receipts) != 1 or receipts[0]["subject_kind"] != "SUBMIT"
+            or receipts[0]["published_ms"] != target["created_ms"]
+            or any(receipts[0][k] != target[k] for k in ("source", "symbol", "close_ms", "decision"))):
+        yield "기준 봉 마감 전 이 제출에 연결된 사후 평가를 확인할 수 없습니다."
+        return
+    receipt, move = receipts[0], receipts[0]["change_pct"]
+    yield f'평가 #{receipt["seq"]} · 발표 다음 5분봉부터 6개 확정봉의 BTC 가격 변동은 {move:+.5g}%입니다.'
+    if side == "WAIT":
+        yield "관망 의견은 방향 적중 여부를 판정하지 않습니다."
+    elif (side == "LONG" and move > 0) or (side == "SHORT" and move < 0):
+        yield "해당 구간의 가격 방향과 일치했습니다."
+    else:
+        yield "해당 구간의 가격 방향과 일치하지 않았습니다."
+    yield "가격 변동과 개인 모의 매매 손익은 별도로 평가합니다."
+
+
 def _committee(data, row, text):
     """Cite a saved chair conclusion. Never substitute another round's evaluation."""
     from agents.analysis_audit_stats import valid_memory
@@ -300,7 +372,9 @@ def _reply(data, row, task, text, review, parent):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
-    if task == "COUNTER":
+    if task == "ASK" and name == "MEMORY" and seven_query(text):
+        parts.extend(_seven(data, row, text))
+    elif task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])
         else:

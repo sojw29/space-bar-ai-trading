@@ -63,6 +63,96 @@ class OrganizationTests(unittest.TestCase):
             self.assertFalse(part["orders_enabled"])
         return view
 
+    def _consult_memory(self, team, question):
+        memory, = [row for row in team["opinions"] if row["agent"] == "MEMORY"]
+        result = self.send("consult", agent="MEMORY", question=question)
+        reply = result["team"]["questions"][-1]
+        self.assertEqual(reply["question"], question)
+        self.assertEqual(reply["reference"], memory["opinion_id"])
+        self.assertEqual(result["team"]["opinions"], team["opinions"])
+        return reply["answer"]
+
+    def _check_saved_answers(self, original, answers):
+        self.restart()
+        restored = self.desk.handle(self.cookie, {"action": "view"}, None)
+        self.assertEqual(restored["version"], original["version"] + len(answers))
+        self.assertEqual([r["answer"] for r in restored["team"]["questions"]], answers)
+        self.assertEqual(restored["team"]["opinions"], original["team"]["opinions"])
+        for field in ("audit", "paper", "risk"):
+            self.assertEqual(restored[field], original[field])
+
+    def test_seven_and_committee_questions_cite_their_own_subject_in_one_audit(self):
+        self.send("convene")
+        signal = self.send("submit")["version"]
+        self.send("research")
+        chair = self.send("review")["version"]
+        self.send("finish")
+        self.at(62)
+        result = self.send("audit")
+        assessed = {r["seq"]: r for r in result["audit"]["items"]}
+        legacy, committee = assessed[signal], assessed[chair]
+        self.assertEqual((signal, legacy["kind"], committee["kind"]), (2, "SUBMIT", "REVIEW"))
+        for key in ("close_ms", "start_ms", "end_ms", "audit_seq"):
+            self.assertEqual(legacy[key], committee[key])
+        commander, = [r for r in legacy["rows"] if r["agent"] == "COMMANDER"]
+        self.assertEqual(commander["direction"], "LONG")
+        self.assertIs(commander["hit"], True)
+        self.assertEqual(committee["rows"], [])
+
+        self.restart()
+        self.at(63)
+        current = self.send("research")
+        team = current["team"]
+        general = self._consult_memory(team, "지난 회의 결과가 맞았어?")
+        self.assertIn(f"연구 검토 {chair}번", general)
+        self.assertIn(f'평가 기록 {committee["audit_seq"]}번', general)
+        self.assertNotIn("7인 제출 #2", general)
+        answer = self._consult_memory(team, "지난 7인 회의 결과가 맞았어?")
+        self.assertIn("7인 제출 #2", answer)
+        self.assertIn(f'평가 #{legacy["audit_seq"]}', answer)
+        self.assertIn("COMMANDER 상승", answer)
+        self.assertIn(f'{legacy["change_pct"]:+.5g}%', answer)
+        self.assertIn("해당 구간의 가격 방향과 일치했습니다.", answer)
+        self.assertIn("가격 변동과 개인 모의 매매 손익은 별도로 평가합니다.", answer)
+        self.assertNotIn("USDT", answer)
+        self.assertNotIn(f"연구 검토 {chair}번", answer)
+        self.assertNotIn(f"원본 {chair}번", answer)
+        self._check_saved_answers(current, [general, answer])
+
+    def test_unassessed_latest_seven_never_borrows_an_older_result(self):
+        self.send("convene")
+        first = self.send("submit")["version"]
+        self.at(62)
+        audit = self.send("audit")["version"]
+        self.send("convene")
+        second = self.send("submit")["version"]
+        self.at(63)
+        current = self.send("research")
+        states = {row["seq"]: row for row in current["audit"]["items"]}
+        self.assertEqual((first, second), (2, 5))
+        self.assertEqual(states[first]["audit_seq"], audit)
+        self.assertEqual(states[second]["status"], "PENDING")
+        answer = self._consult_memory(current["team"], "지난 7인 회의 결과가 맞았어?")
+        self.assertIn("7인 제출 #5", answer)
+        self.assertIn("확인할 수 없습니다", answer)
+        self.assertNotIn("가격 방향과", answer)
+        self.assertNotIn(f"7인 제출 #{first}", answer)
+        self.assertNotIn(f"평가 #{audit}", answer)
+        self.assertNotIn(f"평가 기록 {audit}번", answer)
+
+        earlier = self._consult_memory(current["team"], "7인 제출 #2 결과가 맞았어?")
+        self.assertIn("7인 제출 #2", earlier)
+        self.assertNotIn("7인 제출 #5", earlier)
+        self.assertIn(f"평가 #{audit}", earlier)
+        self.assertIn("해당 구간의 가격 방향과 일치했습니다.", earlier)
+        self.assertIn("가격 변동과 개인 모의 매매 손익은 별도로 평가합니다.", earlier)
+        self.assertNotIn("USDT", earlier)
+        missing = self._consult_memory(current["team"], "7인 제출 #999 결과가 맞았어?")
+        self.assertIn("확인할 수 없습니다", missing)
+        for absent in ("7인 제출 #2", "7인 제출 #5", "평가 #", "평가 기록", "가격 방향과"):
+            self.assertNotIn(absent, missing)
+        self._check_saved_answers(current, [answer, earlier, missing])
+
     def test_same_owner_research_trade_audit_and_later_memory_without_network(self):
         initial = self.send("research")["team"]
         self.assertEqual(len(initial["opinions"]), 15)

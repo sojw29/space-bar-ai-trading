@@ -211,3 +211,9 @@
 **PHASE 10·11·13** · [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 누적 브랜치 `work/research-organization`에서 진행했다. `9a934aa`의 05시 25분 KST 프리뷰에서 공개 체결 수신 상태, 확정봉 200개, 기존 7명 지표 30개와 3D 좌석을 대조했다. 이 응답을 임시 계정에서 재생해 13개 발언, 14개 기록, 재접속 후 관망을 확인했다.
 
 이때 공개 시세는 갱신되지만 연구 탭은 다른 화면이 저장한 일시정지를 놓쳤다. [개인 기록 버전 확인](MEETING_ENGINE.md)을 추가해 같은 로그인 세션의 변경과 사전 허용한 예약 결과를 읽는다. 실제 저장 전의 계산 과정을 표시하는 일은 남았다. [모바일 비교](MOBILE_QA.md)와 [출시 범위](RELEASE_CHECKLIST.md)를 참고한다. 추가 구매·주문·외부 배포·main 병합은 없다.
+
+## 7인 제출의 평가 대상을 확인하는 MEMORY
+
+PHASE 8·9·13 · 누적 브랜치 `work/research-organization`의 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에서 진행했다. 이전 `d6ba777`은 [분석 588건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52608379039), [모의 회귀 1,234건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52608377913)을 포함한 워크플로 137개가 통과했다. 이 버전에서 7인 회의의 성과를 물으면 같은 시각의 15인 검토 또는 과거 제출의 평가를 인용하는 두 오류를 재현했다.
+
+**분석가 데스크 → 연구 → MEMORY**에서 “지난 7인 회의 결과가 맞았어?” 또는 “7인 제출 #2 결과가 맞았어?”로 조회한다. [판정 근거와 범위](PERFORMANCE_REPORT.md), [모바일 시험](MOBILE_QA.md) 참조. 기존에 저장한 답변은 보존한다. 새 질의부터 인용 대상을 대조하며 평가·주문·위험 설정은 그대로다. 7일 체험 계정의 100행 기억 밖 기록, 일반 회의의 기간별 집계, 실기기 검증은 남아 있다. 추가 결제, 실제 주문, 공개 배포, main 병합 없음.
