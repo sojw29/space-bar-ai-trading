@@ -399,3 +399,9 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 - 같은 작업공간에 나중에 저장된 7인 제출 한 건에서 확정 가격을 검증해 [사후 평가](DECISION_ENGINE.md)에 사용한다. [회의](MEETING_ENGINE.md)와 [담당자 기억](AGENT_CAPABILITIES.md)에서 당시 의견과 이후 평가 자료를 구분한다.
 - [위험 제한](RISK_MANAGEMENT.md)과 [모의 원장](PAPER_TRADING.md)을 유지했다. [검산과 오류](PERFORMANCE_REPORT.md), [화면](MOBILE_QA.md), [출시 조건](RELEASE_CHECKLIST.md)을 갱신했다.
 - 14/20 유지. 다음은 원자료가 없거나 보존 기간을 넘긴 기록의 평가 범위 확인이다. 비용 0원. 외부 배포·실거래·main 병합 없음.
+
+### 2026-12-30 · PHASE 8·9·13 · 100행 밖 15인 회의의 개별 판단
+
+`work/research-organization`의 `a9dffcd`에서 평가가 남은 검토 #2와 #5가 기억 한도로 제외되자 담당자 조회도 실패했다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) 누적 코드 `495ca40`는 당시 열람 가능했던 원본과 해당 회의의 평가가 일치할 때만 복구한다. #1081 의존 관계를 유지한다. [조회 방법](MOBILE_QA.md)과 [재현한 오답 및 시험](PERFORMANCE_REPORT.md)을 기록했다.
+
+14/20 유지. 다음은 작업공간 보존 기한과 한도 밖에서 근거를 보존하는 범위의 검증이다. 비용 0원, 실거래·외부 배포·main 병합 없음.
