@@ -1,0 +1,108 @@
+"""A read-only size comparison at one saved FLOW snapshot. No order simulation."""
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
+import re
+
+
+_QUESTION = re.compile(
+    r"(?:flow(?:에게|한테)?)?(?:(?:bybit|바이비트)(?:의|에서)?)?"
+    r"(?:(?:btc(?:/?usdt)?|비트코인)(?:무기한)?(?:의)?)?"
+    r"(?:저장된)?(?:5단계)?호가(?:에서|기준(?:으로)?)?"
+    r"(?P<size>(?:0|[1-9][0-9]{0,7})(?:\.[0-9]{1,6})?)btc(?:의|기준)?"
+    r"(?P<side>매수(?:·|와|및|/)?매도|양방향|매수|매도)"
+    r"(?:의)?(?:수량)?(?:가중)?평균(?:가|가격|단가)(?:는|은|를|을)?"
+    r"(?:얼마(?:야|인가요)?|알려줘|알려주세요|보여줘)?[.?？!]*"
+)
+_MISSING = ("검증된 5단계 호가 자료가 없어 평균가 계산을 보류합니다. "
+            "다음 마감 후 호가 수신 상태를 확인하고 재분석하세요.")
+
+
+def _book(data, row):
+    """A digest and summary are insufficient to price the last partial level."""
+    from agents.analysis_audit_score import _round
+    from agents.analysis_depth import valid
+    from agents.analysis_peer_frame import reproduces_flow
+    from agents.analysis_team import _ms
+
+    if (not data.get("frame") or row["source"] != "BYBIT" or row["symbol"] != "BTCUSDT"
+            or row["market_status"] != "CURRENT" or "depth" not in row["input_ids"]):
+        return None
+    try:
+        original = {"source": row["source"], "close_ms": row["close_ms"], **data}
+        asof = _ms(data["asof"]) if "asof" in data else row["asof_ms"]
+        _round(original, asof, "CURRENT")
+        frozen = data["frame"]
+        book = frozen["inputs"]["depth"]
+        if (not valid(book, row["close_ms"], row["asof_ms"]) or not row["verifiable"]
+                or "depth" not in row["metrics"] or not reproduces_flow(frozen, row)):
+            raise ValueError()
+        return book
+    except (LookupError, TypeError, ValueError, ArithmeticError, OSError, AttributeError):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
+
+
+def _weighted(side, opposing, levels, size):
+    remaining = size
+    total = Decimal(0)
+    for n, (price, available) in enumerate(levels, 1):
+        take = min(available, remaining)
+        total += take * price
+        remaining -= take
+        if not remaining:
+            best = levels[0][0]
+            # Compare exact notionals before rounding either displayed number.
+            impact = abs(total - size * best) * 10_000 / (size * best)
+            mean = total / size
+            with localcontext() as ctx:
+                ctx.prec = 16
+                average = mean.normalize()
+                ctx.prec = 8
+                bps = impact.normalize()
+            return (f"{side} 평균가 {average:f} USDT · {opposing}호가 {n}단계 사용 · "
+                    f"최우선 {opposing} {best.normalize():f} USDT 대비 {bps:f}bp.")
+    raise ValueError("RESEARCH_REPLAY_MISMATCH")
+
+
+def _describe(book, size, side):
+    bids, asks = ([(Decimal(p), Decimal(q)) for p, q in book[k]] for k in ("bids", "asks"))
+    depth = (("매수", "매도", asks), ("매도", "매수", bids))
+    wanted = [group for group in depth if side == "양방향" or group[0] in side]
+    stamp = book["snapshot_ms"]
+    at = datetime.fromtimestamp(stamp // 1000, timezone(timedelta(hours=9)))
+    parts = [
+        f"Bybit BTCUSDT 무기한 · {at:%Y-%m-%d %H:%M:%S}.{stamp % 1000:03d} KST 저장 호가 · {size.normalize():f} BTC 기준.",
+        f"5단계 호가 잔량 · 매수 {sum(q for _, q in bids).normalize():f} BTC, 매도 {sum(q for _, q in asks).normalize():f} BTC.",
+    ]
+    shortages = []
+    for action, opposing, levels in wanted:
+        missing = size - sum(q for _, q in levels)
+        if missing > 0:
+            shortages.append(f"{action} 기준 {opposing}호가 잔량이 {missing.normalize():f} BTC 부족합니다.")
+    if shortages:
+        parts.extend(shortages)
+        parts.append("5단계 밖의 가격을 추정하지 않고 요청한 평균가와 차이 계산을 보류합니다.")
+    else:
+        parts.extend(_weighted(*group, size) for group in wanted)
+        parts.append("호가가 그대로일 때의 수량 가중 평균과 최우선 호가보다 불리한 폭입니다. 수수료는 제외했습니다.")
+    parts.append("현재가나 실제 체결가를 보장하지 않으며 주문하지 않습니다.")
+    return " ".join(parts)
+
+
+def describe(data, row, question):
+    """Recognise a narrow, unit-bearing request. Never join split decimal digits."""
+    text = "".join(question.casefold().split())
+    if not (re.search(r"호가|오더북|orderbook", text)
+            and re.search(r"평균(?:가|단가)|가중평균|vwap", text)):
+        return None
+    match = _QUESTION.fullmatch(text)
+    if not match or re.search(r"[0-9.]\s+[0-9.]", question) or Decimal(match["size"]) <= 0:
+        return ("지원하는 시장·수량·방향을 확인할 수 없습니다. 저장된 Bybit BTCUSDT 무기한 호가 기준으로 "
+                "‘5단계 호가에서 1 BTC 매수·매도 평균가는?’처럼 양수 BTC 수량을 소수 여섯 자리까지 입력하세요.")
+    if row["status"] == "ERROR":
+        return "이 회차의 FLOW 분석 오류로 호가 평균가 계산을 보류합니다. 새 분석을 요청하세요."
+    book = _book(data, row)
+    if book is None:
+        return _MISSING
+    with localcontext() as ctx:
+        ctx.prec = 48
+        return _describe(book, Decimal(match["size"]), match["side"])

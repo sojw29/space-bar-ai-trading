@@ -485,6 +485,34 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources")).not_to_contain_text("요청 제한")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             cards()
+            # The current chart no longer includes depth. Use only the cited
+            # opinion's saved levels, not the latest tape or a simulated trade.
+            q("#team-agent").select_option("FLOW")
+            flow_prompt = q("#flow-prompts input")
+            expect(flow_prompt).to_be_visible()
+            assert flow_prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            flow_prompt.tap()
+            expect(q("#team-question")).to_have_value("5단계 호가에서 1 BTC 매수·매도 평균가는?")
+            expect(flow_prompt).to_be_hidden()
+            quote = command("#team-ask button", "consult")
+            saved_quote = quote["team"]["questions"][-1]
+            assert saved_quote["reference"] == roles["FLOW"]["opinion_id"]
+            assert quote["team"]["opinions"] == meeting["team"]["opinions"] and quote["paper"] == reopened["paper"]
+            for fragment in ("매수 평균가 99.91 USDT", "매도 평균가 99.89 USDT", "주문하지 않습니다"):
+                assert fragment in saved_quote["answer"]
+                expect(q("#team-questions")).to_contain_text(fragment)
+            flow_prompt.tap()
+            q("#team-question").fill("5단계 호가에서 3 BTC 매수·매도 평균가는?")
+            short_book = command("#team-ask button", "consult")
+            held = short_book["team"]["questions"][-1]
+            assert held["reference"] == roles["FLOW"]["opinion_id"] and "0.62 BTC 부족" in held["answer"]
+            assert "평균가 99" not in held["answer"] and short_book["paper"] == quote["paper"]
+            page.reload()
+            assert command(opener, "view")["team"] == short_book["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("0.62 BTC 부족")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("FLOW saved 1 BTC depth, held 3 BTC, no fills, unchanged ballot and reload OK", flush=True)
             # A successful but empty later page can reuse the same owner's
             # checked same-close sample. Other supplements remain missing.
             reused = command("#desk-research", "research")

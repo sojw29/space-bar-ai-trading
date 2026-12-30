@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
+from agents import analysis_flow_depth
 from agents import analysis_paper_period as periods
 from agents import analysis_whale_comparison as whale_comparison
 from agents.analysis_meeting_purposes import requested
@@ -866,7 +867,7 @@ def _failure(row, task, review):
         yield "새 회의에서 다시 분석하세요."
 
 
-def _reply(data, row, task, text, review, parent, request, history):
+def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
     agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
     explanation = agent.explain(row)
@@ -902,9 +903,12 @@ def _reply(data, row, task, text, review, parent, request, history):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
-    if task == "ASK" and name == "WHALE":
-        message = (describe_share(data, row, text) if whale_share_question(text)
-                   else whale_comparison.compare(data, history, text))
+    if task == "ASK" and name in ("WHALE", "FLOW"):
+        if name == "FLOW":
+            message = analysis_flow_depth.describe(data, row, question)
+        else:
+            message = (describe_share(data, row, text) if whale_share_question(text)
+                       else whale_comparison.compare(data, history, text))
         if message is not None:
             parts.extend(_question_scope(agent, text))
             parts.append(message)
@@ -1000,7 +1004,7 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     if task == "ASK" and any(word in text for word in ("반대의견만", "반대만", "반박만", "반례만")):
         task = "COUNTER"
     request = source_question(question) if task == "ASK" else None
-    return [_reply(data, rows[name], task, text, review, parent, request, history) for name in targets]
+    return [_reply(data, rows[name], task, text, review, parent, request, history, question) for name in targets]
 
 
 def answer(data, name, question, *, review=None, history=None):
