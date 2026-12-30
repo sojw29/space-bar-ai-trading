@@ -1865,6 +1865,96 @@ const money=v=>(v>0?'+':'')+number(v,4)
 const tradeCosts=t=>t.fees+t.spread_cost+t.slippage_cost
 const selectedExit=new Map()
 
+const ruleScopes={followed:'후속 7봉 직접 관측',strict:'분석 55봉까지 직접 관측',half_hour:'정각·30분 판단만'}
+const ruleNames=[...Object.keys(role),'COMMANDER']
+
+function verifiedDirections(view) {
+  const d=view?.rule_direction
+  if (!d) return null
+  const size=n=>Number.isSafeInteger(n) && n>=0
+  if (d.end_ms!==view.close_ms || d.observed!==view.observations || d.used_for_book!==false ||
+      ![d.end_ms,d.observed,d.pending,d.gaps].every(size) || d.end_ms>8640000000000000 ||
+      d.pending>7 || d.end_ms%300000 || d.followed?.count+d.pending+d.gaps!==d.observed) return null
+  for (const key of Object.keys(ruleScopes)) {
+    const sample=d[key]
+    if (!size(sample?.count) || sample.count>d.followed.count) return null
+    for (const name of ruleNames) {
+      const row=sample.agents?.[name]
+      if (!row || ![row.hits,row.misses,row.long,row.short,row.wait].every(size) ||
+          row.long+row.short+row.wait!==sample.count || row.hits+row.misses!==row.long+row.short ||
+          ((name==='QUANT'||name==='APEX') && row.wait!==sample.count)) return null
+      const m=row.last_miss
+      if (!row.misses && m===null) continue
+      if (!row.misses || !size(m?.close_ms) || m.close_ms%300000 || m.close_ms+2100000>d.end_ms ||
+          (key==='half_hour' && m.close_ms%1800000) ||
+          ![m.open,m.close].every(n=>Number.isFinite(n) && n>0) ||
+          !(m.direction==='LONG' && row.long && m.close<=m.open ||
+            m.direction==='SHORT' && row.short && m.close>=m.open)) return null
+    }
+  }
+  return d
+}
+
+function directionRows(sample,detail) {
+  if (!sample.count) return '<p>조건을 충족하는 평가 구간이 없습니다. 관측 상태와 누락 건수를 확인하세요.</p>'
+  const mistakes=[]
+  const rows=ruleNames.map(name=>{
+    const a=sample.agents[name], n=a.long+a.short, m=a.last_miss
+    if (m && detail) mistakes.push('<li><b>'+name+' · '+decision[m.direction]+'</b> · '+time(m.close_ms)+' 판단<br>'+
+      time(m.close_ms+300000)+' ~ '+time(m.close_ms+2100000)+'<br>'+
+      number(m.open)+' → '+number(m.close)+' USDT</li>')
+    const ratio=n?count(a.hits)+' / '+count(n):'—'
+    const label={QUANT:'기권',APEX:'위험 검토',COMMANDER:'최종 판단'}[name]||role[name]
+    return '<tr><th scope="row">'+name+'<small>'+label+'</small></th><td>'+ratio+'</td><td>'+count(a.misses)+'</td><td>'+count(a.wait)+'</td></tr>'
+  }).join('')
+  return '<table class="rule-table"><thead><tr><th>담당자</th><th>적중 / 방향</th><th>오판</th><th>무방향</th></tr></thead><tbody>'+rows+
+    '</tbody></table>'+(mistakes.length?'<details><summary>담당자별 최근 오판 · '+$('zone').textContent+
+      '</summary><ul>'+mistakes.join('')+'</ul></details>':'')
+}
+
+function directionCounts(d) {
+  return '직접 관측 '+count(d.observed)+'건 · 후속 봉 누락 '+count(d.gaps)+'건 · 평가 대기 '+count(d.pending)+'건'
+}
+
+function showRuleDirections(view,current) {
+  const panel=$('rule-direction'), picker=$('rule-scope'), content=$('rule-results')
+  const same=panel.dataset.venue===selectedBook
+  const details=same && content.querySelector('details[open]')
+  if (!same) picker.value='followed'
+  panel.dataset.venue=selectedBook
+  panel.hidden=!view?.ledger
+  picker.onchange=null
+  content.replaceChildren()
+  const d=verifiedDirections(view)
+  picker.hidden=!d
+  $('rule-coverage').textContent=d?(current?'':'이전 검산 기록 · ')+directionCounts(d):
+    '방향 평가 자료를 확인할 수 없습니다. 모의 원장을 새로고침해 주세요.'
+  if (!d) return
+  function render(restore) {
+    const key=picker.value, sample=d[key]
+    const note={followed:'가까운 판단은 평가 기간이 겹칩니다.',
+      strict:'분석에 쓴 55개 봉 중 보충한 봉이나 초기 준비 자료가 있으면 제외합니다.',
+      half_hour:'평가 기간이 겹치지 않도록 매시 정각과 30분에 마감한 판단만 비교합니다.'}[key]
+    content.innerHTML='<p><b>'+count(sample.count)+'건 평가</b> · '+note+'</p>'+directionRows(sample,true)
+    if (restore && content.querySelector('details')) content.querySelector('details').open=true
+  }
+  picker.onchange=()=>render(false)
+  render(details)
+}
+
+function reportDirections(observations) {
+  const rows=[]
+  for (const [venue,view] of Object.entries(observations)) {
+    const d=verifiedDirections(view)
+    if (!d || !view.ledger) continue
+    rows.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(d.end_ms)+' '+$('zone').textContent+
+      ' 마감</b><br>'+directionCounts(d)+'</p><p>후속 7봉 직접 관측 '+count(d.followed.count)+'건 평가 · 분석 55봉까지 직접 관측 '+
+      count(d.strict.count)+'건 · 정각과 30분 판단 '+count(d.half_hour.count)+'건</p>'+directionRows(d.followed,false)+'</article>')
+  }
+  return rows.length?'<div id="report-directions"><h3>7인 규칙 · 30분 방향 평가</h3><p>'+$('rule-method').textContent+
+    ' 표는 후속 7봉을 모두 관측한 판단 기준이며 평가 기간은 겹칠 수 있습니다.</p>'+rows.join('')+'</div>':''
+}
+
 function exitBreakdown(closed) {
   const groups=closed.by_exit
   if (!groups?.length) return ''
@@ -2475,6 +2565,7 @@ function paperLedger() {
   }
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
+  showRuleDirections(view,current)
   closedTrades(book?.closed,current,view?.forecasts)
   delayedResults(view?.delayed,current)
   proposalReview(view?.forecasts,current)
@@ -3266,6 +3357,7 @@ function showReport() {
     reportRisk(frozen.observations)+
     reportPolls(frozen.observations)+
     reportJournalNews(frozen.observations)+
+    reportDirections(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportDelayed(frozen.observations)+
     reportConsensus(frozen.observations)+

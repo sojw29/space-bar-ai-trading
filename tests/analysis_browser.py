@@ -1840,11 +1840,29 @@ def check_resolved_forecast(page, app, paths):
     expect(groups).to_contain_text("직접 관측")
     expect(groups).to_contain_text(f'{trade["net_pnl"]:+,.4f} USDT')
     grouped_text = groups.text_content()
+    scope = page.locator("#rule-scope")
+    scores = page.locator("#rule-results")
+    table = scores.locator(".rule-table")
+    expect(page.locator("#rule-coverage")).to_contain_text("이전 검산 기록 · 직접 관측 14건")
+    expect(page.locator("#rule-coverage")).to_contain_text("후속 봉 누락 0건 · 평가 대기 7건")
+    expect(scores).to_contain_text("7건 평가")
+    expect(table.locator("tbody tr")).to_have_count(7)
+    assert table.locator("tbody tr").first.locator("td").all_text_contents()==["7 / 7","0","0"]
+    assert table.locator("tbody tr").last.locator("td").all_text_contents()==["1 / 1","0","6"]
+    assert page.locator("#rule-direction").evaluate("n=>n.scrollWidth<=n.clientWidth")
+    score_text = table.text_content()
+    scope.select_option("strict")
+    expect(scores).to_contain_text("조건을 충족하는 평가 구간이 없습니다")
+    expect(table).to_have_count(0)
+    scope.select_option("half_hour")
+    expect(scores).to_contain_text("2건 평가")
+    expect(table.locator("tbody tr")).to_have_count(7)
     assert not page.locator("#closed-select").is_visible()
     assert page.locator("#paper-closed").evaluate("e=>e.scrollWidth<=e.clientWidth")
     page.locator('#paper-venue button[data-venue="bybit"]').click()
     expect(detail).to_be_empty()
     expect(groups).to_have_count(0)
+    expect(scope).to_have_value("followed")
     page.locator('#paper-venue button[data-venue="okx"]').click()
     expect(groups).to_be_hidden()
     expect(detail).to_contain_text("60분 보유")
@@ -1865,6 +1883,10 @@ def check_resolved_forecast(page, app, paths):
     assert "Bybit" not in page.locator("#report-closed").inner_text()
     assert page.locator("#report-closed .exit-groups").text_content()==grouped_text
     print("Full exit attribution on paper and frozen report, cleared on venue change OK")
+    report_scores = page.locator("#report-directions article").filter(has_text="OKX")
+    assert report_scores.locator(".rule-table").text_content()==score_text
+    expect(report_scores).to_contain_text("정각과 30분 판단 2건")
+    print("Observer seven-rule grades, strict coverage, fixed windows and frozen report OK")
     expect(page.locator("#report-forward")).to_contain_text("OKX")
     # The paper page is hidden while the report is open. Compare visible
     # cells on each page without relying on hidden-table whitespace.

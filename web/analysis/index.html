@@ -158,6 +158,19 @@
         <section id="paper-equity"></section>
         <section id="paper-risk"></section>
         <section id="paper-levels"></section>
+        <section id="rule-direction" aria-labelledby="rule-title" hidden>
+          <div class="row">
+            <h2 id="rule-title">7인 규칙 · 30분 방향 평가</h2>
+            <select id="rule-scope" aria-label="방향 평가에 포함할 관측 구간">
+              <option value="followed">후속 7봉 직접 관측</option>
+              <option value="strict">분석 55봉까지 직접 관측</option>
+              <option value="half_hour">정각·30분 판단만</option>
+            </select>
+          </div>
+          <p id="rule-coverage"></p>
+          <div id="rule-results" aria-live="polite"></div>
+          <p id="rule-method">판단 당시 열려 있던 봉을 건너뛰고 다음 6개 확정봉의 시가와 마지막 종가를 비교합니다. 관망·기권은 적중 분모에서 뺍니다. 방향을 냈는데 가격이 같으면 오판입니다. 비용과 체결은 반영하지 않습니다.</p>
+        </section>
         <section id="paper-closed" aria-labelledby="closed-title">
           <div class="row">
             <h2 id="closed-title">모의 청산 손익</h2>
