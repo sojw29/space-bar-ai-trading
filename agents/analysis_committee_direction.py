@@ -109,16 +109,31 @@ class History:
             if number >= round_seq:
                 return _ABSENT
             doc = recall(events[:round_seq], selected["created_ms"], round_seq)
-            if number not in doc["included"]:
+            recovered = number not in doc["included"]
+            if recovered and number not in doc["assessed"]:
                 return _ABSENT
             item = next(r for r in doc["archive"]["items"] if r["seq"] == number)
+            if recovered:
+                # An assessment can outlive its review at the memory cap.
+                # Only a verified finish strictly before the retained rows
+                # qualifies. Do not insert it into the frozen frame.
+                from agents.analysis_review_memory import _LIMIT
+                if doc["memory_count"] != _LIMIT or item["assessment"] is None:
+                    return _ABSENT
+                first = original["frame"]["inputs"]["memory"][0]
+                boundary = first.get("finished_ms", first["created_ms"]), first.get("finish_seq", first["seq"])
+                if (item["finished_ms"], item["finish_seq"]) >= boundary:
+                    return _ABSENT
             # recall validated the entire roster, the finish and the review
             # against the original or revised opinion which produced this vote.
             origin = events[item["initial_seq"]-1]["data"]
             row = next(r for r in origin["opinions"] if r["agent"] == role)
             vote = Agent(role).vote(row)
             score = item["assessment"] if number in doc["assessed"] else None
-            return _describe(item, role, row["status"], vote, score)
+            text = _describe(item, role, row["status"], vote, score)
+            if recovered:
+                text += " 저장된 평가와 당시 보관함의 회의 원본을 대조했습니다."
+            return text
         except (LookupError, ValueError, TypeError, StopIteration, AttributeError) as exc:
             if str(exc) == "RECALL_UNAVAILABLE":
                 return _ABSENT

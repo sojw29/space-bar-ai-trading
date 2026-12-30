@@ -15,9 +15,11 @@ from agents.analysis_team_dialogue import prepare
 from agents.analysis_team_instructions import route
 
 if __package__:
+    from .test_paper_room_audit_score import fixture
     from .test_paper_room_committee_archive import repeat
     from .test_paper_room_review_memory import _append, _local, candles, completed, report
 else:
+    from test_paper_room_audit_score import fixture
     from test_paper_room_committee_archive import repeat
     from test_paper_room_review_memory import _append, _local, candles, completed, report
 
@@ -97,6 +99,53 @@ class CommitteeDirectionTests(unittest.TestCase):
         _append(revised, report(candles(74)), "research")
         self.assertIn("확인할 수 없습니다", brief(revised))
         self.assertIn("회의 #4 · 분석 #3", brief(revised, ASK.replace("#2", "#4")))
+
+    def crowded(self, *, omit=None):
+        events = deepcopy(self.events[:3])
+        repeat(events, self.events[:3])
+        _append(events, report(candles(72)), "audit")
+        audit = events[-1]["data"]
+        audit["records"] = [r for r in audit["records"] if r["seq"] != omit]
+        # Two completed reviews, then exactly 100 newer rows. Keep both
+        # original analyses graded even if one review has no assessment.
+        fresh = fixture(candles(72))[1]
+        for _ in range(100-len(audit["records"])):
+            events.append(dict(fresh, seq=len(events)+1))
+        _append(events, report(candles(73)), "research")
+        memory = events[-1]["data"]["frame"]["inputs"]["memory"]
+        self.assertEqual(len(memory), 100)
+        self.assertFalse(any(r["kind"] == "REVIEW" for r in memory))
+        self.assertEqual([r["subject_seq"] for r in memory if r.get("subject_kind") == "REVIEW"],
+                         [n for n in (2, 5) if n != omit])
+        return events
+
+    def test_evicted_reviews_recover_only_their_own_ballot_and_keep_saved_answers(self):
+        events = self.crowded()
+        current = deepcopy(events[-1])
+        seq, data = current["seq"], current["data"]
+        # A stored consultation predating this lookup still cites its old answer.
+        old = answer(data, "CHART", ASK)
+        self.assertIn("확인할 수 없습니다", old["answer"])
+        events.append(dict(kind="CONSULT", seq=seq+1, created_ms=current["created_ms"],
+                           data=dict(old, initial_seq=seq, agent="CHART", source=data["source"],
+                                     close_ms=data["close_ms"], asof=data["asof"])))
+        for n, agent in ((2, "MEMORY"), (5, "CHART")):
+            text = brief(events, ASK.replace("#2", f"#{n}"), seq=seq, agent=agent)
+            for token in (f"회의 #{n} · 분석 #{n-1}", "평가 #7", "가격 방향과 일치했습니다", "보관함", "대조"):
+                self.assertIn(token, text)
+        wait = brief(events, ASK.replace("CHART", "QUANT"), seq=seq)
+        self.assertIn("방향 적중 여부를 판정하지 않습니다", wait)
+        self.assertEqual(session.summary(events)["questions"][0]["answer"], old["answer"])
+        self.assertEqual(events[seq-1], current)
+
+    def test_evicted_review_rejects_a_same_close_siblings_receipt_and_changed_opinion(self):
+        events = self.crowded(omit=2)
+        self.assertIn("확인할 수 없습니다", brief(events))
+        self.assertIn("회의 #5 · 분석 #4", brief(events, ASK.replace("#2", "#5")))
+        events[3]["data"]["opinions"] = deepcopy(events[3]["data"]["opinions"])
+        events[3]["data"]["opinions"][0]["opinion_id"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            brief(events, ASK.replace("#2", "#5"))
 
     def test_wait_and_miss_never_presented_as_profit(self):
         message = brief(self.events, ASK.replace("CHART", "QUANT"))
