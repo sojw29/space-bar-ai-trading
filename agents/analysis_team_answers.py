@@ -630,6 +630,59 @@ def _fed_question(text):
     return any(k in text for k in ("금리", "연방기금", "뉴욕연은", "effr", "sofr"))
 
 
+def _news_day(data, row, text):
+    """Bound a PULSE query to the selected round's KST day, never the viewer's clock."""
+    dates = re.findall(r"오늘|어제", text)
+    if not dates or not re.search(r"뉴스|기사|rss", text):
+        return None
+    if len(dates) != 1 or re.search(r"그제|그저께|내일|지난|이번주|이번달|최근|일주일|\d+(?:시|분|일|월|년)|utc|뉴욕", text):
+        return "회의 당시 한국 시각으로 오늘 또는 어제 중 하루만 지정해 주세요."
+    limit = "제목 집계만으로 중요도 순위, 사건의 진위나 가격 영향을 판단할 수 없습니다."
+    frame = data.get("frame")
+    if not frame or row["market_status"] != "CURRENT" or row["source"] != "BYBIT":
+        return "이 회차에는 시점을 확인할 수 있는 RSS 표본이 없습니다. " + limit
+
+    from agents.analysis_peer_frame import calculate
+    from agents.analysis_research_news import valid
+    from agents.analysis_team_context import _coverage
+
+    # Recheck both the frozen input IDs and this analyst's actual statement.
+    # Never infer a fresh poll from a cached article list or a legacy summary.
+    agent = ResearchAgent("PULSE")
+    obs = agent.observe(frame)
+    if agent.analyze(obs, calculate)["opinion_id"] != row["opinion_id"]:
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    if not valid(obs):
+        return "이 회차에 검증된 RSS 수신 기록이 없어 날짜별 집계를 보류합니다. " + limit
+    now = datetime.fromtimestamp(obs["asof_ms"] / 1000, timezone(timedelta(hours=9)))
+    day = now - timedelta(days=1) if dates[0] == "어제" else now
+    parts = [f"회의 기준 한국 시각 · {day:%Y-%m-%d} {dates[0]}."]
+    if dates[0] == "어제":
+        parts.append(f"최근 24시간 중 어제 {day:%H:%M:%S}부터 자정 전까지만 포함합니다.")
+    else:
+        parts.append(f"자정부터 회의 시각 {now:%H:%M:%S}까지의 표본입니다.")
+    rss = obs["inputs"]["rss"]
+    if not row["verifiable"]:
+        # EMPTY, delayed and unavailable receipts have no usable headlines.
+        # Their earlier per-source state is not a current collection result.
+        return " ".join([*parts, *row["missing"], "날짜별 집계를 보류합니다.", limit])
+    news = _coverage(obs, published_on=day)
+    if news:
+        n = news["counts"]
+        parts.extend([f'게시일 표기 기준 기사 {news["total"]}건 · 중복 후보를 묶은 {news["groups"]}건.',
+                      f'BTC 언급 {n["btc"]}건 · 보안 {n["security"]}건 · 규제 {n["REGULATION"]}건 · ETF {n["ETF"]}건.',
+                      "분류는 겹칠 수 있습니다. 해당 날짜의 출처 · " + ", ".join(news["sources"]) + "."])
+    else:
+        parts.append("게시일 표기 기준 기사 0건입니다. 수신 표본에 해당 날짜의 기사가 없습니다.")
+    labels = {"OK": "정상", "PARTIAL": "일부 수신", "EMPTY": "기사 없음",
+              "INVALID": "검증 실패", "STALE": "기간 초과", "UNAVAILABLE": "수신 실패"}
+    checked = datetime.fromtimestamp(rss["checked_ms"] / 1000, now.tzinfo)
+    states = ", ".join(f"{name} {labels[state]}" for name, state in sorted(rss["sources"].items()))
+    parts.extend([f"RSS 확인 {checked:%Y-%m-%d %H:%M:%S} KST · {states}.",
+                  "회의에 저장된 제목 발췌분만 집계했습니다. 전체 보도량과 실제 발행 시각은 미확인입니다.", limit])
+    return " ".join(parts)
+
+
 def _ask(data, agent, row, text, review, request):
     """Match topics only. No question, article or generated text becomes a command."""
     def has(*words):
@@ -903,6 +956,13 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
+    if task == "ASK" and name == "PULSE" and row["status"] != "ERROR":
+        message = _news_day(data, row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name in ("WHALE", "FLOW"):
         if name == "FLOW":
             message = analysis_flow_depth.describe(data, row, question)

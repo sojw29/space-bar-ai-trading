@@ -10,8 +10,8 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 NAMES = ("PULSE", "NOVA", "WHALE", "SECRETARY", "MEMORY")
 
 
-def _coverage(obs):
-    """Classify headlines again, without trusting stored labels or displaying text."""
+def _coverage(obs, *, published_on=None):
+    """Validate the complete feed before an optional, answer-only publication day filter."""
     feed = obs["inputs"].get("news")
     if obs["status"] != "CURRENT" or not isinstance(feed, list):
         return None
@@ -42,6 +42,10 @@ def _coverage(obs):
             labels = classify_article(dict(article_id=uid, title=title, topic="MACRO"))
             if (item["categories"] != labels["categories"]
                     or item["assets"] != labels["explicit_title_asset_mentions"]):
+                continue
+            # Group only within the requested date. A repost on the other
+            # side of midnight must not absorb one of this day's mentions.
+            if published_on is not None and published.astimezone(published_on.tzinfo).date() != published_on.date():
                 continue
             articles[uid] = dict(article_id=uid, title=title, source=item["source"],
                                  categories=labels["categories"], assets=labels["explicit_title_asset_mentions"],

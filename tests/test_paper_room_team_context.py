@@ -9,12 +9,12 @@ from threading import Lock
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_team import Agent, calculate, canonical, first_round, frame
+from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity
 from agents.analysis_team_context import analyze
 from agents import analysis_peer_frame as peer
 from agents import analysis_research_news
 from agents.analysis_app import Research
-from agents.analysis_team_answers import replies
+from agents.analysis_team_answers import answer, replies
 from agents.analysis_team_review import review
 from agents.analysis_team_scene import scene
 from agents.analysis_team_session import research, summary, verify_saved
@@ -239,6 +239,91 @@ class ResearchNewsTests(unittest.TestCase):
 
     def opinion(self, agent="PULSE"):
         return peer.first_round(peer.frame(self.market), peer.calculate, names=[agent])[0]
+
+    def day_data(self, compute=peer.calculate):
+        frozen = peer.frame(self.market)
+        return dict(frame=frozen, opinions=peer.first_round(frozen, compute), close_ms=CLOSE, source="BYBIT")
+
+    def test_pulse_day_filters_claims_before_grouping_without_replacing_the_original(self):
+        # 21:00:10 KST. The security mention was published the previous day,
+        # although both articles were collected on the meeting date.
+        self.collect({"cointelegraph": [("Bitcoin phishing PRIVATE_TEXT", timedelta(hours=22)),
+                                       ("Bitcoin ETF today", timedelta(minutes=5))]})
+        data = self.day_data()
+        before = canonical(data)
+        pulse = next(r for r in data["opinions"] if r["agent"] == "PULSE")
+        self.assertEqual((pulse["metrics"]["security_mentions"], pulse["direction"]), (1, "WAIT"))
+        today, = replies(data, "PULSE", "ASK", "오늘 가장 중요한 뉴스가 뭐야?")
+        self.assertEqual((today["reference"], today["status"]), (pulse["opinion_id"], "PARTIAL"))
+        for fact in ("2025-01-01 오늘", "21:00:10", "게시일 표기 기준 기사 1건", "보안 0건", "ETF 1건",
+                     "cointelegraph 정상", "coindesk 수신 실패", "theblock 수신 실패", "중요도 순위"):
+            self.assertIn(fact, today["answer"])
+        self.assertNotIn("보안 1건", today["answer"])
+        yesterday = answer(data, "PULSE", "어제 뉴스는 몇 건이야?")["answer"]
+        for fact in ("2024-12-31 어제", "어제 21:00:10부터", "기사 1건", "보안 1건", "ETF 0건"):
+            self.assertIn(fact, yesterday)
+        for text in (today["answer"], yesterday):
+            self.assertNotIn("PRIVATE_TEXT", text)
+            self.assertNotIn("Bitcoin ETF today", text)
+            self.assertTrue(text.endswith(pulse["opinion_id"]))
+        self.assertIn("기사 2건", answer(data, "PULSE", "뉴스 근거는?")["answer"])
+        self.assertEqual(canonical(data), before)
+
+    def test_day_boundary_reposts_and_extra_topics_use_the_selected_date(self):
+        midnight = timedelta(hours=21, seconds=10)
+        self.collect({"coindesk": [f"Industry story {i}" for i in range(12)] +
+                                  [("Phishing", midnight), ("Phishing", midnight+timedelta(seconds=1))],
+                      "cointelegraph": [("Phishing", midnight)]})
+        data = self.day_data()
+        self.assertEqual(data["frame"]["inputs"]["rss"]["topic_count"], 3)
+        today = answer(data, "PULSE", "오늘 보안 뉴스 몇 건이야?")["answer"]
+        self.assertIn("기사 14건 · 중복 후보를 묶은 13건", today)
+        self.assertIn("보안 1건", today)
+        yesterday = answer(data, "PULSE", "어제 보안 기사")["answer"]
+        self.assertIn("기사 1건 · 중복 후보를 묶은 1건", yesterday)
+        self.assertIn("보안 1건", yesterday)
+        self.assertIn("하루만 지정", answer(data, "PULSE", "오늘과 어제 뉴스")["answer"])
+
+    def test_empty_date_is_distinct_from_an_unavailable_or_expired_receipt(self):
+        self.collect({"coindesk": ["Bitcoin phishing"]}, NOW-timedelta(minutes=5))
+        earlier = self.day_data()
+        self.collect({"coindesk": [("Bitcoin phishing", timedelta(hours=22))]})
+        first = self.day_data()
+        empty = answer(first, "PULSE", "오늘 뉴스")["answer"]
+        self.assertIn("기사 0건", empty)
+        self.assertNotIn("보안 1건", empty)
+        delayed = answer(earlier, "PULSE", "오늘 뉴스")["answer"]
+        self.assertIn("RSS 수신 지연", delayed)
+        self.assertNotIn("기사 0건", delayed)
+        self.assertNotIn("보안 1건", delayed)
+        self.assertEqual(answer(first, "PULSE", "오늘 뉴스")["answer"], empty)
+        self.market["news_health"] = {"status": "OK"}
+        self.assertIn("집계를 보류", answer(self.day_data(), "PULSE", "오늘 뉴스")["answer"])
+
+    def test_day_counts_require_original_receipts_and_never_retry_failed_analysts(self):
+        self.collect({"coindesk": ["Bitcoin ETF"]})
+        data = self.day_data()
+        pulse = next(r for r in data["opinions"] if r["agent"] == "PULSE")
+        pulse["metrics"]["btc_mentions"] += 1
+        pulse["opinion_id"] = identity({k: v for k, v in pulse.items() if k != "opinion_id"})
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "PULSE", "오늘 뉴스")
+        self.market["news"]["articles"][0]["observed_at_utc"] = (NOW+timedelta(seconds=1)).isoformat()
+        invalid = answer(self.day_data(), "PULSE", "오늘 뉴스")["answer"]
+        self.assertIn("집계를 보류", invalid)
+        self.assertNotIn("ETF 1건", invalid)
+        self.collect({"coindesk": ["Bitcoin ETF"]})
+
+        def failed(obs):
+            if obs["agent"] == "PULSE":
+                raise ValueError()
+            return peer.calculate(obs)
+
+        data = self.day_data(failed)
+        with patch.object(peer, "calculate", side_effect=AssertionError("no retry")):
+            error = answer(data, "PULSE", "오늘 뉴스")["answer"]
+        self.assertIn("계산 실패", error)
+        self.assertNotIn("ETF 1건", error)
 
     def test_partial_topic_beyond_first_twelve_replays_without_external_text(self):
         titles = [f"Industry development {i}" for i in range(12)]

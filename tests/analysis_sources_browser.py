@@ -513,6 +513,31 @@ def exercise(browser, mobile, folder):
             expect(q("#team-questions")).to_contain_text("0.62 BTC 부족")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("FLOW saved 1 BTC depth, held 3 BTC, no fills, unchanged ballot and reload OK", flush=True)
+            # The live feed cannot fill in absent RSS for the saved PULSE statement.
+            q("#team-agent").select_option("PULSE")
+            today = q("#pulse-prompts input").first
+            yesterday = q("#pulse-prompts input").last
+            expect(today).to_be_visible()
+            for button in (today, yesterday):
+                assert button.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            yesterday.tap()
+            expect(q("#team-question")).to_have_value("어제 뉴스는 몇 건이야?")
+            expect(today).to_be_hidden()
+            q("#team-question").fill("")
+            today.tap()
+            expect(q("#team-question")).to_have_value("오늘 가장 중요한 뉴스가 뭐야?")
+            reported = command("#team-ask button", "consult")
+            news = reported["team"]["questions"][-1]
+            assert news["reference"] == roles["PULSE"]["opinion_id"]
+            assert "날짜별 집계를 보류합니다" in news["answer"] and "기사 0건" not in news["answer"]
+            assert reported["team"]["opinions"] == short_book["team"]["opinions"]
+            assert reported["paper"] == short_book["paper"]
+            page.reload()
+            assert command(opener, "view")["team"] == reported["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("날짜별 집계를 보류합니다")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("PULSE day prompts, missing RSS held, unchanged ballots and reload OK", flush=True)
             # A successful but empty later page can reuse the same owner's
             # checked same-close sample. Other supplements remain missing.
             reused = command("#desk-research", "research")
