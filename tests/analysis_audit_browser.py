@@ -1251,9 +1251,33 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             rows = read_history(current, history_button)
             assert rows["pending"] == rows["total"] == 32
             states = ["GAP"]*4 + ["DIRECT"]*24 + ["QUEUED"]*4
+            # Price availability is independent of space for the next verified
+            # receipt. Leave the emergency reserve and historical exports intact.
+            with patch("agents.analysis_team_store.MAX_EVENTS", len(events)):
+                inspect_prices(current, states)
+                expect(q("#history-check-status")).to_contain_text("시세 확인 24건 · 미저장")
+                expect(q("#history-check-status")).to_contain_text("개인 기록 한도 초과")
+                expect(q("#history-check-status")).not_to_contain_text("성과 평가를 누르면")
+                expect(q("#audit-guide")).to_contain_text("내보내도 저장 공간은 늘지 않습니다")
+                expect(q("#history-urgent summary")).to_have_text("직접 시세 만료 임박 2구간 · 4건")
+                expect(q("#history-urgent")).not_to_contain_text("지금 다시 검증하세요")
+                expect(history_items.locator("[data-check=DIRECT]")).to_have_count(24)
+                expect(history_items.locator("[data-check=DIRECT]").first).to_have_text("저장 불가 · 현재 차트")
+                expect(run).to_be_disabled()
+                expect(history_export).to_be_enabled()
+                expect(q("#risk-stop")).to_be_enabled()
+                with page.expect_download() as preview:
+                    history_export.tap()
+                assert json.loads(preview.value.path().read_text(encoding="utf-8")) == rows
+                expect(run).to_be_disabled()
+            # Rechecking the same prices with available storage clears the block.
             inspect_prices(current, states)
             expect(diagnosis).to_contain_text("전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST")
             expect(q("#history-check-status")).to_contain_text("다음 평가 대기 4건")
+            expect(run).to_be_enabled()
+            expect(q("#audit-guide")).not_to_contain_text("개인 기록 한도 초과")
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "24 checked prices, full journal held, export, stop and recheck OK", flush=True)
             gaps, urgent = q("#history-gaps"), q("#history-urgent")
             expect(gaps.locator("summary")).to_have_text("시세 공백 2구간 · 4건")
             expect(urgent.locator("summary")).to_have_text("직접 평가 우선 2구간 · 4건")
@@ -1658,10 +1682,13 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
 
             def wrong_check(*args, **kwargs):
                 doc = original_check(*args, **kwargs)
-                doc["items"][0]["state"] = invalid_state
+                if invalid_state == "WRONG_BLOCK":
+                    doc["save_blocked"] = "INSUFFICIENT"
+                else:
+                    doc["items"][0]["state"] = invalid_state
                 return doc
 
-            for invalid_state in ("QUEUED", "PAPER"):
+            for invalid_state in ("QUEUED", "PAPER", "WRONG_BLOCK"):
                 with patch.object(analysis_audit, "readiness", side_effect=wrong_check):
                     q("#history-check").tap()
                     expect(q("#history-check-status")).to_contain_text("조회 실패")

@@ -371,7 +371,7 @@
   .check-period time{text-align:center}
 }
 #history-items [data-check]{color:var(--signal)}
-#history-items :is([data-check=CONFLICT],[data-check=GAP],[data-check=QUEUED]){color:#ffce87}
+#history-check-status[data-blocked],#history-items :is([data-blocked],[data-check=CONFLICT],[data-check=GAP],[data-check=QUEUED]){color:#ffce87}
 #history-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:6px;margin:8px 0}
 #history-filters label{font-size:12px;min-width:0}
 #history-filters select{display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
