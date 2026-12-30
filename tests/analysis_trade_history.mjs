@@ -1,0 +1,113 @@
+// Read and TXT share this gate. Synthetic trades mirror the five events per
+// round trip or three per cancelled buy and the two different 30-row caps.
+import assert from 'node:assert/strict'
+import {verifiedPaperHistory} from '../web/analysis/desk.js'
+
+function sample(count,cancelled=false) {
+  const step=300000, base=1800000000000, asof_ms=base+count*8*step
+  const flags={paper_only:true,orders_enabled:false}
+  const events=cancelled?3:5
+  const meta={...flags,owner:'fixture',version:count*events}
+  const audit={...flags,total:count,scored:0,pending:count,used_for_book:false,items:[],
+    statistics:{agents:[],windows:0,overlaps:0}}
+  const orders=[],items=[],settlements=[],closed=[]
+  for (let n=count-1;n>=0;n--) {
+    const seq=n*events+1, signal_ms=base+n*8*step, opened_ms=signal_ms+2*step, closed_ms=opened_ms+2*step
+    const start_ms=signal_ms+step, end_ms=start_ms+6*step
+    audit.items.push({seq,kind:'SUBMIT',decision:'LONG',source:'BYBIT',status:'READY',
+      close_ms:signal_ms,published_ms:signal_ms+1,start_ms,end_ms})
+    const signal={submission:seq,signal_ms,grade:'READY',audit_seq:null,change_pct:null,start_ms,end_ms}
+    if (cancelled) {
+      const buy={seq:seq+1,side:'BUY',status:'CANCELLED'}
+      orders.push({...signal,...buy,quantity:1,remaining:1,settled_seq:null,limit:null,exit_reason:null,
+        created_ms:signal_ms+2,first_close_ms:opened_ms,expires_ms:closed_ms,
+        history:[{...buy,at_ms:signal_ms+3,reason:'USER_CANCEL',quantity:0,price:0,fee:0}]})
+      items.push({seq,state:'UNFILLED',buy_seq:buy.seq,sell_seqs:[],settlement_seq:null,
+        bought:0,sold:0,held:0,fees:0})
+      continue
+    }
+    const reason='USER_EXIT'
+    const fill=(id,side,at_ms,price)=>({...signal,seq:id,side,status:'FILLED',quantity:1,remaining:0,
+      settled_seq:seq+4,limit:null,exit_reason:side==='SELL'?reason:null,
+      created_ms:at_ms-2*step+2,first_close_ms:at_ms,expires_ms:at_ms+2*step,
+      history:[{seq:id,side,status:'FILLED',at_ms,reason:'MARKET',quantity:1,price,fee:.5}]})
+    orders.push(fill(seq+3,'SELL',closed_ms,101),fill(seq+1,'BUY',opened_ms,100))
+    items.push({seq,state:'CLOSED',buy_seq:seq+1,sell_seqs:[seq+3],settlement_seq:seq+4,
+      bought:1,sold:1,held:0,fees:1})
+    const round={submission:seq,signal_ms,opened_ms,closed_ms,reason,gross:2,net:0,fees:1,spread:.25,slippage:.75}
+    closed.push(round)
+    settlements.push({...round,...signal,sync_seq:seq+4,created_ms:closed_ms+1})
+  }
+  const paper={...flags,closed:closed.slice(0,30),history:orders.slice(0,30).flatMap(r=>r.history),
+    quantity:0,average_entry:0,fees:closed.length,spread:.25*closed.length,slippage:.75*closed.length,realized:0,unrealized:0,
+    cash:10000,equity:10000,day_open:10000,peak:10000,close_ms:closed[0]?.closed_ms??orders[0].signal_ms,price:101,
+    daily_stopped:false,drawdown_halted:false,pending:null,proposal:null}
+  const doc={source:'BYBIT',symbol:'BTCUSDT',asof_ms,items:structuredClone(cancelled?orders:settlements)}
+  return {
+    journal:{...meta,paper,audit:{...audit,items:audit.items.slice(0,30)},session_expires:asof_ms/1000+60},
+    trades:cancelled?{...meta,order_review:doc}:{...meta,trade_review:doc},
+    full:{...meta,outcomes:{format:'SPACE_BAR_OUTCOMES_V1',asof_ms:asof_ms+1,audit,orders,items,settlements}}
+  }
+}
+
+async function check(input,change=()=>{},status=200,interrupt='') {
+  const {journal,trades,full}=structuredClone(input)
+  const orders=!!trades.order_review
+  change((trades.order_review??trades.trade_review).items,full)
+  const controller=new AbortController(), signal=controller.signal
+  let active=true,closed=false,calls=0
+  const original=globalThis.fetch
+  globalThis.fetch=async(url,options)=>{
+    calls++
+    assert.equal(url,'/api/desk')
+    assert.equal(options.method,'POST')
+    assert.equal(options.cache,'no-store')
+    assert.equal(options.signal,signal)
+    assert.deepEqual(JSON.parse(options.body),{action:'outcomes',owner:journal.owner,expected:journal.version})
+    if (interrupt==='replaced') active=false
+    return {ok:status===200,status,json:async()=>{
+      if (interrupt==='hidden') active=false
+      if (interrupt==='aborted') controller.abort()
+      return full
+    }}
+  }
+  try {
+    const ok=await verifiedPaperHistory(trades,journal,{orders,signal,active:()=>active,close:()=>{closed=true}})
+    assert.equal(closed,[401,403].includes(status) && interrupt!=='replaced')
+    return {ok,calls}
+  } finally { globalThis.fetch=original }
+}
+
+const [short,cap,older]=[29,30,31].map(n=>sample(n))
+assert.deepEqual(await check(short),{ok:true,calls:0})
+assert.deepEqual(await check(cap),{ok:true,calls:1})
+assert.deepEqual(await check(older),{ok:true,calls:1})
+assert.deepEqual(await check(older,items=>items[0].net++),{ok:false,calls:0})
+// The oldest row passes a recent-only check. The last case also changes
+// the second report, so comparing lists alone would still be insufficient.
+const alter=items=>{items.at(-1).gross-=100;items.at(-1).net-=100}
+for (const change of [
+  items=>items.pop(),alter,items=>items.at(-1).created_ms++,
+  (_,r)=>r.version++,(_,r)=>r.owner='another',(_,r)=>r.outcomes.asof_ms-=2,
+  (_,r)=>r.outcomes.asof_ms=older.journal.session_expires*1000,
+  (_,r)=>r.outcomes.orders.pop(),
+  (items,r)=>{alter(items);alter(r.outcomes.settlements)}
+]) assert.deepEqual(await check(older,change),{ok:false,calls:1},change.toString())
+for (const status of [401,403,409,500])
+  assert.equal((await check(older,undefined,status)).ok,false)
+for (const interruption of ['replaced','hidden','aborted'])
+  assert.equal((await check(older,undefined,200,interruption)).ok,false)
+assert.equal((await check(older,undefined,403,'replaced')).ok,false)
+console.log('Settlement history: 29/30/31, full fills, missing and altered rows, stale sessions')
+
+const [few,limit,all]=[29,30,31].map(n=>sample(n,true))
+assert.deepEqual(await check(few),{ok:true,calls:0})
+assert.deepEqual(await check(limit),{ok:true,calls:1})
+assert.deepEqual(await check(all),{ok:true,calls:1})
+assert.deepEqual(await check(all,items=>items.pop()),{ok:false,calls:1})
+assert.deepEqual(await check(all,items=>items.at(-1).history[0].reason='ADMIN_STOP'),{ok:false,calls:1})
+assert.deepEqual(await check(all,items=>items[0].history[0].reason='ADMIN_STOP'),{ok:false,calls:0})
+assert.deepEqual(await check(all,(_,r)=>r.version++),{ok:false,calls:1})
+assert.equal((await check(all,undefined,401)).ok,false)
+assert.equal((await check(all,undefined,200,'replaced')).ok,false)
+console.log('Order history: 29/30/31 zero-fill cancellations, omissions and changed reasons')

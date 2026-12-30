@@ -369,3 +369,173 @@ export async function encodeSubmissionLibrary(history,version) {
 export async function readSubmissionLibrary(file) {
   return readEnvelope(file,maxBytes,submissionFormat,submissionFile)
 }
+
+// Apply identical fill rules to authenticated reports and local snapshots.
+export const paperStatuses={OPEN:'체결 대기',PARTIAL:'부분 체결',FILLED:'체결',CANCELLED:'취소',REJECTED:'거절',
+  EXPIRED:'기한 만료',SETTLE_FIRST:'변경 전 마감 봉 정산 필요'}
+export const paperSides={BUY:'매수',SELL:'매도'}
+export const tradeReasons=['USER_EXIT','STOP','TAKE','TIME_LIMIT','DAILY_STOP','DRAWDOWN_HALT','VOLATILITY_VETO','OPPOSING_CONSENSUS']
+export const orderFields=['seq','side','quantity','remaining','created_ms','limit','status','first_close_ms','expires_ms']
+export const historyFields=['seq','side','status','reason','at_ms','quantity','price','fee']
+export const cancelReasons=['ADMIN_STOP','USER_CANCEL','SHIELD_VETO','POLICY_CHANGED','INVALID_BARS','INVALID_POLICY',
+  'CALCULATION_FAILED',...tradeReasons]
+export const activeOrder=r=>['OPEN','PARTIAL','SETTLE_FIRST'].includes(r.status)
+export const totalOf=(order,key)=>order.history.reduce((sum,h)=>sum+h[key],0)
+export const near=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b))
+export function validOrderHistory(r,asof) {
+  if (!Array.isArray(r.history) || r.history.length>4) return false
+  let previous=r.created_ms
+  for (const [i,h] of r.history.entries()) {
+    if (!exact(h,historyFields) || h.seq!==r.seq || h.side!==r.side ||
+        !submissionStamp(h.at_ms) || h.at_ms<previous || h.at_ms>asof || h.at_ms>r.expires_ms ||
+        (i<r.history.length-1 && h.status!=='PARTIAL')) return false
+    if (h.status==='PARTIAL' || h.status==='FILLED') {
+      if (h.at_ms<r.first_close_ms || h.at_ms%300000 || h.at_ms===previous ||
+          h.reason!==(r.limit===null?'MARKET':'LIMIT') || (r.limit!==null && h.price>r.limit) ||
+          ![h.quantity,h.price,h.fee].every(v=>Number.isFinite(v) && v>0)) return false
+    } else {
+      if (h.quantity!==0 || h.price!==0 || h.fee!==0) return false
+      if (h.status==='EXPIRED') {
+        if (h.reason!=='TTL' || h.at_ms!==r.expires_ms) return false
+      } else if (r.side!=='BUY' || (h.status==='CANCELLED'?!cancelReasons.includes(h.reason):
+          h.status!=='REJECTED' || !['EXPOSURE_REJECTED','DAILY_STOP','DRAWDOWN_HALT'].includes(h.reason) ||
+          h.at_ms<r.first_close_ms || h.at_ms%300000)) return false
+    }
+    previous=h.at_ms
+  }
+  const last=r.history.at(-1)?.status||'OPEN'
+  return (r.status==='SETTLE_FIRST'?r.side==='BUY' && ['OPEN','PARTIAL'].includes(last):r.status===last) &&
+    (r.status==='FILLED'?r.remaining<=1e-12:r.remaining>0) &&
+    near(totalOf(r,'quantity')+r.remaining,r.quantity)
+}
+
+// An independent, read-only snapshot. A six-bar score and a paper settlement
+// are separate observations. Neither is required to have happened first.
+const paperFormat='SPACE_BAR_PAPER_FILE_V1'
+const paperRow=['seq','state','bought','sold','held','fees','duplicate']
+const paperSignal=['source','decision','close_ms','published_ms','status','start_ms','end_ms']
+const paperScore=['change_pct','open','close','audit_seq','recorded_ms']
+const paperOrder=[...orderFields,'exit_reason']
+const paperClose=['sync_seq','created_ms','opened_ms','closed_ms','reason','gross','net','fees','spread','slippage']
+const fields=(row,keys)=>Object.fromEntries(keys.map(k=>[k,row[k]??null]))
+const nonnegative=n=>Number.isFinite(n) && n>=0
+const cashMatches=(a,b)=>Number.isFinite(a) && Number.isFinite(b) &&
+  Math.abs(a-b)<=Math.max(1e-8,Math.abs(a)*1e-12)
+
+function checkPaperWindow(r,asof,windows,record) {
+  const s=r.signal, step=300000
+  if (!exact(s,[...paperSignal,...paperScore]) || !['BYBIT','CSV'].includes(s.source) ||
+      !['LONG','SHORT','WAIT'].includes(s.decision) || !submissionStamp(s.close_ms) ||
+      s.close_ms%step || s.close_ms>s.published_ms ||
+      s.start_ms!==(Math.floor(s.published_ms/step)+1)*step ||
+      !submissionStamp(s.end_ms) || s.end_ms!==s.start_ms+6*step) throw Error()
+  record(r.seq,s.published_ms)
+  const status=s.source==='CSV'?'ARCHIVE':s.published_ms>=s.close_ms+step?'LATE':
+    s.status==='UNPINNED'?'UNPINNED':s.status==='SCORED'?'SCORED':s.end_ms<=asof?'READY':'PENDING'
+  if (s.status!==status) throw Error()
+  if (status!=='SCORED') {
+    if (r.duplicate!==null || paperScore.some(key=>s[key]!==null)) throw Error()
+    return
+  }
+  record(s.audit_seq,s.recorded_ms,true)
+  const first=windows.get(s.start_ms)
+  if (s.audit_seq<=r.seq || s.recorded_ms<s.end_ms ||
+      ![s.open,s.close].every(n=>Number.isFinite(n) && n>0 && n<=Number.MAX_SAFE_INTEGER) ||
+      !Number.isFinite(s.change_pct) || s.change_pct<=-100 || s.change_pct!==100*(s.close/s.open-1) ||
+      r.duplicate!==(first?.seq??null) || (first && (s.open!==first.signal.open || s.close!==first.signal.close)))
+    throw Error()
+  if (!first) windows.set(s.start_ms,r)
+}
+
+// Replay buys, partial fills and exits in journal order. Never represent an
+// unfinished position by a zero-valued settlement.
+function checkPaperCycle(r,asof,previous,record) {
+  const {orders,signal,settlement:t}=r
+  const [buy,...sales]=orders, last=orders.at(-1)
+  if (buy && (signal.decision!=='LONG' || signal.source!=='BYBIT' || signal.status==='LATE' ||
+      previous.active || r.seq<=previous.seq || signal.close_ms<=previous.close)) throw Error()
+  let seq=r.seq, at=signal.published_ms, bought=0, sold=0, fees=0, proceeds=0
+  for (const [i,o] of orders.entries()) {
+    if (!exact(o,[...paperOrder,'history']) || o.side!==(i?'SELL':'BUY') || !code(paperStatuses,o.status) ||
+        o.seq<=seq || o.created_ms<at || o.first_close_ms!==(Math.floor(o.created_ms/300000)+2)*300000 ||
+        !submissionStamp(o.expires_ms) || o.expires_ms!==o.first_close_ms+600000 ||
+        !nonnegative(o.quantity) || !o.quantity || !nonnegative(o.remaining) || o.remaining>o.quantity ||
+        (activeOrder(o) && o!==last) || !validOrderHistory(o,asof)) throw Error()
+    record(o.seq,o.created_ms)
+    if (i===0) {
+      if (o.exit_reason!==null || o.created_ms>=signal.start_ms ||
+          (o.limit!==null && !(Number.isFinite(o.limit) && o.limit>0))) throw Error()
+      bought=totalOf(o,'quantity')
+    } else {
+      if (o.limit!==null || !tradeReasons.includes(o.exit_reason) ||
+          !(bought>sold) || !near(o.quantity,bought-sold) ||
+          (o.status==='FILLED' && o!==last)) throw Error()
+      sold+=totalOf(o,'quantity')
+    }
+    fees+=totalOf(o,'fee')
+    for (const h of o.history) proceeds+=(i?1:-1)*h.quantity*h.price
+    seq=o.seq
+    at=o.history.at(-1)?.at_ms??o.created_ms
+  }
+  const held=t?0:bought-sold
+  const state=!buy?'NO_ORDER':!bought?(activeOrder(buy)?'PENDING':'UNFILLED'):
+    t?'CLOSED':sales.length && activeOrder(last)?'EXITING':'HELD'
+  if (state!==r.state || !Number.isFinite(proceeds) || (!t && bought && !(held>0)) ||
+      [bought,sold,held,fees].some((n,i)=>{
+        const value=[r.bought,r.sold,r.held,r.fees][i]
+        return !nonnegative(value) || !near(n,value) || (value===0)!==(n===0)
+      })) throw Error()
+  if (t!==null) {
+    if (!exact(t,paperClose) || !sales.length || !near(sold,bought) || last.status!=='FILLED' ||
+        t.reason!==last.exit_reason || t.sync_seq<=seq || t.created_ms<at ||
+        t.opened_ms!==buy.history[0]?.at_ms || t.closed_ms!==at || t.closed_ms<t.opened_ms+600000 ||
+        ![t.fees,t.spread,t.slippage].every(nonnegative) || !near(fees,t.fees) ||
+        !cashMatches(t.net,proceeds-fees) || !cashMatches(t.net,t.gross-t.fees-t.spread-t.slippage) ||
+        !Number.isFinite(t.gross)) throw Error()
+    record(t.sync_seq,t.created_ms)
+  } else if (sales.length && last.status==='FILLED') throw Error()
+  if (buy) return {active:!!held || activeOrder(last),seq:t?.sync_seq??seq,close:signal.close_ms}
+  return previous
+}
+
+function paperFile(doc) {
+  if (!exact(doc,['version','source','symbol','asof_ms','items']) || doc.source!=='BYBIT' ||
+      doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
+      !Number.isSafeInteger(doc.version) || doc.version<1 || doc.version>maxEvents ||
+      !Array.isArray(doc.items) || !doc.items.length || doc.items.length>doc.version) throw Error()
+  const windows=new Map(), events=new Map()
+  function record(seq,time,audit=false) {
+    const prior=events.get(seq)
+    if (!Number.isSafeInteger(seq) || seq<1 || seq>doc.version || !submissionStamp(time) ||
+        time>doc.asof_ms || (prior && (!audit || !prior.audit || time!==prior.time || prior.count>=maxPerAudit)))
+      throw Error()
+    events.set(seq,{time,audit,count:(prior?.count??0)+1})
+  }
+  let previous={seq:0,close:0}, seq=0
+  for (let i=doc.items.length-1;i>=0;i--) {
+    const r=doc.items[i]
+    if (!exact(r,[...paperRow,'signal','orders','settlement']) || r.seq<=seq ||
+        !Array.isArray(r.orders) || r.orders.length>doc.version) throw Error()
+    checkPaperWindow(r,doc.asof_ms,windows,record)
+    previous=checkPaperCycle(r,doc.asof_ms,previous,record)
+    seq=r.seq
+  }
+  const ordered=[...events.keys()].sort((a,b)=>a-b)
+  if (ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time)) throw Error()
+  return envelope(paperFormat,doc,maxBytes)
+}
+
+// Only authenticated, linked outcomes reach this projection. Do not export
+// the journal, prompts, account identifiers or raw data feeds.
+export async function encodePaperLibrary(rows,asof_ms,version) {
+  const items=rows.map(r=>({
+    ...fields(r,paperRow),signal:fields(r.signal,[...paperSignal,...paperScore]),
+    orders:r.orders.map(o=>({...fields(o,paperOrder),history:o.history.map(h=>fields(h,historyFields))})),
+    settlement:r.settlement===null?null:fields(r.settlement,paperClose)
+  }))
+  return paperFile({version,source:'BYBIT',symbol:'BTCUSDT',asof_ms,items})
+}
+
+export async function readPaperLibrary(file) {
+  return readEnvelope(file,maxBytes,paperFormat,paperFile)
+}

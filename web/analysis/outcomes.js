@@ -92,7 +92,8 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
 // A missing fill never acquires a price, a hypothetical trade or a zero P&L.
 export function createOutcomes({add,available,signedIn,decision,auditStatuses,paperStatuses,
   explainPaper,tradeCause,tradeCost,shortReport,reportTime,display,saveFile}) {
-  const review=$('review'),download=$('export'),filter=$('filter'),prev=$('prev'),next=$('next')
+  const review=$('review'),download=$('export'),library=$('library')
+  const filter=$('filter'),prev=$('prev'),next=$('next')
   const status=$('status'),summary=$('summary'),items=$('items')
   let records=null, page=0
   function notice(text='',retry=false) {
@@ -101,14 +102,14 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     status.textContent=text
     status.toggleAttribute('data-error',retry)
     $('refresh').hidden=!retry
-    $('controls').hidden=$('hint').hidden=$('nav').hidden=download.hidden=true
+    $('controls').hidden=$('hint').hidden=$('nav').hidden=download.hidden=library.hidden=true
     $('count').textContent=''
     filter.value='all'
     items.replaceChildren()
     summary.replaceChildren()
   }
   function controls(disabled) {
-    review.disabled=download.disabled=filter.disabled=disabled
+    review.disabled=download.disabled=library.disabled=filter.disabled=disabled
     prev.disabled=disabled || !page
     next.disabled=disabled || !records || (page+1)*pageSize>=records.filtered.length
   }
@@ -214,7 +215,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     }
     saveFile(lines.join('\r\n')+'\r\n','text/plain;charset=utf-8','space-bar-outcomes-v'+version+'.txt')
   }
-  function show(rows,asof,version,exporting,requested,prior) {
+  function show(rows,asof,version,exporting,requested,prior,file) {
     if (!rows.length) return notice('7인 최종 제출이 없습니다. 7인 회의에서 최종 의견을 제출하세요.')
     const selected=rows.findIndex(r=>r.seq===requested)
     if (requested!==null && selected<0)
@@ -224,16 +225,18 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       '건 · 진행 중 '+count('active')+'건 · 청산 완료 '+count('closed')+'건'
     const assessed=rows.filter(r=>r.signal.status==='SCORED')
     const duplicates=assessed.filter(r=>r.duplicate).length
-    status.textContent=(selected>=0?title(rows[selected]):'7인 최종 제출 '+rows.length+'건')+(exporting?' · TXT 저장 요청 완료':'')
+    const saved=file?' · JSON 저장 요청 완료 · 회의 열람기의 모의 기록에서 여세요.':exporting?' · TXT 저장 요청 완료':''
+    status.textContent=(selected>=0?title(rows[selected]):'7인 최종 제출 '+rows.length+'건')+saved
     add(summary,'b',counts)
     add(summary,'small','가격 평가 '+assessed.length+'건 중 중복 '+duplicates+'건')
     add(summary,'small',shortReport(asof)+' 기준')
     add(summary,'small','같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 미체결 수량의 가상 손익은 계산하지 않습니다.')
-    $('controls').hidden=$('hint').hidden=download.hidden=false
+    $('controls').hidden=$('hint').hidden=download.hidden=library.hidden=false
     filter.value=exporting?prior.filter:'all'
     records={rows,filtered:rows.filter(filters[filter.value])}
     render(exporting?prior.page:Math.floor(selected/pageSize),requested)
-    if (exporting) save(rows,asof,version,counts)
+    if (file) saveFile(file,'application/json','space-bar-paper-v'+version+'.json')
+    else if (exporting) save(rows,asof,version,counts)
   }
   async function browse(event) {
     const control=event.currentTarget
@@ -252,5 +255,5 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     controls(false)
   }
   filter.onchange=prev.onclick=next.onclick=browse
-  return {review,download,notice,show,controls,firstSubmissions,selection:()=>({filter:filter.value,page})}
+  return {review,download,library,notice,show,controls,firstSubmissions,selection:()=>({filter:filter.value,page})}
 }

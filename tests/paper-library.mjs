@@ -1,0 +1,67 @@
+// Local exports must be safe to open without access to the source journal.
+// Deliberately rebuild the checksum after tampering to exercise reconciliation.
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {encodePaperLibrary as encode,readPaperLibrary as read,readSubmissionLibrary,readLibrary}
+  from '../web/analysis/library.js'
+
+const t=1800000000000, step=300000, asof=t+8*step
+const signal={source:'BYBIT',decision:'LONG',close_ms:t,published_ms:t+1,status:'SCORED',
+  start_ms:t+step,end_ms:t+7*step,change_pct:100*(101/100-1),open:100,close:101,
+  audit_seq:9,recorded_ms:asof,owner:'private'}
+const noOrder={seq:1,state:'NO_ORDER',signal,orders:[],settlement:null,bought:0,sold:0,held:0,
+  fees:0,duplicate:null,question:'private'}
+const fill=(seq,side,at_ms,price)=>({seq,side,at_ms,price,quantity:1,fee:.5,status:'FILLED',reason:'MARKET'})
+const order=(h,exit_reason)=>({seq:h.seq,side:h.side,exit_reason,status:'FILLED',quantity:1,remaining:0,
+  limit:null,first_close_ms:h.at_ms,expires_ms:h.at_ms+2*step,created_ms:h.at_ms-2*step+2,
+  history:[h],request_id:'private'})
+const orders=[order(fill(3,'BUY',t+2*step,100),null),order(fill(5,'SELL',t+4*step,99),'STOP')]
+const settlement={sync_seq:6,created_ms:t+4*step+1,opened_ms:t+2*step,closed_ms:t+4*step,reason:'STOP',
+  gross:-.5,net:-2,fees:1,spread:.25,slippage:.25}
+const closed={...noOrder,seq:2,state:'CLOSED',bought:1,sold:1,fees:1,orders,settlement,duplicate:1}
+const raw=await encode([closed,noOrder],asof,9)
+const blob=new Blob([raw])
+assert(!raw.includes('private'))
+const doc=await read(blob)
+assert.equal(doc.items[0].settlement.net,-2)
+assert.equal(doc.items[0].duplicate,1)
+assert.equal(doc.items[1].settlement,null)
+await assert.rejects(readSubmissionLibrary(blob))
+await assert.rejects(readLibrary(blob))
+await assert.rejects(read(new Blob([raw+' '])))
+await assert.rejects(read(new Blob([raw.replace('STOP','TAKE')])))
+await assert.rejects(read(new Blob([new Uint8Array(2097153)])))
+const changes=[
+  (r,d)=>d.items.pop(),(r,d)=>d.items.reverse(),(r,d)=>d.version--,(r,d)=>d.asof_ms--,
+  (r,d)=>d.source='CSV',r=>r.duplicate=null,r=>r.state='HELD',r=>r.signal.audit_seq=6,
+  r=>r.signal.open=90,r=>r.signal.close_ms++,r=>r.signal.status='READY',r=>r.signal.decision='WAIT',
+  r=>r.signal.recorded_ms--,r=>r.signal.start_ms--,r=>r.signal.change_pct=0,
+  r=>r.orders.reverse(),r=>r.orders.pop(),r=>r.orders[0].quantity=2,r=>r.orders[1].created_ms-=step,
+  r=>r.orders[0].history[0].price++,r=>r.orders[1].history[0].fee++,r=>r.orders[0].history[0].seq++,
+  r=>r.orders[1].exit_reason='TAKE',r=>r.orders[0].history[0].reason='unknown',r=>r.held=1,
+  r=>r.sold--,r=>r.bought--,r=>r.fees++,r=>r.settlement=null,r=>r.settlement.fees=0,
+  r=>r.settlement.opened_ms++,r=>r.settlement.closed_ms++,r=>r.settlement.created_ms=asof+1,
+  r=>r.settlement.sync_seq=5,r=>r.settlement.reason='TAKE',r=>r.settlement.slippage=-1,
+  r=>r.settlement.spread++,r=>{r.settlement.net--;r.settlement.gross--},
+  r=>r.orders[0].history[0].key='private',r=>r.signal.uid='private'
+]
+for (const change of changes) {
+  const data=JSON.parse(raw)
+  change(data.document.items[0],data.document)
+  data.sha256=createHash('sha256').update(JSON.stringify(data.document)).digest('hex')
+  await assert.rejects(read(new Blob([JSON.stringify(data)])),change.toString())
+}
+const ungraded={...noOrder,signal:{...signal,status:'PENDING',open:null,close:null,change_pct:null,
+  audit_seq:null,recorded_ms:null}}
+for (const [status,source,published_ms,time] of [
+  ['PENDING','BYBIT',t,t+7*step-1],['READY','BYBIT',t,t+7*step],['LATE','BYBIT',t+step,asof],
+  ['UNPINNED','BYBIT',t,asof],['ARCHIVE','CSV',t,asof]
+]) {
+  const s={...ungraded.signal,status,source,published_ms,start_ms:published_ms+step,end_ms:published_ms+7*step}
+  const loaded=await read(new Blob([await encode([{...ungraded,signal:s}],time,1)]))
+  assert.equal(loaded.items[0].signal.status,status)
+}
+const max=Array.from({length:1017},(_,i)=>({...ungraded,seq:1017-i}))
+assert.equal((await read(new Blob([await encode(max,t+step,1017)]))).items.length,1017)
+await assert.rejects(encode(max,t+step,1018))
+console.log('Paper library: independent clocks, all six grades, 1017 rows and',changes.length,'rechecksummed mutations OK')

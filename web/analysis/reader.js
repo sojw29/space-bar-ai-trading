@@ -1,6 +1,6 @@
 // Bundled after the library verifier. Nothing from the selected file leaves this page.
 {
-  const $=name=>document.getElementById('reader-'+name)
+  const $=name=>document.getElementById(name.startsWith('paper-')?name:'reader-'+name)
   const states={scored:'평가 완료',due:'평가 확인 필요',pending:'마감 대기'}
   const findings={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
   const submissionStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
@@ -12,6 +12,7 @@
   let library=null, ticket=0, page=0
   let search=null, reference=null, memoryPage=0
   let seven=null, sevenPage=0
+  let paper=null, paperPage=0
 
   function add(parent,tag,text,cls) {
     const node=document.createElement(tag)
@@ -52,6 +53,14 @@
   function clear(message) {
     ticket++
     library=null
+    paper=null
+    $('paper-file').value=''
+    $('paper-status').textContent=''
+    $('paper-status').removeAttribute('data-error')
+    $('paper-result').hidden=true
+    $('paper-filters').open=true
+    resetPaper()
+    clearRows('paper-')
     seven=null
     $('seven-file').value=''
     $('seven-status').textContent=''
@@ -201,16 +210,16 @@
   }
   function renderPage(rows,index,comparison,submissions=false) {
     const prefix=submissions?'seven-':comparison?'memory-':''
+    const emptyText=submissions?'이 시점과 조건에 맞는 제출이 없습니다.':
+      comparison?'같은 국면의 이전 회의가 없습니다.':'이 시점과 조건에 맞는 회의가 없습니다.'
+    return renderList(rows,index,prefix,emptyText,submissions?renderSubmission:row=>renderItem(row,comparison))
+  }
+  function renderList(rows,index,prefix,emptyText,renderRow) {
     const pages=Math.ceil(rows.length/size)
     const current=Math.max(0,Math.min(index,pages-1))
     const position=(current+1)+' / '+pages+'쪽'
-    const emptyText=submissions?'이 시점과 조건에 맞는 제출이 없습니다.':
-      comparison?'같은 국면의 이전 회의가 없습니다.':'이 시점과 조건에 맞는 회의가 없습니다.'
-    $(prefix+'count').textContent=(comparison?'비교 근거 ':'조건 일치 ')+rows.length+'건 · '+(pages?position:emptyText)
-    for (const row of rows.slice(current*size,(current+1)*size)) {
-      if (submissions) renderSubmission(row)
-      else renderItem(row,comparison)
-    }
+    $(prefix+'count').textContent=(prefix==='memory-'?'비교 근거 ':'조건 일치 ')+rows.length+'건 · '+(pages?position:emptyText)
+    for (const row of rows.slice(current*size,(current+1)*size)) renderRow(row)
     $(prefix+'pages').hidden=pages<2
     $(prefix+'page').textContent=pages?position:''
     $(prefix+'prev').disabled=!current
@@ -318,6 +327,164 @@
   for (const field of [$('seven-asof'),$('seven-number')]) {
     field.oninput=field.onchange=()=>renderSeven()
   }
+  // The paper collection is a single, validated snapshot. A submission number
+  // is meaningful only inside that file, never as a key into another archive.
+  const paperStates={NO_ORDER:'주문 없음',PENDING:'체결 대기',UNFILLED:'미체결 종료',
+    HELD:'보유 중',EXITING:'청산 진행',CLOSED:'청산 완료'}
+  const grades={PENDING:'마감 대기',READY:'마감 후 미평가',ARCHIVE:'과거 자료',
+    LATE:'발표 지연',UNPINNED:'기준 미확정'}
+  const reasons={USER_EXIT:'전량 매도 요청',STOP:'손실 제한',TAKE:'목표 수익 도달',
+    TIME_LIMIT:'보유 기간 도달',DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'낙폭 정지',
+    VOLATILITY_VETO:'변동성 한도 초과',OPPOSING_CONSENSUS:'반대 방향 합의',
+    ADMIN_STOP:'관리자 긴급 정지',USER_CANCEL:'사용자 취소',SHIELD_VETO:'SHIELD 거부',
+    POLICY_CHANGED:'위험 정책 변경',INVALID_BARS:'시세 검증 실패',INVALID_POLICY:'위험 정책 불일치',
+    CALCULATION_FAILED:'계산 오류',EXPOSURE_REJECTED:'진입 비용 한도 초과',TTL:'체결 기한 만료'}
+  const btc=n=>number(n)+' BTC', usdt=n=>number(n)+' USDT'
+  const paperFile=$('paper-file'), paperStatus=$('paper-status')
+  const paperFilter=$('paper-filter'), paperNumber=$('paper-number')
+  for (const [state,label] of Object.entries(paperStates)) add(paperFilter,'option',label).value=state
+  function resetPaper() {
+    paperPage=0
+    paperFilter.value='all'
+    paperNumber.value=''
+  }
+  function entry(parent,label,value,cls='') {
+    const line=add(parent,'p',null,'paper-entry')
+    add(line,'span',label)
+    add(line,'b',value,cls)
+  }
+  function paperDirection(parent,signal,duplicate) {
+    const box=add(parent,'div',null,'paper-direction')
+    box.dataset.grade=signal.status
+    const scored=signal.status==='SCORED'
+    const excluded=signal.decision==='WAIT'
+    if (scored) {
+      const hit=signal.decision==='LONG'?signal.close>signal.open:signal.close<signal.open
+      const grade=excluded?'방향 평가 제외':hit?'방향 적중':'방향 오판'
+      entry(box,'BTC 30분 · 평가 #'+signal.audit_seq,grade)
+      const pct=signal.change_pct.toLocaleString('ko-KR',{maximumSignificantDigits:7,signDisplay:'exceptZero'})
+      entry(box,'가격 변화',pct+'%')
+      if (duplicate) add(box,'p','제출 #'+duplicate+'와 같은 구간으로 적중률 집계에서 제외됩니다.','meta')
+    } else entry(box,'BTC 30분',grades[signal.status])
+    const details=add(box,'details')
+    add(details,'summary',scored?'평가 시세와 시각':'제출과 평가 시각')
+    when(details,'신호 봉 마감',signal.close_ms)
+    when(details,'제출 게시',signal.published_ms)
+    if (signal.start_ms!=null && signal.end_ms!=null) {
+      when(details,'평가 시작',signal.start_ms)
+      when(details,'평가 종료',signal.end_ms)
+    }
+    if (scored) {
+      entry(details,'시가',usdt(signal.open))
+      entry(details,'종가',usdt(signal.close))
+      when(details,'평가 기록',signal.recorded_ms)
+    }
+  }
+  function paperSettlement(parent,t) {
+    const box=add(parent,'div',null,'paper-settlement')
+    entry(box,'정산 #'+t.sync_seq+' · 순손익',usdt(t.net),t.net<0?'warn':t.net>0?'match':'')
+    entry(box,'매도 사유',reasons[t.reason])
+    const details=add(box,'details')
+    add(details,'summary','손익과 비용 · 보유 기간')
+    entry(details,'비용 전 손익',usdt(t.gross))
+    entry(details,'수수료',usdt(t.fees))
+    entry(details,'스프레드',usdt(t.spread))
+    entry(details,'슬리피지',usdt(t.slippage))
+    when(details,'첫 매수 체결',t.opened_ms)
+    when(details,'전량 매도 체결',t.closed_ms)
+    when(details,'정산 기록',t.created_ms)
+  }
+  function paperOrder(parent,order) {
+    const details=add(parent,'details',null,'paper-order')
+    const name=paperSides[order.side]+' #'+order.seq
+    add(details,'summary',name+' · '+paperStatuses[order.status])
+    when(details,'주문 요청',order.created_ms)
+    entry(details,order.limit===null?'시장가':'지정가 '+usdt(order.limit),btc(order.quantity))
+    entry(details,'미체결 잔량',btc(order.remaining))
+    if (order.exit_reason) entry(details,'매도 사유',reasons[order.exit_reason])
+    for (const h of order.history) {
+      const fill=add(details,'div',null,'paper-fill')
+      when(fill,paperStatuses[h.status],h.at_ms)
+      if (h.quantity) {
+        entry(fill,'체결량',btc(h.quantity))
+        entry(fill,'체결가',usdt(h.price))
+        entry(fill,'체결 수수료',usdt(h.fee))
+      } else entry(fill,'처리 사유',reasons[h.reason])
+    }
+  }
+  function renderPaperRow(row) {
+    const card=add($('paper-items'),'li')
+    Object.assign(card.dataset,{seq:row.seq,state:row.state})
+    const head=add(card,'div',null,'card-head')
+    add(head,'h3','제출 #'+row.seq)
+    add(head,'span',paperStates[row.state],'state')
+    const signal=row.signal
+    add(card,'p',signal.source+' · COMMANDER '+directions[signal.decision],'meta')
+    when(card,'제출',signal.published_ms)
+    if (row.settlement) paperSettlement(card,row.settlement)
+    else if (row.orders.length) {
+      const box=add(card,'div',null,'paper-position')
+      entry(box,'보유량',btc(row.held))
+      entry(box,'체결 수수료 합계',usdt(row.fees))
+    }
+    paperDirection(card,signal,row.duplicate)
+    if (row.orders.length) {
+      entry(card,'매수 체결',btc(row.bought))
+      entry(card,'매도 체결',btc(row.sold))
+      for (const order of row.orders) paperOrder(card,order)
+    }
+  }
+  function renderPaper(index=0) {
+    if (!paper) return
+    clearRows('paper-')
+    const query=paperNumber.value.trim(), state=paperFilter.value
+    if (query && (!/^[1-9][0-9]*$/.test(query) || !Number.isSafeInteger(Number(query)))) {
+      $('paper-count').textContent='제출 번호는 1 이상의 정수입니다.'
+      $('paper-count').setAttribute('data-error','')
+      return
+    }
+    const rows=paper.items.filter(r=>(state==='all' || state===r.state) && (!query || Number(query)===r.seq))
+    const summary=$('paper-summary')
+    when(summary,'보관 시각 · KST',paper.asof_ms)
+    add(summary,'p','저장 당시 전체 제출 '+paper.items.length+'건 · 이 파일 한 개만 조회합니다.','meta')
+    const closed=rows.filter(r=>r.settlement)
+    if (closed.length) {
+      const sum=key=>closed.reduce((total,r)=>total+r.settlement[key],0)
+      const net=sum('net'), cost=sum('fees')+sum('slippage')+sum('spread')
+      entry(summary,'검색 결과 중 청산 '+closed.length+'건 · 순손익',usdt(net),net<0?'warn':net>0?'match':'')
+      entry(summary,'청산 거래 총비용',usdt(cost))
+      add(summary,'p','여러 쪽에 걸친 검색 결과를 합산합니다. 보유 중인 수량과 미체결 주문은 제외합니다.','meta')
+    }
+    paperPage=renderList(rows,index,'paper-','조건에 맞는 제출이 없습니다.',renderPaperRow)
+  }
+  paperFile.onclick=paperFile.oncancel=()=>clear('')
+  paperFile.onchange=async event=>{
+    const file=event.target.files[0]
+    clear('')
+    if (!file) return
+    const current=ticket
+    paperStatus.textContent='모의 기록을 확인하고 있습니다.'
+    try {
+      const doc=await readPaperLibrary(file)
+      if (current!==ticket) return
+      paper=doc
+      paperStatus.textContent=opened+' 파일의 진본 여부는 확인할 수 없습니다.'
+      $('paper-result').hidden=false
+      renderPaper()
+    } catch {
+      if (current!==ticket) return
+      clear('')
+      paperStatus.textContent='파일을 열 수 없습니다. ‘7인 제출 결과 비교’에서 저장한 원래 모의 기록 JSON을 선택하세요.'
+      paperStatus.setAttribute('data-error','')
+    }
+  }
+  $('paper-clear').onclick=()=>{
+    clear('')
+    paperStatus.textContent='화면에서 자료를 지웠습니다.'
+    paperFile.focus()
+  }
+  paperNumber.oninput=paperNumber.onchange=paperFilter.onchange=()=>renderPaper()
+  $('paper-reset').onclick=()=>{resetPaper();renderPaper()}
   // Search may contain later dates, prices and record numbers. Remove it
   // from the DOM before reading a reference, including while a read is pending.
   function beginComparison(seq) {
@@ -413,8 +580,9 @@
     field.addEventListener('change',update)
   }
   for (const [button,delta] of [['prev',-1],['next',1]]) {
-    for (const prefix of ['','memory-','seven-']) $(prefix+button).onclick=()=>{
-      if (prefix==='seven-') renderSeven(sevenPage+delta)
+    for (const prefix of ['','memory-','seven-','paper-']) $(prefix+button).onclick=()=>{
+      if (prefix==='paper-') renderPaper(paperPage+delta)
+      else if (prefix==='seven-') renderSeven(sevenPage+delta)
       else if (prefix) renderMemory(memoryPage+delta)
       else render(page+delta)
       $(prefix+'count').focus({preventScroll:true})

@@ -2,6 +2,8 @@
 // models and the private journal. Only a signed-in session can write minutes.
 import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
+  paperStatuses,paperSides,tradeReasons,orderFields,historyFields,cancelReasons,
+  activeOrder,totalOf,near,validOrderHistory,encodePaperLibrary,
   purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
@@ -15,9 +17,7 @@ const actions={CONVENE:'회의 소집',RUN:'분석 실행',ASK:'질문',SUBMIT:'
   PAPER_BUY:'개인 모의 매수 요청',PAPER_SELL:'개인 모의 매도 요청',PAPER_SYNC:'개인 모의 원장 갱신',
   PAPER_CANCEL:'잔여 모의 주문 취소',BRIEF:'연구팀 업무·질문',AUDIT:'회의 성과 평가'}
 const paperActions=['paper_buy','paper_sell','paper_sync','paper_cancel']
-const paperStatuses={OPEN:'체결 대기',PARTIAL:'부분 체결',FILLED:'체결',CANCELLED:'취소',REJECTED:'거절',
-  EXPIRED:'기한 만료',SETTLE_FIRST:'변경 전 마감 봉 정산 필요'}
-const paperSides={BUY:'매수',SELL:'매도'}
+
 const paperReasons={READY:'진입 검토 가능',SHIELD_VETO:'SHIELD 거부',ORDER_PENDING:'미체결 주문 있음',
   NO_LONG:'7인 회의의 상승 결론이 필요합니다.',POLICY_CHANGED:'위험 정책 변경 · 새 회의가 필요합니다.',
   USED:'이미 사용한 최종 의견입니다.',STALE:'이전 확정봉의 최종 의견입니다.',HISTORY:'과거 CSV에서는 매수할 수 없습니다.',
@@ -525,7 +525,7 @@ function validCutoff(doc,journal,round) {
     sameAudit(doc.assessed,rows.filter(r=>r.assessment && assessed.has(r.seq)).map(r=>r.seq))
 }
 
-const tradeReasons=['USER_EXIT','STOP','TAKE','TIME_LIMIT','DAILY_STOP','DRAWDOWN_HALT','VOLATILITY_VETO','OPPOSING_CONSENSUS']
+
 const tradeCost=r=>r.fees+r.spread+r.slippage
 // Gross is reconstructed from net plus costs. A flat round trip can leave a
 // sub-cent residual. Use the same USDT tolerance as settlement reconciliation.
@@ -578,14 +578,6 @@ function validTrades(result,journal) {
   })
 }
 
-const orderFields=['seq','side','quantity','remaining','created_ms','limit','status','first_close_ms','expires_ms']
-const historyFields=['seq','side','status','reason','at_ms','quantity','price','fee']
-const cancelReasons=['ADMIN_STOP','USER_CANCEL','SHIELD_VETO','POLICY_CHANGED','INVALID_BARS','INVALID_POLICY',
-  'CALCULATION_FAILED',...tradeReasons]
-const activeOrder=r=>['OPEN','PARTIAL','SETTLE_FIRST'].includes(r.status)
-const totalOf=(order,key)=>order.history.reduce((sum,h)=>sum+h[key],0)
-const near=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b))
-
 // This is the buy as it was known before the meeting, never the current book.
 function priorEntry(opinion,roundSeq) {
   const {entry_count:count,entry_last:r}=opinion.metrics
@@ -617,33 +609,6 @@ function priorEntry(opinion,roundSeq) {
   if (r.at_ms%300000 || r.at_ms<r.signal_ms+600000) return null
   if (r.status==='REJECTED') return ['EXPOSURE_REJECTED','DAILY_STOP','DRAWDOWN_HALT'].includes(r.reason)?r:null
   return r.filled>0 && r.reason===r.mode?r:null
-}
-
-function validOrderHistory(r,asof) {
-  if (!Array.isArray(r.history) || r.history.length>4) return false
-  let previous=r.created_ms
-  for (const [i,h] of r.history.entries()) {
-    if (!exact(h,historyFields) || h.seq!==r.seq || h.side!==r.side ||
-        !reportInstant(h.at_ms) || h.at_ms<previous || h.at_ms>asof || h.at_ms>r.expires_ms ||
-        (i<r.history.length-1 && h.status!=='PARTIAL')) return false
-    if (h.status==='PARTIAL' || h.status==='FILLED') {
-      if (h.at_ms<r.first_close_ms || h.at_ms%300000 || h.at_ms===previous ||
-          h.reason!==(r.limit===null?'MARKET':'LIMIT') || (r.limit!==null && h.price>r.limit) ||
-          ![h.quantity,h.price,h.fee].every(v=>Number.isFinite(v) && v>0)) return false
-    } else {
-      if (h.quantity!==0 || h.price!==0 || h.fee!==0) return false
-      if (h.status==='EXPIRED') {
-        if (h.reason!=='TTL' || h.at_ms!==r.expires_ms) return false
-      } else if (r.side!=='BUY' || (h.status==='CANCELLED'?!cancelReasons.includes(h.reason):
-          h.status!=='REJECTED' || !['EXPOSURE_REJECTED','DAILY_STOP','DRAWDOWN_HALT'].includes(h.reason) ||
-          h.at_ms<r.first_close_ms || h.at_ms%300000)) return false
-    }
-    previous=h.at_ms
-  }
-  const last=r.history.at(-1)?.status||'OPEN'
-  return (r.status==='SETTLE_FIRST'?r.side==='BUY' && ['OPEN','PARTIAL'].includes(last):r.status===last) &&
-    (r.status==='FILLED'?r.remaining<=1e-12:r.remaining>0) &&
-    near(totalOf(r,'quantity')+r.remaining,r.quantity)
 }
 
 function validOrders(result,journal) {
@@ -718,6 +683,26 @@ function verifiedOutcomes(result,journal) {
       !validTrades({...envelope,trade_review:{...source,items:doc.settlements}},all)) return null
   const rows=linkOutcomes(doc,{exact,activeOrder,near,totalOf})
   return rows?.every(r=>!r.signal.paper_buy_seq || r.signal.paper_buy_seq===r.buy_seq)?rows:null
+}
+
+// At the 30-row cap, even an omitted cancellation can leave quantities and
+// fees unchanged. Verify against the full journal, including at exactly 30.
+export async function verifiedPaperHistory(result,journal,{orders,signal,active,close}) {
+  const validate=orders?validOrders:validTrades
+  if (!active() || signal.aborted || !validate(result,journal)) return false
+  const recent=orders?journal.paper.history:journal.paper.closed
+  if (recent.length<30) return true
+  const doc=orders?result.order_review:result.trade_review
+  const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal,
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action:'outcomes',owner:journal.owner,expected:journal.version})})
+  if (!active() || signal.aborted) return false
+  if (response.status===401 || response.status===403) close()
+  if (!response.ok) return false
+  const full=await response.json()
+  return active() && !signal.aborted && !!verifiedOutcomes(full,journal) &&
+    full.outcomes.asof_ms>=doc.asof_ms &&
+    sameAudit(doc.items,orders?full.outcomes.orders:full.outcomes.settlements)
 }
 
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
@@ -4300,7 +4285,7 @@ export function createDesk({time,decision,refresh}) {
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
   for (const button of [archiveButton,libraryButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,submissionLibrary,checkButton,
-    recallRead,recallSave,recallReference,recallBallots,outcomes.review,outcomes.download]) button.onclick=event=>{
+    recallRead,recallSave,recallReference,recallBallots,outcomes.review,outcomes.download,outcomes.library]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
   async function readReport(button,requested=null) {
@@ -4318,13 +4303,14 @@ export function createDesk({time,decision,refresh}) {
     if (reference && !selected) return
     const recall=compareRoles || reference || button===recallRead || button===recallSave
     const library=button===libraryButton
-    const comparison=button===outcomes.review || button===outcomes.download
+    const paperFile=button===outcomes.library
+    const comparison=button===outcomes.review || button===outcomes.download || paperFile
     const prior=comparison && outcomes.selection()
     const previousArchive=(button===archiveButton || button===archiveFiltered)?archiveView:null
     if (button===archiveFiltered && (!previousArchive || !previousArchive.rows.length ||
         previousArchive.state!==archiveFilter.value || previousArchive.purpose!==archivePurpose.value ||
         (previousArchive.state==='all' && previousArchive.purpose==='all'))) return
-    const download=[libraryButton,tradeExport,orderExport,historyExport,submissionLibrary,recallSave,recallReference,outcomes.download,archiveFiltered].includes(button)
+    const download=[libraryButton,tradeExport,orderExport,historyExport,submissionLibrary,recallSave,recallReference,outcomes.download,outcomes.library,archiveFiltered].includes(button)
     const index=history && download?page:recall && (download || compareRoles)?recallPage:0
     const choices=history && download?historySelection():null
     const action=compareRoles?'recall_library':checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
@@ -4387,9 +4373,10 @@ export function createDesk({time,decision,refresh}) {
         if (task.signal.aborted || !paperCurrent() || !validCheck(result,current,inspected,data.market.close_ms)) throw Error()
         return showCheck(result.audit_check)
       }
-      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validHistory:orders?validOrders:trades?validTrades:
+      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validHistory:
         compareRoles?validBallots:recall?validRecall:validArchive
-      const verified=validate(result,current,request.round_seq)
+      const verified=orders || trades?await verifiedPaperHistory(result,current,{orders,signal:task.signal,active,close}):
+        validate(result,current,request.round_seq)
       if (!verified) throw Error()
       // Only the response time may advance. The selected round and its entire
       // pre-cutoff history must still be the ones the owner saw before saving.
@@ -4397,6 +4384,7 @@ export function createDesk({time,decision,refresh}) {
           !sameAudit({...result.recall,asof_ms:selected.asof_ms},selected))) throw Error()
       const file=reference?await encodeMemoryReference(result.recall.cutoff_ms,result.recall.regime):
         library?await encodeLibrary(result.library):
+        paperFile?await encodePaperLibrary(verified,result.outcomes.asof_ms,current.version):
         submissions?await encodeSubmissionLibrary(result.audit_history,current.version):null
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
@@ -4412,7 +4400,7 @@ export function createDesk({time,decision,refresh}) {
         saveFile(file,'application/json','space-bar-library-v'+current.version+'.json')
         return notice('저장 요청 완료 · 종료 회의 '+count+'건. 다운로드한 JSON 파일을 회의 열람기에서 여세요.')
       }
-      if (comparison) return outcomes.show(verified,result.outcomes.asof_ms,current.version,download,requested,prior)
+      if (comparison) return outcomes.show(verified,result.outcomes.asof_ms,current.version,download,requested,prior,file)
       if (compareRoles) {
         const {recall,details}=result.recall_library
         return showRecall(recall,current.version,false,filter,purpose,index,details)

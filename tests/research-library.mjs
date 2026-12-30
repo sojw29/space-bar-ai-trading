@@ -230,3 +230,6 @@ assert.equal(memoryBefore(split,key(t+153*step,'UP'),'CHART').hits,25)
 console.log('Committee library: 24-per-receipt boundary and simultaneous batches OK')
 
 await import('./submission-library.mjs')
+
+await import('./paper-library.mjs')
+await import('./analysis_trade_history.mjs')

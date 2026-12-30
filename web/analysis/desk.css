@@ -288,7 +288,7 @@
 #archive-selection{margin-top:4px}
 #audit-archive #archive-close{color:var(--soft);background:transparent}
 #library-tools{display:grid;gap:7px;border-top:1px solid #365576;margin-top:14px;padding-top:13px;grid-template-columns:minmax(0,1fr)}
-#library-tools a,#library-public:not([hidden]){display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;color:var(--signal);font-size:13px;line-height:1.5;word-break:keep-all;text-align:center;border-radius:9px;border:1px solid #365576;padding:6px;text-underline-offset:3px}
+#library-tools a,#outcome-hint a,#library-public:not([hidden]){display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;color:var(--signal);font-size:13px;line-height:1.5;word-break:keep-all;text-align:center;border-radius:9px;border:1px solid #365576;padding:6px;text-underline-offset:3px}
 #library-public:not([hidden]){grid-column:1/-1;order:1}
 #library-tools button{min-height:44px}
 #audit-outcomes{word-break:keep-all;font-variant-numeric:tabular-nums}
@@ -305,7 +305,7 @@
 #outcome-items .loss{color:#ffb3b9}
 #outcome-items .line{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 6px}
 #outcome-items .line span+span{color:#d6e5f7}
-#audit-outcomes :is(#outcome-export,#outcome-refresh){margin:8px 0 4px}
+#audit-outcomes :is(#outcome-export,#outcome-library,#outcome-refresh){margin:8px 0 4px}
 :is(#trade-items,#order-items):not(:empty){margin-top:10px;font-variant-numeric:tabular-nums}
 :is(#trade-items,#order-items) strong{display:block;margin:6px 0}
 :is(#trade-items,#order-items) .gain{color:var(--signal)}

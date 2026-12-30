@@ -1,5 +1,6 @@
 """Exercise private paper requests with a real local observer and synthetic BTC bars."""
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 import sys
@@ -19,6 +20,107 @@ from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, END, market
+
+
+def paper_reader(browser, mobile, base, files, capture):
+    """Reopen the actual downloads without a session or a network data source."""
+    viewport = {"width":320,"height":688} if mobile else {"width":1320,"height":880}
+    page = browser.new_page(viewport=viewport, is_mobile=mobile, has_touch=True, service_workers="block")
+    entry = base+"/reader"
+    requests, errors = [], []
+
+    def guard(route):
+        if not requests and route.request.url==entry and route.request.method=="GET":
+            requests.append("reader")
+            return route.continue_()
+        requests.append("unexpected")
+        route.abort()
+
+    page.route("**/*",guard)
+    page.on("websocket",lambda _: requests.append("socket"))
+    page.on("pageerror",lambda exc: errors.append(str(exc)))
+    q = page.locator
+    picker, status, cards = q("#paper-file"), q("#paper-status"), q("#paper-items > li")
+
+    def load(raw):
+        picker.set_input_files(dict(name="paper.json", mimeType="application/json", buffer=raw))
+
+    def cleared():
+        expect(cards).to_have_count(0)
+        expect(q("#paper-summary")).to_be_empty()
+        expect(q("#paper-result")).to_be_hidden()
+        expect(picker).to_have_value("")
+
+    try:
+        response = page.goto(entry)
+        assert response.ok and "connect-src 'none'" in response.headers["content-security-policy"]
+        assert not page.context.cookies(base)
+        if not mobile:  # WebKit offline mode blocks File.arrayBuffer(). Keep the route guard there.
+            page.context.set_offline(True)
+        assert len(files)==7
+        for raw in files:
+            load(raw)
+            rows = json.loads(raw)["document"]["items"]
+            expect(cards).to_have_count(len(rows))
+            totals=q("#paper-summary")
+            if any(row["settlement"] for row in rows):
+                expect(totals).to_contain_text("청산 1건 · 순손익")
+                expect(totals).to_contain_text("청산 거래 총비용")
+            else:
+                expect(totals).not_to_contain_text("순손익")
+            for i,row in enumerate(rows):
+                card = cards.nth(i)
+                expect(card).to_have_attribute("data-seq",str(row["seq"]))
+                expect(card).to_have_attribute("data-state",row["state"])
+                expect(card.locator(".paper-order")).to_have_count(len(row["orders"]))
+                signal = row["signal"]
+                direction = card.locator(".paper-direction")
+                expect(direction).to_have_attribute("data-grade",signal["status"])
+                if signal["status"]=="SCORED":
+                    expect(direction).to_contain_text(f'평가 #{signal["audit_seq"]}')
+                    expect(direction).to_contain_text("방향 적중" if signal["change_pct"]>0 else "방향 오판")
+                else:
+                    expect(direction).to_contain_text("마감 대기")
+                if row["settlement"] is None:
+                    expect(card).not_to_contain_text("순손익")
+                else:
+                    settled = card.locator(".paper-settlement")
+                    for text in (f'정산 #{row["settlement"]["sync_seq"]}',"순손익","비용 전 손익","수수료","스프레드","슬리피지"):
+                        expect(settled).to_contain_text(text)
+                    net = settled.locator(".paper-entry b").first.text_content()
+                    assert abs(float(net.removesuffix(" USDT").replace(",",""))-row["settlement"]["net"])<1e-7
+            expect(status).to_contain_text("파일을 열었습니다")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+        q("#paper-filter").select_option("NO_ORDER")
+        expect(cards).to_have_count(1)
+        expect(totals).not_to_contain_text("순손익")
+        q("#paper-filter").select_option("CLOSED")
+        expect(totals).to_contain_text("청산 1건 · 순손익")
+        expect(cards).to_have_count(1)
+        expect(cards).to_have_attribute("data-state","CLOSED")
+        if capture:
+            cards.evaluate("n=>n.scrollIntoView({block:'start'})")
+            page.screenshot(path=capture/f"paper-library-{viewport['width']}.png")
+        # Even with a new checksum, changed net P&L must fail reconciliation.
+        content = page.evaluate("""raw=>{
+            const doc=JSON.parse(raw).document
+            doc.items.at(-1).settlement.net+=1
+            return JSON.stringify(doc)
+        }""", files[-1].decode()).encode()
+        load(b'{"format":"SPACE_BAR_PAPER_FILE_V1","sha256":"'+sha256(content).hexdigest().encode()+
+             b'","document":'+content+b'}')
+        expect(status).to_contain_text("파일을 열 수 없습니다")
+        cleared()
+        load(files[-1])
+        expect(cards).to_have_count(2)
+        q("#paper-clear").tap()
+        expect(status).to_contain_text("화면에서 자료를 지웠습니다")
+        cleared()
+        assert requests==["reader"] and not errors, (requests,errors)
+        print("Paper library",viewport["width"],"offline states, grades, reconciliation, tamper and clear PASS",flush=True)
+    finally:
+        page.close()
 
 
 def exercise(browser, mobile, folder, capture=None):
@@ -46,6 +148,7 @@ def exercise(browser, mobile, folder, capture=None):
     advance(0)
     initial = app.report()["observations"]["bybit"]["ledger"]
     errors = []
+    paper_files = []
     with WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         accounts = Accounts(folder/"private", base, clock=lambda: clock[0].timestamp())
@@ -92,6 +195,39 @@ def exercise(browser, mobile, folder, capture=None):
                     return body
 
                 outcome_cards = q("#outcome-items > details")
+
+                def save_library(current):
+                    with page.expect_download() as download:
+                        assert review("library",kind="outcome")==current
+                    assert download.value.suggested_filename==f'space-bar-paper-v{current["version"]}.json'
+                    raw = download.value.path().read_bytes()
+                    envelope = json.loads(raw)
+                    assert set(envelope)=={"format","sha256","document"}
+                    assert envelope["format"]=="SPACE_BAR_PAPER_FILE_V1"
+                    assert envelope["sha256"]==sha256(raw.split(b'"document":',1)[1][:-1]).hexdigest()
+                    assert not any(key.encode() in raw for key in (
+                        current["owner"],"request_id","meeting_id","question","reference","opinion_id","frame_id"))
+                    doc, source = envelope["document"], current["outcomes"]
+                    assert doc==dict(source="BYBIT",symbol="BTCUSDT",version=current["version"],
+                                     asof_ms=source["asof_ms"],items=doc["items"])
+                    signals = {r["seq"]:r for r in source["audit"]["items"] if r["kind"]=="SUBMIT"}
+                    for row,actual in zip(doc["items"],source["items"],strict=True):
+                        for key in ("seq","state","bought","sold","held","fees"):
+                            assert row[key]==actual[key]
+                        signal = signals[row["seq"]]
+                        for key in ("status","decision","close_ms","published_ms","start_ms","end_ms",
+                                    "change_pct","open","close","audit_seq","recorded_ms"):
+                            assert row["signal"][key]==signal.get(key)
+                        orders = [o for o in reversed(source["orders"]) if o["submission"]==row["seq"]]
+                        for order,original in zip(row["orders"],orders,strict=True):
+                            assert order["seq"]==original["seq"] and order["history"]==original["history"]
+                        if actual["settlement_seq"] is None:
+                            assert row["settlement"] is None
+                        else:
+                            settlement, = source["settlements"]
+                            for key in ("sync_seq","reason","gross","net","fees","spread","slippage"):
+                                assert row["settlement"][key]==settlement[key]
+                    paper_files.append(raw)
 
                 def ballot_lines(signal):
                     directions={"LONG":"상승","SHORT":"하락","WAIT":"관망"}
@@ -172,6 +308,7 @@ def exercise(browser, mobile, folder, capture=None):
                         screenshot("outcome-comparison",q("#outcome-status"))
                     else:
                         screenshot("outcome-"+state.lower(),outcome_cards.last)
+                        save_library(current)
                     return current
 
                 def check_comparison(latest, settlement):
@@ -206,6 +343,8 @@ def exercise(browser, mobile, folder, capture=None):
                     assert all(r["reference"] not in raw for r in signal["rows"])
                     assert not any(k in raw for k in (owner,"request_id","frame_id","question","meeting_id"))
 
+                    save_library(current)
+                    expect(q("#outcome-filter")).to_have_value("no_order")
                     count = len(downloads)
                     original = analysis_trade_review.outcomes
                     def forged_abstention(events,now):
@@ -214,12 +353,14 @@ def exercise(browser, mobile, folder, capture=None):
                         quant=next(r for r in scored["rows"] if r["agent"]=="QUANT")
                         quant.update(direction="LONG",hit=scored["change_pct"]>0)
                         return result
-                    with patch.object(analysis_trade_review,"outcomes",side_effect=forged_abstention):
-                        q("#outcome-export").tap()
-                        expect(q("#outcome-status")).to_contain_text("저장 실패")
-                        expect(outcome_cards).to_have_count(0)
-                    assert review(kind="outcome")==current
-                    expect(outcome_cards).to_have_count(2)
+                    for button in ("#outcome-export","#outcome-library"):
+                        with patch.object(analysis_trade_review,"outcomes",side_effect=forged_abstention):
+                            q(button).tap()
+                            expect(q("#outcome-status")).to_contain_text("저장 실패")
+                            expect(outcome_cards).to_have_count(0)
+                            expect(q("#outcome-library")).to_be_hidden()
+                        assert review(kind="outcome")==current
+                        expect(outcome_cards).to_have_count(2)
                     def tamper(events,now):
                         result = original(events,now)
                         result["items"][0]["settlement_seq"] = settlement["sync_seq"]
@@ -526,6 +667,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#trade-review")).to_be_hidden()
                 expect(q("#order-review")).to_be_hidden()
                 expect(q("#outcome-review")).to_be_hidden()
+                expect(q("#outcome-library")).to_be_hidden()
                 expect(q("#memory-entry")).to_have_count(0)
                 q("#desk-login").tap()
                 page.get_by_text("체험 계정 생성", exact=True).tap()
@@ -820,6 +962,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#outcome-status")).to_be_empty()
                 expect(q("#outcome-summary")).to_be_empty()
                 expect(q("#outcome-export")).to_be_hidden()
+                expect(q("#outcome-library")).to_be_hidden()
                 expect(q("#outcome-refresh")).to_be_hidden()
                 expect(q("#memory-entry")).to_have_count(0)
                 expect(q("#brief-items")).to_be_empty()
@@ -832,6 +975,7 @@ def exercise(browser, mobile, folder, capture=None):
                       "order review, TXT, Korean lookup, offline",
                       "cancel" if mode=="LIMIT" else "partial, settlement, MEMORY, AUDITOR, minutes, scoring, tamper and recovery",
                       "PASS", flush=True)
+            paper_reader(browser,mobile,base,paper_files,capture)
         finally:
             server.shutdown()
 
