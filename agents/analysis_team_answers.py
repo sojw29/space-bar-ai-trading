@@ -99,11 +99,12 @@ def meeting_query(text):
 _REGIMES = {"UP": "상승장", "DOWN": "하락장", "RANGE": "횡보장"}
 _VERDICTS = {"WAIT": "관망", "HALTED": "중지", "RISK_LIMIT": "위험 한도 초과",
              "INSUFFICIENT": "자료 부족", "MORE_ANALYSIS": "추가 분석"}
+_SEVEN_TEAM = re.compile(r"(?<![#0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])")
 
 
 def seven_query(text):
     """A 7-person submission is distinct from the 15-person research committee."""
-    return (re.search(r"(?<![#0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])", text.casefold()) is not None
+    return (_SEVEN_TEAM.search(text.casefold()) is not None
             and any(key in text for key in ("회의", "제출", "평가", "결과", "맞았", "적중", "판단", "성과")))
 
 
@@ -118,17 +119,23 @@ def _seven(data, row, text):
             or row["input_ids"].get("memory") != identity(records)):
         yield unavailable
         return
-    # The memory projection has journal sequence numbers, not meeting ordinals.
-    numbers = re.findall(r"#([0-9]+)|([0-9]+)번", text)
-    if (len(numbers) > 1 or any(k in text for k in (
-            "15인", "15명", "유사", "비슷", "같은국면", "이번달", "지난달", "이번주", "지난주"))):
+    if any(k in text for k in ("15인", "15명", "유사", "비슷", "같은국면")):
         yield "비교와 기간 집계는 지원하지 않습니다. 7인 제출 번호 하나를 지정하세요."
         return
-    if (("#" in text and not numbers) or re.search(r"평가(?:기록)?(?:#?[0-9]+번|#[0-9]+)", text)
-            or re.search(r"제출(?:번호)?[0-9]+(?![0-9번])", text)):
+    periods = [key for key in _PERIODS if key in text]
+    if len(periods) > 1 or (periods and periods[0] not in ("오늘", "어제")):
+        yield "기간은 분석 시점의 한국 시간 기준으로 오늘 또는 어제 하루만 지정하세요."
+        return
+    # Only an unnumbered question may fall back to the latest submission.
+    # Preserve digit boundaries and reject extra IDs or a partial number.
+    subject = _SEVEN_TEAM.sub(" ", text.casefold())
+    label = re.search(r"(?<![#\d.+-])(?:#([1-9][0-9]{0,8})번?|([1-9][0-9]{0,8})번)(?![\da-z])", subject)
+    remainder = subject if not label else subject[:label.start()] + subject[label.end():]
+    if (re.search(r"#|\d", remainder) or (not label and "번호" in subject)
+            or (label and re.search(r"(?:평가|감사|검토|주문|정산)(?:기록)?(?:번호)?$", subject[:label.start()].rstrip()))):
         yield "번호를 지정하려면 ‘7인 제출 #번호’로 질문하세요. 평가 번호로는 제출을 확인할 수 없습니다."
         return
-    number = int("".join(numbers[0])) if numbers else None
+    number = int(label[1] or label[2]) if label else None
     zone = timezone(timedelta(hours=9))
     cutoff = min(row["close_ms"], row["asof_ms"])
     today = datetime.fromtimestamp(row["asof_ms"]/1000, zone).date()
@@ -143,7 +150,7 @@ def _seven(data, row, text):
         if number is not None and item["seq"] != number:
             continue
         day = datetime.fromtimestamp(item["created_ms"]/1000, zone).date()
-        if ("어제" in text and (today-day).days != 1) or ("오늘" in text and day != today):
+        if periods and (today-day).days != (1 if periods[0] == "어제" else 0):
             continue
         if candidates.setdefault(item["seq"], item) != item:
             yield unavailable

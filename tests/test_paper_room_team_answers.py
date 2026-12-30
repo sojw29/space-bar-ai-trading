@@ -172,14 +172,19 @@ class TeamAnswerTests(TestCase):
             data, "CHART", "15인 회의 #2에서 CHART 예측이 맞았어?")["answer"])
         self.assertEqual(canonical(data), saved)
 
-    def test_seven_submission_receipt_and_time_boundaries(self):
-        close = self.data["close_ms"] - 8 * INTERVAL_MS
-        signal = dict(kind="SUBMIT", seq=2, symbol="BTCUSDT", source="BYBIT", close_ms=close,
+    @staticmethod
+    def seven_records(close, seq=2):
+        signal = dict(kind="SUBMIT", seq=seq, symbol="BTCUSDT", source="BYBIT", close_ms=close,
                       created_ms=close+1, decision="SHORT")
-        audit = dict(kind="AUDIT", seq=6, subject_seq=2, subject_kind="SUBMIT", symbol="BTCUSDT",
+        audit = dict(kind="AUDIT", seq=seq+4, subject_seq=seq, subject_kind="SUBMIT", symbol="BTCUSDT",
                      source="BYBIT", close_ms=close, published_ms=close+1, decision="SHORT",
                      regime="DOWN", start_ms=close+INTERVAL_MS, end_ms=close+7*INTERVAL_MS,
                      created_ms=close+7*INTERVAL_MS+1, open=100, close=99, change_pct=-1)
+        return signal, audit
+
+    def test_seven_submission_receipt_and_time_boundaries(self):
+        close = self.data["close_ms"] - 8 * INTERVAL_MS
+        signal, audit = self.seven_records(close)
         query = "7인제출#2결과"
         self.assertTrue(seven_query(query))
         self.assertFalse(seven_query("17인회의결과"))
@@ -206,6 +211,30 @@ class TeamAnswerTests(TestCase):
                        dict(published_ms=close+2), dict(change_pct=3), dict(end_ms=self.data["close_ms"])):
             with self.subTest(change=change):
                 self.assertNotIn("평가 #6", lookup([signal, dict(audit, **change)]))
+
+    def test_seven_ambiguous_dates_or_identifiers_never_quote_a_different_submission(self):
+        close = self.data["close_ms"] - 8 * INTERVAL_MS
+        frozen = self.data["frame"]
+        frozen["inputs"]["memory"] = [*self.seven_records(close-86_400_000), *self.seven_records(close, 9)]
+        frozen["id"] = identity({k:v for k,v in frozen.items() if k != "id"})
+        self.data["opinions"] = first_round(frozen, calculate)
+        before = canonical(self.data)
+        for text, seq in (("지난 7인 회의 결과", 9), ("오늘 7인 회의 결과", 9),
+                          ("어제 7명 회의 결과", 2), ("어제 7인 제출 번호 #2번 결과", 2),
+                          ("V26 제출 2번 결과", 2), ("7인 제출 #2 결과가 맞았어?", 2)):
+            with self.subTest(text=text):
+                message = answer(self.data, "MEMORY", text)["answer"]
+                self.assertIn(f"7인 제출 #{seq} ·", message)
+                self.assertIn(f"평가 #{seq+4} ·", message)
+        for text in ("내일 7인 회의 결과", "그저께 7인 회의 결과", "그제 7인 제출 #2 결과",
+                     "어제와 오늘 7인 회의 결과", "오늘 7인 제출 #2 결과", "어제 7인 회의 #9 결과",
+                     "7인 회의 999 결과", "7인 제출 #2.5 결과", "7인 제출 #2 99 결과",
+                     "7인 제출 #2 또는 #x 결과", "V26 제출 #02 결과", "7인 제출 -2번 결과",
+                     "7인 평가 번호 #2 결과", "7인 감사 #9 결과", "7인 제출 번호 결과"):
+            with self.subTest(text=text):
+                message = answer(self.data, "MEMORY", text)["answer"]
+                self.assertNotRegex(message, r"7인 제출 #\d|COMMANDER|평가 #|KST|%|방향과 일치")
+        self.assertEqual(canonical(self.data), before)
 
     def test_review_bound_to_one_round_and_no_false_claim_of_veto(self):
         market = analysis(56)
