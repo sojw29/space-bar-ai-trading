@@ -1851,7 +1851,7 @@ export function createDesk({time,decision,refresh}) {
       add(summary,'b','전체 시작 '+doc.total+'건 · 수록 '+count+'건 · 제외 '+(doc.total-count)+'건')
       add(summary,'strong',archiveCoverage(doc))
       if (doc.items.some(r=>archiveState(r,doc.asof_ms)==='due'))
-        add(summary,'small','구간이 끝난 미평가 회의가 있습니다. 최신 Bybit 시세로 위의 성과 평가를 실행하세요. 모든 유형 중 검증된 기록을 최대 24건 저장합니다.')
+        add(summary,'small','구간이 끝난 미평가 회의가 있습니다. 전체 감사 조회에서 미평가 사유를 확인하세요. 시세와 저장 한도를 함께 검사합니다.')
       const links=new Map(coverage.filter(r=>r.state==='INCLUDED').map(r=>[r.review_seq,r]))
       renderArchive(doc,prior?.state??'all',prior?.purpose??'all',prior?.page??0,links)
     }
@@ -2683,9 +2683,9 @@ export function createDesk({time,decision,refresh}) {
     if (remaining) counts.push('다음 평가 '+remaining+'건 대기')
     auditQueue.replaceChildren()
     add(auditQueue,'b',counts.join(' · '))
-    if (missing) add(auditQueue,'small','누락된 확정봉이 복구되면 다시 평가하세요.')
+    if (missing) add(auditQueue,'small','누락된 확정봉이 복구되면 전체 감사 조회에서 미평가 사유를 다시 확인하세요.')
     if (conflicts) add(auditQueue,'small','저장된 기록과 같은 시각의 Bybit 확정봉을 대조하세요.')
-    if (remaining) add(auditQueue,'small','나머지 기록은 성과 평가를 다시 눌러 확인하세요.')
+    if (remaining) add(auditQueue,'small','남은 기록은 전체 감사 조회에서 시세와 저장 한도를 다시 확인하세요.')
   }
   function auditStats(audit) {
     const stats=$('audit-statistics'), people=$('audit-agents')

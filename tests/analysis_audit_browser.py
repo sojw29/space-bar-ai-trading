@@ -1788,6 +1788,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert due["seq"] == finished["version"]-1 and due["assessment"] is None
             expect(archive_rows.first).to_have_attribute("data-state", "due")
             expect(archive_rows.first).to_contain_text("평가 확인 필요")
+            expect(q("#archive-summary")).to_contain_text("시세와 저장 한도를 함께 검사합니다")
             final = command("audit", "#audit-run")
             expect(archive_rows).to_have_count(0)
             reopen()
