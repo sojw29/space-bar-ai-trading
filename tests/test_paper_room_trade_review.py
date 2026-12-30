@@ -304,6 +304,56 @@ class OutcomeTests(TestCase):
         self.assertNotIn("screening", prior)
         self.assertEqual(later["screening"], dict(reason="ORDER_PENDING", reasons=["ORDER_PENDING"]))
 
+    def test_ready_quote_and_exact_same_slot_block_at_publication(self):
+        for buy, veto in ((True, False), (False, True), (True, True)):
+            with self.subTest(buy=buy, veto=veto):
+                t = _Tape()
+                t.submit()  # Same timestamp as the later block, but earlier in journal order.
+                if buy:
+                    bought = t.buy()
+                    t.command("paper_cancel")
+                if veto:
+                    first = len(t.events)+1
+                    _append(t.events, dict(t.market, observations={}), "research", "review", "finish")
+                    self.assertTrue(t.events[first]["data"]["review"]["shield_veto"])
+                    t.personal = Personal(t.events)
+                seq = t.submit()  # The current observer is healthy again.
+                reason, source = ("USED", bought) if buy else ("SHIELD_VETO", first)
+                self.assertEqual(t.events[-1]["data"]["paper_check"]["reason"], "READY")
+                self.assertEqual(t.personal.view(t.events, t.now)["proposal"]["reason"], reason)
+                with self.assertRaisesRegex(ValueError, "^PAPER_BLOCKED$"):
+                    t.command("paper_buy", submission=seq, mode="MARKET")
+                rows = self.document(t)["items"]
+                self.assertEqual(rows[-1]["screening"], dict(reason="READY", reasons=[]))
+                self.assertEqual(rows[0]["screening"], dict(reason="READY", reasons=[],
+                                 block=dict(reason=reason, seq=source)))
+                self.assertEqual((rows[0]["seq"], rows[0]["state"]), (seq, "NO_ORDER"))
+                # Same blocker in the journal, different publication candle.
+                t.bars = t.bars[1:]
+                t.bars[54]["volume"] = 4000.
+                t.at(55)
+                t.submit()
+                self.assertTrue(t.personal.view(t.events, t.now)["proposal"]["eligible"])
+                fresh, *previous = self.document(t)["items"]
+                self.assertEqual(fresh["screening"], dict(reason="READY", reasons=[]))
+                self.assertEqual(previous, rows)
+                t.audit()
+                scored = self.document(t)
+                self.assertEqual(scored["items"], [fresh, *previous])
+                self.assertTrue(all(r["status"] == "SCORED" for r in scored["audit"]["items"]))
+
+    def test_screening_block_requires_valid_quote_and_verified_evidence(self):
+        t = _Tape()
+        _append(t.events, dict(t.market, observations={}), "research", "review", "finish")
+        t.submit()
+        quote = t.events[-1]["data"]["paper_check"]
+        quote["eligible"] = 1
+        self.assertNotIn("screening", outcomes(t.events, t.now)["items"][0])
+        quote["eligible"] = True
+        t.events[1]["data"]["review"]["shield_veto"] = False
+        with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
+            outcomes(t.events, t.now)
+
     def test_identical_forecasts_can_have_six_different_execution_histories(self):
         changes = set()
         for case, expected in (("none", "NO_ORDER"), ("cancel", "UNFILLED"), ("expiry", "UNFILLED"),

@@ -9,7 +9,7 @@ from re import fullmatch
 
 from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
 from agents.analysis_audit_score import parse
-from agents.analysis_paper_session import KINDS, Personal, _proposal
+from agents.analysis_paper_session import KINDS, Personal, _proposal, _veto
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical, verified_outcome
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -137,7 +137,7 @@ def _check_paper(event, prefix, paper):
                  and data["bars"][-1]["timestamp_ms"] + I == close)
 
 
-def _replay(events, now, *, include_orders, audit=None):
+def _replay(events, now, *, include_orders, audit=None, screenings=None):
     _require(type(events) in (list, tuple) and _positive(now))
     indexed, last = {}, 0
     for seq, event in enumerate(events, 1):
@@ -155,6 +155,10 @@ def _replay(events, now, *, include_orders, audit=None):
     active = None
     for event in events:
         kind, data = event["kind"], event["data"]
+        if kind == "SUBMIT" and screenings and event["seq"] in screenings:
+            # Reuse the owner ledger exactly at publication, before later
+            # orders, policy changes or a vote with the same timestamp.
+            screenings[event["seq"]] = _screening(events, event["seq"], paper.book.snapshot())
         if kind in KINDS:
             _check_paper(event, events[:event["seq"]-1], paper)
             if kind == "PAPER_BUY":
@@ -294,12 +298,19 @@ def _cycle(signal, orders, settlement):
                 settlement_seq=settled, bought=bought, sold=sold, held=held, fees=fees)
 
 
-def _outcomes(events, now):
+def _outcomes(events, now, *, include_screenings=False):
     """Reconcile all submissions and fills against one authenticated journal snapshot."""
     try:
         audit = audit_history(events, now)["audit"]
         _require(all(r["status"] != "INVALID" for r in audit["items"]))
-        orders, settlements, book = _replay(events, now, include_orders=True, audit=audit)
+        signals = [r for r in audit["items"] if r["kind"] == "SUBMIT"]
+        screenings = {}
+        if include_screenings:
+            ordered = {e["data"]["submission"] for e in events if e["kind"] == "PAPER_BUY"}
+            screenings = {s["seq"]: None for s in signals
+                          if s["seq"] not in ordered and s["source"] == "BYBIT" and s["decision"] == "LONG"
+                          and s["status"] in ("PENDING", "READY", "SCORED")}
+        orders, settlements, book = _replay(events, now, include_orders=True, audit=audit, screenings=screenings)
         if orders and audit["scored"]:
             # A different ballot may be the only one scored in this window.
             # Check the same pinned bars as audit admission, never borrowing
@@ -316,13 +327,15 @@ def _outcomes(events, now):
                         _merge(prices, record["bars"])
             _pin_orders(events, prices)
             _require(None not in prices.values())
-        signals = [r for r in audit["items"] if r["kind"] == "SUBMIT"]
         grouped = {s["seq"]: [] for s in signals}
         for order in reversed(orders):
             grouped[order["submission"]].append(order)
         closed = {r["submission"]: r for r in settlements}
         _require(len(closed) == len(settlements) and closed.keys() <= grouped.keys())
         items = [_cycle(s, grouped[s["seq"]], closed.get(s["seq"])) for s in signals]
+        for item in items:
+            if item["state"] == "NO_ORDER" and screenings.get(item["seq"]):
+                item["screening"] = screenings[item["seq"]]
         _require(isclose(book["quantity"], fsum(i["held"] for i in items), abs_tol=1e-12)
                  and isclose(book["fees"], fsum(i["fees"] for i in items), abs_tol=1e-9))
         return dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=now, audit=audit,
@@ -338,8 +351,8 @@ _VETO_REASONS = _SHARED | {"INVALID_RISK", "MISSING_BARS", "MISSING_RISK", "VOLA
 _DIRECT_REASONS = _SHARED | {"ORDER_PENDING"}
 
 
-def _screening(events, seq):
-    """Only the original preflight, never today's proposal or a reason for inaction.
+def _screening(events, seq, snapshot):
+    """Report the original quote and any prior same-slot block, never owner intent.
 
     The authenticated SUBMIT owns this optional record. Its observer inputs
     cannot be reconstructed from the price audit. Ignore unsupported versions
@@ -367,6 +380,19 @@ def _screening(events, seq):
         _require(type(details) is list and (not price or price == data["audit_bars"][-1]["close"]))
         if reason == "READY":
             _require(not details and price and quote["quantity"] > 0 and quote["estimate"] > 0)
+            _require(not snapshot["pending"] and not snapshot["quantity"])
+            prefix = events[:seq]
+            proposal = _proposal(prefix, snapshot, policy, prefix[-1]["created_ms"])
+            _require(proposal and proposal["seq"] == seq)
+            if not proposal["eligible"]:
+                # The live rule gives a consumed slot priority. Cite the first
+                # matching event, not the cancellation or a later review.
+                block = proposal["reason"]
+                _require(block in ("USED", "SHIELD_VETO"))
+                cause = next(e for e in prefix if e["data"].get("close_ms") == data["close_ms"]
+                             and (e["kind"] == "PAPER_BUY" if block == "USED" else _veto(e)))
+                _require(cause["seq"] < seq)
+                return dict(reason=reason, reasons=[], block=dict(reason=block, seq=cause["seq"]))
         else:
             _require(quote["quantity"] == quote["estimate"] == 0)
             if reason == "SHIELD_VETO":
@@ -382,15 +408,8 @@ def _screening(events, seq):
 
 def outcomes(events, now):
     """Owner projection excludes internal order transitions and raw estimates."""
-    report, _ = _outcomes(events, now)
+    report, _ = _outcomes(events, now, include_screenings=True)
     _public_orders(report["orders"])
-    signals = (s for s in report["audit"]["items"] if s["kind"] == "SUBMIT")
-    for item, signal in zip(report["items"], signals, strict=True):
-        if (item["state"] == "NO_ORDER" and signal["source"] == "BYBIT" and signal["decision"] == "LONG"
-                and signal["status"] in ("PENDING", "READY", "SCORED")):
-            screening = _screening(events, item["seq"])
-            if screening:
-                item["screening"] = screening
     return report
 
 
