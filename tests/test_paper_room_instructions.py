@@ -254,11 +254,14 @@ class VerifySaved(TestCase):
         opinions = first_round(frozen, calculate)
         self.data = dict(frame=frozen, opinions=opinions, source=frozen["source"], close_ms=frozen["close_ms"])
 
-    def test_only_selected_agents_repeat_on_the_same_frame(self):
+    def test_only_selected_verifiable_agents_repeat_on_the_same_frame(self):
         before = canonical(self.data)
         with patch.object(session, "first_round", wraps=first_round) as run:
             results = session.verify_saved(self.data, ("CHART", "WHALE"))
-            run.assert_called_once_with(self.data["frame"], names=("CHART", "WHALE"))
+            run.assert_called_once_with(self.data["frame"], names=("CHART",))
+        with patch.object(session, "first_round") as run:
+            self.assertEqual(session.verify_saved(self.data, ("WHALE",)), {"WHALE": "UNAVAILABLE"})
+            run.assert_not_called()
         self.assertEqual(results, dict(CHART="MATCH", WHALE="UNAVAILABLE"))
         self.assertEqual(before, canonical(self.data))
 
