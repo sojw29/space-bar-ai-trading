@@ -548,3 +548,13 @@ PHASE 6·7·9·11·13~14 · `work/research-organization` · 직전 기준 `7c518
 - [시장 담당 6명 검산](AGENT_CAPABILITIES.md), [15인 회의 재조회](MEETING_ENGINE.md), [30분 후속 관측](PERFORMANCE_REPORT.md)을 마쳤다. Bybit의 추가 종목 조회 제한이 끝난 뒤 01시 05분 마감 ETH와 SOL, OKX 비교 및 뉴스 수신을 다시 확인했다.
 - `3fd32c9`에서 [진입 제한](DECISION_ENGINE.md)에 사용된 기록 번호를 제출 시점 기준으로 대조했다. `e5e5518`에서 [개인 화면과 TXT·파일](PAPER_TRADING.md)에 사전 심사 통과와 추가 차단을 분리했다. [권한과 파일 검증 한계](RISK_MANAGEMENT.md), [모바일 재현](MOBILE_QA.md), [검증 결과](RELEASE_CHECKLIST.md)를 남겼다.
 - 실거래·주문 조건·기존 사용자 원장은 변경하지 않았다. 추가 비용 0원. 다음 과제는 여러 회의의 장기 손익 귀속 및 검증되지 않은 전문 원자료다. 독립 표본과 실물 기기 검증은 별도로 남는다.
+
+### 2026-12-31 KST · 개인 모의 손익과 회의 성과의 기간 검증
+
+PHASE 5·7~14 · work/research-organization · 직전 기준 048e19b · [누적 Draft PR #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)
+
+- 실제 프리뷰의 시작 경로 두 곳·14개 응답이 직전 커밋과 일치했다. 01시 52분 재접속 시 지연 상태에서 약 12초 후 Bybit 최신 시세를 받았으며 뉴스는 부분 수신이었다. 7인 출력 전체를 확정봉 200개로 대조했다. [결과와 한계](PERFORMANCE_REPORT.md)를 기록했다.
+- 5348772에서 [MEMORY의 한국어 기간 질문](AGENT_CAPABILITIES.md)을 연결했다. 최초 집중 검사에서 손실이 없는 거래의 인용 누락 5건이 실패해 최근 청산을 인용하도록 고쳤다. ‘오늘 스프레드’와 여러 기간을 함께 묻는 질문도 별도로 재현해 수정했다.
+- 23ca694 에서 [주별·월별 청산 카드와 V145 비용 대조](PAPER_TRADING.md)를 온라인·파일에 적용했다. 보강 과정에서 고정 수수료를 가정한 오래된 시험 데이터가 실패했다. 거래량과 가격으로 기준값을 생성해 기존 경계 검사를 유지했다.
+- 9d65ee6에서 [회의와 예약 보고의 미평가 건수](MEETING_ENGINE.md)를 분리했다. 2925c76에서 [연구 보고서 재검증](DECISION_ENGINE.md)과 [시계 역행 차단](RISK_MANAGEMENT.md)을 구현했다. 69f70f9와 23e18b2에서 회의실을 확대해도 동시 업무를 확인할 수 있게 하고 터치 대상이 바뀌는 문제를 고쳤다.
+- [모바일 QA](MOBILE_QA.md)와 [출시 조건](RELEASE_CHECKLIST.md)을 갱신했다. 다음 확인 대상은 장기 회의·거래 귀속과 아직 확보하지 못한 전문 자료다. 추가 비용 0원. 실거래·외부 배포·main 병합은 하지 않았다.
