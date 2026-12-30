@@ -203,7 +203,7 @@ class SubmissionPriceTests(TestCase):
         self.assertEqual(self.first(events, history=lambda *_: None, reconcile=lambda *_: False), "CONFLICT")
         self.assertEqual(self.first(events, history=lambda *_: None, reconcile=lambda *_: True), "SUBMISSION")
 
-    def test_local_dispute_after_measured_period_excludes_whole_price_source(self):
+    def _observer_after_measured_period(self):
         bars = candles(270)
         market = report(bars[70:])
         close = market["market"]["close_ms"]
@@ -214,10 +214,14 @@ class SubmissionPriceTests(TestCase):
         rows = deepcopy(bars[64:])
         app.observations = {"bybit": dict(checked=market["asof"], close_ms=close, incident=None,
                                          _daily_rows=(PROVIDERS["bybit"], rows, {}))}
+        args = dict(history=app.paper_history, reconcile=app.audit_prices_match)
+        return bars, market, now, rows, args
+
+    def test_local_dispute_after_measured_period_excludes_whole_price_source(self):
+        bars, market, now, rows, args = self._observer_after_measured_period()
         # After #1's measured period, inside #2's 55 bars, before the current chart.
         rows[0]["volume"] += 1
         events = [self.original, self.quote(15)]
-        args = dict(history=app.paper_history, reconcile=app.audit_prices_match)
         checks = audit.readiness(events, market, now, **args)
         self.assertEqual(checks["items"], [dict(seq=n, state="CONFLICT") for n in (1, 2)])
         with self.assertRaises(audit.AuditConflict):
@@ -230,6 +234,85 @@ class SubmissionPriceTests(TestCase):
         events = [self.original, self.quote(7), self.quote(15, seq=3)]
         record = audit.plan(events, market, now, **args).receipt["records"][0]
         self.assertEqual((record["seq"], record["quote_submission_seq"]), (1, 2))
+
+    def test_research_witness_excludes_local_dispute_outside_window_not_saved_score(self):
+        bars, market, now, rows, args = self._observer_after_measured_period()
+        witness = fixture(bars[:70])[2]
+        events = [self.original, witness]
+        clean = audit.plan(events, market, now, **args).receipt
+        self.assertEqual(clean["records"][0]["witness_seq"], 2)
+        saved = events.copy()
+        _commit(saved, dict(clean, records=clean["records"][:1]), now)
+        previous = audit.recorded(saved)
+        # The amended bar was part of the 15-person snapshot, but not
+        # of the older seven prices or today's rolling chart.
+        rows[0]["volume"] += 1
+        self.assertEqual(audit.recorded(saved), previous)
+        self.assertEqual(audit.readiness(events, market, now, **args)["items"],
+                         [dict(seq=n, state="CONFLICT") for n in (1, 2)])
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(events, market, now, **args)
+        rows[0] = bars[64]
+        self.assertEqual(audit.plan(events, market, now, **args).receipt, clean)
+
+    def test_research_witness_checks_chart_pins_even_without_local_observer_callback(self):
+        witness = fixture(self.bars[:70])[2]
+        events = [self.original, witness]
+        self.assertEqual(self.first(events), "WITNESS")
+        changed = deepcopy(self.bars[62:])
+        changed[2]["volume"] += 1
+        market = report(changed)
+        self.assertEqual(self.first(events, market), "CONFLICT")
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(events, market, self.now)
+
+    def test_research_witness_preflight_checks_all_pins_without_regrading_saved_history(self):
+        events = [self.original, fixture(self.bars[:70])[2]]
+        staged = audit.prepare(events, self.market, self.now)
+        # Stage only #1. A separate assessment of #2 would reject the
+        # disputed volume on its own, even without checking the witness.
+        staged = dict(staged, records=staged["records"][:1])
+        self.assertEqual(staged["records"][0]["witness_seq"], 2)
+        bars = self.bars[63:118]
+        consistent = dict(fixture(bars)[1], seq=3)
+        audit.verify_pending([*events, consistent], staged, self.now)
+        bars = deepcopy(bars)
+        bars[1]["volume"] += 1  # Index 64 is outside #1's prices [55:62].
+        amended = dict(fixture(bars)[1], seq=3)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            audit.verify_pending([*events, amended], staged, self.now)
+
+        # A score committed at close 117 precedes the amendment at 118.
+        prior = report(self.bars[62:117])
+        stamp = prior["market"]["close_ms"] + 10_000
+        receipt = audit.prepare(events, prior, stamp)
+        _commit(events, dict(receipt, records=receipt["records"][:1]), stamp)
+        saved = audit.recorded(events)
+        self.assertEqual(saved[0]["witness_seq"], 2)
+        self.assertEqual(audit.recorded([*events, dict(amended, seq=4)]), saved)
+
+    def test_research_witness_can_use_a_later_independent_complete_frame(self):
+        bars = candles(311)
+        market = report(bars[111:])
+        now = market["market"]["close_ms"] + 10_000
+        first = fixture(bars[40:95])[1]
+        long_frame = fixture(bars[:108])[2]
+        later = dict(fixture(bars[54:111])[2], seq=3)
+        # Only the long frame includes the disputed bar before the signal.
+        events = [first, long_frame, later]
+        planned = audit.plan(events, market, now, history=lambda *_: None,
+                             reconcile=lambda _, window: bars[25] not in window)
+        self.assertEqual(planned.counts(), dict(scored=2, missing=0, conflicts=1, remaining=0))
+        recovered, direct = planned.receipt["records"]
+        self.assertEqual((recovered["seq"], recovered["witness_seq"], direct["seq"]), (1, 3, 3))
+        self.assertEqual(recovered["bars"], bars[95:102])
+        audit.verify_pending(events, planned.receipt, now)
+
+    def test_research_frame_without_matched_ledger_cannot_witness(self):
+        with patch("agents.analysis_team._paper", return_value={}):
+            witness = fixture(self.bars[:70])[2]
+        self.assertNotIn("ledger", witness["data"]["frame"]["inputs"])
+        self.assertEqual(self.first([self.original, witness]), "GAP")
 
     def test_direct_bridge_witness_reuse_and_own_complete_sync_precede_submission(self):
         events = [self.original, self.quote()]
