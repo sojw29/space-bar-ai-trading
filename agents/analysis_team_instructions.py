@@ -12,7 +12,7 @@ from agents.analysis_desk_evidence import NAMES
 from agents.analysis_meeting_purposes import invitation
 from agents.analysis_paper_period import requested_period, scoped as period_scope
 from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, paper_submission, personal_fill,
-                                         meeting_query, seven_query, source_question)
+                                         meeting_query, seven_query, source_question, whale_share_question)
 from agents.analysis_team_roles import ROLES
 
 
@@ -157,7 +157,9 @@ def route(question, *, provider: TopicClassifier | None = None):
         return dict(view="PAPER")
     earlier = "MEMORY" if meeting_query(text) or seven_query(text) else None
     series = source_question(q)
-    agent = name or _topic(text, _TEAM) or peer or earlier or (series and series[0]) or _topic(text, _TOPICS)
+    # Resolve WHALE's volume share before the general sample-size topic.
+    topic = series[0] if series else "WHALE" if whale_share_question(q) else _topic(text, _TOPICS)
+    agent = name or _topic(text, _TEAM) or peer or earlier or topic
     if agent:
         return _brief(agent, _topic(text, _TASKS) or "ASK")
     if period_scope(text):

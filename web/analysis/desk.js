@@ -1336,17 +1336,19 @@ export function createDesk({time,decision,refresh}) {
   const text=(key,value)=>{$('desk-'+key).textContent=value}
   for (const name of names) add(select,'option',name).value=name
   for (const name of researchers) add($('team-agent'),'option',name).value=name
-  function chartPrompts() {
-    $('chart-prompts').hidden=$('team-agent').value!=='CHART' || !!$('team-question').value ||
-      $('team-question').disabled
-  }
-  $('team-agent').addEventListener('change',chartPrompts)
-  $('team-question').addEventListener('input',chartPrompts)
-  for (const prompt of $('chart-prompts').querySelectorAll('input')) prompt.onclick=()=>{
+  const drafts=$('team-ask').querySelectorAll('[data-prompt-for]')
+  function questionPrompts() {
     const field=$('team-question')
-    if (field.disabled || field.value || $('team-agent').value!=='CHART') return
-    field.value=prompt.value.replace('·','와 ')+' 알려줘'
-    chartPrompts()
+    for (const group of drafts)
+      group.hidden=field.disabled || !!field.value || $('team-agent').value!==group.dataset.promptFor
+  }
+  $('team-agent').addEventListener('change',questionPrompts)
+  $('team-question').addEventListener('input',questionPrompts)
+  for (const group of drafts) for (const prompt of group.querySelectorAll('[data-question]')) prompt.onclick=()=>{
+    const field=$('team-question')
+    if (field.disabled || field.value || $('team-agent').value!==group.dataset.promptFor) return
+    field.value=prompt.dataset.question
+    questionPrompts()
     field.focus()
   }
   const teamPurpose=$('team-purpose'), recallPurpose=$('recall-purpose')
@@ -3736,7 +3738,7 @@ export function createDesk({time,decision,refresh}) {
     seatReceipts(team?saved:null)
     drawAgenda(team && saved && !document.hidden?saved:null)
     for (const input of $('team-ask').elements) input.disabled=!teamAllowed('consult')
-    chartPrompts()
+    questionPrompts()
     $('team-count').textContent=saved?saved.questions.length+'/'+maxQuestions:''
     text('run',active()?'추가 분석':latest?'재분석 요청':'개별 분석 실행')
     $('desk-ask').hidden=!journal || !['detail','meeting'].includes(tab)

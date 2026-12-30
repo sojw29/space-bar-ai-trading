@@ -9,6 +9,7 @@ from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round, check_confirmed_prints
 from agents.analysis_team_roles import ROLES
 from agents.analysis_research_roles import ResearchAgent
+from agents.analysis_whale_share import describe_share, whale_share_question
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -898,6 +899,11 @@ def _reply(data, row, task, text, review, parent, request, history):
     if task == "ASK" and personal_fill(text):
         parts.append("개인 모의 주문과 체결 여부는 연구 탭의 개인 모의 원장에서 확인하세요. "
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
+        return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                    answer=_bounded(parts, row["opinion_id"]))
+    if task == "ASK" and name == "WHALE" and whale_share_question(text):
+        parts.extend(_question_scope(agent, text))
+        parts.append(describe_share(data, row, text))
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "MEMORY" and seven_query(text):

@@ -718,6 +718,32 @@ def exercise(browser, mobile, folder):
             expect(q("#desk-team .source-prints")).to_have_count(2)
             expect(whale.locator(".source-prints")).to_contain_text("마감 전 수신")
 
+            # With no current feed, only the sealed round's quantity and
+            # matching volume may be used. Switching recipients preserves drafts.
+            prompt = q("#whale-prompts")
+            q("#team-question").fill("작성 중인 질문")
+            q("#team-agent").select_option("WHALE")
+            expect(prompt).to_be_hidden()
+            expect(q("#team-question")).to_have_value("작성 중인 질문")
+            q("#team-question").fill("")
+            expect(prompt).to_be_visible()
+            expect(q("#chart-prompts")).to_be_hidden()
+            prompt.locator("input").tap()
+            expect(prompt).to_be_hidden()
+            expect(q("#team-question")).to_have_value("5분봉 거래량 중 체결 표본 비중은?")
+            sampled = command("#team-ask button", "consult")
+            whale_reply = sampled["team"]["questions"][-1]
+            whale_opinion = next(o for o in early["team"]["opinions"] if o["agent"] == "WHALE")
+            assert whale_reply["reference"] == whale_opinion["opinion_id"]
+            assert sampled["team"]["opinions"] == early["team"]["opinions"] and sampled["paper"] == early["paper"]
+            assert "0.4590909%" in whale_reply["answer"] and "마감 전 수신" in whale_reply["answer"]
+            page.reload()
+            assert command(opener, "view")["team"] == sampled["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("0.4590909%")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("WHALE closed volume share, no current tape, saved reply, unchanged ballot and reload OK")
+
             def export_prints():
                 with page.expect_download() as download:
                     q("#team-export").tap()

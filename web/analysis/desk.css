@@ -134,8 +134,8 @@
 #team-actions #team-finish{color:#ffb3b9}
 #team-ask select{min-width:0;max-width:55%;font-size:16px}
 #team-ask label{margin-left:auto;text-align:right}
-#chart-prompts:not([hidden]){display:flex;gap:6px}
-#team-ask #chart-prompts input{cursor:pointer;font-size:13px;font-weight:600;color:var(--signal);padding:6px 3px;border-color:#365576}
+#team-ask [data-prompt-for]:not([hidden]){display:flex;gap:6px}
+#team-ask [data-prompt-for] input{cursor:pointer;font-size:13px;font-weight:600;color:var(--signal);padding:6px 3px;border-color:#365576}
 #team-count{display:inline-block;color:var(--signal)}
 #team-questions .desk-speech{border-left:2px solid #365576;padding-left:10px}
 #team-questions .desk-speech small{display:block;margin:5px 0}
