@@ -6,10 +6,10 @@ never the wall clock when a historical committee is read again.
 """
 import re
 
-from agents import analysis_entry_memory as entries
+from agents import analysis_entry_memory as entries, analysis_prints
 from agents.analysis_risk_policy import validate_policy
-from agents.analysis_team import Agent, _validated, unavailable
-from agents.analysis_research_roles import ROLES
+from agents.analysis_team import Agent, _validated, identity, unavailable
+from agents.analysis_research_roles import ROLES, ResearchAgent
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
@@ -17,6 +17,43 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _COMMON = ("frame_id", "symbol", "source", "market_status", "close_ms", "asof_ms")
 _FINDING = set(unavailable("MISSING"))
 _FIELDS = _FINDING | set(_COMMON) | {"agent", "agent_id", "input_ids", "verifiable", "opinion_id"}
+_SAMPLE = ("source", "symbol", "provider_ms", "received_ms", "first_ms", "last_ms",
+           "count", "volume_btc", "confirm_provider_ms", "confirm_received_ms")
+
+
+def confirmed_receipt(frame):
+    """Recheck a pre-close sample at the saved cutoff, without changing older receipts."""
+    inputs = frame["inputs"]
+    page = inputs.get("trades")
+    if not isinstance(page, dict) or not page.keys() & {"confirm_provider_ms", "confirm_received_ms"}:
+        return None
+    if (frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT" or frame["status"] != "CURRENT"
+            or not inputs.get("bars") or not analysis_prints.valid(page, frame["close_ms"], frame["asof_ms"])
+            or not analysis_prints.matches_bar(page, frame["close_ms"], inputs["bars"][-1])):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    return page
+
+
+def check_confirmed_prints(frame, rows):
+    """Compare the saved statements with the same private page. Never retry failed workers."""
+    page = confirmed_receipt(frame) if frame is not None else None
+    roles = ("WHALE", "FLOW")
+    if page is None:
+        if any("confirm_provider_ms" in rows[k]["metrics"].get("prints", {}) for k in roles):
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        return False
+    from agents.analysis_peer_frame import calculate
+    digest = identity(page)
+    for name in roles:
+        row = rows[name]
+        if row["input_ids"].get("trades") != digest:
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        if row["status"] != "ERROR":
+            agent = ResearchAgent(name)
+            saved = agent.analyze(agent.observe(frame), calculate)
+            if saved["opinion_id"] != row["opinion_id"]:
+                raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    return True
 
 
 def _validated_round(opinions):
@@ -24,7 +61,7 @@ def _validated_round(opinions):
     if not isinstance(opinions, list) or len(opinions) != len(ROLES):
         raise ValueError("INCOMPLETE_ROSTER")
     rows, shared = {}, {}
-    common = None
+    common = sample = None
     for row in opinions:
         if not isinstance(row, dict) or set(row) != _FIELDS:
             raise ValueError("INVALID_OPINION")
@@ -43,6 +80,20 @@ def _validated_round(opinions):
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
         metrics = row["metrics"]
+        if "prints" in metrics:
+            # Both roles can cite the same sample, with different statistics.
+            # A failed worker, a small sample or an older zero-volume baseline
+            # can leave one of them without statistics. Never invent the other.
+            prints = metrics["prints"]
+            if (name not in ("WHALE", "FLOW") or "trades" not in ids
+                    or row["status"] != "PARTIAL" or row["family"] != "VOLUME"
+                    or row["source"] != "BYBIT" or row["market_status"] != "CURRENT"
+                    or not analysis_prints.valid_metrics(name, prints, row["close_ms"], row["asof_ms"])):
+                raise ValueError("INCONSISTENT_EVIDENCE")
+            observed = {k: prints.get(k) for k in _SAMPLE}
+            if sample is not None and sample != observed:
+                raise ValueError("INCONSISTENT_EVIDENCE")
+            sample = observed
         if name == "FLOW" and any(k in metrics and k not in ids for k in ("perp", "depth", "oi_change")):
             raise ValueError("INCONSISTENT_EVIDENCE")
         # Failed workers retain input IDs, but no comparison or vote.
@@ -61,6 +112,13 @@ def _validated_round(opinions):
         if row["verifiable"] is not supported or (supported and (not ids or row["family"] == "NONE")):
             raise ValueError("INVALID_SUPPORT")
         rows[name] = row
+    # Only the confirmed format guarantees taker metrics independently of
+    # the older volume baseline. WHALE's percentile still needs 100 fills.
+    if sample and sample["confirm_provider_ms"] is not None:
+        for name, minimum in (("FLOW", 1), ("WHALE", 100)):
+            row = rows[name]
+            if row["status"] != "ERROR" and ("prints" in row["metrics"]) != (sample["count"] >= minimum):
+                raise ValueError("INCONSISTENT_EVIDENCE")
     frame_id, symbol, source, state, close, asof = common
     if (type(frame_id) is not str or not _HASH.fullmatch(frame_id) or symbol != "BTCUSDT"
             or state not in ("CURRENT", "DELAYED", "HISTORY")

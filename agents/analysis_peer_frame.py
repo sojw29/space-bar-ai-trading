@@ -28,6 +28,55 @@ def reproduces_flow(frozen, row):
     return replay["verifiable"] and replay["opinion_id"] == row["opinion_id"]
 
 
+def _saved_trades(report, frozen, events):
+    """An empty later page may have rolled past the close. Reuse one proven
+    page from this owner's verified prefix, never a different candle or ledger.
+    """
+    from agents.analysis_audit_score import parse
+    from agents.analysis_team_controls import _check_book
+
+    close, asof = frozen["close_ms"], frozen["asof_ms"]
+    coverage = report.get("source_coverage")
+    if (type(coverage) is not dict or coverage.get("trades") != "EMPTY"
+            or type(coverage.get("close_ms")) is not int or coverage["close_ms"] != close
+            or coverage.get("collecting") is not False or "trades_origin" in coverage
+            or "ledger" not in frozen["inputs"]
+            or chart_conflict(report.get("observations"))):
+        return None
+    try:
+        if ("bybit" in report.get("market_waits", {})
+                or any(key in report.get(state, ()) for state in ("pending", "failed", "refresh_deferred")
+                       for key in ("market", "bybit"))):
+            return None
+        # team.frame retains the ledger only for a CURRENT, explicitly
+        # MATCHED observer with a checked time and price at this close.
+        for i in range(len(events)-1, -1, -1):
+            event = events[i]
+            if event.get("kind") not in ("RESEARCH", "REVISE"):
+                continue
+            old = event["data"]["frame"]
+            inputs = old["inputs"]
+            if old["close_ms"] != close or "trades" not in inputs:
+                continue
+            # Do not look past an invalid receipt to find a preferable sample.
+            meta, bars, rows, _, _ = parse(event, dict(enumerate(events, 1)))
+            receipt = inputs["trades"]
+            if (meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT" or meta["seq"] != i+1
+                    or meta["published_ms"] > asof or event["data"]["agent"] != "ALL"
+                    or not _unchanged(frozen["inputs"], inputs)
+                    or "min_price" not in receipt
+                    or not accepted("trades", receipt, close, old["asof_ms"], bars[-1])
+                    or not accepted("trades", receipt, close, asof, frozen["inputs"]["bars"][-1])
+                    or "prints" not in rows["FLOW"]["metrics"] or not reproduces_flow(old, rows["FLOW"])):
+                return None
+            _check_book(inputs["ledger"])
+            _check_book(frozen["inputs"]["ledger"])
+            return deepcopy(receipt)
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, OSError):
+        return None
+    return None
+
+
 def prior_perp(frozen, events):
     """Recheck one adjacent observation in this owner's authenticated journal.
 
@@ -104,7 +153,8 @@ def frame(report, *, events=(), policy=None):
                 or type(event.get("created_ms")) is not int or event["created_ms"] > asof):
             continue
         old = event["data"]["frame"]
-        if not close - 21*INTERVAL_MS < old["close_ms"] <= close or old["asof_ms"] > asof:
+        if (type(old.get("close_ms")) is not int or type(old.get("asof_ms")) is not int
+                or not close - 21*INTERVAL_MS < old["close_ms"] <= close or old["asof_ms"] > asof):
             continue
         inputs = old["inputs"]
         if old["close_ms"] == close and "trades" in inputs:
@@ -123,9 +173,17 @@ def frame(report, *, events=(), policy=None):
     if valid(flow, "OKX", "BTCUSDT", close, asof) and _unchanged(flow, previous.get("OKX")):
         frozen["inputs"]["flow"] = deepcopy(flow)
     if type(sources) is dict:
+        coverage = report.get("source_coverage")
+        empty = type(coverage) is dict and coverage.get("trades") == "EMPTY"
+        if empty and "trades" in previous and "trades" not in sources:
+            saved = _saved_trades(report, frozen, events)
+            if saved is not None:
+                frozen["inputs"]["trades"] = saved
         for key in ("macro", "trades", "depth", "perp"):
             # Never splice two overlapping Bybit pages into a larger sample.
             # Use the first saved sample again for a same-close reconvening.
+            if key == "trades" and empty:
+                continue
             if key in ("trades", "depth", "perp") and chart_conflict(report.get("observations", {})):
                 continue
             if not accepted(key, sources.get(key), close, asof, frozen["inputs"]["bars"][-1]):

@@ -922,6 +922,7 @@ class Research:
             # Do not advertise a sample that the meeting will refuse because
             # the independently observed candle history disagrees.
             if extra.get("sources") and chart_conflict(observations):
+                extra["source_coverage"].pop("trades_origin", None)
                 for key in ("trades", "depth", "perp"):
                     if key in extra["sources"]:
                         extra["sources"].pop(key)

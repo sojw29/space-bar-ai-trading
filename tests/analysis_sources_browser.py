@@ -68,17 +68,33 @@ def check_perp(value, close):
     return measures
 
 
+def trade_page(until, price, count):
+    trades = [dict(execId=f"private-test-{i}", symbol="BTCUSDT", time=str(until-1-i),
+                   price=str(price), size=f"{(i+1)/1000:.3f}", side="Buy" if i % 2 == 0 else "Sell",
+                   isBlockTrade=False) for i in range(count)]
+    trades.append(dict(trades[-1], execId="excluded-block", size="100", isBlockTrade=True))
+    return dict(retCode=0, time=until+1000, result=dict(category="linear", list=trades))
+
+
+def confirmed_sample(close, price):
+    # The first page contains fills from the then-open candle. The second
+    # returned only newer fills, so it supplies confirmation, not more volume.
+    old, provisional = analysis_prints.split_page(trade_page(close-6000, price, 100), close-4000)
+    after = trade_page(close+1000, price, 100)
+    closed, _ = analysis_prints.split_page(after, close+3000)
+    assert old is None and provisional is not None and closed is None
+    sample = analysis_prints.confirm(provisional, close, after["time"], close+3000)
+    assert sample is not None
+    return sample
+
+
 def sources(close, price, count=100):
     rates = {"refRates": [
         dict(type="EFFR", effectiveDate="2024-12-30", percentRate=4.14,
              targetRateFrom=4.0, targetRateTo=4.25, revisionIndicator=""),
         dict(type="SOFR", effectiveDate="2024-12-30", percentRate=4.22, revisionIndicator="*"),
     ]}
-    trades = [dict(execId=f"private-test-{i}", symbol="BTCUSDT", time=str(close-1-i),
-                   price=str(price), size=f"{(i+1)/1000:.3f}", side="Buy" if i % 2 == 0 else "Sell",
-                   isBlockTrade=False) for i in range(count)]
-    trades.append(dict(trades[-1], execId="excluded-block", size="100", isBlockTrade=True))
-    raw = dict(retCode=0, time=close+1000, result=dict(category="linear", list=trades))
+    raw = trade_page(close, price, count)
     return dict(macro=analysis_rates.parse(rates, close+9000), trades=analysis_prints.parse(raw, close+2000))
 
 
@@ -118,6 +134,9 @@ def exercise(browser, mobile, folder):
         page.on("request", lambda r: graphics.append(r.url) if
                 ("/three/" in r.url or r.url.endswith("/research-office.js")) else None)
         if not mobile:
+            # Inspect each recorded turn at its settled seat. Suppress only
+            # the interpolated walk, keeping the actual WebGL scene and draws.
+            page.emulate_media(reduced_motion="reduce")
             # Capture the labels sent to the offscreen Three.js monitor texture.
             # No journal text, questions or server identifiers should be drawn.
             page.add_init_script("""{
@@ -255,7 +274,15 @@ def exercise(browser, mobile, folder):
                     expect(q("#floor-source")).to_be_hidden()
                 if not mobile:
                     expect(q("#research-caption")).to_contain_text(citation)
-                    board = page.evaluate("window.board")
+                    # Flush this turn before the next one. Otherwise SwiftShader
+                    # can queue all 12 GPU renders until the room is closed.
+                    board = q("#research-view canvas").evaluate("""async el=>{
+                        await new Promise(resolve=>requestAnimationFrame(resolve))
+                        const gl=el.getContext("webgl2")
+                        if (!gl || gl.isContextLost()) throw Error("Lost research scene")
+                        gl.finish()
+                        return window.board
+                    }""")
                     assert state in board[0] and f"{speaker} → {target}" in board
                     assert citation in board and tally in board
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
@@ -263,7 +290,23 @@ def exercise(browser, mobile, folder):
             q("#floor-source").tap()
             expect(nova).to_have_attribute("open", "")
             nova.locator("summary").tap()
-            q("#research-floor > summary").tap()
+            expect(nova).to_have_js_property("open", False)
+            # The citation moved the scrolling dialog several screens below
+            # the room. Finish that return scroll before delivering the touch
+            # so a compositor scroll cannot consume the summary's tap.
+            room = q("#research-floor")
+            heading = q("#research-floor > summary")
+            expect(room).to_have_js_property("open", True)
+            # Align the heading at the bottom, leaving the offscreen WebGL
+            # canvas asleep until the close action disposes it.
+            heading.evaluate("el=>el.scrollIntoView({block:'end',behavior:'instant'})")
+            expect(heading).to_be_in_viewport(ratio=1)
+            assert heading.evaluate("""el=>{
+                const box=el.getBoundingClientRect()
+                return el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))
+            }"""), "Room summary touch point is obscured"
+            heading.tap()
+            expect(room).to_have_js_property("open", False)
             expect(q("#research-view canvas, #floor-turn")).to_have_count(0)
             if mobile:
                 assert not graphics
@@ -431,6 +474,20 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources")).not_to_contain_text("요청 제한")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             cards()
+            # A successful but empty later page can reuse the same owner's
+            # checked same-close sample. Other supplements remain missing.
+            reused = command("#desk-research", "research")
+            for name in ("FLOW", "WHALE"):
+                row = next(o for o in reused["team"]["opinions"] if o["agent"] == name)
+                assert row["metrics"]["prints"] == roles[name]["metrics"]["prints"]
+                assert row["input_ids"]["trades"] == roles[name]["input_ids"]["trades"]
+            expect(q("#desk-team .source-prints")).to_have_count(2)
+            # A provider refusal is not an empty page and cannot authorize reuse.
+            report["source_coverage"]["trades"] = "RATE_LIMIT"
+            page.reload()
+            assert command(opener, "view")["team"] == reused["team"]
+            team.tap()
+            expect(q("#team-sources [data-feed=trades]")).to_contain_text("요청 제한")
             new = command("#desk-research", "research")
             plain = {o["agent"]: o for o in new["team"]["opinions"]}
             expect(q("#desk-team .source-report")).to_have_count(0)
@@ -605,6 +662,94 @@ def exercise(browser, mobile, folder):
                 item = next(o for o in doc["opinions"] if o["agent"] == "FLOW")
                 assert "oi_change" not in item["metrics"] and item["metrics"]["perp"] == row["metrics"]["perp"]
             assert updated["paper"] == new["paper"] == meeting["paper"] and not errors, errors
+            # Keep the previous rounds intact. Only a fresh candle can use
+            # its own pre-close sample, even when the latest page is empty.
+            clock[0] += timedelta(minutes=5)
+            observation(folder, "bybit", 2)
+            with patch("agents.analysis_app.fetch_public", return_value=market(2)):
+                app.update("market")
+                app.update("bybit")
+            report.update(snapshot_report())
+            close2 = report["market"]["close_ms"]
+            assert close2 == end+300000
+            report["sources"] = {"trades": confirmed_sample(close2, report["market"]["bars"][-1]["close"])}
+            report["source_coverage"] = dict(close_ms=close2, collecting=False, trades="READY",
+                                             trades_origin="PRE_CLOSE")
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            note = "마감 후 조회에 해당 봉의 일반 체결 없음"
+            expect(q("#team-sources")).to_contain_text(note)
+            early = command("#desk-research", "research")
+            receipt = evidence(early)["trades"]
+            assert receipt["status"] == "PARTIAL" and receipt["count"] == 100
+            assert "마감 전 수신" in receipt["label"]
+            panel.locator("summary").tap()
+            expected = {}
+            for person, detail in (("WHALE", whale), ("FLOW", flow)):
+                opinion = next(o for o in early["team"]["opinions"] if o["agent"] == person)
+                assert opinion["input_ids"]["trades"] == receipt["id"]
+                p = opinion["metrics"]["prints"]
+                expected[person] = p
+                assert (p["provider_ms"], p["received_ms"]) == (close2-5000, close2-4000)
+                assert (p["confirm_provider_ms"], p["confirm_received_ms"]) == (close2+2000, close2+3000)
+                detail.locator("summary").tap()
+                card = detail.locator(".source-prints")
+                for text in ("직전 5분봉 일부", "100건", "5.05 BTC", "21:09:55.000 KST", "마감 전 수신",
+                             "21:09:56.000 KST", "21:10:02.000 KST", "마감 후 재확인", "21:10:03.000 KST", note):
+                    expect(card).to_contain_text(text)
+                assert card.evaluate("n=>n.scrollWidth<=n.clientWidth")
+            report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False, trades="EMPTY"))
+            page.reload()
+            assert command(opener, "view")["team"] == early["team"]
+            team.tap()
+            expect(q("#team-sources")).not_to_contain_text(note)
+            expect(q("#desk-team .source-prints")).to_have_count(2)
+            expect(whale.locator(".source-prints")).to_contain_text("마감 전 수신")
+
+            def export_prints():
+                with page.expect_download() as download:
+                    q("#team-export").tap()
+                raw = download.value.path().read_bytes()
+                assert not any(k in raw for k in (b'"rows"', b'"owner"', b'private-test-', b'excluded-block'))
+                return {o["agent"]: o["metrics"]["prints"] for o in json.loads(raw)["opinions"]
+                        if "prints" in o["metrics"]}
+
+            assert export_prints() == expected
+
+            def corrupt_sample(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] != "view":
+                    return data
+                proof = data["team"]["evidence"]["inputs"]["trades"]
+                prints = {o["agent"]: o["metrics"]["prints"] for o in data["team"]["opinions"]
+                          if "prints" in o["metrics"]}
+                if corruption == "label":
+                    proof["label"] = "Bybit 일반 체결 표본 100건"
+                elif corruption == "id":
+                    proof["id"] = "0"*64
+                elif corruption == "clock":
+                    prints["WHALE"]["provider_ms"] = prints["WHALE"]["last_ms"]-1
+                    prints["FLOW"]["confirm_received_ms"] = close2+1000
+                else:
+                    # Neither a single confirmation field nor relabelling
+                    # a fallback as an ordinary post-close sample is valid.
+                    prints["WHALE"].pop("confirm_received_ms")
+                    other = prints["FLOW"]
+                    other["provider_ms"] = other.pop("confirm_provider_ms")
+                    other["received_ms"] = other.pop("confirm_received_ms")
+                return data
+
+            for corruption in ("label", "id", "clock", "missing"):
+                q("#desk-close").tap()
+                with patch.object(Scheduler, "handle", new=corrupt_sample):
+                    command(opener, "view")
+                    team.tap()
+                    expect(q("#desk-team .source-prints")).to_have_count(0)
+                    expect(q("#risk-stop")).to_be_visible()
+                    assert export_prints() == {}, corruption
+            assert early["paper"] == updated["paper"] and not errors, errors
+            print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
                   "12 review turns, NY Fed, trades, FLOW 5-level depth, invalid input, saved citations and export OK")

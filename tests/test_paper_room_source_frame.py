@@ -14,6 +14,7 @@ from agents.analysis_audit_score import target
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_peers import Peers
 from agents.analysis_prints import parse as parse_prints
+from agents.analysis_research_evidence import project
 from agents.analysis_sources import Sources, chart_conflict
 from agents.analysis_team_answers import answer
 from agents.analysis_team_instructions import route
@@ -242,6 +243,123 @@ class DashboardSample(TestCase):
 
 
 class SupplementaryRound(TestCase):
+    def confirmed(self, n=100, failed=None):
+        current = report(flat())
+        close = current["market"]["close_ms"]
+        receipt = dict(parse_prints(page(n), close+2000), provider_ms=close-2000,
+                       received_ms=close-1000, confirm_provider_ms=close+1000, confirm_received_ms=close+2000)
+        for row in receipt["rows"]:
+            row[0] -= 2000
+        current["sources"] = {"trades": receipt}
+        frozen = session.frame(current)
+        self.assertEqual(frozen["inputs"]["trades"], receipt)
+
+        def compute(obs):
+            if obs["agent"] == failed:
+                raise RuntimeError()
+            return session.calculate(obs)
+
+        opinions = session.first_round(frozen, compute)
+        data = dict(frame=frozen, opinions=opinions, source="BYBIT", close_ms=close,
+                    asof=current["asof"], agent="ALL", trip=False, policy_version=0)
+        event = dict(seq=1, kind="RESEARCH", created_ms=frozen["asof_ms"], data=data)
+        return current, event, {r["agent"]: r for r in opinions}
+
+    def test_confirmed_sample_projection_questions_and_replay(self):
+        current, event, rows = self.confirmed()
+        data, events = event["data"], [event]
+        original = btc.canonical(data)
+        sample = data["frame"]["inputs"]["trades"]
+        self.assertEqual(target(event, {1:event})["status"], "ELIGIBLE")
+        result = session._review(data, current)
+        view = project(events, session.summary(events))["evidence"]["inputs"]["trades"]
+        self.assertEqual((view["id"], view["count"], view["status"]), (btc.identity(sample), 100, "PARTIAL"))
+        self.assertIn("마감 전 수신", view["label"])
+        self.assertNotIn("rows", view)
+        for name in ("WHALE", "FLOW"):
+            row = rows[name]
+            self.assertEqual((row["status"], row["family"], result["votes"][name]), ("PARTIAL", "VOLUME", "WAIT"))
+            self.assertEqual(row["input_ids"]["trades"], view["id"])
+            for key in ("provider_ms", "received_ms", "confirm_provider_ms", "confirm_received_ms"):
+                self.assertEqual(row["metrics"]["prints"][key], sample[key])
+            self.assertIn("마감 전 수신", answer(data, name, "체결 표본은?")["answer"])
+        self.assertEqual(btc.canonical(data), original)
+        del current["sources"]
+        baseline = session.first_round(session.frame(current), session.calculate)
+        for before in baseline:
+            name = before["agent"]
+            if name not in ("WHALE", "FLOW"):
+                for key in ("input_ids", "metrics", "evidence", "direction", "status"):
+                    self.assertEqual(rows[name][key], before[key])
+
+    def test_confirmed_sample_isolates_short_page_or_failed_worker(self):
+        for count, failed, whale, flow in ((99, None, "INSUFFICIENT", "PARTIAL"),
+                                            (100, "WHALE", "ERROR", "PARTIAL"),
+                                            (100, "FLOW", "PARTIAL", "ERROR")):
+            with self.subTest(n=count, failed=failed):
+                current, event, rows = self.confirmed(count, failed)
+                result = session._review(event["data"], current)
+                for name, status in (("WHALE", whale), ("FLOW", flow)):
+                    self.assertEqual(rows[name]["status"], status)
+                    self.assertEqual("prints" in rows[name]["metrics"], status == "PARTIAL")
+                    self.assertEqual(result["votes"][name], "WAIT")
+                self.assertFalse(any(t["target"] == "WHALE" for t in result["exchanges"]))
+                self.assertTrue(project([event], session.summary([event])))
+
+    def test_confirmed_rejects_unlinked_or_inconsistent_aggregates(self):
+        _, event, _ = self.confirmed()
+        for change in ("receipt", "other", "future", "pair", "role", "missing", "direction"):
+            with self.subTest(change=change):
+                opinions = deepcopy(event["data"]["opinions"])
+                rows = {o["agent"]: o for o in opinions}
+                row = rows["FLOW"]
+                summary = row["metrics"]["prints"]
+                if change == "receipt":
+                    del row["input_ids"]["trades"]
+                elif change == "other":
+                    row = rows["CHART"]
+                    row["metrics"]["prints"] = summary
+                elif change == "future":
+                    summary["confirm_received_ms"] = row["asof_ms"]+1
+                elif change == "pair":
+                    summary["received_ms"] += 1  # individually plausible but different
+                elif change == "role":
+                    row["metrics"]["prints"] = rows["WHALE"]["metrics"]["prints"]
+                elif change == "missing":
+                    del row["metrics"]["prints"]
+                else:
+                    row.update(status="OBSERVED", direction="LONG")
+                row["opinion_id"] = btc.identity({k:v for k,v in row.items() if k != "opinion_id"})
+                with self.assertRaisesRegex(ValueError, "INCONSISTENT_EVIDENCE"):
+                    review(opinions)
+
+    def test_confirmed_rechecks_saved_statements_and_market_bounds(self):
+        for change in ("whale", "flow", "receipt", "timing"):
+            with self.subTest(change=change):
+                _, event, rows = self.confirmed()
+                data = event["data"]
+                frozen = data["frame"]
+                page = frozen["inputs"]["trades"]
+                if change == "whale":
+                    rows["WHALE"]["metrics"]["prints"]["median_btc"] = 0.01
+                elif change == "flow":
+                    rows["FLOW"]["evidence"][-1] = "다른 시점의 체결입니다."
+                elif change == "receipt":
+                    page["max_price"] = "10000"
+                else:
+                    page["confirm_received_ms"] = frozen["asof_ms"]+1
+                frozen["id"] = btc.identity({k:v for k,v in frozen.items() if k != "id"})
+                for row in rows.values():
+                    row["frame_id"] = frozen["id"]
+                    if "trades" in row["input_ids"]:
+                        row["input_ids"]["trades"] = btc.identity(page)
+                    row["opinion_id"] = btc.identity({k:v for k,v in row.items() if k != "opinion_id"})
+                self.assertFalse(project([event], session.summary([event])))
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                    answer(data, "FLOW", "체결 표본은?")
+                if change in ("receipt", "timing"):
+                    self.assertEqual(target(event, {1:event})["status"], "INVALID")
+
     def test_only_explicit_consistent_matches_or_absent_comparisons_permit_prints(self):
         for invalid in (None, [], {"bybit": None}, {"bybit": []}):
             self.assertTrue(chart_conflict(invalid))

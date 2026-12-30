@@ -5,7 +5,7 @@ import re
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_meeting_purposes import requested
 from agents.analysis_team import Agent, identity
-from agents.analysis_team_review import _validated_round
+from agents.analysis_team_review import _validated_round, check_confirmed_prints
 from agents.analysis_team_roles import ROLES
 from agents.analysis_research_roles import ResearchAgent
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -264,13 +264,14 @@ def _committee(data, row, text):
 
 
 def _opinions(data, review):
-    """Check references without re-running research, revealing inputs or calling a service."""
+    """Check references against frozen facts without revealing inputs or calling a service."""
     try:
         rows = _validated_round(data["opinions"])
         sample = rows["ATLAS"]
         if any(data.get(key, sample[key]) != sample[key] for key in ("source", "symbol", "close_ms")):
             raise ValueError()
         flow = rows["FLOW"]
+        check_confirmed_prints(data.get("frame"), rows)
         if "frame" in data or "oi_change" in flow["input_ids"]:
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]

@@ -12,7 +12,7 @@ from agents.analysis_team import Agent, _ms, canonical, identity
 from agents.analysis_peer_frame import calculate, frame, first_round
 from agents.analysis_meeting_purposes import meeting_purposes
 from agents.analysis_team_answers import answer as _answer
-from agents.analysis_team_review import review
+from agents.analysis_team_review import confirmed_receipt, review
 from agents.analysis_team_roles import ROLES
 from agents.analysis_research_roles import ROLES as EXTENDED
 
@@ -142,6 +142,7 @@ def _stored_frame(data):
             or frozen["close_ms"] != data["close_ms"] or frozen["source"] != data["source"]
             or any(o["frame_id"] != frozen["id"] for o in data["opinions"])):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    confirmed_receipt(frozen)
     return frozen
 
 

@@ -1,11 +1,13 @@
 """A post-close quote is FLOW evidence only, never an order or an extra vote."""
 from copy import deepcopy
+from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import patch
 
 from agents import analysis_team as btc, analysis_team_session as session
 from agents.analysis_audit_score import target
 from agents.analysis_depth import parse
+from agents.analysis_prints import confirm, parse as parse_prints, split_page
 from agents.analysis_research_evidence import project
 from agents.analysis_team_answers import answer
 from agents.analysis_team_instructions import route
@@ -14,9 +16,13 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 if __package__:
     from .test_paper_room_depth import book
+    from .test_paper_room_prints import page
+    from .test_paper_room_review_memory import _append
     from .test_paper_room_source_frame import sample, source
 else:
     from test_paper_room_depth import book
+    from test_paper_room_prints import page
+    from test_paper_room_review_memory import _append
     from test_paper_room_source_frame import sample, source
 
 
@@ -34,6 +40,104 @@ def observation(*, extras=True):
 def meeting(current):
     close = current["market"]["close_ms"]
     return session.research(dict(action="research", agent="ALL", source="BYBIT", close_ms=close), current, [])
+
+
+class SameCloseReceipt(TestCase):
+    def setUp(self):
+        current = observation()
+        self.close = current["market"]["close_ms"]
+        current["sources"]["trades"] = parse_prints(page(), self.close+2000)
+        self.events = []
+        _append(self.events, current, "research")
+        self.sample = current["sources"].pop("trades")
+        current["source_coverage"] = dict(close_ms=self.close, trades="EMPTY", collecting=False)
+        current["asof"] = (datetime.fromisoformat(current["asof"])+timedelta(seconds=1)).isoformat()
+        self.empty = current
+
+    def test_empty_after_restart_reproduces_the_original_sample_not_a_combined_page(self):
+        saved = btc.canonical(self.events)
+        self.assertNotIn("trades", session.frame(self.empty)["inputs"])
+        events = deepcopy(self.events)
+        with patch("agents.analysis_sources._fetch", side_effect=AssertionError):
+            _append(events, self.empty, "research", "review")
+        self.assertEqual(btc.canonical(events[:1]), saved)
+        new = events[1]["data"]
+        self.assertEqual(new["frame"]["inputs"]["trades"], self.sample)
+        self.assertNotIn("trades", self.empty["sources"])
+        for old, row in zip(self.events[0]["data"]["opinions"], new["opinions"], strict=True):
+            self.assertEqual(old["direction"], row["direction"])
+            if row["agent"] in ("WHALE", "FLOW"):
+                self.assertEqual(row["input_ids"]["trades"], btc.identity(self.sample))
+                self.assertEqual(row["metrics"]["prints"], old["metrics"]["prints"])
+                self.assertEqual(row["metrics"]["prints"]["count"], 100)
+            else:
+                self.assertNotIn("trades", row["input_ids"])
+        self.assertFalse(events[2]["data"]["review"]["used_for_book"])
+        later = deepcopy(self.empty)
+        later["source_coverage"]["trades"] = "READY"
+        later["sources"]["trades"] = parse_prints(page(99), self.close+3000)
+        self.assertEqual(session.frame(later, events=self.events)["inputs"]["trades"], self.sample)
+
+    def test_reconfirmed_pre_close_page_keeps_both_clocks_and_never_replaces_saved_prints(self):
+        raw = page(99)
+        raw["time"] = self.close-1
+        closed, provisional = split_page(raw, self.close-1)
+        self.assertIsNone(closed)
+        reported = deepcopy(self.empty)
+        reported["source_coverage"].update(trades="READY", trades_origin="PRE_CLOSE")
+        pair = confirm(provisional, self.close, self.close+1000, self.close+2000)
+        reported["sources"]["trades"] = pair
+        self.assertEqual(session.frame(reported, events=self.events)["inputs"]["trades"], self.sample)
+        events = []
+        _append(events, reported, "research")
+        _append(events, self.empty, "research", "review")
+        data = events[1]["data"]
+        self.assertEqual(data["frame"]["inputs"]["trades"], pair)
+        rows = {row["agent"]: row for row in data["opinions"]}
+        self.assertEqual(rows["WHALE"]["status"], "INSUFFICIENT")
+        prints = rows["FLOW"]["metrics"]["prints"]
+        self.assertEqual((prints["count"], prints["received_ms"], prints["confirm_received_ms"]),
+                         (99, self.close-1, self.close+2000))
+
+    def test_recovery_requires_an_explicit_empty_and_a_confirmed_identical_market(self):
+        coverage = self.empty["source_coverage"]
+        for change in (None, {}, dict(coverage, close_ms=self.close-I), dict(coverage, collecting=True),
+                       *(dict(coverage, trades=s) for s in ("READY", "EXPIRED", "FAILED", "INVALID",
+                                                            "COLLECTING", "RATE_LIMIT", "WAITING"))):
+            with self.subTest(change=change):
+                self.assertNotIn("trades", session.frame(dict(self.empty, source_coverage=change),
+                                                         events=self.events)["inputs"])
+        observer = self.empty["observations"]["bybit"]
+        for update in (dict(observations={}), dict(pending=["market"]), dict(failed=["bybit"]),
+                       dict(market_waits={"bybit": {"reason": "HTTP_RATE_LIMITED"}}),
+                       dict(sources=dict(self.empty["sources"], trades=None)),
+                       dict(sources=dict(self.empty["sources"], trades=self.sample)),
+                       *(dict(observations=dict(bybit=dict(observer, **change))) for change in (
+                           dict(chart_check={}), dict(chart_check=dict(status="MATCHED", differences=1)),
+                           dict(status="PENDING"), dict(close_ms=self.close-I)))):
+            self.assertNotIn("trades", session.frame(dict(self.empty, **update), events=self.events)["inputs"])
+        for index in (-1, -2):
+            changed = deepcopy(self.empty)
+            changed["market"]["bars"][index]["volume"] += 1
+            self.assertNotIn("trades", session.frame(changed, events=self.events)["inputs"])
+
+    def test_no_lookahead_no_unverified_source_and_no_fallback_past_a_broken_link(self):
+        events = deepcopy(self.events)
+        _append(events, self.empty, "research")
+        for alter in (lambda e: e.update(seq=1), lambda e: e.update(created_ms=self.close+12000),
+                      lambda e: e.update(created_ms=self.close+9000),
+                      lambda e: e["data"]["frame"].update(id="broken"),
+                      lambda e: e["data"]["opinions"][0].update(opinion_id="broken"),
+                      lambda e: e["data"]["frame"]["inputs"]["trades"].update(received_ms=self.close+12000)):
+            broken = deepcopy(events)
+            alter(broken[-1])
+            self.assertNotIn("trades", session.frame(self.empty, events=broken)["inputs"])
+        original = observation()
+        original["sources"]["trades"] = self.sample
+        original.pop("observations")
+        no_observer = []
+        _append(no_observer, original, "research")
+        self.assertNotIn("trades", session.frame(self.empty, events=no_observer)["inputs"])
 
 
 class DepthRound(TestCase):

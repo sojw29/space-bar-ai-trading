@@ -869,6 +869,7 @@ const revisions={EMPTY:'표시 없음',FLAGGED:'수정 표시',UNKNOWN:'확인 �
 const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','target_low_pct','target_high_pct',
   'effr_revision','sofr_revision','spread_bps']
 const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
+const confirmationKeys=['confirm_provider_ms','confirm_received_ms']
 const printRoles={WHALE:['median_btc','p99_btc','max_btc'],FLOW:['buy_count','buy_btc','sell_count','sell_btc']}
 const depthKeys=['source','symbol','snapshot_ms','provider_ms','received_ms','levels','best_bid','best_ask',
   'spread','spread_bps','bid_btc','ask_btc','imbalance_pct']
@@ -881,7 +882,8 @@ const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
 
 // Only signed-off aggregate fields belong in a report. Keep the provider's
 // rows, trade identifiers and any additional payload out of the UI and JSON.
-function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
+function sourceMetrics(team,opinion) {
+  const {agent,source,close_ms,asof_ms,metrics:m}=opinion
   if (source!=='BYBIT' || asof_ms<close_ms || asof_ms>=close_ms+300000) return {}
   const instant=n=>Number.isSafeInteger(n) && n>0 && n<=asof_ms && n<8640000000000000-32400000
   const flag=k=>typeof k==='string' && Object.hasOwn(revisions,k)
@@ -894,16 +896,37 @@ function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
     return pick(m,rateKeys)
   const p=m.prints
   if (!Object.hasOwn(printRoles,agent) || !p || p.source!=='BYBIT' || p.symbol!=='BTCUSDT' ||
-      ![p.received_ms,p.provider_ms,p.first_ms,p.last_ms].every(instant) ||
+      ![close_ms,asof_ms,p.received_ms,p.provider_ms,p.first_ms,p.last_ms].every(flowTime) || close_ms%300000 ||
       p.first_ms<close_ms-300000 || p.first_ms>p.last_ms || p.last_ms>=close_ms ||
-      p.provider_ms<close_ms || p.provider_ms>p.received_ms ||
-      !Number.isSafeInteger(p.count) || p.count<1 || p.count>1000 || !Number.isFinite(p.volume_btc) || p.volume_btc<=0 ||
+      (p.count===1 && p.first_ms!==p.last_ms) ||
+      p.last_ms>p.provider_ms || p.provider_ms>p.received_ms || p.received_ms>asof_ms ||
+      !Number.isSafeInteger(p.count) || p.count<1 || p.count>1000 || !printVolume(p.count,p.volume_btc) ||
       !printRoles[agent].every(k=>Number.isFinite(p[k]) && p[k]>=0)) return {}
-  if (agent==='WHALE' && (p.count<100 || p.median_btc<=0 || p.median_btc>p.p99_btc ||
-      p.p99_btc>p.max_btc || p.max_btc>p.volume_btc)) return {}
-  if (agent==='FLOW' && (!Number.isSafeInteger(p.buy_count) || !Number.isSafeInteger(p.sell_count) ||
-      p.buy_count+p.sell_count!==p.count || Math.abs((p.buy_btc+p.sell_btc)/p.volume_btc-1)>1e-10)) return {}
-  return {prints:pick(p,[...printKeys,...printRoles[agent]])}
+  const early=confirmationKeys.some(k=>Object.hasOwn(p,k))
+  const keys=[...printKeys,...printRoles[agent],...(early?confirmationKeys:[])]
+  if (!exact(p,keys)) return {}
+  if (early) {
+    if (![p.confirm_provider_ms,p.confirm_received_ms].every(flowTime) || p.received_ms>=close_ms ||
+        p.confirm_provider_ms<close_ms || p.confirm_provider_ms>p.confirm_received_ms ||
+        p.confirm_received_ms>asof_ms) return {}
+  } else if (p.provider_ms<close_ms) return {}
+  // A pre-close sample must be linked to that saved round, even on reload.
+  // Only ordinary post-close samples can predate the evidence projection.
+  if (early || Object.hasOwn(team,'evidence')) {
+    const receipt=evidenceFor(team)?.inputs.trades
+    if (receipt?.status!=='PARTIAL' || receipt.count!==p.count || receipt.id!==opinion.input_ids?.trades ||
+        receipt.label.includes('마감 전 수신')!==early || opinion.market_status!=='CURRENT' ||
+        opinion.status!=='PARTIAL' || opinion.family!=='VOLUME' || opinion.direction!=='WAIT') return {}
+  }
+  if (agent==='WHALE' && (p.count<100 || p.median_btc<1e-12 || p.median_btc>p.p99_btc ||
+      p.p99_btc>p.max_btc || p.max_btc>1e12 || p.max_btc>p.volume_btc)) return {}
+  if (agent==='FLOW' && (!printVolume(p.buy_count,p.buy_btc) || !printVolume(p.sell_count,p.sell_btc) ||
+      p.buy_count+p.sell_count!==p.count || !flowAgrees(p.volume_btc,p.buy_btc+p.sell_btc))) return {}
+  return {prints:pick(p,keys)}
+}
+function printVolume(count,volume) {
+  return Number.isSafeInteger(count) && count>=0 && Number.isFinite(volume) &&
+    volume>=count/1e12 && volume<=count*1e12
 }
 // Each FLOW snapshot belongs to a saved round, independently of current coverage.
 const flowTime=t=>Number.isSafeInteger(t) && t>=1e12 && t<1e13
@@ -1044,7 +1067,7 @@ function minutes(team) {
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
-      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(o),...depthMetrics(team,o),...perpMetrics(team,o)}
+      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -2281,8 +2304,11 @@ export function createDesk({time,decision,refresh}) {
       label.dataset.feed=key
       label.dataset.status=status
     }
+    if (coverage.trades==='READY' && coverage.trades_origin==='PRE_CLOSE')
+      add(box,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 수신한 일부 표본을 이번 봉에서만 사용합니다.')
     if (coverage.trades==='EMPTY') {
       add(box,'small','최근 최대 1,000건 중 직전 5분봉에 해당하는 일반 체결을 찾지 못했습니다. 거래량이 0이라는 뜻은 아닙니다.')
+      add(box,'small','같은 봉에서 내 회의에 저장한 표본이 있으면 다시 검증해 사용할 수 있습니다.')
       add(box,'small','다음 5분봉이 마감될 때 대시보드를 열어 두고, 체결 수신 후 새 회의를 시작하세요.')
     }
     if (feeds.some(k=>coverage[k]==='RATE_LIMIT'))
@@ -2357,10 +2383,10 @@ export function createDesk({time,decision,refresh}) {
     add(comparison.panel,'small','연속된 두 5분봉 마감 후의 관측값입니다. '+
       '미결제약정 변화만으로 자금 유입이나 매수·매도 방향을 알 수 없습니다.')
   }
-  function teamSources(parent,opinion) {
+  function teamSources(parent,team,opinion) {
     const {metrics,agent}=opinion
     if (!(agent==='NOVA' && metrics.source==='NYFED') && !metrics.prints) return
-    const result=sourceMetrics(opinion), p=result.prints
+    const result=sourceMetrics(team,opinion), p=result.prints
     if (!p && !result.source) return add(parent,'p','회의에 저장된 추가 자료를 검증하지 못했습니다.','desk-limit')
     const panel=add(parent,'div',null,'source-report '+(p?'source-prints':'source-rates'))
     const heading=add(panel,'b',agent+(p?' · Bybit BTCUSDT 체결 표본':' · 뉴욕 연은 일일 금리'))
@@ -2396,7 +2422,12 @@ export function createDesk({time,decision,refresh}) {
     add(panel,'small','첫 체결 · '+precise(p.first_ms))
     add(panel,'small','마지막 체결 · '+precise(p.last_ms))
     add(panel,'small','거래소 시각 · '+precise(p.provider_ms))
-    add(panel,'small','Bybit 수신 · '+precise(p.received_ms))
+    if (p.confirm_received_ms) {
+      add(panel,'small','마감 전 수신 · '+precise(p.received_ms))
+      add(panel,'small','마감 후 조회 · 거래소 시각 '+precise(p.confirm_provider_ms))
+      add(panel,'small','마감 후 재확인 · '+precise(p.confirm_received_ms))
+      add(panel,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 표본을 이 봉에서만 사용했습니다.')
+    } else add(panel,'small','Bybit 수신 · '+precise(p.received_ms))
     add(panel,'small',agent==='WHALE'?'이 표본으로 온체인 이동이나 특정 투자자의 의도를 식별할 수 없습니다.':
       '표본의 체결 방향만 집계합니다. 전체 봉의 매수·매도량이나 호가를 보여주지 않습니다.')
   }
@@ -2820,7 +2851,7 @@ export function createDesk({time,decision,refresh}) {
       teamMetrics(item,r)
       teamDepth(item,saved,r)
       teamPerp(item,saved,r)
-      teamSources(item,r)
+      teamSources(item,saved,r)
       teamPeers(item,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],
         ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',r.missing]]) {

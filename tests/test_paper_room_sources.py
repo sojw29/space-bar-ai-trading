@@ -108,6 +108,73 @@ class SourceCollectorTests(TestCase):
             self.pending.pop(key)()
         return self.poll(**kwargs)
 
+    def seed_open_trades(self):
+        for i, row in enumerate(self.raw["trades"]["result"]["list"]):
+            row.update(time=str(self.close+2-i))
+        first = self.drain()
+        self.assertEqual(first["source_coverage"]["trades"], "EMPTY")
+        self.assertNotIn("trades", first["sources"])
+        self.assertNotIn("trades_origin", first["source_coverage"])
+        self.at(1)
+        self.raw["trades"]["result"]["list"].clear()
+
+    def test_confirm_only_once_after_next_close_even_when_all_new_rows_are_open(self):
+        self.seed_open_trades()
+        current = prints(self.close)
+        current["result"]["list"] = [dict(current["result"]["list"][0], time=str(self.close))]
+        self.raw["trades"] = current
+        result = self.drain()
+        self.assertEqual(result["source_coverage"]["trades_origin"], "PRE_CLOSE")
+        confirmed = result["sources"]["trades"]
+        self.assertEqual(confirmed["rows"], [[CLOSE+2, "Buy", "0.001"], [CLOSE+1, "Sell", "0.002"]])
+        self.assertEqual(confirmed["received_ms"], CLOSE+POLL_OFFSET*1000)
+        self.assertEqual(confirmed["confirm_received_ms"], self.close+POLL_OFFSET*1000)
+        self.assertEqual(self.drain(), result)
+        self.at(1, POLL_OFFSET-1)
+        self.assertEqual(self.poll()["source_coverage"]["trades"], "EXPIRED")
+        self.assertEqual(self.calls.count("trades"), 2)
+        self.at(2)
+        self.raw["trades"]["result"]["list"].clear()
+        self.assertEqual(self.drain()["sources"]["trades"]["rows"], [[CLOSE+I, "Buy", "0.001"]])
+        self.at(3)
+        self.raw["trades"]["result"]["list"].clear()
+        self.assertEqual(self.drain()["source_coverage"]["trades"], "EMPTY")
+
+    def test_even_one_closed_trade_precedes_provisional_without_combining_pages(self):
+        self.seed_open_trades()
+        raw = prints(self.close)
+        raw["result"]["list"].pop()
+        self.raw["trades"] = raw
+        result = self.drain()
+        self.assertEqual(result["sources"]["trades"], analysis_prints.parse(raw, self.close+POLL_OFFSET*1000))
+        self.assertNotIn("trades_origin", result["source_coverage"])
+
+    def test_ineligible_confirmation_never_falls_back(self):
+        for case in ("blocked", "limit", "timeout", "invalid", "future", "price", "volume", "late"):
+            with self.subTest(case=case):
+                self.reset()
+                self.seed_open_trades()
+                if case == "limit":
+                    self.errors["trades"] = HTTPError("https://invalid.test", 429, "", {}, BytesIO())
+                elif case == "timeout":
+                    self.errors["trades"] = TimeoutError()
+                elif case == "invalid":
+                    self.raw["trades"]["result"]["list"] = [None]
+                elif case == "future":
+                    self.raw["trades"]["time"] = self.close+I
+                elif case == "price":
+                    self.bar.update(high=99., open=99., low=99., close=99.)
+                elif case == "volume":
+                    self.bar["volume"] = 0.002
+                elif case == "late":
+                    self.at(2)
+                    self.raw["trades"]["result"]["list"].clear()
+                result = self.drain(blocked=case=="blocked")
+                self.assertNotIn("trades", result["sources"])
+                self.assertNotIn("trades_origin", result["source_coverage"])
+                self.assertNotEqual(result["source_coverage"]["trades"], "READY")
+                self.assertEqual(self.calls.count("trades"), 1 if case=="blocked" else 2)
+
     def test_prime_window_is_half_open_and_never_requests_rates(self):
         for offset in (0., 1.999, 9., 15., 299.):
             self.at(0, offset)
@@ -149,6 +216,30 @@ class SourceCollectorTests(TestCase):
         self.at(0, 9)
         self.pending.pop("trades")()
         self.assertEqual(self.calls, [])
+
+    def test_unsent_late_prime_preserves_sample_for_one_regular_fetch(self):
+        self.seed_open_trades()
+        self.at(1, 8.999)
+        self.service.prime(self.now, blocked=False)
+        self.at(1, 9)
+        self.pending.pop("trades")()
+        self.assertEqual(self.calls.count("trades"), 1)
+        self.at(1, POLL_OFFSET)
+        self.raw["trades"]["result"]["list"].clear()
+        result = self.drain()
+        self.assertEqual(result["source_coverage"]["trades_origin"], "PRE_CLOSE")
+        self.assertEqual(self.drain(), result)
+        self.assertEqual(self.calls.count("trades"), 2)
+
+    def test_empty_cannot_trigger_journal_reuse_before_response_arrived(self):
+        self.at(0, 30.001)
+        self.raw["trades"]["result"]["list"].clear()
+        self.assertEqual(self.drain()["source_coverage"]["trades"], "EMPTY")
+        self.at(0, 30)
+        self.assertEqual(self.poll()["source_coverage"]["trades"], "EXPIRED")
+        self.at(0, 30.001)
+        self.assertEqual(self.poll()["source_coverage"]["trades"], "EMPTY")
+        self.assertEqual(self.calls.count("trades"), 1)
 
     def test_blocked_prime_skips_request_regular_poll_can_run_after_release(self):
         self.at(0, 2)

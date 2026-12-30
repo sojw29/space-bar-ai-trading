@@ -7,6 +7,7 @@ from agents import analysis_peers, analysis_research_news, analysis_sources
 from agents.analysis_audit_score import _round
 from agents.analysis_team import _ms
 from agents.analysis_team_context import _coverage
+from agents.analysis_team_review import check_confirmed_prints
 
 
 def _item(count, label, status="READY"):
@@ -63,7 +64,8 @@ def _describe(key, frame):
         n = len(value["rows"])
         bounds = (f"{value['min_price']}~{value['max_price']} USDT"
                   if "min_price" in value else "체결가 미기록")
-        return _item(n, f"Bybit 일반 체결 표본 {n}건 · {bounds}", "PARTIAL")
+        timing = " · 마감 전 수신 · 마감 후 대조" if "confirm_provider_ms" in value else ""
+        return _item(n, f"Bybit 일반 체결 표본 {n}건 · {bounds}{timing}", "PARTIAL")
     if key == "flow":
         if not analysis_peers.valid(value, "OKX", "BTCUSDT", close, asof):
             return _item(0, "OKX 비교 자료 검증 실패", "UNAVAILABLE")
@@ -101,13 +103,14 @@ def project(events, team):
                 or any(data[k] != team[k] for k in ("asof", "source", "close_ms"))):
             return {}
         _, rows = _round(data, asof, frame["status"])
+        confirmed = check_confirmed_prints(frame, rows)
         if "oi_change" in frame["inputs"]:
             from agents.analysis_peer_frame import prior_perp, reproduces_flow
             previous = prior_perp(frame, events[:seq-1])
             flow = rows["FLOW"]
             if (previous is None or previous != frame["inputs"]["oi_change"]
                     or "perp" not in frame["inputs"]
-                    or flow["verifiable"] and not reproduces_flow(frame, flow)):
+                    or flow["verifiable"] and not confirmed and not reproduces_flow(frame, flow)):
                 return {}
         refs = {}
         for row, visible in zip(rows.values(), team["opinions"], strict=True):

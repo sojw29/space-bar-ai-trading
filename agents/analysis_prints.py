@@ -6,7 +6,7 @@ The result describes trade sizes and taker sides, never wallet ownership.
 """
 from datetime import datetime, timezone
 from decimal import Decimal
-from math import isfinite
+from math import isclose, isfinite
 import re
 from statistics import median
 
@@ -17,6 +17,7 @@ from agents.paper_room import LOOKBACK
 URL = "https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=BTCUSDT&limit=1000"
 _FIELDS = {"source", "symbol", "received_ms", "provider_ms", "rows"}
 _BOUNDED = _FIELDS | {"min_price", "max_price"}
+_CONFIRM = {"confirm_provider_ms", "confirm_received_ms"}
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _STAMP = re.compile(r"[1-9][0-9]{12}")
 # Bounded fixed-point text. At most 1,000 quantities fit exactly in the
@@ -35,12 +36,13 @@ def _clock(close, provider, received, cutoff):
             and close % I == 0 and close <= provider <= received <= cutoff < close + I)
 
 
-def parse(raw, received_ms):
+def split_page(raw, received_ms):
     """Check all rows. Keep only price extrema of the actual retained sample.
 
     Same-millisecond fills can legitimately have identical side and size.
     Deduplicate by ephemeral execution ID only. Conflicting copies invalidate
-    the entire page. Additional provider metadata never enters the receipt.
+    the entire page. Separate trades before and since the latest boundary.
+    The latter are provisional, never a meeting input on their own.
     """
     if (type(raw) is not dict or type(raw.get("retCode")) is not int or raw["retCode"] != 0
             or type(raw.get("result")) is not dict or type(received_ms) is not int):
@@ -52,7 +54,8 @@ def parse(raw, received_ms):
             or result.get("symbol", "BTCUSDT") != "BTCUSDT"
             or type(page) is not list or len(page) > 1000):
         raise ValueError("INVALID_PRINTS")
-    seen, rows, prices, latest = {}, [], [], provider
+    seen, latest = {}, provider
+    closed, active = [], []
     for item in page:
         if type(item) is not dict:
             raise ValueError("INVALID_PRINTS")
@@ -70,21 +73,50 @@ def parse(raw, received_ms):
         if stamp > latest or (key in seen and seen[key] != facts):
             raise ValueError("INVALID_PRINTS")
         latest = stamp
-        if key not in seen and close - I <= stamp < close and not block:
-            rows.append([stamp, side, size])
-            prices.append(price)
+        if key not in seen and close - I <= stamp and not block:
+            bucket = closed if stamp < close else active
+            bucket.append(([stamp, side, size], price))
         seen[key] = facts
-    if not rows:
+
+    def receipt(bucket):
+        if not bucket:
+            return None
+        rows, prices = zip(*bucket)
+        return dict(source="BYBIT", symbol="BTCUSDT", received_ms=received_ms, provider_ms=provider,
+                    rows=list(rows), min_price=min(prices, key=Decimal), max_price=max(prices, key=Decimal))
+
+    return receipt(closed), receipt(active)
+
+
+def parse(raw, received_ms):
+    """Existing callers see only trades of the already closed candle."""
+    closed, _ = split_page(raw, received_ms)
+    if not closed:
         raise ValueError("EMPTY_PRINTS")
-    return dict(source="BYBIT", symbol="BTCUSDT", received_ms=received_ms, provider_ms=provider,
-                rows=rows, min_price=min(prices, key=Decimal), max_price=max(prices, key=Decimal))
+    return closed
+
+
+def confirm(provisional, close, provider, received):
+    """Mark the later successful page check. Never change the sample clock."""
+    if type(provisional) is not dict or provisional.keys() != _BOUNDED:
+        return None
+    row = dict(provisional, confirm_provider_ms=provider, confirm_received_ms=received)
+    return row if valid(row, close, received) else None
+
+
+def _sample_clock(sample, close, cutoff):
+    provider, received = sample["provider_ms"], sample["received_ms"]
+    if "confirm_provider_ms" not in sample:
+        return _clock(close, provider, received, cutoff)
+    return (_clock(close, sample["confirm_provider_ms"], sample["confirm_received_ms"], cutoff)
+            and _clock(close-I, provider, received, received))
 
 
 def valid(receipt, close_ms, asof_ms):
     """Check the compact receipt again at the original meeting cutoff."""
-    if (type(receipt) is not dict or receipt.keys() not in (_FIELDS, _BOUNDED)
+    if (type(receipt) is not dict or receipt.keys() not in (_FIELDS, _BOUNDED, _BOUNDED | _CONFIRM)
             or receipt["source"] != "BYBIT" or receipt["symbol"] != "BTCUSDT"
-            or not _clock(close_ms, receipt["provider_ms"], receipt["received_ms"], asof_ms)):
+            or not _sample_clock(receipt, close_ms, asof_ms)):
         return False
     rows = receipt["rows"]
     if type(rows) is not list or not 1 <= len(rows) <= 1000:
@@ -95,7 +127,7 @@ def valid(receipt, close_ms, asof_ms):
             return False
         if len(rows) == 1 and Decimal(low) != Decimal(high):
             return False
-    latest = close_ms - 1
+    latest = min(close_ms - 1, receipt["provider_ms"])
     for row in rows:
         if (type(row) is not list or len(row) != 3 or type(row[0]) is not int
                 or not close_ms - I <= row[0] <= latest
@@ -103,6 +135,39 @@ def valid(receipt, close_ms, asof_ms):
             return False
         latest = row[0]
     return True
+
+
+def valid_metrics(agent, sample, close, cutoff):
+    """Check the public summary without exposing a worker's individual trades."""
+    if type(sample) is not dict or agent not in ("WHALE", "FLOW"):
+        return False
+    fields = _FIELDS - {"rows"} | {"first_ms", "last_ms", "count", "volume_btc"}
+    if agent == "WHALE":
+        fields.update(("median_btc", "p99_btc", "max_btc"))
+    else:
+        fields.update(("buy_count", "sell_count", "buy_btc", "sell_btc"))
+    if (sample.keys() not in (fields, fields | _CONFIRM)
+            or sample["source"] != "BYBIT" or sample["symbol"] != "BTCUSDT"
+            or not _sample_clock(sample, close, cutoff)):
+        return False
+    first, last, n = sample["first_ms"], sample["last_ms"], sample["count"]
+    if (any(type(x) is not int for x in (first, last, n))
+            or not close-I <= first <= last <= min(close-1, sample["provider_ms"])
+            or not 1 <= n <= 1000 or (n == 1 and first != last)):
+        return False
+    for key in fields:
+        if key.endswith("_btc"):
+            amount = sample[key]
+            if type(amount) not in (int, float) or not 0 <= amount <= 1e15:
+                return False
+    volume = sample["volume_btc"]
+    if agent == "WHALE":
+        return n >= 100 and 0 < sample["median_btc"] <= sample["p99_btc"] <= sample["max_btc"] <= volume
+    buys, sells = sample["buy_count"], sample["sell_count"]
+    buy, sell = sample["buy_btc"], sample["sell_btc"]
+    return (type(buys) is int and type(sells) is int and buys >= 0 and sells >= 0
+            and buys + sells == n and (buys == 0) == (buy == 0) and (sells == 0) == (sell == 0)
+            and volume > 0 and isclose(buy + sell, volume, rel_tol=1e-10))
 
 
 def matches_bar(receipt, close_ms, bar):
@@ -195,6 +260,10 @@ def calculate(obs, base):
                   provider_ms=receipt["provider_ms"], first_ms=rows[-1][0], last_ms=rows[0][0],
                   count=len(rows), volume_btc=float(volume))
     evidence = f"Bybit BTCUSDT 직전 5분봉 일부 {len(rows)}건, {volume:f} BTC를 관측했습니다."
+    if "confirm_provider_ms" in receipt:
+        sample.update(confirm_provider_ms=receipt["confirm_provider_ms"],
+                      confirm_received_ms=receipt["confirm_received_ms"])
+        evidence += " 마감 후 조회에 해당 봉의 일반 체결이 없어 마감 전 수신한 단일 표본을 확정봉과 대조했습니다."
     if role == "WHALE":
         return _whale(base, sample, sizes, evidence)
     return _flow(base, sample, sizes, evidence, rows)

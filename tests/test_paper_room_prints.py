@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 
 from agents.analysis_peer_signals import calculate as baseline
-from agents.analysis_prints import URL, parse, valid, calculate
+from agents.analysis_prints import URL, calculate, confirm, parse, split_page, valid, valid_metrics
 from agents.analysis_team import _validated, canonical, unavailable
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
@@ -33,6 +33,54 @@ def observed(role, receipt, **extra):
 
 
 class TradePageTests(TestCase):
+    def test_split_at_exact_boundary_and_keep_dedup_separate_from_confirmation(self):
+        raw = page(4)
+        rows = raw["result"]["list"]
+        rows[0].update(time=str(CLOSE+1), price="104")
+        rows[1].update(time=str(CLOSE), price="101")
+        rows.insert(1, rows[0].copy())
+        rows.append(dict(rows[-1], execId="block", isBlockTrade=True, price="90"))
+        closed, active = split_page(raw, RECEIVED)
+        self.assertEqual(closed, parse(raw, RECEIVED))
+        self.assertEqual((closed["min_price"], closed["max_price"]), ("100", "100"))
+        self.assertEqual((active["min_price"], active["max_price"]), ("101", "104"))
+        self.assertEqual([r[0] for r in active["rows"]], [CLOSE+1, CLOSE])
+        self.assertEqual([r[0] for r in closed["rows"]], [CLOSE-3, CLOSE-4])
+        self.assertNotIn("execId", canonical([active, closed]))
+        self.assertFalse(valid(active, CLOSE, RECEIVED))
+        self.assertFalse(valid(active, CLOSE+I, RECEIVED+I))
+        self.assertIsNone(confirm(closed, CLOSE+I, CLOSE+I, RECEIVED+I))
+        self.assertIsNone(confirm(active, CLOSE, CLOSE+1, RECEIVED))
+        self.assertIsNone(confirm(active, CLOSE+2*I, CLOSE+2*I, RECEIVED+2*I))
+        self.assertTrue(valid(confirm(active, CLOSE+I, CLOSE+I, RECEIVED+I), CLOSE+I, RECEIVED+I))
+
+    def test_two_clocks_are_required_and_preserved_in_metrics(self):
+        closed, active = split_page(dict(page(), time=CLOSE-1), CLOSE-1)
+        self.assertIsNone(closed)
+        sample = confirm(active, CLOSE, CLOSE+1000, RECEIVED)
+        self.assertTrue(valid(sample, CLOSE, RECEIVED))
+        self.assertIsNone(confirm(sample, CLOSE, CLOSE+1000, RECEIVED))
+        for key in ("min_price", "max_price", "confirm_provider_ms", "confirm_received_ms"):
+            self.assertFalse(valid({k:v for k,v in sample.items() if k != key}, CLOSE, RECEIVED))
+        for role in ("FLOW", "WHALE"):
+            obs = observed(role, sample)
+            out = _validated(calculate(obs, baseline(obs)))
+            data = out["metrics"]["prints"]
+            self.assertEqual((data["received_ms"], data["confirm_received_ms"]), (CLOSE-1, RECEIVED))
+            self.assertIn("마감 전", " ".join(out["evidence"]))
+            for row, check in ((sample, valid), (data, lambda r,c,t: valid_metrics(role,r,c,t))):
+                self.assertTrue(check(row, CLOSE, RECEIVED))
+                self.assertFalse(check(row, CLOSE, RECEIVED-1))
+                self.assertFalse(check(row, CLOSE, CLOSE+I))
+                for change in (dict(provider_ms=CLOSE-2), dict(received_ms=CLOSE),
+                               dict(confirm_provider_ms=CLOSE-1), dict(confirm_received_ms=CLOSE),
+                               dict(confirm_received_ms=True), dict(confirm_provider_ms=RECEIVED+1)):
+                    self.assertFalse(check(dict(row, **change), CLOSE, RECEIVED))
+            for change in (dict(count=99), dict(volume_btc=float("nan")), dict(volume_btc=0),
+                           dict(median_btc=1) if role=="WHALE" else dict(buy_btc=1)):
+                self.assertFalse(valid_metrics(role, dict(data, **change), CLOSE, RECEIVED))
+
+
     def test_one_closed_candle_only_without_ids_or_provider_metadata(self):
         self.assertEqual(URL, "https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=BTCUSDT&limit=1000")
         raw = page(7)

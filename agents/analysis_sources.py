@@ -95,6 +95,8 @@ class Sources:
         self._wait = {}
         self._status = {}
         self._latest = {}
+        self._next_trades = None
+        self._empty_ms = None
 
     def _bybit_wait(self):
         return max((self._wait.get(k, (0, None)) for k in _BYBIT), key=lambda pair: pair[0])
@@ -134,22 +136,34 @@ class Sources:
 
     def _read(self, key, close, start):
         status, receipt, delay, reason = "FAILED", None, 0, None
+        provisional, empty_ms, missed_prime = None, None, False
         try:
             before = _ms(self.clock())
             early = start < close + EARLY_END_MS
             if not start <= before < close + (EARLY_END_MS if early else I - _TIMEOUT*1000):
+                missed_prime = early and close + EARLY_END_MS <= before < close + I
                 return
             with self._lock:
                 if key in _BYBIT and (self._blocked or monotonic() < self._bybit_wait()[0]):
                     status = "RATE_LIMIT"
                     return
+                prior = self._next_trades if key == "trades" else None
             raw = _fetch(key)
             received = _ms(self.clock())
             if key in _BYBIT:
                 check_market_status(raw, "bybit")
             if before <= received < close + I:
-                receipt = _FEEDS[key][0].parse(raw, received)
-                status = "READY"
+                if key == "trades":
+                    # One validated page may straddle a boundary. Preserve the
+                    # open side only for the next close, never combine pages.
+                    receipt, provisional = analysis_prints.split_page(raw, received)
+                    if receipt is None:
+                        receipt = analysis_prints.confirm(prior, close, raw["time"], received)
+                        if receipt is None:
+                            empty_ms = received
+                else:
+                    receipt = _FEEDS[key][0].parse(raw, received)
+                status = "READY" if receipt is not None else "EMPTY"
             else:
                 status = "EXPIRED"
         except HTTPError as exc:
@@ -162,13 +176,19 @@ class Sources:
             if str(exc) == "MARKET_RATE_LIMITED":
                 delay, reason, status = I//1000, "MARKET_RATE_LIMITED", "RATE_LIMIT"
             else:
-                status = "EMPTY" if str(exc) == "EMPTY_PRINTS" else "INVALID"
+                status = "INVALID"
         except (OSError, HTTPException, RuntimeError, ArithmeticError, TypeError, LookupError, AttributeError):
             pass
         finally:
             with self._lock:
                 if delay:
                     self._wait[key] = monotonic() + delay, reason
+                if missed_prime:
+                    # The early worker missed its window before any network
+                    # request. Permit the ordinary first read at POLL_OFFSET.
+                    self._attempted.pop(key, None)
+                elif key == "trades":
+                    self._next_trades, self._empty_ms = provisional, empty_ms
                 if receipt is not None:
                     self._latest[key] = receipt
                 self._status[key] = status
@@ -187,14 +207,15 @@ class Sources:
             for key in self._keys:
                 attempt = self._attempted.get(key, 0)
                 old = self._latest.get(key)
-                if close < attempt or (old and old["received_ms"] > cutoff):
+                available = old.get("confirm_received_ms", old["received_ms"]) if old else None
+                if close < attempt or (old and available > cutoff):
                     states[key] = "EXPIRED"
                     continue
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
                 deadline, reason = self._bybit_wait() if key in _BYBIT else self._wait.get(key, (0, None))
-                if (not old or old["received_ms"] < close) and (
+                if (not old or available < close) and (
                         (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
@@ -208,13 +229,18 @@ class Sources:
                     states[key] = self._start(key, close, cutoff)
                     continue
                 if attempt == close and self._status.get(key) != "READY":
-                    states[key] = self._status[key]
+                    state = self._status[key]
+                    if key == "trades" and state == "EMPTY" and (self._empty_ms is None or self._empty_ms > cutoff):
+                        state = "EXPIRED"
+                    states[key] = state
                 elif not old:
                     states[key] = "WAITING"
                 elif accepted(key, old, close, cutoff, bar):
                     rows[key] = deepcopy(old)
                     states[key] = "READY"
                 else:
-                    states[key] = "INVALID" if old["received_ms"] >= close else "EXPIRED"
+                    states[key] = "INVALID" if available >= close else "EXPIRED"
+        if "confirm_received_ms" in rows.get("trades", {}):
+            states["trades_origin"] = "PRE_CLOSE"
         return dict(sources=rows, source_coverage=dict(close_ms=close, collecting="COLLECTING" in states.values(),
                                                        **states))
