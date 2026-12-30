@@ -78,10 +78,10 @@ def frame(report, *, events=(), policy=None):
     if valid(flow, "OKX", "BTCUSDT", close, asof) and _unchanged(flow, previous.get("OKX")):
         frozen["inputs"]["flow"] = deepcopy(flow)
     if type(sources) is dict:
-        for key in ("macro", "trades", "depth"):
+        for key in ("macro", "trades", "depth", "perp"):
             # Never splice two overlapping Bybit pages into a larger sample.
             # Use the first saved sample again for a same-close reconvening.
-            if key in ("trades", "depth") and chart_conflict(report.get("observations", {})):
+            if key in ("trades", "depth", "perp") and chart_conflict(report.get("observations", {})):
                 continue
             if not accepted(key, sources.get(key), close, asof, frozen["inputs"]["bars"][-1]):
                 continue
@@ -108,12 +108,15 @@ def calculate(obs):
         base = prints(obs, base)
     if "depth" in obs["inputs"]:
         from agents.analysis_depth import calculate as depth
-        return depth(obs, base)
+        base = depth(obs, base)
+    if "perp" in obs["inputs"]:
+        from agents.analysis_perp import calculate as perp
+        return perp(obs, base)
     return base
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "rss"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -132,7 +135,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if not frozen["inputs"].keys() & {"trades", "depth", "rss"}:
+    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.

@@ -45,6 +45,10 @@ def _describe(key, frame):
         return _item(len(value), f"{label} BTCUSDT · 5분 확정봉 {len(value)}개")
     if key in ("news", "rss"):
         return _headlines(key, frame)
+    if key == "perp":
+        if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
+            return _item(0, "펀딩·미결제약정 자료 검증 실패", "UNAVAILABLE")
+        return _item(1, "Bybit BTCUSDT · 펀딩비율과 미결제약정")
     if key == "depth":
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "호가 자료 검증 실패", "UNAVAILABLE")

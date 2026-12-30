@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_depth, analysis_prints, analysis_rates
+from agents import analysis_depth, analysis_perp, analysis_prints, analysis_rates
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -21,8 +21,8 @@ from agents.paper_room_timing import slot_ms
 
 
 _FEEDS = {"macro": (analysis_rates, 65536), "trades": (analysis_prints, 1048576),
-          "depth": (analysis_depth, 65536)}
-_BYBIT = frozenset(("trades", "depth"))
+          "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
+_BYBIT = frozenset(("trades", "depth", "perp"))
 _TIMEOUT = 6
 EARLY_START_MS = 2_000
 EARLY_END_MS = (POLL_OFFSET - _TIMEOUT) * 1000
@@ -81,8 +81,12 @@ def chart_conflict(observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False):
-        self._keys = tuple(_FEEDS) if depth else ("macro", "trades")
+    def __init__(self, clock, *, depth=False, perp=False):
+        self._keys = ("macro", "trades")
+        if depth:
+            self._keys += ("depth",)
+        if perp:
+            self._keys += ("perp",)
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -197,7 +201,7 @@ class Sources:
                 due = key in _BYBIT or not old or cutoff-old["received_ms"] >= 3600000
                 if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
                     # Preserve the short-lived trade sample first. A later
-                    # poll can read the book once the venue is free again.
+                    # poll can read the next feed once the venue is free.
                     if key in _BYBIT and not self._busy.isdisjoint(_BYBIT):
                         states[key] = "WAITING"
                         continue

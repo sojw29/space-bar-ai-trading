@@ -1,4 +1,4 @@
-"""Private rate, trade and order-book receipts in a real browser with local fixtures."""
+"""Private rates, trades, order-book and perpetuals in a real browser with local fixtures."""
 from datetime import timedelta
 import json
 from math import isclose
@@ -43,6 +43,31 @@ def check_depth(value, close):
     return measures
 
 
+def perp(close):
+    """A single linear ticker at the local price, without fetching any venue."""
+    from agents.analysis_perp import parse
+    period = 8 * 3600 * 1000
+    ticker = dict(symbol="BTCUSDT", markPrice="99.9", indexPrice="100",
+                  openInterest="20.003", openInterestValue="1998.30",
+                  fundingRate="0.00000683", fundingCap="0.00333", fundingIntervalHour="8",
+                  nextFundingTime=str((close//period + 1)*period))
+    raw = dict(retCode=0, time=close+1500, result=dict(category="linear", list=[ticker]))
+    return parse(raw, close+1880)
+
+
+def check_perp(value, close):
+    # The first fixture closes at noon UTC. The next eight-hour boundary
+    # is 16:00 UTC, already the following date in Korea.
+    fields = dict(source="BYBIT", symbol="BTCUSDT", provider_ms=close+1500, received_ms=close+1880,
+                  next_funding_ms=close+4*3600*1000, funding_rate=.00000683, funding_cap=.00333)
+    measures = dict(mark_price=99.9, index_price=100., oi_btc=20.003, oi_value_usdt=1998.30,
+                    interval_hours=8, funding_pct=.000683, basis_bps=-10.)
+    assert value.keys() == fields.keys() | measures.keys()
+    assert all(value[k] == v for k, v in fields.items())
+    assert all(isclose(value[k], v, rel_tol=1e-11) for k, v in measures.items())
+    return measures
+
+
 def sources(close, price, count=100):
     rates = {"refRates": [
         dict(type="EFFR", effectiveDate="2024-12-30", percentRate=4.14,
@@ -71,10 +96,11 @@ def exercise(browser, mobile, folder):
     assert report["news_health"] == {"status": "PENDING"}
     close = report["market"]["close_ms"]
     coverage = dict(close_ms=close, collecting=False, macro="READY", trades="READY")
-    report.update(sources=dict(sources(close, report["market"]["bars"][-1]["close"]), depth=depth(close)),
-                  source_coverage=dict(coverage, depth="READY"), peers=supplements(report["market"]))
+    report.update(sources=dict(sources(close, report["market"]["bars"][-1]["close"]),
+                               depth=depth(close), perp=perp(close)),
+                  source_coverage=dict(coverage, depth="READY", perp="READY"), peers=supplements(report["market"]))
     questions = {"NOVA": "뉴욕 연은의 EFFR와 SOFR 금리를 비교해줘", "WHALE": "대형 체결 규모와 표본 한계는?",
-                 "FLOW": "현재 기록의 호가 잔량과 매수·매도 호가 차이가 어떻게 돼?"}
+                 "FLOW": "현재 기록의 호가 잔량과 매수·매도 호가 차이가 어떻게 돼? 펀딩비·미결제약정도 알려줘."}
     with patch.object(app, "report", return_value=report), WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         assets = None if mobile else Path(os.environ["THREE_DIR"])
@@ -113,6 +139,8 @@ def exercise(browser, mobile, folder):
         flow = q("#desk-team details[data-agent=FLOW]")
         orderbook = flow.locator(".source-depth")
         depth_feed = q("#team-sources [data-feed=depth]")
+        ticker = flow.locator(".source-perp")
+        perp_feed = q("#team-sources [data-feed=perp]")
         panel = q("#team-evidence")
         receipts = q("#evidence-rows > article")
         samples = q("#evidence-rows [data-agent=WHALE]")
@@ -144,6 +172,14 @@ def exercise(browser, mobile, folder):
             assert "sources" not in response.request.post_data_json and "sources" not in data
             return data
 
+        def measured(panel, key, values, **units):
+            for field, expected in values.items():
+                node = panel.locator(f"dd[data-{key}={field}]")
+                text = node.inner_text().strip().replace(",", "")
+                unit = units.get(field, "USDT")
+                assert text.endswith(unit) and isclose(float(text[:-len(unit)]), expected, rel_tol=1e-11), text
+            assert panel.evaluate("n=>n.scrollWidth<=n.clientWidth")
+
         def cards():
             nova.locator("summary").tap()
             rates = nova.locator(".source-rates")
@@ -165,13 +201,13 @@ def exercise(browser, mobile, folder):
                           "최우선 매수", "최우선 매도", "가격 차이", "매수 잔량", "매도 잔량", "잔량 불균형",
                           "단일 시점", "체결"):
                 expect(orderbook).to_contain_text(value)
-            units = dict(spread_bps="bp", bid_btc="BTC", ask_btc="BTC", imbalance_pct="%")
-            for field, expected in measures.items():
-                node = orderbook.locator(f"dd[data-depth={field}]")
-                text = node.inner_text().strip().replace(",", "")
-                unit = units.get(field, "USDT")
-                assert text.endswith(unit) and isclose(float(text[:-len(unit)]), expected, rel_tol=1e-11), text
-            assert orderbook.evaluate("n=>n.scrollWidth<=n.clientWidth")
+            measured(orderbook, "depth", measures, spread_bps="bp", bid_btc="BTC", ask_btc="BTC", imbalance_pct="%")
+            expect(ticker).to_be_visible()
+            for value in ("Bybit BTCUSDT · 펀딩과 미결제약정", "거래소 시각 · 2025-01-01 21:00:01.500 KST",
+                          "Bybit 수신 · 2025-01-01 21:00:01.880 KST", "다음 정산 예정 · 2025-01-02 01:00:00.000 KST",
+                          "기준가", "지수가", "괴리", "미결제약정", "펀딩비율", "단일 시점", "확정 비용"):
+                expect(ticker).to_contain_text(value)
+            measured(ticker, "perp", perp_values, basis_bps="bp", oi_btc="BTC", funding_pct="%", interval_hours="시간")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
         def replay(meeting, roles):
@@ -181,6 +217,7 @@ def exercise(browser, mobile, folder):
             assert len(turns) == 12 and len(scene["entries"][-1]["turns"]) == len(turns)
             answer, = [turn for turn in turns if turn["speaker"] == "FLOW" and turn["target"] == "ATLAS"]
             assert "5단계 호가" in answer["text"] and answer["reference"] == roles["FLOW"]["opinion_id"]
+            assert "펀딩비율" in answer["text"] and "미결제약정" in answer["text"]
             votes = [o["direction"] if o["status"] == "OBSERVED" and o["verifiable"] else None
                      for o in roles.values()]
             assert [a["vote"] for a in scene["agents"]] == votes
@@ -249,6 +286,12 @@ def exercise(browser, mobile, folder):
                         expect(latest).to_contain_text(value)
                 else:
                     expect(latest).not_to_contain_text("6.238")
+                if "perp" in row["metrics"]:
+                    for value in ("펀딩비율", "미결제약정", "0.000683%", "20.003"):
+                        expect(latest).to_contain_text(value)
+                else:
+                    expect(latest).not_to_contain_text("0.000683%")
+                    expect(latest).not_to_contain_text("20.003")
             elif row["verifiable"]:
                 for fact in row["evidence"]:
                     expect(latest).to_contain_text(fact)
@@ -262,7 +305,7 @@ def exercise(browser, mobile, folder):
                 page.goto(base+"/dashboard")
             snapshot = public.value.json()
             assert "sources" not in snapshot and "peers" not in snapshot
-            assert snapshot["source_coverage"] == dict(coverage, depth="READY")
+            assert snapshot["source_coverage"] == dict(coverage, depth="READY", perp="READY")
             q(opener).tap()
             q("#desk-login").tap()
             page.get_by_text("체험 계정 생성", exact=True).tap()
@@ -273,6 +316,7 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources [data-feed=macro]")).to_contain_text("수신 완료")
             expect(q("#team-sources [data-feed=trades]")).to_contain_text("일부 수신")
             expect(depth_feed).to_have_text("Bybit 5단계 호가 · 수신 완료")
+            expect(perp_feed).to_have_text("Bybit 펀딩·미결제약정 · 수신 완료")
             meeting = command("#desk-research", "research")
             roles = {o["agent"]: o for o in meeting["team"]["opinions"]}
             for name in ("NOVA", "WHALE", "FLOW"):
@@ -281,15 +325,18 @@ def exercise(browser, mobile, folder):
             assert roles["NOVA"]["metrics"]["spread_bps"] == 8
             assert roles["WHALE"]["metrics"]["prints"]["count"] == 100
             measures = check_depth(roles["FLOW"]["metrics"]["depth"], close)
+            perp_values = check_perp(roles["FLOW"]["metrics"]["perp"], close)
             for role, opinion in roles.items():
-                assert ("depth" in opinion["metrics"]) == ("depth" in opinion["input_ids"]) == (role == "FLOW")
-            assert not any(k in json.dumps(meeting["team"]) for k in ('"bids"', '"asks"'))
+                for key in ("depth", "perp"):
+                    assert (key in opinion["metrics"]) == (key in opinion["input_ids"]) == (role == "FLOW")
+            assert not any(k in json.dumps(meeting["team"]) for k in ('"bids"', '"asks"', '"fundingRate"'))
             meeting = command("#desk-review", "review")
             replay(meeting, roles)
             cards()
             # No more receipts are available, even before the first question.
             report.update(sources={}, peers={},
-                          source_coverage=dict(coverage, macro="EXPIRED", trades="RATE_LIMIT", depth="EXPIRED"))
+                          source_coverage=dict(coverage, macro="EXPIRED", trades="RATE_LIMIT",
+                                               depth="EXPIRED", perp="EXPIRED"))
             q("#brief-open").tap()
             answer = ask(roles["NOVA"])
             page.reload()
@@ -299,14 +346,16 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources [data-feed=macro]")).to_contain_text("자료 만료")
             expect(q("#team-sources [data-feed=trades]")).to_contain_text("요청 제한")
             expect(depth_feed).to_have_text("Bybit 5단계 호가 · 자료 만료")
+            expect(perp_feed).to_have_text("Bybit 펀딩·미결제약정 · 자료 만료")
             expect(q("#team-sources")).to_contain_text("요청 제한이 풀리고")
             expect(q("#team-sources")).not_to_contain_text("거래량이 0")
             saved = evidence(restored)
-            assert saved["depth"]["count"] == 5 and saved["depth"]["status"] == "READY"
-            expect(q("#evidence-rows [data-input=depth]")).to_have_count(1)
-            depth_line = q("#evidence-rows [data-agent=FLOW] [data-input=depth]")
-            expect(depth_line).to_contain_text(saved["depth"]["label"])
-            expect(depth_line).to_contain_text(saved["depth"]["id"][:12])
+            for key, count in (("depth", 5), ("perp", 1)):
+                assert saved[key]["count"] == count and saved[key]["status"] == "READY"
+                expect(q(f"#evidence-rows [data-input={key}]")).to_have_count(1)
+                line = q(f"#evidence-rows [data-agent=FLOW] [data-input={key}]")
+                expect(line).to_contain_text(saved[key]["label"])
+                expect(line).to_contain_text(saved[key]["id"][:12])
             assert saved["trades"]["count"] == 100 and saved["news"]["status"] == "EMPTY"
             assert saved["rss"]["status"] == "UNAVAILABLE"
             pulse = q("#evidence-rows [data-agent=PULSE]")
@@ -340,32 +389,34 @@ def exercise(browser, mobile, folder):
             metrics = {o["agent"]: o["metrics"] for o in json.loads(raw)["opinions"]}
             assert all(metrics[name] == roles[name]["metrics"] for name in ("NOVA", "WHALE", "FLOW"))
             assert not any(k in raw for k in (b'"rows"', b'"bars"', b'"bids"', b'"asks"', b'"owner"',
-                                              b"private-test-", b"excluded-block"))
+                                              b'"fundingRate"', b'"openInterest"', b"private-test-", b"excluded-block"))
             # Corrupt only the displayed aggregate. The original history, trade
             # sample and emergency stop must remain available.
             original = Scheduler.handle
 
-            def wrong_spread(self, cookie, body):
+            def wrong_aggregate(self, cookie, body):
                 data = original(self, cookie, body)
                 if body["action"] == "view":
                     row = next(o for o in data["team"]["opinions"] if o["agent"] == "FLOW")
-                    row["metrics"]["depth"]["spread"] = 12.34
+                    row["metrics"][damaged][field] = 12.34
                 return data
 
-            q("#desk-close").tap()
-            with patch.object(Scheduler, "handle", new=wrong_spread):
-                command(opener, "view")
-                team.tap()
-                flow.locator("summary").tap()
-                expect(orderbook).to_have_count(0)
-                expect(flow.locator(".source-prints")).to_contain_text("100건")
-                expect(flow.locator(".peer-row")).to_contain_text("OKX")
-                expect(q("#risk-stop")).to_be_visible()
-                with page.expect_download() as sanitized:
-                    q("#team-export").tap()
-                exported = json.loads(sanitized.value.path().read_bytes())
-                row = next(o for o in exported["opinions"] if o["agent"] == "FLOW")
-                assert "depth" not in row["metrics"] and row["metrics"]["prints"] == metrics["FLOW"]["prints"]
+            for damaged, field, intact in (("depth", "spread", "perp"), ("perp", "oi_value_usdt", "depth")):
+                q("#desk-close").tap()
+                with patch.object(Scheduler, "handle", new=wrong_aggregate):
+                    command(opener, "view")
+                    team.tap()
+                    flow.locator("summary").tap()
+                    expect(flow.locator(".source-"+damaged)).to_have_count(0)
+                    expect(flow.locator(".source-"+intact)).to_be_visible()
+                    expect(flow.locator(".source-prints")).to_contain_text("100건")
+                    expect(flow.locator(".peer-row")).to_contain_text("OKX")
+                    expect(q("#risk-stop")).to_be_visible()
+                    with page.expect_download() as sanitized:
+                        q("#team-export").tap()
+                    exported = json.loads(sanitized.value.path().read_bytes())
+                    row = next(o for o in exported["opinions"] if o["agent"] == "FLOW")
+                    assert row["metrics"] == {k:v for k,v in metrics["FLOW"].items() if k != damaged}
 
             report["source_coverage"] = dict(coverage, macro="EXPIRED", trades="EMPTY")
             page.reload()
@@ -373,6 +424,7 @@ def exercise(browser, mobile, folder):
             assert reopened["team"] == meeting["team"] and reopened["dialogue"] == reply["dialogue"]
             team.tap()
             expect(depth_feed).to_have_count(0)
+            expect(perp_feed).to_have_count(0)
             expect(q("#team-sources [data-feed=trades]")).to_contain_text("표본 없음")
             for text in ("최근 최대 1,000건", "거래량이 0", "다음 5분봉"):
                 expect(q("#team-sources")).to_contain_text(text)
@@ -384,7 +436,8 @@ def exercise(browser, mobile, folder):
             expect(q("#desk-team .source-report")).to_have_count(0)
             assert "prints" not in plain["FLOW"]["metrics"]
             assert "depth" not in plain["FLOW"]["metrics"]
-            assert {"trades", "depth"}.isdisjoint(evidence(new))
+            assert "perp" not in plain["FLOW"]["metrics"]
+            assert {"trades", "depth", "perp"}.isdisjoint(evidence(new))
             expect(samples).to_contain_text("전달된 자료 없음")
             panel.locator("summary").tap()
             q("#brief-open").tap()
@@ -406,21 +459,27 @@ def exercise(browser, mobile, folder):
             assert end == close + 300000
             bad = depth(end)
             bad["bids"][0][0] = bad["asks"][0][0]  # Locked book, not a usable spread.
-            report.update(sources=dict(sources(end, bar["close"], 99), depth=bad),
-                          source_coverage=dict(coverage, close_ms=end, depth="INVALID"))
+            late = perp(end)
+            late["received_ms"] = int(clock[0].timestamp()*1000)+1  # After the frozen cutoff.
+            report.update(sources=dict(sources(end, bar["close"], 99), depth=bad, perp=late),
+                          source_coverage=dict(coverage, close_ms=end, depth="INVALID", perp="INVALID"))
             report["news_health"] = dict(status="UNAVAILABLE", checked=clock[0].isoformat(),
                                          sources={k: "UNAVAILABLE" for k in PRIMARY}, accepted={k: 0 for k in PRIMARY})
             page.reload()
             assert command(opener, "view")["team"] == new["team"]
             team.tap()
             expect(orderbook).to_have_count(0)
+            expect(ticker).to_have_count(0)
             expect(depth_feed).to_have_text("Bybit 5단계 호가 · 검증 실패")
+            expect(perp_feed).to_have_text("Bybit 펀딩·미결제약정 · 검증 실패")
             short = command("#desk-research", "research")
             saved = evidence(short)
-            assert "depth" not in saved
+            assert "depth" not in saved and "perp" not in saved
             flow_row = next(o for o in short["team"]["opinions"] if o["agent"] == "FLOW")
             assert "depth" not in flow_row["metrics"] and flow_row["metrics"]["prints"]["count"] == 99
+            assert "perp" not in flow_row["metrics"]
             expect(orderbook).to_have_count(0)
+            expect(ticker).to_have_count(0)
             assert saved["trades"]["count"] == 99 and saved["rss"]["status"] == "UNAVAILABLE"
             for role in ("NOVA", "PULSE", "SECRETARY"):
                 expect(q(f"#evidence-rows [data-agent={role}] [data-input=rss]")).to_contain_text("RSS 수신 실패")
@@ -492,6 +551,7 @@ def exercise(browser, mobile, folder):
             assert new["paper"] == meeting["paper"] and not errors, errors
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
                   "12 review turns, NY Fed, trades, FLOW 5-level depth, invalid input, saved citations and export OK")
+            print("FLOW perpetual funding, open interest, paired question, replay, isolated invalid metrics and export OK")
         finally:
             page.close()
             server.shutdown()

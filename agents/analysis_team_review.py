@@ -42,6 +42,8 @@ def _validated_round(opinions):
         ids = row["input_ids"]
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
+        if name == "FLOW" and any(k in row["metrics"] and k not in ids for k in ("perp", "depth")):
+            raise ValueError("INCONSISTENT_EVIDENCE")
         for key, digest in ids.items():
             if (type(digest) is not str or not _HASH.fullmatch(digest)
                     or shared.setdefault(key, digest) != digest):
@@ -78,7 +80,13 @@ def _exchange(rows, speaker, target, issue):
     reply = Agent(target).respond(question, other)
     text = f"{target}의 근거 · {question['subject'][0]} {challenge} {issue}"
     fact = reply["evidence"][0 if target == "NOVA" and "spread_bps" in other["metrics"] else -1]
-    answer = f"{reply['summary']} · {fact} {reply['counter'][0]} {reply['invalid_if'][0]}"
+    if target == "FLOW" and "perp" in other["metrics"]:
+        # Quote the complete paired evidence, including the earlier book
+        # when present. Both are snapshots and neither creates a vote.
+        count = 2 if "depth" in other["metrics"] else 1
+        answer = " ".join([*reply["evidence"][-count:], *reply["counter"][:count]])
+    else:
+        answer = f"{reply['summary']} · {fact} {reply['counter'][0]} {reply['invalid_if'][0]}"
     return [
         dict(speaker=speaker, target=target, reference=question["reference"], text=text),
         dict(speaker=target, target=speaker, reference=reply["reference"], text=answer),
@@ -194,10 +202,17 @@ def review(opinions):
     conflicts = sides if all(sides.values()) else {}
     decision, reason = _decision(rows, votes, conflicts)
     exchanges = []
+    flow = rows["FLOW"]["metrics"]
+    if "perp" in flow:
+        observed = "호가와 " if "depth" in flow else ""
+        flow_question = f"{observed}펀딩비율·미결제약정을 확인한 시각과 수급 판단의 한계는 무엇입니까?"
+    elif "depth" in flow:
+        flow_question = "5단계 호가 잔량과 실제 체결을 구분해 수급 방향을 판단할 수 있습니까?"
+    else:
+        flow_question = "거래량만으로 수급 방향까지 확인할 수 있습니까?"
     for speaker, target, issue in (
         ("DEVIL", "CHART", "이 관측에서 추세와 돌파 판단이 무효가 되는 조건은 무엇입니까?"),
-        ("ATLAS", "FLOW", "5단계 호가 잔량과 실제 체결을 구분해 수급 방향을 판단할 수 있습니까?"
-         if "depth" in rows["FLOW"]["metrics"] else "거래량만으로 수급 방향까지 확인할 수 있습니까?"),
+        ("ATLAS", "FLOW", flow_question),
         ("ATLAS", "SHIELD", "위험 한도에 따른 거부 사유와 재검토 조건은 무엇입니까?"),
     ):
         exchanges.extend(_exchange(rows, speaker, target, issue))

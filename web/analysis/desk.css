@@ -367,9 +367,9 @@
 #desk-team .source-report dl>div{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;
   justify-content:space-between;border-top:1px solid var(--line);padding:5px 0}
 #desk-team .source-report dd{font-size:14px;color:#b7d5ff;margin:0}
-#desk-team .source-depth time,#desk-team .source-depth dd{display:inline-block;max-width:100%;word-break:keep-all}
-#desk-team .source-depth time{white-space:normal;font-size:12px}
-#desk-team .source-depth dd[data-depth=imbalance_pct]{font-weight:650;color:#edf4ff}
+#desk-team :is(.source-depth,.source-perp) :is(time,dd){display:inline-block;max-width:100%;word-break:keep-all}
+#desk-team :is(.source-depth,.source-perp) time{white-space:normal;font-size:12px}
+#desk-team .source-depth dd[data-depth=imbalance_pct],#desk-team .source-perp dd[data-perp=funding_pct]{font-weight:650;color:#edf4ff}
 #memory-entry b,#memory-entry strong{display:block;margin-top:4px}
 #memory-entry strong{color:var(--signal)}
 #memory-entry:is([data-status=CANCELLED],[data-status=REJECTED],[data-status=EXPIRED],[data-status=SETTLE_FIRST]) strong{color:#ffce87}

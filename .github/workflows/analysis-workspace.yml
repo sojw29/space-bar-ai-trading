@@ -58,7 +58,8 @@ jobs:
             test_paper_room_audit_queue test_paper_room_audit_history test_paper_room_catchup test_paper_room_catchup_races \
             test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
             test_paper_room_rates test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
-            test_paper_room_depth_integration test_paper_room_sources test_paper_room_source_frame \
+            test_paper_room_depth_integration test_paper_room_perp test_paper_room_perp_integration \
+            test_paper_room_sources test_paper_room_source_frame \
             test_paper_room_review_memory test_paper_room_committee_archive \
             test_paper_room_purposes test_paper_room_meeting_agenda \
             test_paper_room_entry_memory test_paper_room_entry_answers \
@@ -88,7 +89,7 @@ jobs:
         run: python tests/analysis_schedule_browser.py
       - name: Private HUNTER and FLOW comparisons, questions and reload
         run: python tests/analysis_peers_browser.py
-      - name: Private rate, trade and order book evidence, saved questions and missing inputs
+      - name: Private rates, prints, depth, funding and open interest, saved questions and missing inputs
         run: python tests/analysis_sources_browser.py
       - name: Authenticated audits and read-only committee text exports on desktop and mobile
         run: python tests/analysis_audit_browser.py

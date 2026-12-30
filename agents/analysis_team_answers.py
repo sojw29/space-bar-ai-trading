@@ -18,14 +18,16 @@ CHANNELS = {
     "OFFICE": dict(label="운영실", members=["ATLAS", "MEMORY", "SECRETARY"]),
 }
 _DEPTH_LABEL = "호가 잔량과 매수·매도 호가 차이"
-# Accept explicit BTCUSDT or an unqualified book question. Do not guess the
+_PERP_LABELS = ("펀딩비", "미결제약정", "표시가격과 지수가격의 괴리")
+# Accept explicit BTCUSDT or an unqualified derivatives question. Do not guess the
 # requested venue or instrument by treating unknown symbols as BTC.
-_BOOK_WORDS = re.compile(
+_FLOW_WORDS = re.compile(
     r"btc(?:/?usdt)?|비트코인|bybit|바이비트|무기한|선물|flow|호가창?|오더북|orderbook|bid[/·-]?ask|"
     r"스프레드|spread|불균형|매수|매도|차이|잔량|수량|가격|최우선|최고|최저|5단계|양쪽|합계|규모|비율|"
-    r"펀딩비?|funding(?:rate)?|미결제약정|oi|openinterest|강제청산|청산(?:통계|맵)?|liquidations?|"
+    r"펀딩(?:비율|비|금리|률|율)?|funding(?:rate)?|미결제약정|oi|openinterest|(?:강제)?청산(?:통계|맵)?|liquidations?|"
+    r"정산|예정|시간|주기|다음|8시간|평가액|표시가격|지수가격|지수|괴리율?|markprice|indexprice|"
     r"테이커|체결량?|표본|거래량|거래소|수급|근거|분석|결과|자료|시장|기록|회의|회차|기준|현재|지금|이번|"
-    r"마지막|최근|저장된|관측|시각|언제|몇|얼마|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
+    r"마지막|최근|저장된|관측|시각|언제|몇|얼마야?|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
     r"에게|에서|대한|대해|하고|있어|인가요|입니까|뭐야|[의과와랑및은는이가을를도만좀줘해돼되나요값]|[^\w]"
 )
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
@@ -41,8 +43,9 @@ def source_question(text):
     for agent, series in (
         ("FLOW", (
             (_DEPTH_LABEL, r"(?<![신번선암기])호가|오더북|orderbook|bid[/·-]?ask"),
-            ("펀딩비", r"펀딩|funding"),
-            ("미결제약정", r"미결제약정|openinterest"),
+            (_PERP_LABELS[0], r"펀딩|funding"),
+            (_PERP_LABELS[1], r"미결제약정|openinterest"),
+            (_PERP_LABELS[2], r"표시가격|지수가격|markprice|indexprice"),
             ("강제 청산 통계", r"강제청산|청산규모|청산맵|청산통계|liquidations?"),
         )),
         ("NOVA", (
@@ -260,6 +263,10 @@ def _opinions(data, review):
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
+            for key in ("perp", "depth"):
+                if (key in rows["FLOW"]["input_ids"] and
+                        rows["FLOW"]["input_ids"][key] != identity(frame["inputs"][key])):
+                    raise ValueError()
         if review is not None and (
                 review["frame_id"] != sample["frame_id"] or review["orders_enabled"] is not False
                 or review["paper_only"] is not True or review["used_for_book"] is not False
@@ -291,14 +298,33 @@ def _metrics(row):
             yield "비용 기준은 신규 모의 진입입니다." if value == "ENTRY" else "비용 기준은 보유분 청산입니다."
 
 
+def _supplements(row):
+    """FLOW appends facts and prepends counters in the order prints, depth, perp."""
+    if not row["verifiable"]:
+        return {}
+    present = [k for k in ("perp", "depth", "prints") if k in row["metrics"]]
+    return {k: (row["evidence"][-1-i], row["counter"][i]) for i, k in enumerate(present)}
+
+
 def _print_sample(row):
-    if row["verifiable"] and "prints" in row["metrics"]:
-        offset = int("depth" in row["metrics"])
-        yield row["evidence"][-1-offset]
-        yield row["counter"][offset]
+    citation = _supplements(row).get("prints")
+    if citation:
+        yield from citation
         yield row["uncertainty"]
     else:
         yield "직전 5분봉의 공개 체결 표본이 부족합니다. 다음 마감 후 자료 수신 상태를 확인하세요."
+
+
+def _flow_topics(request):
+    if not request or request[0] != "FLOW":
+        return []
+    # The book label itself contains the separator between 매수 and 매도.
+    text = request[1]
+    labels = []
+    if text.startswith(_DEPTH_LABEL):
+        labels.append(_DEPTH_LABEL)
+        text = text.removeprefix(_DEPTH_LABEL).removeprefix("·")
+    return labels + (text.split("·") if text else [])
 
 
 def _ask(data, agent, row, text, review, request):
@@ -331,24 +357,34 @@ def _ask(data, agent, row, text, review, request):
                 yield f"{symbol}은 이 회차의 순위에서 제외했습니다. 비교 자료 수신 후 새 회의를 시작하세요."
     elif wanted or has("다른종목"):
         yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
-    book = (name == "FLOW" and row["verifiable"] and "depth" in row["metrics"] and "depth" in row["input_ids"])
+    available = _supplements(row) if name == "FLOW" else {}
+    topics = _flow_topics(request) if name == "FLOW" else []
     spread = has("스프레드", "spread") and not has("종가차이", "거래소간")
-    if book and (spread or request and request[1].startswith(_DEPTH_LABEL)):
-        if _BOOK_WORDS.sub("", text):
-            yield "요청한 시장이나 조건을 확인할 자료가 없어 수치를 제시하지 않습니다. ‘Bybit BTCUSDT 호가’를 물어보세요."
+    book = "depth" in available and (spread or _DEPTH_LABEL in topics)
+    perp = "perp" in available and any(t in _PERP_LABELS for t in topics)
+    if perp and has("정산된", "확정", "지불", "지급", "차감", "받았", "내계좌", "내포지션", "내펀딩", "청구"):
+        yield "정산 전 공개 펀딩비율만 저장합니다. 실제 정산 내역과 개인 지급액은 확인할 수 없습니다."
+        return
+    if perp and has("증감", "증가", "감소", "늘었", "줄었", "변화", "변동", "추이"):
+        yield "펀딩비율과 미결제약정이 한 시점에만 있어 증감을 계산할 수 없습니다. 같은 계약의 다른 시각 자료가 필요합니다."
+        return
+    if book or perp:
+        if _FLOW_WORDS.sub("", text):
+            example = "‘Bybit BTCUSDT 호가·펀딩비·미결제약정’을" if perp else "‘Bybit BTCUSDT 호가’를"
+            yield f"요청한 시장이나 조건을 확인할 자료가 없어 수치를 제시하지 않습니다. {example} 물어보세요."
             return
-        yield row["evidence"][-1]
-        yield row["counter"][0]
+        if book:
+            yield from available["depth"]
+            topics = [t for t in topics if t != _DEPTH_LABEL]
+        if perp:
+            yield from available["perp"]
+            topics = [t for t in topics if t not in _PERP_LABELS]
         if has("체결", "테이커", "표본"):
             yield from _print_sample(row)
-        if not request:
+        if not topics:
             return
     if request and name == request[0]:
-        remaining = request[1]
-        if book:
-            remaining = remaining.removeprefix(_DEPTH_LABEL).removeprefix("·")
-            if not remaining:
-                return
+        remaining = "·".join(topics) if name == "FLOW" else request[1]
         yield f"이 회차에는 {remaining} 자료가 없어 수치와 방향을 판단할 수 없습니다."
         if name == "FLOW":
             yield "거래소 간 종가 차이와 체결 표본으로 대신 계산할 수 없습니다. 같은 시각의 거래소 원자료가 필요합니다."
@@ -368,9 +404,10 @@ def _ask(data, agent, row, text, review, request):
         yield from _print_sample(row)
     if name == "FLOW" and has("okx", "거래소", "종가차이", "스프레드", "수급"):
         if row["verifiable"] and "peer" in row["metrics"]:
-            # A post-close quote is not part of a cross-venue close comparison.
-            yield from (row["evidence"][:-1] if book else row["evidence"])
-            yield from (row["counter"][1:] if book else row["counter"])
+            # Exclude both post-close snapshots from a cross-venue comparison.
+            n = sum(k in available for k in ("depth", "perp"))
+            yield from (row["evidence"][:-n] if n else row["evidence"])
+            yield from row["counter"][n:]
         else:
             yield "같은 시각의 OKX 거래량과 종가를 검증한 기록이 없습니다."
     if has("어제", "이번달", "지난달", "이번주", "지난주"):
@@ -466,7 +503,7 @@ def _context(row, parent):
 
 def _reply(data, row, task, text, review, parent, request):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "rss"} else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "ASK" and name == "MEMORY" and entries.query(text):
