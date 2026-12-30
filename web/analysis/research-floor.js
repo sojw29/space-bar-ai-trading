@@ -250,8 +250,12 @@ export function speechText(parent,text) {
   if (typeof text!=='string') return
   // Keep the exact, searchable text while grouping each quantity with its unit.
   const amount=/(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST\.?|\d{1,18}(?:\.\d{1,18})?~\d{1,18}(?:\.\d{1,18})?(?: USDT)?|(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?)/g
+  // The same recorded CHART text is also used on the meeting floor.
+  // A minute-only close and a unitless RSI must not split at ':' or '.'.
+  const chart=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:RSI\(14\)|ATR\(14\)|rsi14|atr14) \d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?: USDT)?|[+-]\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?%)/g
+  const pattern=text.startsWith('CHART 규칙 기반 답변 ·') && text.includes(' KST 마감 · ')?chart:amount
   let start=0
-  for (const match of text.matchAll(amount)) {
+  for (const match of text.matchAll(pattern)) {
     body.append(text.slice(start,match.index))
     add(body,'span',null,match[0]).className='answer-amount'
     start=match.index+match[0].length

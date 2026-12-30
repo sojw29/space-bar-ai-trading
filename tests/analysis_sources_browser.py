@@ -918,6 +918,14 @@ def exercise(browser, mobile, folder):
                 assert f"ATR(14) {atr} USDT" in direct["answer"] and interval in direct["answer"]
                 assert saved["team"]["review"] == reviewed["team"]["review"] and saved["paper"] == answered["paper"]
                 expect(q("#team-questions")).to_contain_text(f"ATR(14) {atr} USDT")
+                body = q("#team-questions .desk-speech p").last
+                assert body.text_content() == direct["answer"].removesuffix(" 의견 ID " + chart["opinion_id"])
+                units = body.locator(".answer-amount")
+                stamp, strength, distance = units.all_text_contents()
+                assert stamp.endswith(" KST") and ":" in stamp
+                assert strength == "RSI(14) 100" and distance == f"ATR(14) {atr} USDT"
+                assert units.evaluate_all("xs=>xs.every(n=>n.scrollWidth<=n.clientWidth && "
+                                          "n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1)")
             for prompt, fragment in (("CHART 4시간봉 변화율 알려줘", f"시가 대비 종가 변화율은 {change:+.8g}%"),
                                      ("CHART 일봉 RSI 알려줘", "기본 지표는 5분봉 기준입니다")):
                 q("#team-agent").select_option("CHART")
