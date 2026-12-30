@@ -94,7 +94,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],
-  trades:['WHALE','FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
+  trades:['WHALE','FLOW'],depth:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
 }
@@ -791,6 +791,8 @@ const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','t
   'effr_revision','sofr_revision','spread_bps']
 const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
 const printRoles={WHALE:['median_btc','p99_btc','max_btc'],FLOW:['buy_count','buy_btc','sell_count','sell_btc']}
+const depthKeys=['source','symbol','snapshot_ms','provider_ms','received_ms','levels','best_bid','best_ask',
+  'spread','spread_bps','bid_btc','ask_btc','imbalance_pct']
 const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
   FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
 
@@ -819,6 +821,39 @@ function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
   if (agent==='FLOW' && (!Number.isSafeInteger(p.buy_count) || !Number.isSafeInteger(p.sell_count) ||
       p.buy_count+p.sell_count!==p.count || Math.abs((p.buy_btc+p.sell_btc)/p.volume_btc-1)>1e-10)) return {}
   return {prints:pick(p,[...printKeys,...printRoles[agent]])}
+}
+// Depth refers to a single snapshot AFTER the candle. Never use the next
+// meeting's coverage, the closed candle or a different venue to fill gaps.
+function depthMetrics(team,opinion) {
+  const d=opinion.metrics.depth
+  if (opinion.agent!=='FLOW' || !d) return {}
+  const {close_ms,asof_ms,input_ids}=opinion
+  const doc=team.evidence, receipt=doc?.inputs?.depth
+  if (!exact(d,depthKeys) || opinion.verifiable!==true || opinion.market_status!=='CURRENT' ||
+      opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='VOLUME' ||
+      opinion.source!=='BYBIT' || d.source!==opinion.source || d.symbol!=='BTCUSDT' || d.levels!==5 ||
+      receipt?.status!=='READY' || receipt.count!==5 || typeof receipt.id!=='string' ||
+      !/^[a-f0-9]{64}$/.test(receipt.id) || receipt.id!==input_ids?.depth ||
+      doc.frame_id!==opinion.frame_id || doc.round_seq!==team.seq || doc.asof_ms!==asof_ms ||
+      ![close_ms,d.snapshot_ms,d.provider_ms,d.received_ms,asof_ms].every(t=>
+        Number.isSafeInteger(t) && t>=1e12 && t<1e13) ||
+      close_ms%300000 || d.snapshot_ms<close_ms || d.snapshot_ms>d.provider_ms ||
+      d.provider_ms-d.snapshot_ms>5000 || d.provider_ms>d.received_ms ||
+      d.received_ms-d.provider_ms>10000 || d.received_ms>asof_ms || asof_ms>=close_ms+300000) return {}
+  // Convert the provider's six-place decimals to safe integers before
+  // subtracting adjacent prices. Direct floating subtraction loses small ticks.
+  function units(n,levels=1) {
+    if (!Number.isFinite(n)) return 0
+    const scaled=Math.round(n*1e6)
+    return scaled>=levels && scaled<=levels*99999999999999 && scaled/1e6===n?scaled:0
+  }
+  const bid=units(d.best_bid), ask=units(d.best_ask)
+  const buy=units(d.bid_btc,5), sell=units(d.ask_btc,5)
+  const agrees=(n,value)=>Number.isFinite(n) && Math.abs(n-value)<=8*Number.EPSILON*Math.abs(value)
+  if (!bid || bid>=ask || !buy || !sell || d.spread!==(ask-bid)/1e6 ||
+      !agrees(d.spread_bps,20000*(ask-bid)/(ask+bid)) ||
+      !agrees(d.imbalance_pct,100*(buy-sell)/(buy+sell))) return {}
+  return {depth:pick(d,depthKeys)}
 }
 function baseMetrics({agent,metrics:m,asof_ms,input_ids}) {
   const keys=Object.hasOwn(baseKeys,agent)?baseKeys[agent].filter(k=>Number.isFinite(m[k])):Object.keys(measures)
@@ -881,7 +916,7 @@ function minutes(team) {
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
-      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(o)}
+      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(o),...depthMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -1858,7 +1893,7 @@ export function createDesk({time,decision,refresh}) {
     }
     const values=Object.hasOwn(baseKeys,agent) || inputRoles.rss.includes(agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
-      if (key==='universe' || key==='peer' || key==='entry_last' || key==='entry_count') continue
+      if (key==='universe' || key==='peer' || key==='depth' || key==='entry_last' || key==='entry_count') continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
@@ -1908,15 +1943,17 @@ export function createDesk({time,decision,refresh}) {
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
-    const feeds=['macro','trades']
-    if (!feeds.every(k=>typeof coverage[k]==='string' && Object.hasOwn(feedLabels,coverage[k]))) return
+    const names={macro:'뉴욕 연은 금리',trades:'Bybit 체결',depth:'Bybit 5단계 호가'}
+    const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
+      (k!=='depth' || coverage[k]!=='EMPTY'))
+    if (!feeds.length) return
     const box=add(meta,'div')
     box.id='team-sources'
     add(box,'span','새 회의 자료')
     for (const key of feeds) {
       const status=coverage[key]
       const text=key==='trades' && status==='READY'?'일부 수신':feedLabels[status]
-      const label=add(box,'span',(key==='macro'?'뉴욕 연은 금리':'Bybit 체결')+' · '+text)
+      const label=add(box,'span',names[key]+' · '+text)
       label.dataset.feed=key
       label.dataset.status=status
     }
@@ -1927,8 +1964,40 @@ export function createDesk({time,decision,refresh}) {
     if (feeds.some(k=>coverage[k]==='RATE_LIMIT'))
       add(box,'small','요청 제한이 풀리고 새 자료가 도착한 뒤 회의를 시작하세요. 저장된 근거는 유지됩니다.')
     else if (coverage.collecting) add(box,'small','수집 중인 자료는 수신 후 새 회의에서 확인할 수 있습니다.')
-    else if (coverage.macro!=='READY' || !['READY','EMPTY'].includes(coverage.trades))
+    else if (feeds.some(k=>!['READY','EMPTY'].includes(coverage[k])))
       add(box,'small','새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
+  }
+  function teamDepth(parent,team,opinion) {
+    const {depth:d}=depthMetrics(team,opinion)
+    if (!d) return
+    const panel=add(parent,'div',null,'source-report source-depth')
+    add(panel,'b','FLOW · Bybit BTCUSDT · 5단계 호가')
+    add(panel,'small','USDT 무기한 · 봉 마감 후 단일 시점')
+    function timestamp(label,ms) {
+      const line=add(panel,'small',label+' · ')
+      add(line,'time',reportClock(ms+kstOffset)+' KST').dateTime=new Date(ms).toISOString()
+    }
+    timestamp('호가 시각',d.snapshot_ms)
+    const stats=add(panel,'dl')
+    function row(key,label,unit) {
+      const cell=add(stats,'div')
+      add(cell,'dt',label)
+      const sign=key==='imbalance_pct' && d[key]>0?'+':''
+      const rate=key==='spread_bps' || key==='imbalance_pct'
+      const amount=d[key].toLocaleString('ko-KR',rate?{maximumSignificantDigits:12}:{maximumFractionDigits:6})
+      add(cell,'dd',sign+amount+unit).dataset.depth=key
+    }
+    row('best_bid','최우선 매수',' USDT')
+    row('best_ask','최우선 매도',' USDT')
+    row('spread','가격 차이',' USDT')
+    row('spread_bps','중간가 대비',' bp')
+    row('bid_btc','매수 잔량 · 5단계',' BTC')
+    row('ask_btc','매도 잔량 · 5단계',' BTC')
+    row('imbalance_pct','잔량 불균형','%')
+    timestamp('거래소 응답',d.provider_ms)
+    timestamp('Bybit 수신',d.received_ms)
+    add(panel,'small','불균형은 매수 잔량에서 매도 잔량을 뺀 뒤 양쪽 합계로 나눈 비율입니다. '+
+      '이 표본만으로 현재 잔량이나 체결 방향, 주문 의도를 알 수 없습니다.')
   }
   function teamSources(parent,opinion) {
     const {metrics,agent}=opinion
@@ -2391,6 +2460,7 @@ export function createDesk({time,decision,refresh}) {
       add(item,'b',decision[r.direction]+' · '+r.summary,'desk-verdict')
       if (r.agent==='MEMORY') memoryEntry(item,r,saved)
       teamMetrics(item,r)
+      teamDepth(item,saved,r)
       teamSources(item,r)
       teamPeers(item,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],

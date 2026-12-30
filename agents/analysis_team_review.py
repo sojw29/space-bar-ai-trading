@@ -196,7 +196,8 @@ def review(opinions):
     exchanges = []
     for speaker, target, issue in (
         ("DEVIL", "CHART", "이 관측에서 추세와 돌파 판단이 무효가 되는 조건은 무엇입니까?"),
-        ("ATLAS", "FLOW", "거래량만으로 수급 방향까지 확인할 수 있습니까?"),
+        ("ATLAS", "FLOW", "5단계 호가 잔량과 실제 체결을 구분해 수급 방향을 판단할 수 있습니까?"
+         if "depth" in rows["FLOW"]["metrics"] else "거래량만으로 수급 방향까지 확인할 수 있습니까?"),
         ("ATLAS", "SHIELD", "위험 한도에 따른 거부 사유와 재검토 조건은 무엇입니까?"),
     ):
         exchanges.extend(_exchange(rows, speaker, target, issue))

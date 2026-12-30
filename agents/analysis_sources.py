@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_prints, analysis_rates
+from agents import analysis_depth, analysis_prints, analysis_rates
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -20,7 +20,9 @@ from agents.paper_room_observer import POLL_OFFSET, check_market_status
 from agents.paper_room_timing import slot_ms
 
 
-_FEEDS = {"macro": (analysis_rates, 65536), "trades": (analysis_prints, 1048576)}
+_FEEDS = {"macro": (analysis_rates, 65536), "trades": (analysis_prints, 1048576),
+          "depth": (analysis_depth, 65536)}
+_BYBIT = frozenset(("trades", "depth"))
 _TIMEOUT = 6
 EARLY_START_MS = 2_000
 EARLY_END_MS = (POLL_OFFSET - _TIMEOUT) * 1000
@@ -61,11 +63,11 @@ def accepted(key, receipt, close, cutoff, bar):
     """Reconcile the optional execution sample with the matching closed chart."""
     if not _FEEDS[key][0].valid(receipt, close, cutoff):
         return False
-    return key == "macro" or analysis_prints.matches_bar(receipt, close, bar)
+    return key != "trades" or analysis_prints.matches_bar(receipt, close, bar)
 
 
 def chart_conflict(observations):
-    """Do not use prints for a chart disputed by the independent BTC observer."""
+    """Do not use Bybit sources for a chart disputed by the independent BTC observer."""
     if type(observations) is not dict:
         return True
     primary = observations.get("bybit", {})
@@ -79,7 +81,8 @@ def chart_conflict(observations):
 
 
 class Sources:
-    def __init__(self, clock):
+    def __init__(self, clock, *, depth=False):
+        self._keys = tuple(_FEEDS) if depth else ("macro", "trades")
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -89,11 +92,14 @@ class Sources:
         self._status = {}
         self._latest = {}
 
+    def _bybit_wait(self):
+        return max((self._wait.get(k, (0, None)) for k in _BYBIT), key=lambda pair: pair[0])
+
     @property
     def wait(self):
         """The chart and ETH/SOL readers share Bybit's admission deadline."""
         with self._lock:
-            return self._wait.get("trades", (0, None))
+            return self._bybit_wait()
 
     def _start(self, key, close, cutoff):
         self._attempted[key] = close
@@ -116,10 +122,10 @@ class Sources:
         close, cutoff = slot_ms(now), _ms(now)
         with self._lock:
             self._blocked = blocked is not False
-            if (not self._blocked and "trades" not in self._busy
+            if (not self._blocked and self._busy.isdisjoint(_BYBIT)
                     and EARLY_START_MS <= cutoff-close < EARLY_END_MS
                     and self._attempted.get("trades", 0) < close
-                    and monotonic() >= self._wait.get("trades", (0,))[0]):
+                    and monotonic() >= self._bybit_wait()[0]):
                 self._start("trades", close, cutoff)
 
     def _read(self, key, close, start):
@@ -130,12 +136,12 @@ class Sources:
             if not start <= before < close + (EARLY_END_MS if early else I - _TIMEOUT*1000):
                 return
             with self._lock:
-                if key == "trades" and self._blocked:
+                if key in _BYBIT and (self._blocked or monotonic() < self._bybit_wait()[0]):
                     status = "RATE_LIMIT"
                     return
             raw = _fetch(key)
             received = _ms(self.clock())
-            if key == "trades":
+            if key in _BYBIT:
                 check_market_status(raw, "bybit")
             if before <= received < close + I:
                 receipt = _FEEDS[key][0].parse(raw, received)
@@ -165,7 +171,7 @@ class Sources:
                 self._busy.discard(key)
 
     def poll(self, now, primary, *, blocked):
-        """At most one Bybit page per close. Refresh successful rate pairs hourly."""
+        """At most one page per Bybit feed per close. Refresh successful rate pairs hourly."""
         close, cutoff = slot_ms(now), _ms(now)
         rows, states = {}, {}
         try:
@@ -174,7 +180,7 @@ class Sources:
             bar = None
         with self._lock:
             self._blocked = blocked is not False
-            for key in _FEEDS:
+            for key in self._keys:
                 attempt = self._attempted.get(key, 0)
                 old = self._latest.get(key)
                 if close < attempt or (old and old["received_ms"] > cutoff):
@@ -183,13 +189,18 @@ class Sources:
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
-                deadline, reason = self._wait.get(key, (0, None))
+                deadline, reason = self._bybit_wait() if key in _BYBIT else self._wait.get(key, (0, None))
                 if (not old or old["received_ms"] < close) and (
-                        (key == "trades" and self._blocked) or monotonic() < deadline):
+                        (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
-                due = key == "trades" or not old or cutoff-old["received_ms"] >= 3600000
+                due = key in _BYBIT or not old or cutoff-old["received_ms"] >= 3600000
                 if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
+                    # Preserve the short-lived trade sample first. A later
+                    # poll can read the book once the venue is free again.
+                    if key in _BYBIT and not self._busy.isdisjoint(_BYBIT):
+                        states[key] = "WAITING"
+                        continue
                     states[key] = self._start(key, close, cutoff)
                     continue
                 if attempt == close and self._status.get(key) != "READY":

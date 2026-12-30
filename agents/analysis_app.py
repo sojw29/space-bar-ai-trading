@@ -309,7 +309,7 @@ class Research:
         if (compare_okx or compare_peers or research_sources) and not public:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
-        self.sources = Sources(clock) if research_sources else None
+        self.sources = Sources(clock, depth=True) if research_sources else None
         self.peers = Peers(clock) if compare_peers else None
         self.reference = None
         self.clock = clock
@@ -886,18 +886,18 @@ class Research:
                         self.next_attempt[key] = tick + interval
             comparison = self.comparison(active, reference_current)
             extra = {}
-            reading_trades = False
+            reading_bybit = False
             if self.sources is not None and active:
                 extra.update(self.sources.poll(now, self.latest, blocked="bybit" in waits))
-                reading_trades = extra["source_coverage"]["trades"] == "COLLECTING"
-                # A trade page may have finished between the initial admission
+                reading_bybit = any(extra["source_coverage"].get(k) == "COLLECTING" for k in ("trades", "depth"))
+                # A Bybit page may have finished between the initial admission
                 # check and poll(). Recheck before launching another Bybit read.
                 self.market_waits.peers(*self.sources.wait, tick)
                 if self.market_waits.active("bybit", tick):
                     waits.update(self.market_waits.report(tick))
             if self.peers is not None:
                 # Prioritize the primary BTC collection and its rate limits.
-                self.peers.start(now, blocked=not active or reading_trades or "bybit" in waits)
+                self.peers.start(now, blocked=not active or reading_bybit or "bybit" in waits)
                 if active:
                     reference = self.reference if comparison["status"] == "PAIRED" else None
                     collecting = self.peers.pending
@@ -921,9 +921,11 @@ class Research:
                         waits[venue]["local_blocker"] = audit["_chart_blocker"]
             # Do not advertise a sample that the meeting will refuse because
             # the independently observed candle history disagrees.
-            if "trades" in extra.get("sources", {}) and chart_conflict(observations):
-                extra["sources"].pop("trades")
-                extra["source_coverage"]["trades"] = "INVALID"
+            if extra.get("sources") and chart_conflict(observations):
+                for key in ("trades", "depth"):
+                    if key in extra["sources"]:
+                        extra["sources"].pop(key)
+                        extra["source_coverage"][key] = "INVALID"
             news, news_health = self.news_view(now)
             if dashboard and self.sources is not None and "bybit" in paired:
                 hint = self._dashboard_sources_locked(now, slot, tick, observations["bybit"])
@@ -1332,7 +1334,7 @@ def main():
                         help="Offline BTC_5m.csv with epoch seconds. Validate all rows and use up to the latest 10000 bars")
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--research-sources", action="store_true",
-                        help="Read NY Fed reference rates and Bybit trade samples for private research")
+                        help="Read NY Fed reference rates and Bybit trades and five-level quotes for private research")
     parser.add_argument("--compare-peers", action="store_true",
                         help="Compare Bybit ETH and SOL to BTC in private research, plus OKX when paired")
     parser.add_argument("--compare-okx", action="store_true",

@@ -9,7 +9,7 @@ ROLES = dict(team.ROLES,
                            assignment="공개 체결 크기 분포를 계산하고 온체인 이동과 구분한다.",
                            algorithm="마감된 봉의 체결 표본에서 중앙값과 99백분위, 최댓값을 비교한다.",
                            tools=("이동 기록 확인", "체결 표본 검사")),
-             FLOW=replace(team.ROLES["FLOW"], sources=("bars", "flow", "trades")))
+             FLOW=replace(team.ROLES["FLOW"], sources=("bars", "flow", "trades", "depth")))
 
 ROLES.update({name: replace(team.ROLES[name], sources=(*team.ROLES[name].sources, "rss"))
               for name in ("NOVA", "PULSE", "SECRETARY")})

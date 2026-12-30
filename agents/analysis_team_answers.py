@@ -17,6 +17,17 @@ CHANNELS = {
     "CONTROL": dict(label="리스크·감사실", members=["SHIELD", "DEVIL", "EXECUTOR", "AUDITOR"]),
     "OFFICE": dict(label="운영실", members=["ATLAS", "MEMORY", "SECRETARY"]),
 }
+_DEPTH_LABEL = "호가 잔량과 매수·매도 호가 차이"
+# Accept explicit BTCUSDT or an unqualified book question. Do not guess the
+# requested venue or instrument by treating unknown symbols as BTC.
+_BOOK_WORDS = re.compile(
+    r"btc(?:/?usdt)?|비트코인|bybit|바이비트|무기한|선물|flow|호가창?|오더북|orderbook|bid[/·-]?ask|"
+    r"스프레드|spread|불균형|매수|매도|차이|잔량|수량|가격|최우선|최고|최저|5단계|양쪽|합계|규모|비율|"
+    r"펀딩비?|funding(?:rate)?|미결제약정|oi|openinterest|강제청산|청산(?:통계|맵)?|liquidations?|"
+    r"테이커|체결량?|표본|거래량|거래소|수급|근거|분석|결과|자료|시장|기록|회의|회차|기준|현재|지금|이번|"
+    r"마지막|최근|저장된|관측|시각|언제|몇|얼마|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
+    r"에게|에서|대한|대해|하고|있어|인가요|입니까|뭐야|[의과와랑및은는이가을를도만좀줘해돼되나요값]|[^\w]"
+)
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
 
 
@@ -29,7 +40,7 @@ def source_question(text):
     text = "".join(text.split())
     for agent, series in (
         ("FLOW", (
-            ("호가 잔량과 매수·매도 호가 차이", r"(?<![신번선암기])호가|오더북|orderbook|bidask"),
+            (_DEPTH_LABEL, r"(?<![신번선암기])호가|오더북|orderbook|bid[/·-]?ask"),
             ("펀딩비", r"펀딩|funding"),
             ("미결제약정", r"미결제약정|openinterest"),
             ("강제 청산 통계", r"강제청산|청산규모|청산맵|청산통계|liquidations?"),
@@ -280,6 +291,16 @@ def _metrics(row):
             yield "비용 기준은 신규 모의 진입입니다." if value == "ENTRY" else "비용 기준은 보유분 청산입니다."
 
 
+def _print_sample(row):
+    if row["verifiable"] and "prints" in row["metrics"]:
+        offset = int("depth" in row["metrics"])
+        yield row["evidence"][-1-offset]
+        yield row["counter"][offset]
+        yield row["uncertainty"]
+    else:
+        yield "직전 5분봉의 공개 체결 표본이 부족합니다. 다음 마감 후 자료 수신 상태를 확인하세요."
+
+
 def _ask(data, agent, row, text, review, request):
     """Match topics only. No question, article or generated text becomes a command."""
     def has(*words):
@@ -310,8 +331,25 @@ def _ask(data, agent, row, text, review, request):
                 yield f"{symbol}은 이 회차의 순위에서 제외했습니다. 비교 자료 수신 후 새 회의를 시작하세요."
     elif wanted or has("다른종목"):
         yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
+    book = (name == "FLOW" and row["verifiable"] and "depth" in row["metrics"] and "depth" in row["input_ids"])
+    spread = has("스프레드", "spread") and not has("종가차이", "거래소간")
+    if book and (spread or request and request[1].startswith(_DEPTH_LABEL)):
+        if _BOOK_WORDS.sub("", text):
+            yield "요청한 시장이나 조건을 확인할 자료가 없어 수치를 제시하지 않습니다. ‘Bybit BTCUSDT 호가’를 물어보세요."
+            return
+        yield row["evidence"][-1]
+        yield row["counter"][0]
+        if has("체결", "테이커", "표본"):
+            yield from _print_sample(row)
+        if not request:
+            return
     if request and name == request[0]:
-        yield f"이 회차에는 {request[1]} 자료가 없어 수치와 방향을 판단할 수 없습니다."
+        remaining = request[1]
+        if book:
+            remaining = remaining.removeprefix(_DEPTH_LABEL).removeprefix("·")
+            if not remaining:
+                return
+        yield f"이 회차에는 {remaining} 자료가 없어 수치와 방향을 판단할 수 없습니다."
         if name == "FLOW":
             yield "거래소 간 종가 차이와 체결 표본으로 대신 계산할 수 없습니다. 같은 시각의 거래소 원자료가 필요합니다."
         elif name == "NOVA":
@@ -327,16 +365,12 @@ def _ask(data, agent, row, text, review, request):
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
             or name == "FLOW" and has("수급") and "prints" in row["metrics"]):
-        if row["verifiable"] and "prints" in row["metrics"]:
-            yield row["evidence"][-1]
-            yield row["counter"][0]
-            yield row["uncertainty"]
-        else:
-            yield "직전 5분봉의 공개 체결 표본이 부족합니다. 다음 마감 후 자료 수신 상태를 확인하세요."
+        yield from _print_sample(row)
     if name == "FLOW" and has("okx", "거래소", "종가차이", "스프레드", "수급"):
         if row["verifiable"] and "peer" in row["metrics"]:
-            yield from row["evidence"]
-            yield from row["counter"]
+            # A post-close quote is not part of a cross-venue close comparison.
+            yield from (row["evidence"][:-1] if book else row["evidence"])
+            yield from (row["counter"][1:] if book else row["counter"])
         else:
             yield "같은 시각의 OKX 거래량과 종가를 검증한 기록이 없습니다."
     if has("어제", "이번달", "지난달", "이번주", "지난주"):
@@ -432,7 +466,7 @@ def _context(row, parent):
 
 def _reply(data, row, task, text, review, parent, request):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "rss"} else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "rss"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "ASK" and name == "MEMORY" and entries.query(text):
