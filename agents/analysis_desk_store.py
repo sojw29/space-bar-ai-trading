@@ -328,11 +328,14 @@ class DeskStore:
             if not self._export_slot.acquire(blocking=False):
                 raise OverflowError("RESEARCH_BUSY")
             try:
-                events = self.journal.read(cookie, owner)
+                key = body["action"]
+                if key == "audit_check":
+                    events, can_save = self.journal.read_for_audit_check(cookie, owner)
+                else:
+                    events = self.journal.read(cookie, owner)
                 if body["expected"] != len(events):
                     raise OverflowError("TEAM_VERSION_CONFLICT")
                 now = int(self.accounts.clock() * 1000)
-                key = body["action"]
                 extra = {}
                 render = {"archive": committees.archive, "library": committees.library, "trade_review": trades.review,
                           "outcomes": trades.outcomes,
@@ -345,7 +348,7 @@ class DeskStore:
                     elif key == "audit_check":
                         snapshot = report()
                         now = int(self.accounts.clock() * 1000)
-                        result = audit.readiness(events, snapshot, now, **self.audit_sources)
+                        result = audit.readiness(events, snapshot, now, can_save=can_save, **self.audit_sources)
                         if int(self.accounts.clock() * 1000) >= result["close_ms"] + INTERVAL_MS:
                             raise ValueError("AUDIT_STALE")
                     else:

@@ -40,6 +40,10 @@ def _payload(request_id, kind, data):
     if (type(request_id) is not str or not REQUEST_ID.fullmatch(request_id)
             or type(kind) is not str or not KIND.fullmatch(kind) or type(data) is not dict):
         raise ValueError("TEAM_EVENT_INVALID")
+    return _encode(data)
+
+
+def _encode(data):
     _validate_json(data)
     raw = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
     size = len(raw.encode("utf-8"))
@@ -193,11 +197,29 @@ class TeamStore:
         return events, previous, total, now
 
     def read(self, cookie, owner):
+        return self._snapshot(cookie, owner)[0]
+
+    def _snapshot(self, cookie, owner):
         uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
             db.execute("BEGIN")
             window, _ = self._authorize(db, cookie, owner)
-            return self._verified(db, owner, window)[0]
+            events, _, total, _ = self._verified(db, owner, window)
+            return events, total
+
+    def read_for_audit_check(self, cookie, owner):
+        """Size one manual AUDIT against the same verified snapshot, without reserving space."""
+        events, total = self._snapshot(cookie, owner)
+        seq = len(events) + 1
+
+        def can_save(receipt):
+            try:
+                raw, size = _encode(receipt)
+            except OverflowError:
+                return False
+            return _fits(seq, total + size, "AUDIT", raw)
+
+        return events, can_save
 
     def watch(self, cookie, owner):
         """Return only a refresh hint. A full read must verify any new scene."""

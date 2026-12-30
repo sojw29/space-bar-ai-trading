@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_audit as audit
+from agents import analysis_team_store as journal
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research
 from agents.analysis_desk_store import DeskStore
@@ -66,14 +68,65 @@ class AuditSessionTests(unittest.TestCase):
     def events(self):
         return self.store.journal.read(self.cookie, self.owner)
 
-    def check(self):
+    def check(self, *, blocked=False):
         body = dict(action="audit_check", owner=self.owner, expected=self.version)
         result = self.store.handle(self.cookie, body, lambda: self.data)
         self.assertEqual(result, dict(owner=self.owner, version=self.version, paper_only=True,
                                      orders_enabled=False, audit_check=result["audit_check"]))
-        self.assertEqual(result["audit_check"], dict(asof_ms=int(self.now*1000),
-                         close_ms=self.data["market"]["close_ms"], items=result["audit_check"]["items"]))
+        expected = dict(asof_ms=int(self.now*1000), close_ms=self.data["market"]["close_ms"],
+                        items=result["audit_check"]["items"])
+        if blocked:
+            expected["save_blocked"] = "TEAM_CAPACITY"
+        self.assertEqual(result["audit_check"], expected)
         return result["audit_check"]["items"]
+
+    def test_check_full_journal_keeps_export_and_emergency_stop_available(self):
+        with patch.object(journal, "MAX_EVENTS", 2):
+            self.submit()
+            self.assertEqual(self.check(), [])  # No matured receipt yet.
+            self.at(62)
+            before = self.events()
+            due = [dict(seq=2, state="DIRECT")]
+            self.assertEqual(self.check(blocked=True), due)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.send("audit")
+            self.assertEqual(self.events(), before)
+            self.restart()
+            self.assertTrue(self.send("risk_stop")["risk"]["halted"])
+            self.assertEqual(self.check(blocked=True), due)
+            export = dict(action="audit_history", calls=True, owner=self.owner, expected=3)
+            doc = self.store.handle(self.cookie, export, None)
+            self.assertEqual(doc["calls"][0]["submit_seq"], 2)
+            self.assertEqual(doc["audit_history"]["audit"], self.view()["audit"])
+            self.assertEqual(doc["audit_history"]["audit"]["scored"], 0)
+            self.at(120, size=55)
+            self.assertEqual(self.check(), [dict(seq=2, state="GAP")])
+            self.assertTrue(self.view()["risk"]["halted"])
+
+    def test_check_exact_utf8_capacity_of_one_batch_excludes_queued_records(self):
+        for _ in range(25):
+            self.submit()
+        self.at(62)
+        events = self.events()
+        batch = audit.prepare(events, self.data, int(self.now*1000))
+        self.assertEqual(len(batch["records"]), 24)
+        expected = [dict(seq=i, state="DIRECT" if i < 50 else "QUEUED") for i in range(2, 51, 2)]
+
+        def size(data):
+            return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+        exact = sum(size(e["data"]) for e in events) + size(batch)
+        with patch.object(journal, "MAX_TOTAL_BYTES", exact-1):
+            self.assertEqual(self.check(blocked=True), expected)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.send("audit")
+            self.assertEqual(self.events(), events)
+        with patch.object(journal, "MAX_TOTAL_BYTES", exact):
+            self.assertEqual(self.check(), expected)
+            self.assertEqual(self.send("audit")["audit"]["scored"], 24)
+            self.assertEqual(self.events()[-1]["data"], batch)
+            self.assertEqual(self.check(blocked=True), [dict(seq=50, state="DIRECT")])
+        self.assertEqual(self.send("audit")["audit"]["scored"], 25)
 
     def test_check_never_writes_and_rechecks_close_and_session(self):
         self.submit()

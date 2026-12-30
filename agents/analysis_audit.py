@@ -566,10 +566,13 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
     return receipt, checks
 
 
-def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None):
+def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None, can_save=None):
     """Read-only, same rules and limit as the next audit. No quotes or receipts leave the server."""
     receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
-    return dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
+    result = dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
+    if receipt["records"] and can_save is not None and not can_save(receipt):
+        result["save_blocked"] = "TEAM_CAPACITY"
+    return result
 
 
 def plan(events, report, now, history=None, *, reconcile=None, audit_bridge=None):

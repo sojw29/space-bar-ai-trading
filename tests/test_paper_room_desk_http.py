@@ -567,7 +567,7 @@ class DeskHTTPTests(unittest.TestCase):
         check = dict(action="audit_check", owner=self.owner, expected=2)
         for change in (headers, {"Cookie": None}, {"Origin": "https://other.example"}):
             self.request(403, check, headers=change)
-        for field in ("request_id", "seq", "items", "source", "close_ms", "bars", "state"):
+        for field in ("request_id", "seq", "items", "source", "close_ms", "bars", "state", "save_blocked"):
             self.request(400, dict(check, **{field: 1}))
         self.request(409, dict(check, expected=1))
         self.assertEqual(self.request(200, check)[0]["audit_check"]["items"], [])
@@ -578,6 +578,12 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_STALE"))
         self.assertEqual(self.request(400, check)[0], dict(reason="AUDIT_STALE"))
         self.status = "CURRENT"
+        with patch("agents.analysis_team_store.MAX_EVENTS", 2):
+            limited = self.request(200, check)[0]
+            self.assertEqual(limited, dict(owner=self.owner, version=2, paper_only=True, orders_enabled=False,
+                             audit_check=dict(asof_ms=int(self.now*1000), close_ms=self.market["close_ms"],
+                                              items=[dict(seq=2, state="DIRECT")], save_blocked="TEAM_CAPACITY")))
+            self.request(403, check, headers=headers)
         self.assertEqual(self.request(200, check)[0], dict(owner=self.owner, version=2, paper_only=True,
                          orders_enabled=False, audit_check=dict(asof_ms=int(self.now*1000),
                          close_ms=self.market["close_ms"], items=[dict(seq=2, state="DIRECT")])))
