@@ -129,6 +129,34 @@ class TradeReviewTests(TestCase):
         t.events[2]["data"]["submission"] = t.events[-2]["data"]["outcome"]["submission"] = 1
         self.invalid(t.events)
 
+    def test_consistent_order_and_quote_still_require_original_personal_allocation(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        # A second entry sizes from the actual post-settlement equity, not
+        # the starting balance. Cancellation leaves no fill to reveal a drift.
+        t.bars = [dict(b, timestamp_ms=b["timestamp_ms"]+65*I) for b in t.bars]
+        t.at(55)
+        t.command("paper_buy", submission=t.submit(), mode="LIMIT")
+        t.command("paper_cancel")
+        original = outcomes(t.events, t.now)
+        buy = original["orders"][0]
+        self.assertEqual(buy["status"], "CANCELLED")
+        self.assertNotEqual(buy["quantity"], original["orders"][-1]["quantity"])
+        self.assertEqual(buy["quantity"], t.personal.book.snapshot()["equity"]*.1 / buy["limit"])
+        for resize in (False, True):
+            with self.subTest(resize=resize):
+                events = deepcopy(t.events)
+                quote = events[-3]["data"]["paper_check"]
+                quote["estimate"] /= 2
+                if resize:
+                    quote["quantity"] /= 2
+                    events[-2]["data"]["quantity"] = quote["quantity"]
+                with self.assertRaisesRegex(ValueError, "^ORDER_REVIEW_INVALID$"):
+                    order_review(events, t.now)
+                self.invalid(events)
+        self.assertEqual(outcomes(t.events, t.now), original)
+
     def test_old_unpinned_submission_keeps_its_actual_outcome_only(self):
         t = self.t
         t.buy()
@@ -284,6 +312,7 @@ class OutcomeTests(TestCase):
         for patch in (dict(eligible=1), dict(eligible=False), dict(reason="PRIVATE_"),
                       dict(reasons=["PRIVATE_"]), dict(policy_version=1), dict(policy_version=False),
                       dict(quantity=True), dict(price=quote["price"]+1), dict(estimate=-1),
+                      dict(quantity=quote["quantity"]/2), dict(estimate=quote["estimate"]/2),
                       dict(evidence_id="PRIVATE_"), dict(extra="PRIVATE_")):
             data["paper_check"] = dict(quote, **patch)
             self.assertIsNone(screen(), patch)

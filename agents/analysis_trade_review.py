@@ -9,6 +9,7 @@ from re import fullmatch
 
 from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
 from agents.analysis_audit_score import parse
+from agents.analysis_paper_guard import _personal
 from agents.analysis_paper_session import KINDS, Personal, _proposal, _veto
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical, verified_outcome
@@ -22,6 +23,15 @@ def _require(ok):
 
 def _positive(value):
     return type(value) is int and 0 < value < 2**53
+
+
+def _allocation(quote, snapshot, bars, policy):
+    """Check the private allocation at this event, independently of fills."""
+    # A quote and an order can agree with each other but not the owner's
+    # capital. The original observer's balance is neither needed nor used.
+    expected = _personal(snapshot, bars, policy["limits"])
+    _require(quote["reasons"] == [] and
+             canonical((quote["quantity"], quote["estimate"])) == canonical(expected))
 
 
 def _entry(event, submission, indexed):
@@ -128,6 +138,7 @@ def _check_paper(event, prefix, paper):
         # and the one-entry limit even for a subsequently cancelled order.
         proposal = _proposal(prefix, snapshot, data["policy"], event["created_ms"])
         _require(proposal and proposal["eligible"] and proposal["seq"] == data["submission"])
+        _allocation(proposal, snapshot, data["bars"], data["policy"])
     elif kind == "PAPER_SELL":
         _require(not pending and snapshot["close_ms"] == close and snapshot["quantity"] > 0)
     elif kind == "PAPER_SYNC":
@@ -379,8 +390,8 @@ def _screening(events, seq, snapshot):
         price, details = quote["price"], quote["reasons"]
         _require(type(details) is list and (not price or price == data["audit_bars"][-1]["close"]))
         if reason == "READY":
-            _require(not details and price and quote["quantity"] > 0 and quote["estimate"] > 0)
-            _require(not snapshot["pending"] and not snapshot["quantity"])
+            _require(price)
+            _allocation(quote, snapshot, data["audit_bars"], policy)
             prefix = events[:seq]
             proposal = _proposal(prefix, snapshot, policy, prefix[-1]["created_ms"])
             _require(proposal and proposal["seq"] == seq)
