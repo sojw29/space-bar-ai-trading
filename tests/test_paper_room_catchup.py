@@ -21,10 +21,16 @@ ONLY = dict(BASE, audit=True)
 
 
 class CatchUpTests(ScheduleFixture):
+    def login_before_wake(self):
+        # advance() lands on the scheduled wake. Authenticate one second
+        # earlier, before start() enrolls the job one millisecond before it.
+        self.now = self.close + LAG_MS - 1000
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+
     def test_manual_check_and_scheduler_share_audit_only_history_without_filling_orders(self):
         self.submit()
         self.advance(208)
-        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.login_before_wake()
         rows = candles(408)
         check = dict(action="audit_check", owner=self.owner, expected=2)
         # No evidence yet. This must stay read-only and retryable.
@@ -81,7 +87,7 @@ class CatchUpTests(ScheduleFixture):
         # The first 7 measured candles no longer fit in the chart. Log back
         # in before enabling the schedule, then let the server grade alone.
         self.advance(208)
-        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.login_before_wake()
         with self.running():
             self.start()
             before = self.view()
