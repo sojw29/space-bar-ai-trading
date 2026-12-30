@@ -29,6 +29,7 @@
 #research-work [data-work=UNAVAILABLE]::before{background:#ffc075}
 #research-floor #floor-recent-jump{width:100%;margin:6px 0;background:#193c45;border-color:#458378;color:#95f6df}
 #floor-focus button[data-asker]{flex-basis:170px}
+#research-stage{display:contents}
 #research-graphics{display:flex;gap:5px;margin:10px 0 6px}
 #research-graphics button{flex:1 1 0}
 #research-graphics button[aria-pressed=true]{border-color:#73dfc3;background:#134146;color:#95f6df}
@@ -87,4 +88,15 @@
 }
 @media(max-width:360px){
   #floor-agents button[data-agent]{font-size:11px}
+}
+/* A short landscape desk fits the whole room next to the controls. Long
+   captions and extra work details continue in the original desk scroller. */
+@media(orientation:landscape) and (max-height:500px) and (min-width:480px){
+  #research-stage[data-fit]{display:grid;align-items:start;column-gap:10px;margin:10px 0;
+    grid-template-columns:min(52%,calc(var(--room-height) * 1.2)) minmax(0,1fr);
+    grid-template-rows:max-content max-content max-content 1fr}
+  #research-stage[data-fit]>:not(#research-view){grid-column:2;min-width:0}
+  #research-stage[data-fit] #research-view{grid-column:1;grid-row:1/5;min-height:0}
+  #research-stage[data-fit] #research-graphics{margin:0}
+  #research-stage[data-fit] #research-graphics button{min-width:44px;padding-inline:4px}
 }

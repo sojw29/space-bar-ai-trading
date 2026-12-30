@@ -246,6 +246,27 @@ def exercise(browser, base, samples, mobile, capture):
     canvas=q("#research-view canvas")
     first_canvas=None
 
+    def landscape_room(w,h):
+        # Align the existing desk scroller to the camera controls. Every
+        # corner of the 3D view must then fit without a second scroll.
+        resize(page,dict(width=w,height=h))
+        screenshot("landscape-"+str(w),"#research-graphics")
+        metrics=canvas.evaluate("""c=>{
+            const body=document.querySelector('#desk-body'), b=body.getBoundingClientRect()
+            const controls=document.querySelector('#research-graphics')
+            const view=c.getBoundingClientRect()
+            const inside=r=>r.top>=b.top && r.bottom<=b.bottom && r.left>=b.left && r.right<=b.right
+            return {desk:body.clientHeight,view:[view.width,view.height],fits:inside(view),
+              controls:[...controls.querySelectorAll('button')].every(n=>{
+                  const r=n.getBoundingClientRect()
+                  return inside(r) && Math.min(r.width,r.height)>=44 &&
+                      n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+              })}
+        }""")
+        print("WebGL landscape",w,h,metrics,flush=True)
+        x,y=metrics["view"]
+        assert metrics["fits"] and metrics["controls"] and y>=140 and abs(x/y-1.2)<.02,metrics
+
     def first_work():
         nonlocal first_canvas
         expect(q("#team-work [data-state=RUNNING]")).to_have_count(4,timeout=10000)
@@ -536,6 +557,14 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#research-table")).to_have_attribute("aria-pressed","true")
         page.wait_for_timeout(2600)
         screenshot("review","#research-graphics")
+        surface=canvas.element_handle()
+        cursor=q("#floor-index").input_value()
+        landscape_room(844,390)
+        landscape_room(568,320)
+        resize(page,dict(width=width,height=height))
+        assert surface.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
+        expect(q("#floor-index")).to_have_value(cursor)
+        expect(q("#research-table")).to_have_attribute("aria-pressed","true")
     else:
         screenshot("review","#research-floor")
     # A new commit is not the selected replay turn. Keep the cursor and
@@ -830,6 +859,7 @@ def exercise(browser, base, samples, mobile, capture):
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
             expect(q("#risk-stop")).to_be_enabled()
             screenshot("table-assignments","#research-scope")
+            landscape_room(844,390)
             lamp=track_indicator(desk=True)
             try:
                 q("#research-overview").tap()
@@ -854,6 +884,8 @@ def exercise(browser, base, samples, mobile, capture):
             print("WebGL desk lamp tap selected CHART during concurrent MEMORY answer OK",flush=True)
             q("#research-table").tap()
             expect(q("#research-scope-answers")).to_contain_text("MEMORY")
+            resize(page,dict(width=width,height=height))
+            expect(q("#research-table")).to_have_attribute("aria-pressed","true")
 
         with page.expect_response(lambda r:r.url==base+"/api/desk" and
                                   r.request.post_data_json.get("request_id")==remote["request_id"]) as other:

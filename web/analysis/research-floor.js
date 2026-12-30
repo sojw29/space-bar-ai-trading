@@ -327,7 +327,8 @@ function zoomActivity(parent,listen,restore) {
 
 // The text controls remain usable without WebGL, including while an import
 // is pending. No renderer module or context is requested until a direct click.
-function graphics(parent,listen,live,move,assignments) {
+function graphics(host,listen,live,move,assignments) {
+  const parent=add(host,'div','research-stage')
   const workOnly=!move
   const tools=add(parent,'div','research-graphics')
   const toggle=add(tools,'button','research-3d','3D 켜기')
@@ -347,7 +348,21 @@ function graphics(parent,listen,live,move,assignments) {
   })
   const caption=add(parent,'div','research-caption')
   wide.hidden=table.hidden=view.hidden=caption.hidden=true
-  let viewer=null, loading=false, frame=null, zones=null, epoch=0
+  let viewer=null, loading=false, frame=null, zones=null, epoch=0, sizing=null
+  // The dialog's scrollport already excludes the header, tabs and safe
+  // areas. Use that measured height instead of guessing from the screen.
+  function fitDesk() {
+    const body=host.closest('#desk-body')
+    if (!body) return
+    const fit=()=>{
+      if (view.hidden || !live() || !body.clientHeight) return
+      parent.style.setProperty('--room-height',Math.max(1,body.clientHeight-16)+'px')
+      parent.dataset.fit=''
+    }
+    sizing=new ResizeObserver(fit)
+    sizing.observe(body)
+    fit()
+  }
   function release(instance) {
     try {instance?.dispose()} catch { /* A lost context can already be gone. */ }
   }
@@ -357,6 +372,10 @@ function graphics(parent,listen,live,move,assignments) {
     zones=null
     const previous=viewer
     viewer=null
+    sizing?.disconnect()
+    sizing=null
+    delete parent.dataset.fit
+    parent.style.removeProperty('--room-height')
     release(previous)
     view.replaceChildren()
     scope?.()
@@ -425,6 +444,7 @@ function graphics(parent,listen,live,move,assignments) {
       zones=new Map(stations.map(s=>[s.name,s.zone]))
       check(roles.every(name=>text(zones.get(name))))
       view.hidden=false
+      fitDesk()
       const instance=createResearchOffice(view,{
         workOnly,
         onSelect(name){if (current() && move && roles.includes(name)) move(roles.indexOf(name))},
