@@ -1875,6 +1875,11 @@ function verifiedDirections(view) {
   if (d.end_ms!==view.close_ms || d.observed!==view.observations || d.used_for_book!==false ||
       ![d.end_ms,d.observed,d.pending,d.gaps].every(size) || d.end_ms>8640000000000000 ||
       d.pending>7 || d.end_ms%300000 || d.followed?.count+d.pending+d.gaps!==d.observed) return null
+  // One score consumes a signal and seven later receipts. Strict also
+  // requires 54 earlier ones. Grid signals start at least six bars apart.
+  if (d.followed.count>Math.max(0,d.observed-7) ||
+      d.strict?.count>Math.max(0,d.observed-61) ||
+      d.half_hour?.count>Math.max(0,Math.floor((d.observed-2)/6))) return null
   for (const key of Object.keys(ruleScopes)) {
     const sample=d[key]
     if (!size(sample?.count) || sample.count>d.followed.count) return null
@@ -1883,9 +1888,11 @@ function verifiedDirections(view) {
       if (!row || ![row.hits,row.misses,row.long,row.short,row.wait].every(size) ||
           row.long+row.short+row.wait!==sample.count || row.hits+row.misses!==row.long+row.short ||
           ((name==='QUANT'||name==='APEX') && row.wait!==sample.count)) return null
+      const all=d.followed.agents[name]
+      if (['long','short','wait','hits','misses'].some(field=>row[field]>all[field])) return null
       const m=row.last_miss
       if (!row.misses && m===null) continue
-      if (!row.misses || !size(m?.close_ms) || m.close_ms%300000 || m.close_ms+2100000>d.end_ms ||
+      if (!row.misses || !size(m?.close_ms) || m.close_ms>all.last_miss.close_ms || m.close_ms%300000 || m.close_ms+2100000>d.end_ms ||
           (key==='half_hour' && m.close_ms%1800000) ||
           ![m.open,m.close].every(n=>Number.isFinite(n) && n>0) ||
           !(m.direction==='LONG' && row.long && m.close<=m.open ||
