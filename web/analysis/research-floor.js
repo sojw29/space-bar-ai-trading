@@ -1,4 +1,4 @@
-// An authenticated, read-only view of the most recent published round.
+// Authenticated, read-only work indicators and the most recent published round.
 // Entries carry references only. Keep just one record's text in the DOM.
 const roles=['ATLAS','NOVA','CHART','WHALE','PULSE','QUANT','FLOW','HUNTER','STRATEGY',
   'SHIELD','DEVIL','EXECUTOR','AUDITOR','MEMORY','SECRETARY']
@@ -209,6 +209,7 @@ export function speechText(parent,text) {
 // The text controls remain usable without WebGL, including while an import
 // is pending. No renderer module or context is requested until a direct click.
 function graphics(parent,listen,live,move) {
+  const workOnly=!move
   const tools=add(parent,'div','research-graphics')
   const toggle=add(tools,'button','research-3d','3D 켜기')
   toggle.setAttribute('aria-controls','research-view')
@@ -236,20 +237,24 @@ function graphics(parent,listen,live,move) {
     wide.hidden=table.hidden=view.hidden=caption.hidden=true
     toggle.setAttribute('aria-expanded','false')
     toggle.textContent=error?'3D 재시도':'3D 켜기'
-    status.textContent=error?'3D를 열 수 없습니다. 아래에서 담당자를 선택하거나 기록을 재생할 수 있습니다.':''
+    status.textContent=!error?'':workOnly?'3D를 열 수 없습니다. 아래에서 담당자별 상태를 확인하세요.':
+      '3D를 열 수 없습니다. 아래에서 담당자를 선택하거나 기록을 재생할 수 있습니다.'
   }
   function update(next) {
     frame=next
     if (!viewer || !live()) return
-    const {speaker,target,playing,index,total,phase,speakerState,citation,ballot,saved}=frame
-    const who=target==='OWNER'?'사용자':target
     caption.replaceChildren()
-    add(caption,'b',null,'선택 · '+speaker+(who?' → '+who:''))
-    add(caption,'small',null,frame.recordRole+' · '+speakerState+' · '+zones.get(speaker))
-    add(caption,'small',null,citation)
-    if (ballot) add(caption,'small',null,ballot)
-    add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
-    add(caption,'small',null,saved)
+    if (workOnly) add(caption,'b',null,'저장 전 · 첫 분석')
+    else {
+      const {speaker,target,playing,index,total,phase,speakerState,citation,ballot,saved}=frame
+      const who=target==='OWNER'?'사용자':target
+      add(caption,'b',null,'선택 · '+speaker+(who?' → '+who:''))
+      add(caption,'small',null,frame.recordRole+' · '+speakerState+' · '+zones.get(speaker))
+      add(caption,'small',null,citation)
+      if (ballot) add(caption,'small',null,ballot)
+      add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
+      add(caption,'small',null,saved)
+    }
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
       add(work,'span',null,'책상 표시')
@@ -272,7 +277,7 @@ function graphics(parent,listen,live,move) {
     const current=()=>attempt===epoch && live()
     loading=true
     toggle.textContent='3D 취소'
-    status.textContent='3D 회의실을 불러오는 중입니다.'
+    status.textContent=workOnly?'3D 업무 공간을 불러오는 중입니다.':'3D 회의실을 불러오는 중입니다.'
     try {
       const [{createResearchOffice},{stations}]=await Promise.all([
         import('./research-office.js'),import('./research-layout.js')
@@ -282,7 +287,8 @@ function graphics(parent,listen,live,move) {
       check(roles.every(name=>text(zones.get(name))))
       view.hidden=false
       const instance=createResearchOffice(view,{
-        onSelect(name){if (current() && roles.includes(name)) move(roles.indexOf(name))},
+        workOnly,
+        onSelect(name){if (current() && move && roles.includes(name)) move(roles.indexOf(name))},
         onError(){if (current()) close(true)}
       })
       // A factory may report context loss before it returns its handle.
@@ -293,7 +299,8 @@ function graphics(parent,listen,live,move) {
       toggle.textContent='3D 끄기'
       toggle.setAttribute('aria-expanded','true')
       status.textContent=''
-      wide.hidden=table.hidden=caption.hidden=false
+      wide.hidden=table.hidden=workOnly
+      caption.hidden=false
       update(frame)
       focus(false)
     } catch {
@@ -317,7 +324,86 @@ export function createResearchFloor(root,options={}) {
     current=null
     old.dispose()
   }
+  function protect(active,signal) {
+    document.addEventListener('visibilitychange',()=>{if (document.hidden) clear()},{signal})
+    window.addEventListener('pagehide',clear,{signal})
+    if (window.MutationObserver) {
+      const hidden=new MutationObserver(()=>{if (current===active && root.closest('[hidden]')) clear()})
+      for (let node=root;node;node=node.parentElement) hidden.observe(node,{attributes:true,attributeFilter:['hidden']})
+      signal.addEventListener('abort',()=>hidden.disconnect(),{once:true})
+    }
+  }
+  // Before the first commit there is no recording or speaker. Only a
+  // validated watch receipt may light the desks. Never start playback here.
+  function showWork(info,canRender=false) {
+    if (current?.scene) return false
+    const next=workState(info)
+    if (!next || info.action!=='research' || document.hidden || root.closest('[hidden]')) {
+      clear()
+      return false
+    }
+    if (current && current.canRender===canRender) {
+      current.setWork(next)
+      return true
+    }
+    clear()
+    const controller=new AbortController()
+    const panel=add(root,'details','research-live')
+    add(panel,'summary','research-live-title','저장 전 · 첫 분석')
+    const body=add(panel,'div','research-live-body')
+    let state=next, office=null, controls=null, refresh=null
+    const active={canRender,dispose,setWork}
+    current=active
+    const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
+    function setWork(value) {
+      if (state.key===value.key) return
+      state=value
+      if (live()) refresh?.()
+    }
+    function hide() {
+      controls?.abort()
+      office?.dispose()
+      controls=office=refresh=null
+      body.replaceChildren()
+    }
+    function dispose() {
+      controller.abort()
+      hide()
+      panel.remove()
+    }
+    function mount() {
+      if (!live()) return hide()
+      if (controls) return
+      controls=new AbortController()
+      const listen=(node,type,handler)=>node.addEventListener(type,event=>{
+        if (event.isTrusted && live()) handler()
+      },{signal:controls.signal})
+      const label=add(body,'small','floor-work')
+      if (canRender) office=graphics(body,listen,live)
+      else add(body,'small','floor-text-only','3D 없이도 담당자별 분석 상태를 확인할 수 있습니다.')
+      const seats=add(body,'div','floor-agents')
+      const cards=roles.map(name=>{
+        const card=add(seats,'div')
+        card.dataset.agent=name
+        add(card,'b',null,name)
+        return add(card,'small')
+      })
+      refresh=()=>{
+        label.textContent=state.text
+        cards.forEach((value,i)=>{
+          value.parentElement.dataset.work=state.codes[i]
+          value.textContent=workLabels[state.codes[i]]
+        })
+        office?.update({workers:state.workers,work:state.text})
+      }
+      refresh()
+    }
+    panel.addEventListener('toggle',mount,{signal:controller.signal})
+    protect(active,controller.signal)
+    return true
+  }
   function show(scene,team,version,canRender=false) {
+    if (current && !current.scene) clear()
     let steps
     try {steps=timeline(scene,team,version)}
     catch {clear();return false}
@@ -681,20 +767,16 @@ export function createResearchFloor(root,options={}) {
       if (continuation?.graphics) office?.open()
       continuation=null
     }
-    const lifecycle={signal:controller.signal}
-    panel.addEventListener('toggle',mount,lifecycle)
-    document.addEventListener('visibilitychange',()=>{if (document.hidden) clear()},lifecycle)
-    window.addEventListener('pagehide',clear,lifecycle)
-    if (window.MutationObserver) {
-      const hidden=new MutationObserver(()=>{if (current===active && root.closest('[hidden]')) clear()})
-      for (let node=root;node;node=node.parentElement) hidden.observe(node,{attributes:true,attributeFilter:['hidden']})
-      controller.signal.addEventListener('abort',()=>hidden.disconnect(),{once:true})
-    }
+    panel.addEventListener('toggle',mount,{signal:controller.signal})
+    protect(active,controller.signal)
     if (continuation) {
       panel.open=true
       mount()
     }
     return true
   }
-  return {show,clear,activity(info){current?.setWork(workState(info))}}
+  return {show,showWork,clear,activity(info){
+    if (current?.scene) current.setWork(workState(info))
+    else if (current) showWork(info,current.canRender)
+  }}
 }

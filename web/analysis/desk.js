@@ -1119,6 +1119,21 @@ function answerText(parent,reply) {
     return
   }
   const paragraph=speechText(parent,body)
+  // Keep the stored answer byte-for-byte searchable. Separate only the
+  // seven original ballot sentences, never infer a missing result.
+  if (reply.agent==='MEMORY' && body.includes('7인 제출 #')) {
+    const items=[...body.matchAll(/ ([A-Z]+)(?:\(최종 판단\))? · [^.]+ · 방향 (?:일치|불일치|평가 제외)\./g)]
+    if (items.length===names.length && items.every((m,i)=>m[1]===names[i])) {
+      paragraph.replaceChildren()
+      let offset=0
+      for (const item of items) {
+        paragraph.append(body.slice(offset,item.index))
+        add(paragraph,'span',item[0],'answer-ballot')
+        offset=item.index+item[0].length
+      }
+      paragraph.append(body.slice(offset))
+    }
+  }
   if (reply.verification==='MATCH') verifiedMetrics(paragraph)
   add(parent,'small','참조 의견 · '+reply.reference.slice(0,12))
 }
@@ -1442,21 +1457,35 @@ export function createDesk({time,decision,refresh}) {
     agenda:team=>agendaFor(team)?.map(({purpose,agent,status,reference})=>
       ({label:purposes[purpose][0],agent,status,reference}))
   })
-  let roomOwner=null, roomExpiry=null
+  let roomOwner=null, roomExpiry=null, firstWorkJournal=null
   function hideRoom() {
     room.clear()
     roomOwner=roomExpiry=null
     floorRoot.replaceChildren()
     floorRoot.hidden=true
+    if (firstWorkJournal) $('team-purpose-picker').before(floorRoot)
+    firstWorkJournal=null
   }
-  function drawRoom() {
-    if (tab!=='team' || !journal?.team || document.hidden || !dialog.open || !journal.owner ||
+  function drawRoom(info=null) {
+    if (tab!=='team' || !journal?.owner || document.hidden || !dialog.open ||
         !Number.isFinite(journal.session_expires) || !(journal.session_remaining_ms>0)) return hideRoom()
+    if (firstWorkJournal && (firstWorkJournal!==journal || journal.team)) hideRoom()
+    // A redraw cannot start a preview or refresh its deadline. Only watch can.
+    if (!journal.team && !info) {
+      if (!firstWorkJournal) hideRoom()
+      return
+    }
     // The open-room preference belongs only to this authenticated visit.
     if (roomOwner!==journal.owner || roomExpiry!==journal.session_expires || !floorRoot.firstElementChild) hideRoom()
     roomOwner=journal.owner
     roomExpiry=journal.session_expires
     floorRoot.hidden=false
+    if (!journal.team) {
+      if (!firstWorkJournal) work.after(floorRoot)
+      firstWorkJournal=journal
+      if (!room.showWork(info,data.office===true)) hideRoom()
+      return
+    }
     if (!journal.scene || journal.scene_error || !room.show(journal.scene,journal.team,journal.version,data.office===true)) {
       room.clear()
       floorRoot.textContent='저장된 회의와 재생 정보를 대조할 수 없습니다. 아래 회의록을 확인하거나 데스크를 다시 여세요.'
@@ -3314,7 +3343,8 @@ export function createDesk({time,decision,refresh}) {
         work.hidden=true
         $('work-title').textContent=$('work-progress').textContent=''
         workRoles.replaceChildren()
-        room.activity(null)
+        if (firstWorkJournal) hideRoom()
+        else room.activity(null)
       }
       return
     }
@@ -3340,7 +3370,8 @@ export function createDesk({time,decision,refresh}) {
     work.hidden=false
     // A suspended or lost request must not leave a stale "running" status.
     workExpiry=setTimeout(()=>showWork(null),2500)
-    room.activity(info)
+    if (journal.team) room.activity(info)
+    else drawRoom(info)
     if (first && op?.observing && !study()) work.scrollIntoView({block:'nearest'})
   }
   const sync=$('team-sync'), syncStatus=$('team-sync-status'), syncCheck=$('team-sync-check')

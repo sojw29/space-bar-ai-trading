@@ -1,4 +1,4 @@
-// Optional rendering of a validated, private recording. Never reads the public
+// Optional rendering of validated work states or a private recording. Never reads the public
 // market view, advances a meeting, requests data or persists selected records.
 import * as THREE from '/three/three.module.min.js'
 import {stations, pose, validateRoster, room, chair} from './research-layout.js'
@@ -9,6 +9,7 @@ const palette=[0x51e7c7,0x68adff,0x788eff,0x63c8e3,0xd1a1ff,
   0x55bbed,0x9d98ff,0xa5d27e,0xffaf88]
 const active=0x63ffe0, destination=0xffc17d
 const phaseLabel={PUBLISHED:'의견 제출',REVIEWED:'검토 완료',PAUSED:'정지',FINISHED:'종료'}
+const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277}
 const TWO_PI=2*Math.PI
 
 function structure(scene) {
@@ -79,7 +80,6 @@ function structure(scene) {
 // Fixed to each desk, independent of a recorded speaker's seat or pose.
 // A single instanced mesh is hidden when no calculation is being observed.
 function deskLights(scene) {
-  const colors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277}
   const strip=new THREE.InstancedMesh(new THREE.BoxGeometry(1.32,.12,.19),
     new THREE.MeshBasicMaterial(),stations.length)
   const part=new THREE.Object3D(), color=new THREE.Color()
@@ -94,12 +94,12 @@ function deskLights(scene) {
   return workers=>{
     strip.visible=!!workers
     if (!workers) return
-    stations.forEach(({name},i)=>strip.setColorAt(i,color.setHex(colors[workers[name]])))
+    stations.forEach(({name},i)=>strip.setColorAt(i,color.setHex(workColors[workers[name]])))
     strip.instanceColor.needsUpdate=true
   }
 }
 
-function monitor(scene) {
+function monitor(scene,workOnly) {
   const image=document.createElement('canvas')
   image.width=768
   image.height=512
@@ -116,6 +116,18 @@ function monitor(scene) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
+  if (workOnly) return ({workers})=>{
+    const codes=Object.values(workers)
+    const count=state=>codes.filter(code=>code===state).length
+    ctx.fillStyle='#091827'
+    ctx.fillRect(0,0,image.width,image.height)
+    text('저장 전 · 첫 분석','#ffe394',60,84)
+    text('분석 중 '+count('RUNNING')+'명','#58ffb8',93,214)
+    text('대기 '+count('WAITING')+'명','#dbe8fb',62,318)
+    text('계산 종료 '+count('RETURNED')+'명','#84c8ff',52,402)
+    text('계산 오류 '+count('ERROR')+'명',count('ERROR')?'#ff8277':'#9bbde2',48,474)
+    map.needsUpdate=true
+  }
   return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work})=>{
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
@@ -142,7 +154,7 @@ function monitor(scene) {
   }
 }
 
-export function createResearchOffice(root,{onSelect,onError}) {
+export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'low-power'})
   const canvas=renderer.domElement
   const scene=new THREE.Scene(), camera=new THREE.OrthographicCamera(-10,10,10,-10,.1,100)
@@ -246,7 +258,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
       const {phase,speaker,target}=current
       // Movement illustrates a recorded transition. Paused records never
       // advance. A finished session returns to desks, including after reload.
-      const goal=phase==='FINISHED'?0:1
+      const goal=workOnly || phase==='FINISHED'?0:1
       const delta=goal-progress
       const elapsed=Math.max(0,now-last)
       const instant=reduced.matches || phase==='PAUSED'
@@ -283,7 +295,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
   try {
     structure(scene)
     lights=deskLights(scene)
-    paint=monitor(scene)
+    paint=monitor(scene,workOnly)
     const shape=new THREE.RingGeometry(.51,.59,36)
     for(const [i,{name}] of stations.entries()) {
       const person=createAvatar(THREE,palette[i])
@@ -293,7 +305,7 @@ export function createResearchOffice(root,{onSelect,onError}) {
       people.set(name,{person,ring,yaw:0})
     }
     canvas.addEventListener('webglcontextlost',fail)
-    canvas.addEventListener('click',select)
+    if (!workOnly) canvas.addEventListener('click',select)
     observer.observe(root)
     visibility?.observe(root)
     resize()
@@ -307,6 +319,16 @@ export function createResearchOffice(root,{onSelect,onError}) {
     update(frame) {
       if (stopped) return
       try {
+        if (workOnly) {
+          validateRoster(Object.keys(frame.workers))
+          if (!Object.values(frame.workers).every(code=>Object.hasOwn(workColors,code))) throw Error()
+          // No chair, ballot, price or recorded movement exists yet.
+          current={workers:frame.workers}
+          lights(current.workers)
+          paint(current)
+          schedule()
+          return
+        }
         validateRoster(frame.agents.map(a=>a.agent))
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can

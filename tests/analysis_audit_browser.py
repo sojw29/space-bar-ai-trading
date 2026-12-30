@@ -811,6 +811,14 @@ def exercise(browser, mobile, folder, capture=None):
             expect(q("#brief-question")).to_have_value("7인 제출 #2에서 누가 맞았어?")
             expect(q("#brief-send")).to_be_enabled()
             assert len(DeskStore(accounts).journal.read(session, account["id"])) == 5
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "brief") as second:
+                q("#brief-send").tap()
+            response = second.value.json()
+            assert response["version"] == 6 and response["paper"] == current["paper"]
+            original = response["dialogue"]["items"][-1]["replies"][0]
+            expect(answer.locator(".answer-ballot")).to_have_count(7)
+            assert answer.locator("p").text_content() == original["answer"].removesuffix(" 의견 ID "+original["reference"])
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 

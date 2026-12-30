@@ -161,6 +161,7 @@
 #brief-items .answer-metric abbr::before{content:attr(title);display:block;font-size:13px;color:#eff7ff}
 #brief-items .brief-answer .MATCH{color:var(--signal)}
 #brief-items .brief-answer .MISMATCH,#brief-items .brief-answer .UNAVAILABLE{color:#ffce87}
+#research-desk .answer-ballot{display:block;border-left:2px solid #54799b;margin:5px 0;padding-left:8px;color:#e6f1ff;word-break:keep-all;overflow-wrap:anywhere}
 #research-desk .answer-amount{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 #desk-team .brief-role{margin-bottom:10px;width:100%;color:var(--signal)}
 #desk-meta #team-round{color:var(--signal)}

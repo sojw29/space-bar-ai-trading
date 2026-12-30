@@ -1,4 +1,5 @@
 """Optional private WebGL replay with the same authenticated API as the desk."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -143,6 +144,24 @@ def check_watch(page, base, saved, mobile):
         page.remove_listener("request", record)
 
 
+@contextmanager
+def hold_workers():
+    # Keep the first four real jobs at the calculator boundary until the
+    # browser observes them. Never substitute opinions or worker states.
+    release=Event()
+
+    def gated(observation):
+        if not release.wait(18):
+            raise TimeoutError
+        return isolated(observation)
+
+    with patch("agents.analysis_team.isolated",new=gated):
+        try:
+            yield
+        finally:
+            release.set()
+
+
 def exercise(browser, base, samples, mobile, capture):
     width, height = (390,844) if mobile else (1320,960)
     page = browser.new_page(viewport=dict(width=width,height=height),has_touch=True,
@@ -164,10 +183,15 @@ def exercise(browser, base, samples, mobile, capture):
         q("#ballots [data-inspect=COMMANDER]").tap()
         q("#desk-tabs [value=team]").tap()
 
-    def command(button,action,phase):
+    def command(button,action,phase,while_running=None):
         with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                   r.request.post_data_json["action"]==action,timeout=32000) as response:
-            q(button).tap()
+            if while_running:
+                with hold_workers():
+                    q(button).tap()
+                    while_running()
+            else:
+                q(button).tap()
         assert response.value.ok
         submitted=response.value.request.post_data_json
         if action=="research":
@@ -199,6 +223,53 @@ def exercise(browser, base, samples, mobile, capture):
 
     purpose, agenda = q("#team-purpose"), q("#team-agenda")
     reviewers = q("#team-focus")
+    canvas=q("#research-view canvas")
+    first_canvas=None
+
+    def first_work():
+        nonlocal first_canvas
+        expect(q("#team-work [data-state=RUNNING]")).to_have_count(4,timeout=10000)
+        expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
+        expect(q("#research-live-title")).to_contain_text("저장 전 · 첫 분석")
+        expect(q("#research-live")).to_have_js_property("open",False)
+        assert not scripts
+        q("#research-live-title").tap()
+        expect(q("#floor-work")).to_contain_text("저장 전 · 새 분석")
+        seats=q("#research-live #floor-agents [data-agent][data-work]")
+        expect(seats).to_have_count(15)
+        expect(q("#floor-agents button,#research-floor,#floor-turn,#floor-index,#floor-votes,"
+                 "#floor-follow,#desk-team,#team-round")).to_have_count(0)
+        expect(q("#team-session")).to_be_hidden()
+        expect(q("#desk-review")).to_be_disabled()
+        expect(canvas).to_have_count(0)
+        assert not scripts
+        if not mobile:
+            q("#research-3d").tap()
+            expect(canvas).to_be_visible()
+            expect(q("#research-caption")).to_contain_text("저장 전 · 첫 분석")
+            expect(q("#research-work")).to_contain_text("저장 전 · 새 분석")
+            expect(q("#research-work [data-work]")).to_have_count(4)
+            expect(q("#research-wide")).to_be_hidden()
+            expect(q("#research-table")).to_be_hidden()
+            assert scripts
+            first_canvas=canvas.element_handle()
+        # The second poll must still describe the unpublished first round.
+        with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                  r.request.post_data_json["action"]=="watch",timeout=6000) as poll:
+            screenshot("first-workers","#research-live" if mobile else "#research-graphics")
+        head=poll.value.json()
+        assert poll.value.ok and head["version"]==0 and head["paper_only"] and not head["orders_enabled"]
+        activity=head["activity"]
+        assert set(activity)=={"action","source","close_ms","roles"} and activity["action"]=="research"
+        assert not {"team","scene","opinions","votes","events"}.intersection(head)
+        roles=activity["roles"]
+        assert len(roles)==15 and list(roles.values()).count("RUNNING")==4 and list(roles.values()).count("WAITING")==11
+        assert dict(seats.evaluate_all("ns=>ns.map(n=>[n.dataset.agent,n.dataset.work])"))==roles
+        if mobile:
+            assert not scripts
+            expect(canvas).to_have_count(0)
+        else:
+            assert first_canvas.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
 
     def check_reviewers(team):
         opinions={op["agent"]:op["opinion_id"] for op in team["opinions"]}
@@ -297,8 +368,16 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#desk-notice")).to_contain_text("아직 소집하지 않았습니다")
     expect(q("#desk-research")).to_be_focused()
     purpose.select_option("STRATEGY")
-    first=command("#desk-research","research","PUBLISHED")
+    expect(q("#private-floor")).to_be_empty()
+    first=command("#desk-research","research","PUBLISHED",first_work)
     assert first["version"]==1
+    assert all(o["status"]!="ERROR" for o in first["team"]["opinions"])
+    expect(q("#team-work")).to_be_hidden()
+    expect(q("#research-live,#team-work [data-agent],#research-work,#research-view canvas")).to_have_count(0)
+    expect(q("#research-floor")).to_have_js_property("open",False)
+    if not mobile:
+        assert not first_canvas.evaluate("n=>n.isConnected")
+    loaded=scripts.copy()
     focus,=first["team"]["agenda"]
     assert set(focus)=={"purpose","agent","reference","status","lines"}
     assert focus["purpose"]==focus["agent"]=="STRATEGY"
@@ -322,7 +401,8 @@ def exercise(browser, base, samples, mobile, capture):
     participation(first)
     assert q("#floor-agents button").evaluate_all(
         "seats=>seats.every(b=>b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)")
-    assert not scripts
+    assert scripts==loaded and (not scripts)==mobile
+    expect(canvas).to_have_count(0)
     # The team label is shorter than the analyst picker. In landscape the
     # close button must not steal touches from the rightmost tab.
     for w,h in [(844,390),(568,320),(320,568),(width,height)]:
@@ -338,7 +418,6 @@ def exercise(browser, base, samples, mobile, capture):
                 dialog.scrollWidth<=dialog.clientWidth && body.scrollWidth<=body.clientWidth &&
                 body.clientHeight>100
         }"""),(w,h)
-    canvas=q("#research-view canvas")
     if not mobile:
         q("#research-3d").tap()
         expect(canvas).to_be_visible()
@@ -565,41 +644,31 @@ def exercise(browser, base, samples, mobile, capture):
         q("#research-3d").tap()
         expect(canvas).to_be_visible()
         original=canvas.element_handle()
-    # Hold the first worker calls at the boundary so a fast machine cannot
-    # finish before watch. The real isolated calculators still produce all
-    # opinions. Only the previous publication can be read during this time.
-    release=Event()
-    def gated(observation):
-        if not release.wait(18):
-            raise TimeoutError
-        return isolated(observation)
-
-    with patch("agents.analysis_team.isolated", new=gated):
-        with page.expect_response(lambda r:r.url.endswith("/api/desk") and
-                                  r.request.post_data_json["action"]=="research",timeout=32000) as posted:
+    # With a previous publication, only that publication can be read.
+    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="research",timeout=32000) as posted:
+        with hold_workers():
             q("#desk-research").tap()
-            try:
-                expect(q("#team-work [data-state=RUNNING]")).to_have_count(4,timeout=10000)
-                expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
-                expect(q("#floor-work")).to_contain_text("저장 전")
-                expect(q("#floor-agents [data-work=RUNNING]")).to_have_count(4)
-                expect(q("#floor-agents [data-work=WAITING]")).to_have_count(11)
-                expect(q("#floor-recent")).to_contain_text("회의 종료")
-                expect(q("#floor-round")).to_contain_text(f'기록 #{first["team"]["seq"]}')
-                expect(q("#floor-turn")).to_contain_text(first["team"]["opinions"][0]["summary"])
-                if not mobile:
-                    assert original.evaluate("n=>n.isConnected")
-                    expect(q("#research-work")).to_contain_text("ATLAS 분석 중")
-                    expect(q("#research-work [data-work]")).to_have_count(4)
-                    screenshot("workers","#research-graphics")
-                else:
-                    assert not scripts
-                    screenshot("workers","#team-work")
-            finally:
-                release.set()
-        assert posted.value.ok and all(o["status"]!="ERROR" for o in posted.value.json()["team"]["opinions"])
-        assert "purpose" not in posted.value.request.post_data_json
-        assert "agenda" not in posted.value.json()["team"]
+            expect(q("#team-work [data-state=RUNNING]")).to_have_count(4,timeout=10000)
+            expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
+            expect(q("#research-live")).to_have_count(0)
+            expect(q("#floor-work")).to_contain_text("저장 전")
+            expect(q("#floor-agents [data-work=RUNNING]")).to_have_count(4)
+            expect(q("#floor-agents [data-work=WAITING]")).to_have_count(11)
+            expect(q("#floor-recent")).to_contain_text("회의 종료")
+            expect(q("#floor-round")).to_contain_text(f'기록 #{first["team"]["seq"]}')
+            expect(q("#floor-turn")).to_contain_text(first["team"]["opinions"][0]["summary"])
+            if not mobile:
+                assert original.evaluate("n=>n.isConnected")
+                expect(q("#research-work")).to_contain_text("ATLAS 분석 중")
+                expect(q("#research-work [data-work]")).to_have_count(4)
+                screenshot("workers","#research-graphics")
+            else:
+                assert not scripts
+                screenshot("workers","#team-work")
+    assert posted.value.ok and all(o["status"]!="ERROR" for o in posted.value.json()["team"]["opinions"])
+    assert "purpose" not in posted.value.request.post_data_json
+    assert "agenda" not in posted.value.json()["team"]
     expect(q("#team-work")).to_be_hidden()
     expect(agenda).to_be_hidden()
     expect(agenda).to_be_empty()
