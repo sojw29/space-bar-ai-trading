@@ -63,7 +63,7 @@ export function validCommitteeRows(doc,version,before=null) {
 
 // Same cap as analysis_team_store, including the emergency reserve.
 const maxEvents=1017, maxBytes=2*1024*1024
-function validLibrary(doc) {
+export function validLibrary(doc) {
   if (!exact(doc,['format','source','symbol','interval_ms','paper_only','orders_enabled','used_for_book','archive','details']) ||
       doc.format!=='SPACE_BAR_LIBRARY_V1' || doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' ||
       doc.interval_ms!==300000 || doc.paper_only!==true || doc.orders_enabled!==false || doc.used_for_book!==false ||
@@ -124,6 +124,13 @@ export async function readLibrary(file) {
       typeof data.sha256!=='string' || !/^[0-9a-f]{64}$/.test(data.sha256) ||
       !data.document?.archive?.items?.length || await encodeLibrary(data.document)!==text) throw Error()
   return data.document
+}
+
+export function libraryGrade(row,opinion) {
+  // Compare only with the REVIEW window. A WAIT is never a failed forecast.
+  if (opinion.status!=='OBSERVED' || opinion.direction==='WAIT' || !row.assessment) return null
+  const change=row.closing/row.opening-1
+  return opinion.direction==='LONG'?change>0:change<0
 }
 
 export function archiveState(row,asof) {

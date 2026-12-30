@@ -462,6 +462,14 @@
             <option value="all">전체 목적</option>
             <option value="unassigned">목적 미지정</option>
           </select>
+          <button id="recall-ballots" type="button" aria-controls="recall-comparison" disabled>당시 담당자 의견 비교</button>
+          <div id="recall-comparison" hidden>
+            <label for="recall-role">보관함에서 비교할 담당자</label>
+            <select id="recall-role" aria-controls="recall-items" autocomplete="off" disabled>
+              <option value="">담당자 선택</option>
+            </select>
+            <small>마감 직전의 보관 기록만 비교합니다. 당시 분석에 포함된 기억은 바뀌지 않습니다.</small>
+          </div>
           <p id="recall-count" role="status"></p>
           <ol id="recall-items"></ol>
           <div id="recall-nav" hidden>

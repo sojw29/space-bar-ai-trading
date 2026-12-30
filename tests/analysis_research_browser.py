@@ -476,6 +476,10 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#floor-phase")).to_contain_text("회의 종료")
     expect(canvas).to_have_count(0)
     latest_answer(following)
+    follow=q("#floor-follow")
+    expect(follow).not_to_be_checked()
+    follow.tap()
+    expect(follow).to_be_checked()
     purpose.select_option("LOSS")
     page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))")
     expect(q("#private-floor")).to_be_empty()
@@ -555,6 +559,7 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#research-floor")).to_have_count(1)
     expect(q("#private-floor")).not_to_contain_text("대조할 수 없습니다")
     q("#research-floor>summary").tap()
+    expect(follow).not_to_be_checked()
     if not mobile:
         q("#research-3d").tap()
         expect(canvas).to_be_visible()
@@ -603,6 +608,79 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#floor-phase")).to_contain_text("의견 제출 완료")
     expect(q("#research-floor")).to_have_js_property("open",False)
     expect(canvas).to_have_count(0)
+    # Follow an actual publication by another client. The previous publication
+    # and its playback cursor must disappear even with the same candle and clock.
+    q("#research-floor>summary").tap()
+    expect(follow).not_to_be_checked()
+    if mobile:
+        resize(page,dict(width=320,height=568))
+    else:
+        q("#research-3d").tap()
+        expect(canvas).to_be_visible()
+        old_canvas=canvas.element_handle()
+    before=posted.value.json()
+    old_card=q("#floor-turn").element_handle()
+    actions=[]
+    def record(request):
+        if request.url==base+"/api/desk":
+            actions.append(request.post_data_json["action"])
+    page.on("request",record)
+    try:
+        follow.tap()
+        expect(follow).to_be_checked()
+        q("#floor-index").select_option(index=2)
+        q("#floor-play").tap()
+        expect(q("#floor-play")).to_have_text("재생 멈춤")
+        with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                  r.request.post_data_json["action"]=="view") as updated:
+            response=page.context.request.post(base+"/api/desk",headers={"Origin":base},data=dict(
+                posted.value.request.post_data_json,expected=before["version"],request_id=os.urandom(16).hex()))
+            assert response.ok
+            after=response.json()
+            assert after["team"]["seq"]==before["version"]+1
+            assert after["scene"]["entries"][0]["created_ms"]==before["scene"]["entries"][0]["created_ms"]
+        assert updated.value.ok and updated.value.json()["scene"]==after["scene"]
+        expect(q("#floor-round")).to_contain_text(f'기록 #{after["team"]["seq"]}')
+        assert not old_card.evaluate("n=>n.isConnected")
+        expect(follow).to_be_checked()
+        expect(q("#floor-index")).to_have_value("0")
+        expect(q("#floor-play")).to_have_text("기록 재생")
+        expect(q("#floor-turn p")).to_have_text(after["team"]["opinions"][0]["summary"])
+        expect(q("#floor-reference")).to_contain_text(after["team"]["opinions"][0]["opinion_id"][:12])
+        expect(q("#floor-work")).to_be_hidden()
+        if mobile:
+            assert not scripts
+            expect(canvas).to_have_count(0)
+        else:
+            expect(canvas).to_have_count(1)
+            expect(canvas).to_be_visible()
+            assert not old_canvas.evaluate("n=>n.isConnected")
+            expect(q("#research-caption")).to_contain_text(f'최근 저장 #{after["team"]["seq"]}')
+        screenshot("follow","#floor-follow-label")
+        assert set(actions)=={"watch","view"} and actions.count("view")==1
+    finally:
+        page.remove_listener("request",record)
+    # Closing the room revokes follow and any permission to restore graphics.
+    q("#research-floor>summary").tap()
+    expect(follow).to_have_count(0)
+    expect(canvas).to_have_count(0)
+    q("#research-floor>summary").tap()
+    expect(follow).not_to_be_checked()
+    expect(canvas).to_have_count(0)
+    follow.tap()
+    revoked=Event()
+    def changed_session(self,cookie,body):
+        result=original_handle(self,cookie,body)
+        if body["action"]=="watch":
+            result["session_expires"]+=1
+            revoked.set()
+        return result
+    with patch.object(Scheduler,"handle",new=changed_session):
+        # The normal poll can close the dialog while a manual tap is in flight.
+        expect(q("#research-desk")).not_to_be_visible(timeout=16000)
+        assert revoked.is_set()
+        expect(q("#private-floor")).to_be_empty()
+    print(width,"saved round follow / cursor reset / session clear",flush=True)
     assert not errors,errors
     print(width, 'private HTTP / 15 seats /',len(turns),'exchanges / question / pause / resume / finish / reload / clear',
           'same-ms reply / held button / citation checks / 4 workers + 11 waiting',

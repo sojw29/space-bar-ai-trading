@@ -2,7 +2,7 @@
 // models and the private journal. Only a signed-in session can write minutes.
 import {citedAnswer,createResearchFloor,speechText,workLabels,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
-  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary} from './library.js'
+  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
 
@@ -430,10 +430,14 @@ function validLibraryReport(result,journal) {
   if (!validReport(result,journal,'library') || !validCommittees(result.library?.archive,journal)) return false
   // A REVIEW has prices but deliberately no votes. Cross-check its ballot
   // against the corresponding RESEARCH or REVISE when that receipt is visible.
-  return result.library.details.every((detail,i)=>{
-    const item=result.library.archive.items[i]
+  return matchingBallots(result.library,journal)
+}
+
+function matchingBallots(library,journal) {
+  return library.details.every((detail,i)=>{
+    const item=library.archive.items[i]
     const entry=journal.audit.items.find(item=>item.seq===detail.seq)
-    if (entry?.status==='SCORED' && (entry.open!==detail.opening || entry.close!==detail.closing)) return false
+    if (item.assessment && entry?.status==='SCORED' && (entry.open!==detail.opening || entry.close!==detail.closing)) return false
     const source=journal.audit.items.find(row=>row.seq===item.initial_seq)
     if (!source) return true
     if (!canRecall(source) || source.close_ms!==item.close_ms || source.published_ms>item.created_ms) return false
@@ -445,8 +449,19 @@ function validLibraryReport(result,journal) {
 const canRecall=e=>['RESEARCH','REVISE'].includes(e.kind) && e.source==='BYBIT' &&
   ['PENDING','READY','SCORED'].includes(e.status)
 function validRecall(result,journal,round) {
-  if (!validReport(result,journal,'recall')) return false
-  const doc=result.recall
+  return validReport(result,journal,'recall') && validCutoff(result.recall,journal,round)
+}
+
+function validBallots(result,journal,round) {
+  const payload=result.recall_library
+  if (!validReport(result,journal,'recall_library') || !exact(payload,['recall','details']) ||
+      !validCutoff(payload.recall,journal,round)) return false
+  const library={format:'SPACE_BAR_LIBRARY_V1',source:'BYBIT',symbol:'BTCUSDT',interval_ms:300000,
+    paper_only:true,orders_enabled:false,used_for_book:false,archive:payload.recall.archive,details:payload.details}
+  return validLibrary(library) && matchingBallots(library,journal)
+}
+
+function validCutoff(doc,journal,round) {
   if (!exact(doc,['format','asof_ms','round_seq','cutoff_ms','regime','memory_count','included','assessed','archive']) ||
       doc.format!=='SPACE_BAR_RECALL_V1' || !Number.isSafeInteger(round) || round<1 || round>journal.version ||
       doc.round_seq!==round || !code(regimes,doc.regime) ||
@@ -1383,17 +1398,20 @@ export function createDesk({time,decision,refresh}) {
     agenda:team=>agendaFor(team)?.map(({purpose,agent,status,reference})=>
       ({label:purposes[purpose][0],agent,status,reference}))
   })
-  let roomOwner=null
+  let roomOwner=null, roomExpiry=null
   function hideRoom() {
     room.clear()
-    roomOwner=null
+    roomOwner=roomExpiry=null
     floorRoot.replaceChildren()
     floorRoot.hidden=true
   }
   function drawRoom() {
-    if (tab!=='team' || !journal?.team || document.hidden) return hideRoom()
-    if (roomOwner!==journal.owner || !floorRoot.firstElementChild) hideRoom()
+    if (tab!=='team' || !journal?.team || document.hidden || !dialog.open || !journal.owner ||
+        !Number.isFinite(journal.session_expires) || !(journal.session_remaining_ms>0)) return hideRoom()
+    // The open-room preference belongs only to this authenticated visit.
+    if (roomOwner!==journal.owner || roomExpiry!==journal.session_expires || !floorRoot.firstElementChild) hideRoom()
     roomOwner=journal.owner
+    roomExpiry=journal.session_expires
     floorRoot.hidden=false
     if (!journal.scene || journal.scene_error || !room.show(journal.scene,journal.team,journal.version,data.office===true)) {
       room.clear()
@@ -1637,10 +1655,17 @@ export function createDesk({time,decision,refresh}) {
   const recallPanel=$('recall-panel'), recallRound=$('recall-round'), recallRead=$('recall-read')
   const recallSave=$('recall-save'), recallFilter=$('recall-filter'), recallItems=$('recall-items')
   const recallStatus=$('recall-status'), recallPrev=$('recall-prev'), recallNext=$('recall-next')
+  const recallBallots=$('recall-ballots'), recallRole=$('recall-role'), comparisonBox=$('recall-comparison')
+  for (const name of researchers) add(recallRole,'option',name).value=name
+  let ballots=null
   const recallSize=10
   let recallData=null, recallPage=0, recallTask=null, recallEditing=false
   function recallNotice(message='',retry=false) {
     recallData=null
+    ballots=null
+    recallRole.value=''
+    comparisonBox.hidden=true
+    recallBallots.hidden=false
     recallPage=0
     recallStatus.textContent=message
     recallStatus.toggleAttribute('data-error',retry)
@@ -1738,10 +1763,20 @@ export function createDesk({time,decision,refresh}) {
         {maximumSignificantDigits:4,signDisplay:'exceptZero'})+'%')
       add(li,'small',recallScore(doc,r))
       if (a) add(li,'small','평가 #'+a.audit_seq+' · '+shortReport(a.recorded_ms))
+      const ballot=ballots?.get(r.seq)
+      const opinion=ballot?.opinions.find(row=>row.agent===recallRole.value)
+      if (opinion) {
+        const grade=libraryGrade({...ballot,assessment:a},opinion)
+        const prediction=opinion.status==='OBSERVED'?decision[opinion.direction]:'판단 보류'
+        const label=!a?'당시 평가 없음':grade===null?'비교 제외':grade?'방향 일치':'방향 불일치'
+        add(li,'b',opinion.agent+' · '+prediction+' · '+label,'recall-opinion')
+        add(li,'small','최종 검토 근거 #'+r.initial_seq+' · '+findings[opinion.status])
+        if (a) add(li,'small','시가 '+ballot.opening+' → 종가 '+ballot.closing+' USDT')
+      }
       recallPrediction(li,doc,r)
     }
   }
-  function showRecall(doc,version,download,filter,purpose,index) {
+  function showRecall(doc,version,download,filter,purpose,index,details=null) {
     recallData=doc
     const count=doc.archive.items.length
     recallStatus.textContent='분석 #'+doc.round_seq+' · '+regimes[doc.regime]+' · 종료 회의 '+count+'건'
@@ -1750,6 +1785,11 @@ export function createDesk({time,decision,refresh}) {
     if (!count) {
       add(recallStatus,'small',doc.archive.total?'당시 기준으로 검토와 종료가 모두 확인된 회의가 없습니다.':'이 분석 이전에 시작한 회의가 없습니다.')
       return
+    }
+    if (details) {
+      ballots=new Map(details.map(row=>[row.seq,row]))
+      recallBallots.hidden=true
+      comparisonBox.hidden=false
     }
     $('recall-result').hidden=false
     recallFilter.value=filter
@@ -1778,14 +1818,15 @@ export function createDesk({time,decision,refresh}) {
   async function browseRecall(event) {
     if (!recallData || archiveTask || !archiveAllowed() || event.currentTarget.disabled) return
     const doc=recallData, index=recallPage, filter=recallFilter.value, button=event.currentTarget
-    const purpose=recallPurpose.value, filtering=button===recallFilter || button===recallPurpose
+    const purpose=recallPurpose.value, role=recallRole.value
+    const choosing=button===recallRole, filtering=button===recallFilter || button===recallPurpose || choosing
     if (!filtering && !event.isTrusted) return
     if (!await signedIn() || archiveTask || doc!==recallData || index!==recallPage ||
-        filter!==recallFilter.value || purpose!==recallPurpose.value || !archiveAllowed()) return
-    renderRecall(filtering?0:index+(button===recallPrev?-1:1))
+        filter!==recallFilter.value || purpose!==recallPurpose.value || role!==recallRole.value || !archiveAllowed()) return
+    renderRecall(choosing?index:filtering?0:index+(button===recallPrev?-1:1))
     if (!filtering) recallFilter.scrollIntoView({block:'nearest'})
   }
-  recallPurpose.onchange=recallFilter.onchange=recallPrev.onclick=recallNext.onclick=browseRecall
+  recallRole.onchange=recallPurpose.onchange=recallFilter.onchange=recallPrev.onclick=recallNext.onclick=browseRecall
   const signalBlock=(r,at,format)=>['7인 상승 의견 · 30분 방향 평가',
     r.grade==='SCORED'?'평가 #'+r.audit_seq+' · 가격 변화 '+format(r.change_pct)+'%':auditStatuses[r.grade],
     ['신호 봉 마감',at(r.signal_ms)],
@@ -1929,7 +1970,7 @@ export function createDesk({time,decision,refresh}) {
     checkButton.hidden=!fullAudit?.audit.pending
     checkButton.disabled=disabled || checkButton.hidden || !paperCurrent() || !auditDue(fullAudit.audit)
     for (const [control] of historyFilters) control.disabled=disabled || !fullAudit
-    recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
+    recallBallots.disabled=recallRole.disabled=recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
     archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=orderButton.disabled=orderExport.disabled=disabled
   }
   auditPanel.ontoggle=()=>{
@@ -3511,7 +3552,7 @@ export function createDesk({time,decision,refresh}) {
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
   for (const button of [archiveButton,libraryButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,checkButton,
-    recallRead,recallSave,outcomes.review,outcomes.download]) button.onclick=event=>{
+    recallRead,recallSave,recallBallots,outcomes.review,outcomes.download]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
   async function readReport(button,requested=null) {
@@ -3521,7 +3562,8 @@ export function createDesk({time,decision,refresh}) {
     const history=button===historyButton || button===historyExport
     const checking=button===checkButton, inspected=fullAudit
     if (checking && (!inspected || !paperCurrent())) return
-    const recall=button===recallRead || button===recallSave
+    const compareRoles=button===recallBallots
+    const recall=compareRoles || button===recallRead || button===recallSave
     const library=button===libraryButton
     const comparison=button===outcomes.review || button===outcomes.download
     const prior=comparison && outcomes.selection()
@@ -3530,22 +3572,22 @@ export function createDesk({time,decision,refresh}) {
         previousArchive.state!==archiveFilter.value || previousArchive.purpose!==archivePurpose.value ||
         (previousArchive.state==='all' && previousArchive.purpose==='all'))) return
     const download=[libraryButton,tradeExport,orderExport,historyExport,recallSave,outcomes.download,archiveFiltered].includes(button)
-    const index=download?(history?page:recall?recallPage:0):0
+    const index=history && download?page:recall && (download || compareRoles)?recallPage:0
     const choices=history && download?historySelection():null
-    const action=checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
+    const action=compareRoles?'recall_library':checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
     const notice=checking?checkNotice:orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
       trades?tradeNotice:history?historyNotice:recall?recallNotice:comparison?outcomes.notice:archiveNotice
     const verb=button===archiveButton || download?'저장':'조회'
     const current=journal, task=new AbortController()
     const request={action,owner:current.owner,expected:current.version}
-    const filter=recall && download?recallFilter.value:'all'
-    const purpose=recall && download?recallPurpose.value:'all'
+    const filter=recall && (download || compareRoles)?recallFilter.value:'all'
+    const purpose=recall && (download || compareRoles)?recallPurpose.value:'all'
     if (recall) {
       const value=recallRound.value.trim()
       const round=Number(value)
       if (!recallPanel.open) return
       if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(round) || round>current.version ||
-          (download && recallData?.round_seq!==round))
+          ((download || compareRoles) && recallData?.round_seq!==round))
         return notice('전체 감사 조회에서 15인 독립 분석이나 재분석의 기록 번호를 확인하세요.')
       request.round_seq=round
       recallEditing=false
@@ -3593,7 +3635,7 @@ export function createDesk({time,decision,refresh}) {
         return showCheck(result.audit_check)
       }
       const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validHistory:orders?validOrders:trades?validTrades:
-        recall?validRecall:validArchive
+        compareRoles?validBallots:recall?validRecall:validArchive
       const verified=validate(result,current,request.round_seq)
       if (!verified) throw Error()
       const file=library?await encodeLibrary(result.library):null
@@ -3606,6 +3648,10 @@ export function createDesk({time,decision,refresh}) {
         return notice('저장 요청 완료 · 종료 회의 '+count+'건. 다운로드한 JSON 파일을 회의 열람기에서 여세요.')
       }
       if (comparison) return outcomes.show(verified,result.outcomes.asof_ms,current.version,download,requested,prior)
+      if (compareRoles) {
+        const {recall,details}=result.recall_library
+        return showRecall(recall,current.version,false,filter,purpose,index,details)
+      }
       if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
       if (history) return showHistory(result.audit_history,download,current.version,index,choices)
       if (orders) return showOrders(result.order_review,download,current.version,requested)

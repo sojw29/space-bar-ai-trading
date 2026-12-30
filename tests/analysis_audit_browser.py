@@ -397,6 +397,26 @@ def exercise(browser, mobile, folder, capture=None):
                     assert not row["assessment"] or row["assessment"]["recorded_ms"] < cutoff
                 return doc
 
+            ballots = q("#recall-ballots")
+            chooser = q("#recall-role")
+
+            def directions(seq, original):
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "recall_library") as reply:
+                    ballots.tap()
+                response = reply.value
+                assert response.request.post_data_json == dict(action="recall_library", owner=owner,
+                                                               expected=latest, round_seq=seq)
+                assert response.ok and response.headers["cache-control"] == "no-store"
+                comparison = response.json()["recall_library"]
+                assert comparison["recall"] == original
+                assert [r["seq"] for r in comparison["details"]] == [r["seq"] for r in original["archive"]["items"]]
+                expect(chooser).to_be_visible()
+                expect(chooser.locator("option[value]:not([value=''])")).to_have_count(15)
+                expect(chooser).to_have_value("")
+                expect(ballots).to_be_hidden()
+                return comparison["details"][-1]
+
             reopen()
             # This is the whole current journal, not a frozen round's recall.
             # The open round and the unreviewed revision count as exclusions.
@@ -496,6 +516,30 @@ def exercise(browser, mobile, folder, capture=None):
             expect(q("#recall-next")).to_be_disabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("recall-assessed", status)
+            detail = directions(latest, doc)
+            expect(q("#recall-count")).to_contain_text("11건 · 2 / 2")
+            assert detail["opening"] > 0 and detail["closing"] > 0
+            select_filter("CHART", chooser)
+            opinion = rows.first.locator(".recall-opinion")
+            chart, = [row for row in detail["opinions"] if row["agent"] == "CHART"]
+            if chart["direction"] == "WAIT":
+                verdict = "비교 제외"
+            else:
+                change = detail["closing"] / detail["opening"] - 1
+                hit = change > 0 if chart["direction"] == "LONG" else change < 0
+                verdict = "방향 일치" if hit else "방향 불일치"
+            expect(opinion).to_contain_text("CHART")
+            expect(opinion).to_contain_text(verdict)
+            origin = doc["archive"]["items"][-1]["initial_seq"]
+            assert origin == new_round["team"]["seq"] and origin != revision
+            expect(rows.first).to_contain_text(f"최종 검토 근거 #{origin}")
+            expect(rows.first).to_contain_text("USDT")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("recall-ballots", chooser)
+            select_filter("SECRETARY", chooser)
+            expect(opinion).to_contain_text("SECRETARY")
+            expect(opinion).to_contain_text("비교 제외")
+            expect(opinion).not_to_contain_text("CHART")
 
             # A saved assessment can prepare a MEMORY question, but only
             # for the selected cutoff. Do not overwrite a draft or send it.
@@ -547,6 +591,32 @@ def exercise(browser, mobile, folder, capture=None):
             expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
             capture_history("recall-cutoff", status)
+            detail = directions(first, past)
+            assert detail["opening"] is None and detail["closing"] is None
+            select_filter("CHART", chooser)
+            expect(opinion).to_contain_text("당시 평가 없음")
+            expect(rows.first).not_to_contain_text("USDT")
+            expect(rows.first).not_to_contain_text("평가 #")
+            expect(q("#recall-items .recall-prediction")).to_have_count(0)
+            capture_history("recall-withheld", chooser)
+            # The latest archive already has prices. A response that reveals
+            # even just one of them at this earlier cutoff must be rejected.
+            saved_library = analysis_committee_archive.recall_library
+
+            def leaked_price(events, now, round_seq):
+                snapshot = saved_library(events, now, round_seq)
+                snapshot["details"][0]["opening"] = 123.4
+                return snapshot
+
+            assert lookup(first) == past
+            with patch.object(analysis_committee_archive, "recall_library", side_effect=leaked_price):
+                ballots.tap()
+                expect(status).to_contain_text("조회 실패")
+                expect(chooser).to_be_hidden()
+                expect(rows).to_have_count(0)
+                expect(q("#risk-stop")).to_be_enabled()
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "15 historical opinions, cutoff prices withheld, scored review, filters, tamper and paging OK")
             field.fill(str(revision))
             expect(rows).to_have_count(0)
             assert not lookup(revision)["archive"]["items"]

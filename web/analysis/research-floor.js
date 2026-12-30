@@ -257,8 +257,9 @@ function graphics(parent,listen,live,move) {
   }
   listen(wide,'click',()=>focus(false))
   listen(table,'click',()=>focus(true))
-  listen(toggle,'click',async()=>{
-    if (loading || viewer) return close()
+  listen(toggle,'click',()=>loading || viewer?close():open())
+  async function open() {
+    if (!live() || loading || viewer) return
     const attempt=++epoch
     const current=()=>attempt===epoch && live()
     loading=true
@@ -290,8 +291,9 @@ function graphics(parent,listen,live,move) {
     } catch {
       if (current()) close(true)
     }
-  })
-  return {update,cancelLoad(){if (loading) close()},dispose(){close();frame=null}}
+  }
+  return {update,open,get enabled(){return !!viewer},
+    cancelLoad(){if (loading) close()},dispose(){close();frame=null}}
 }
 
 export function createResearchFloor(root,options={}) {
@@ -312,7 +314,7 @@ export function createResearchFloor(root,options={}) {
     try {steps=timeline(scene,team,version)}
     catch {clear();return false}
     if (document.hidden || root.closest('[hidden]')) {clear();return false}
-    if (current && version<current.version) return false
+    if (current && version<current.version) {clear();return false}
     if (current && current.canRender!==canRender) clear()
     if (current && current.scene===scene && current.team===team && current.version===version) return true
     if (current && current.scene.seq===scene.seq && current.scene.frame_id===scene.frame_id) {
@@ -331,6 +333,15 @@ export function createResearchFloor(root,options={}) {
       current.replace(scene,team,version,steps)
       return true
     }
+    // A new publication must postdate the entire previously observed journal.
+    // Only display preferences may cross this boundary. Discard the old round's
+    // controls, selection, graphics, timers and unsaved worker states.
+    if (current && (scene.seq<=current.version ||
+        scene.entries[0].created_ms<current.scene.entries.at(-1).created_ms)) {
+      clear()
+      return false
+    }
+    let continuation=current?.follow()
     clear()
     let index=0
     const panel=add(root,'details','research-floor')
@@ -338,10 +349,11 @@ export function createResearchFloor(root,options={}) {
     const phaseLabel=add(summary,'span','floor-phase',phases[scene.phase])
     const body=add(panel,'div','floor-body')
     const controller=new AbortController()
-    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork}
+    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork,
+      follow(){return live() && follow?.checked?{graphics:office?.enabled===true}:null}}
     current=active
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
-    let work=null, syncWork=null
+    let work=null, syncWork=null, follow=null
     function setWork(next) {
       if (work?.key===next?.key) return
       work=next
@@ -376,6 +388,7 @@ export function createResearchFloor(root,options={}) {
     }
     function hide() {
       stop()
+      follow=continuation=null
       office?.dispose()
       office=null
       controls?.abort()
@@ -407,6 +420,14 @@ export function createResearchFloor(root,options={}) {
       add(body,'b','floor-round','기록 #'+seq+' · '+round+'차 · '+source+' BTC/USDT')
       add(body,'small',null,'기준 봉 마감 '+utc(close_ms))
       add(body,'p',null,'저장된 이번 회차 기록입니다. 서면 의견은 명단 순으로 표시하며 재생해도 실제 회의 상태는 바뀌지 않습니다.')
+      const preference=add(body,'label','floor-follow-label')
+      follow=add(preference,'input','floor-follow')
+      follow.type='checkbox'
+      follow.autocomplete='off'
+      follow.checked=!!continuation
+      follow.setAttribute('aria-describedby','floor-follow-help')
+      const description=add(preference,'span',null,'새 회차 따라보기')
+      add(description,'small','floor-follow-help','새로 저장된 회차의 첫 의견을 표시합니다. 회의실을 닫으면 해제됩니다.')
       const recent=add(body,'div','floor-recent')
       recent.setAttribute('role','status')
       recent.setAttribute('aria-atomic','true')
@@ -647,6 +668,8 @@ export function createResearchFloor(root,options={}) {
         paint()
       }
       refresh()
+      if (continuation?.graphics) office?.open()
+      continuation=null
     }
     const lifecycle={signal:controller.signal}
     panel.addEventListener('toggle',mount,lifecycle)
@@ -656,6 +679,10 @@ export function createResearchFloor(root,options={}) {
       const hidden=new MutationObserver(()=>{if (current===active && root.closest('[hidden]')) clear()})
       for (let node=root;node;node=node.parentElement) hidden.observe(node,{attributes:true,attributeFilter:['hidden']})
       controller.signal.addEventListener('abort',()=>hidden.disconnect(),{once:true})
+    }
+    if (continuation) {
+      panel.open=true
+      mount()
     }
     return true
   }

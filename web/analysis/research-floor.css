@@ -3,6 +3,10 @@
 #floor-phase{display:inline-block;color:var(--signal,#73dfc3);margin-left:4px}
 #floor-body{padding-bottom:12px}
 #research-floor small{display:block;line-height:1.5;color:var(--soft,#acbdd2)}
+#floor-follow-label{display:flex;align-items:center;gap:10px;min-height:44px;margin:8px 0;padding:6px 10px;border-radius:9px;background:#0c192b;cursor:pointer;word-break:keep-all;font-weight:600}
+#floor-follow-label small{font-weight:400}
+#floor-follow-label:has(:checked){color:var(--signal,#73dfc3)}
+#research-floor #floor-follow{flex:none;width:22px;height:22px;min-height:22px;padding:0;margin:0;accent-color:var(--signal,#73dfc3);cursor:pointer}
 #floor-recent{margin-top:8px;word-break:keep-all}
 #floor-recent b{color:#b7d5ff}
 #research-floor #floor-work:not([hidden]),#research-floor #research-work{margin-top:6px;border-left:2px solid #ffe394;padding:4px 8px;color:#ffe394;white-space:pre-line;word-break:keep-all}

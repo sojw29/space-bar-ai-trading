@@ -55,12 +55,6 @@
     const p=add(parent,'p',label+' ','meta')
     add(p,'time',stamp(ms)).dateTime=new Date(ms).toISOString()
   }
-  function grade(row,opinion) {
-    // Compare only with the REVIEW window. A WAIT is never a failed forecast.
-    if (opinion.status!=='OBSERVED' || opinion.direction==='WAIT' || !row.assessment) return null
-    const change=row.closing/row.opening-1
-    return opinion.direction==='LONG'?change>0:change<0
-  }
   function matching(opinion) {
     return ($('agent').value==='all' || $('agent').value===opinion.agent) &&
       ($('finding').value==='all' || $('finding').value===opinion.status)
@@ -77,7 +71,7 @@
     if ($('agent').value!=='all' && rows.length) {
       let hits=0, samples=0
       for (const row of rows) {
-        const hit=grade(row,row.opinions.find(matching))
+        const hit=libraryGrade(row,row.opinions.find(matching))
         if (hit!==null) samples++
         if (hit) hits++
       }
@@ -126,7 +120,7 @@
       line.dataset.agent=opinion.agent
       add(line,'b',opinion.agent)
       add(line,'span',findings[opinion.status],'basis').dataset.status=opinion.status
-      const hit=grade(row,opinion)
+      const hit=libraryGrade(row,opinion)
       add(line,'span',opinion.status==='OBSERVED'?directions[opinion.direction]:'판단 보류')
       add(line,'span',hit===null?'비교 제외':hit?'방향 일치':'방향 불일치',hit?'match':null)
     }
