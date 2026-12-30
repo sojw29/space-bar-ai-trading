@@ -91,6 +91,77 @@ def check_cost_impact(browser, mobile):
                 page.close()
                 server.shutdown()
                 thread.join(3)
+    check_filter_clock(browser, mobile)
+
+
+def check_filter_clock(browser, mobile):
+    """A rejected clock cannot keep an optional study live or create a new export."""
+    from agents import paper_room_filter_trial as filters, paper_room_trial as trial
+    from test_paper_room_filter_trial import _parent
+    from test_paper_room_trial import page as prices, stamp
+
+    # Independent fixture with a closed 2024 window and synthetic pages only.
+    receipt = stamp("2024-09-29") + 1000
+    captured = now = datetime.fromtimestamp(receipt/1000, timezone.utc)
+    with tempfile.TemporaryDirectory() as temp, patch.object(trial, "_now_ms", return_value=receipt):
+        root = Path(temp)
+        plan = root/"plan.json"
+        digest = trial.register(plan, "2024-09-08")
+        protocol = filters.register(plan, digest, root/"protocol.json")
+        archive = trial.capture(plan, digest, root/"archive.json", fetch=prices)
+        with patch.object(trial, "study", side_effect=_parent), \
+                patch.object(trial, "_screens", return_value={"reviewed":["LOW_SAMPLE"]}), \
+                patch("agents.paper_room_filter_study._period", return_value=[]):
+            app = Research(history(TRAIN_BARS), clock=lambda:now, filter_trial=(root, protocol, archive))
+    with WorkspaceServer(("127.0.0.1",0), handler(app)) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        page = browser.new_page(has_touch=True, is_mobile=mobile, viewport={"width":320,"height":720})
+        try:
+            def download():
+                with page.expect_download() as saved:
+                    page.locator("#json").click()
+                return json.loads(saved.value.path().read_bytes())
+
+            page.goto(f"http://127.0.0.1:{server.server_port}/#test")
+            study = page.locator("#filter-study")
+            expect(study).to_be_visible()
+            page.locator("#export").click()
+            frozen = download()
+            assert frozen["trials"][0]["filter_study"]["captured_ms"] == receipt
+            assert frozen["trial_digest"] == app.trial_path.split("/")[-1]
+            now = captured - timedelta(milliseconds=1)
+            page.locator("#refresh").click()
+            expect(page.locator("#notice")).to_contain_text("마감 시각과 조회 시각")
+            expect(page.locator("#reissue")).to_be_disabled()
+            assert download() == frozen
+            page.locator('nav [href="#test"]').click()
+            expect(page.locator("#filter-registration")).to_contain_text("서버 시각")
+            expect(study).to_be_empty()
+            expect(study).to_be_hidden()
+            expect(page.locator("#cost-impact")).to_be_visible()
+            page.locator("#export").click()
+            expect(page.locator("#sheet")).to_contain_text("새 보고서 작성을 보류")
+            expect(page.locator("#json")).to_be_disabled()
+            expect(page.locator("#print")).to_be_disabled()
+            now = captured
+            with page.expect_response("**"+app.trial_path):
+                page.locator("#refresh").click()
+            expect(page.locator("#json")).to_be_enabled()
+            restored = download()
+            assert restored["trial_digest"] == frozen["trial_digest"]
+            assert restored["trials"] == frozen["trials"]
+            page.locator('nav [href="#test"]').click()
+            expect(study).to_be_visible()
+            now = captured - timedelta(milliseconds=1)
+            page.locator("#refresh").click()
+            expect(study).to_be_hidden()
+            expect(study).to_be_empty()
+            print("Filter clock rollback and recheck 320", "WebKit" if mobile else "Chromium", "OK", flush=True)
+        finally:
+            page.close()
+            server.shutdown()
+            thread.join(3)
 
 
 def check_desktop_history(browser, mobile):

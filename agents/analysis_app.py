@@ -283,6 +283,10 @@ def compare_venues(primary, reference):
 
 def filter_comparison(folder, protocol_digest, capture_digest, *, now_ms=None):
     """Reproduce a server-selected study once. Never publish raw pages or local paths."""
+    return _filter_comparison(folder, protocol_digest, capture_digest, now_ms)[0]
+
+
+def _filter_comparison(folder, protocol_digest, capture_digest, now_ms):
     from agents import paper_room_filter_trial as filters
     from agents import paper_room_trial as trial
 
@@ -290,19 +294,32 @@ def filter_comparison(folder, protocol_digest, capture_digest, *, now_ms=None):
     protocol = folder / "protocol.json"
     saved = trial._read(protocol, protocol_digest, 32768)
     plan_digest = saved["plan_sha256"]
-    if now_ms is not None:
-        plan = trial._read(folder / "plan.json", plan_digest, 32768)
-        if now_ms < max(saved["registered_ms"], plan["end_exclusive_ms"]):
-            raise ValueError("TRIAL_NOT_FINISHED")
+    plan = trial._verified(folder / "plan.json", plan_digest)
+    if now_ms is None:
+        now_ms = trial._now_ms()
+    if now_ms < max(saved["registered_ms"], plan["end_exclusive_ms"]):
+        raise ValueError("TRIAL_NOT_FINISHED")
+    if trial._json(saved) != trial._json(filters._protocol(plan, plan_digest, saved["registered_ms"])):
+        raise ValueError("FILTER_PROTOCOL_CHANGED")
+    # A supplied digest alone does not establish that pages are text, or
+    # that the workspace clock has reached the receipt. Check before fitting.
+    capture = trial._read(folder / "archive.json", capture_digest, 8*1024*1024)
+    if (type(capture["captured_ms"]) is not int or capture["captured_ms"] > now_ms
+            or not isinstance(capture["pages"], list)
+            or not all(isinstance(page, str) for page in capture["pages"])):
+        raise ValueError("INVALID_TRIAL_CAPTURE")
     result = filters.score(folder / "plan.json", plan_digest, protocol, protocol_digest,
                            folder / "archive.json", capture_digest)
-    if now_ms is not None and result["captured_ms"] > now_ms:
-        raise ValueError("INVALID_TRIAL_CAPTURE")
     comparison = result["comparison"]
     del comparison["limitations"]
     for fold in comparison["folds"]:
         del fold["cases"]
-    return result
+    return result, max(result["captured_ms"], saved["registered_ms"])
+
+
+def _trial_asset(trials):
+    raw = json.dumps(trials, allow_nan=False, separators=(",", ":")).encode()
+    return "/api/trials/" + sha256(raw).hexdigest(), raw
 
 
 class Research:
@@ -349,13 +366,16 @@ class Research:
             self.trials[0]["research"] = None
         self.filter_registry = analysis_filter_registration.load()
         self.filter_requested = filter_trial is not None
+        self.plain_trial = None
         if self.filter_requested:
             try:
-                self.trials[0]["filter_study"] = filter_comparison(*filter_trial, now_ms=int(clock().timestamp()*1000))
+                study, self.study_release_ms = _filter_comparison(*filter_trial, now_ms=int(clock().timestamp()*1000))
             except (ImportError, ValueError, OSError, LookupError, TypeError, ArithmeticError, RecursionError) as exc:
                 logging.warning("Unavailable filter comparison (%s)", type(exc).__name__)
-        self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
-        self.trial_path = "/api/trials/" + sha256(self.trial_bytes).hexdigest()
+            else:
+                self.plain_trial = _trial_asset(self.trials)
+                self.trials[0]["filter_study"] = study
+        self.trial_path, self.trial_bytes = _trial_asset(self.trials)
         self.latest = None
         self.news = None
         self.news_check = None
@@ -833,6 +853,11 @@ class Research:
         # +2s must not sleep through the window waiting for the +22s chart.
         return target - slot + EARLY_START_MS + 1000 - age_ms
 
+    def trial_path_at(self, now_ms):
+        if self.plain_trial and now_ms < self.study_release_ms:
+            return self.plain_trial[0]
+        return self.trial_path
+
     def report(self, *, dashboard=False):
         with self.lock:
             now = self.clock()
@@ -969,6 +994,9 @@ class Research:
                 refresh = self.journal_refresh_ms(observations, age, tick)
             retry_ms = min((ceil((due-tick)*1000) for due in self.deferred.values() if due > tick),
                            default=None)
+            now_ms = int(now.timestamp()*1000)
+            path = self.trial_path_at(now_ms)
+            study = self.trials[0].get("filter_study") if path == self.trial_path else None
             return dict(**SAFETY, symbol="BTCUSDT", source="BYBIT" if self.public else "CSV",
                         asof=now.isoformat(), status="CURRENT" if active else
                         "DELAYED" if self.latest else "HISTORY",
@@ -980,9 +1008,8 @@ class Research:
                         comparison=comparison, **extra,
                         observations=observations,
                         filter_registration=analysis_filter_registration.status(
-                            self.filter_registry, int(now.timestamp()*1000), self.trials[0].get("filter_study"),
-                            requested=self.filter_requested),
-                        history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
+                            self.filter_registry, now_ms, study, requested=self.filter_requested),
+                        history=self.quality, trials_path=path, evaluation=self.evaluation)
 
 
 # Match the existing V56 browser dependency. No client CDN requests or
@@ -1174,8 +1201,13 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
     reader, reader_policy = _reader()
     files["/reader"] = reader, "text/html"
     files.update(three)
+    study_path = None
     if getattr(research, "trial_path", None):
         files[research.trial_path] = research.trial_bytes, "application/json"
+        if getattr(research, "plain_trial", None):
+            study_path = research.trial_path
+            path, raw = research.plain_trial
+            files[path] = raw, "application/json"
     encoded = {path:compress(raw, compresslevel=5, mtime=0)
                for path,(raw,mime) in files.items() if not mime.startswith("image/")}
 
@@ -1259,6 +1291,9 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
             if self.path in ("/dashboard", "/office3d"):
                 return self.reply(302, location="/#office" if self.path == "/office3d" and three else "/#home")
             if self.path not in files and self.path != "/api/analysis":
+                return self.reply(404)
+            # A cached digest is not permission to bypass a clock rollback.
+            if self.path == study_path and research.trial_path_at(int(research.clock().timestamp()*1000)) != study_path:
                 return self.reply(404)
             encoding = _response_encoding(self.headers.get_all("Accept-Encoding", []),
                                           allow_gzip=self.path in encoded or self.path == "/api/analysis")

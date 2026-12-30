@@ -1,6 +1,10 @@
 """Offline registration, evidence binding and repeatability of paper comparisons."""
 from datetime import datetime, timezone
+from email.message import Message
+from gzip import decompress
 from hashlib import sha256
+from http.client import parse_headers
+from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +15,7 @@ from agents import paper_room_filter_trial as filters
 from agents import paper_room_trial as trial
 from agents import analysis_filter_registration as registry
 from agents.analysis_accounts import snapshot
-from agents.analysis_app import Research, filter_comparison
+from agents.analysis_app import Research, filter_comparison, handler
 from agents.analysis_peer_frame import frame
 if __package__:
     from .test_paper_room_advisors import history
@@ -19,6 +23,26 @@ if __package__:
 else:
     from test_paper_room_advisors import history
     from test_paper_room_trial import page, stamp
+
+
+def _parent(rows):
+    """Preserve the exact input digest without the expensive parent model fit."""
+    return dict(input_sha256=sha256(json.dumps(rows, sort_keys=True, allow_nan=False).encode()).hexdigest())
+
+
+def _request(workspace, path, method="GET", encoding="identity"):
+    """Exercise the actual HTTP response, including HEAD and gzip, without a socket."""
+    request = object.__new__(workspace)
+    request.path, request.command, request.request_version = path, method, "HTTP/1.1"
+    request.headers = Message()
+    request.headers["Accept-Encoding"] = encoding
+    request.log_request = lambda *args: None
+    request.wfile = BytesIO()
+    getattr(request, "do_" + method)()
+    request.wfile.seek(0)
+    status = int(request.wfile.readline().split()[1])
+    headers = parse_headers(request.wfile)
+    return status, headers, request.wfile.read()
 
 
 class RegisteredFilterTests(unittest.TestCase):
@@ -109,6 +133,57 @@ class RegisteredFilterTests(unittest.TestCase):
             local = dict(entry, plan_sha256=digest, protocol_sha256=sha256(trial._json(protocol)).hexdigest(),
                          captured_ms=now)
             self.assertEqual(registry.status(entries, now, local)["report"], "LOCAL")
+
+    def test_clock_rollback_withholds_study_even_at_known_url_then_restores_exact_bytes(self):
+        # A separate test registration, closed in 2024, with only synthetic pages.
+        name = "fixture"
+        finish = stamp("2024-09-29")
+        captured = now = finish + 1000
+        clock = lambda: datetime.fromtimestamp(now/1000, timezone.utc)
+        with TemporaryDirectory() as tmp, patch.object(trial, "_now_ms", return_value=captured):
+            folder = Path(tmp)/name
+            folder.mkdir()
+            with patch.object(trial, "_now_ms", return_value=stamp("2024-08-31")):
+                plan_digest = trial.register(folder/"plan.json", "2024-09-08")
+                protocol = filters.register(folder/"plan.json", plan_digest, folder/"protocol.json")
+            digest = trial.capture(folder/"plan.json", plan_digest, folder/"archive.json", fetch=page)
+            args = (folder, protocol, digest)
+            with patch.object(filters, "score", side_effect=AssertionError("future fit")):
+                with self.assertRaisesRegex(ValueError, "^INVALID_TRIAL_CAPTURE$"):
+                    filter_comparison(*args, now_ms=captured-1)
+            with patch.object(registry, "_ROOT", Path(tmp)), patch.object(registry, "_PINS", {name: protocol}), \
+                    patch.object(trial, "study", side_effect=_parent), \
+                    patch.object(trial, "_screens", return_value={"reviewed":["LOW_SAMPLE"]}), \
+                    patch("agents.paper_room_filter_study._period", return_value=[]):
+                app = Research(history(trial.TRAIN_BARS), clock=clock, filter_trial=args)
+        workspace = handler(app)
+        plain = json.loads(app.trial_bytes)
+        self.assertEqual(plain[0].pop("filter_study")["captured_ms"], captured)
+        for now, phase, visible in ((captured, "ENDED", True), (captured-1, "ENDED", False),
+                                    (finish-1, "TESTING", False), (captured, "ENDED", True)):
+            status, _, raw = _request(workspace, "/api/analysis")
+            self.assertEqual(status, 200)
+            report = json.loads(raw)
+            registration = report["filter_registration"]
+            self.assertEqual(registration["report"], name if visible else "UNAVAILABLE")
+            self.assertEqual(registration["windows"][name]["state"], phase)
+            path = report["trials_path"]
+            self.assertEqual(path == app.trial_path, visible)
+            status, _, raw = _request(workspace, path)
+            self.assertEqual(status, 200)
+            self.assertEqual(path, "/api/trials/" + sha256(raw).hexdigest())
+            self.assertEqual(raw if visible else json.loads(raw), app.trial_bytes if visible else plain)
+            for method in ("GET", "HEAD"):
+                for encoding in ("identity", "gzip"):
+                    status, headers, body = _request(workspace, app.trial_path, method, encoding)
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+                    self.assertEqual(status, 200 if visible else 404)
+                    if not visible:
+                        self.assertEqual((headers["Content-Length"], headers.get("Content-Encoding")), ("0", None))
+                    if method == "HEAD" or not visible:
+                        self.assertEqual(body, b"")
+                    else:
+                        self.assertEqual(decompress(body) if encoding == "gzip" else body, app.trial_bytes)
 
     def test_changed_source_and_missing_registration_are_not_verified(self):
         read = Path.read_bytes
@@ -301,11 +376,7 @@ class FilterTrialTests(unittest.TestCase):
     def test_projection_and_restore_require_reproducible_result(self):
         # Keep the real page parser and both digest comparisons. Substitute only
         # the expensive parent model fit and the study's opportunity generator.
-        def parent(rows):
-            key = sha256(json.dumps(rows, sort_keys=True, allow_nan=False).encode()).hexdigest()
-            return dict(input_sha256=key)
-
-        with patch.object(trial, "study", side_effect=parent), \
+        with patch.object(trial, "study", side_effect=_parent), \
                 patch.object(trial, "_screens", return_value={"reviewed":["LOW_SAMPLE"]}), \
                 patch("agents.paper_room_filter_study._period", return_value=[]):
             baseline = filters.score(*self.args)
@@ -328,6 +399,18 @@ class FilterTrialTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "FILTER_REPLAY_MISMATCH"):
                 filters.restore(tampered, other, self.root/"unauthorized", *self.args)
             self.assertFalse((self.root/"unauthorized").exists())
+
+    def test_non_text_capture_page_disables_only_the_optional_comparison(self):
+        capture = json.loads(self.capture.read_bytes())
+        capture["pages"][0] = None
+        raw = trial._json(capture)
+        self.capture.write_bytes(raw)
+        with patch.object(filters, "score", side_effect=AssertionError("invalid fit")), \
+                self.assertLogs(level="WARNING"):
+            app = Research(history(trial.TRAIN_BARS), filter_trial=(self.root, self.pinned, sha256(raw).hexdigest()))
+        self.assertEqual(app.report()["filter_registration"]["report"], "UNAVAILABLE")
+        self.assertNotIn(b"filter_study", app.trial_bytes)
+        self.assertEqual(len(json.loads(app.trial_bytes)), 2)
 
     def test_saved_experiments_do_not_share_a_single_candle(self):
         root = Path(__file__).resolve().parents[1]/"docs"/"paper_room_trials"

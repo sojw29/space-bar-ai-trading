@@ -1139,6 +1139,8 @@ function impactTable(trials,impact,report=false) {
 // model. A malformed attachment must not disable the existing CSV backtest.
 const filterScenarios={base:'기본 비용',double_cost:'비용 2배'}
 const filterArms={rules:'V26',filtered:'필터'}
+const studyClockNotice='서버 시각이 이전으로 돌아갔습니다. 시각을 다시 확인할 때까지 필터 비교와 새 보고서 작성을 보류합니다.'
+let studyClockHold=false
 function validFilterStudy(result) {
   const study=result.comparison, week=7*86400000
   const safe=r=>r.paper_only===true && ['used_for_book','orders_enabled','weights_changed','strategy_approved',
@@ -1212,6 +1214,10 @@ function filterRegistration(result) {
     return node
   }
   put('h2','V26 필터 등록 대조')
+  if (studyClockHold) {
+    put('p',studyClockNotice)
+    return false
+  }
   const labels={WAITING:'준비 구간 시작 전',WARMUP:'준비 구간',TESTING:'평가 구간',ENDED:'기간 종료'}
   const issues={MISSING:'등록 자료 또는 코드 없음',MISMATCH:'등록 원본 대조 실패',
     BEFORE_REGISTRATION:'등록 시각 이전'}
@@ -1246,7 +1252,7 @@ function filterRegistration(result) {
 
 function visibleFilterStudy(result) {
   try {
-    if (result && result.captured_ms<=Date.parse(data.asof) && validFilterStudy(result)) return result
+    if (!studyClockHold && result && result.captured_ms<=Date.parse(data.asof) && validFilterStudy(result)) return result
   } catch { /* A damaged comparison must not disable the CSV results. */ }
 }
 
@@ -2826,7 +2832,7 @@ let ballotVersion
 // A missing historical simulation cannot invalidate independently verified
 // market data. Only cache results after checking their content and cost pair.
 async function loadTrials(next,signal,started) {
-  if (data?.trials && data.trials_path===next.trials_path) {
+  if (!studyClockHold && data?.trials && data.trials_path===next.trials_path) {
     next.trials=data.trials
     next.cost_impact=data.cost_impact
     return
@@ -2897,6 +2903,15 @@ async function refresh() {
     responseAt=performance.now()
     if (!response.ok) throw Error()
     const next=await response.json()
+    if (request!==controller) return
+    // A rejected chart leaves the last verified CSV in place. Do not keep
+    // showing its optional study or issue a partial report under its digest.
+    const study=data?.trials?.[0]?.filter_study
+    const asof=typeof next?.asof==='string'?Date.parse(next.asof):NaN
+    if (study && asof<Date.parse(data.asof) && (asof<study.captured_ms || next.trials_path!==data.trials_path)) {
+      studyClockHold=true
+      filterStudy(null)
+    }
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
     if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
         next.validated_edge!==false || next.symbol!=='BTCUSDT') throw Error()
@@ -2938,8 +2953,9 @@ async function refresh() {
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
     acceptChart(next,hashes)
-    const trialChange=next.trialIssue!==data?.trialIssue ||
+    const trialChange=studyClockHold || next.trialIssue!==data?.trialIssue ||
       JSON.stringify(next.filter_registration)!==JSON.stringify(data?.filter_registration)
+    studyClockHold=false
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -3172,11 +3188,11 @@ function reportTrials(trials,history,impact) {
 }
 
 function showReport() {
-  const unavailable=!frozen && !data.trials
+  const unavailable=!frozen && (!data.trials || studyClockHold)
   $('print').disabled=$('json').disabled=unavailable
   if (unavailable) {
     $('report-state').hidden=true
-    $('sheet').textContent=data.trialIssue
+    $('sheet').textContent=studyClockHold?studyClockNotice:data.trialIssue
     return
   }
   if (!frozen) {
