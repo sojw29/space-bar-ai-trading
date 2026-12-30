@@ -117,3 +117,24 @@ assert.deepEqual(await check(all,(_,r)=>r.version++),{ok:false,calls:1})
 assert.equal((await check(all,undefined,401)).ok,false)
 assert.equal((await check(all,undefined,200,'replaced')).ok,false)
 console.log('Order history: 29/30/31 zero-fill cancellations, omissions and changed reasons')
+
+// No journal write is needed when the 30-minute observation window closes
+// between the initial document and the full-history cross-check.
+for (const cancelled of [false,true]) for (const count of [30,31]) {
+  const state=sample(count,cancelled)
+  const doc=state.trades.trade_review??state.trades.order_review
+  const end=doc.items[0].end_ms
+  state.journal.audit.items[0]={...state.journal.audit.items[0],status:'PENDING'}
+  doc.asof_ms=end-1
+  doc.items[0].grade='PENDING'
+  state.full.outcomes.asof_ms=end
+  assert.deepEqual(await check(state,items=>Object.freeze(items[0])),{ok:true,calls:1})
+  for (const change of [
+    items=>items[0].created_ms++,
+    (_,r)=>r.version++,
+    (_,r)=>r.outcomes.asof_ms--, // READY one millisecond too early
+    (_,r)=>r.outcomes.asof_ms-=2,
+    (_,r)=>(cancelled?r.outcomes.orders:r.outcomes.settlements)[0].grade='SCORED'
+  ]) assert.equal((await check(state,change)).ok,false,change.toString())
+}
+console.log('Order and settlement history: PENDING to READY only at the window close')

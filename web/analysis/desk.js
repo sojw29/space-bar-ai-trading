@@ -753,9 +753,13 @@ export async function verifiedPaperHistory(result,journal,{orders,signal,active,
   if (response.status===401 || response.status===403) close()
   if (!response.ok) return false
   const full=await response.json()
-  return active() && !signal.aborted && !!verifiedOutcomes(full,journal) &&
-    full.outcomes.asof_ms>=doc.asof_ms &&
-    sameAudit(doc.items,orders?full.outcomes.orders:full.outcomes.settlements)
+  if (!active() || signal.aborted || !verifiedOutcomes(full,journal) ||
+      full.outcomes.asof_ms<doc.asof_ms) return false
+  // Both receipts have passed validSignal at their own server times. Only
+  // the window closing can change a grade without a new journal version.
+  const expected=doc.items.map(r=>r.grade==='PENDING' && doc.asof_ms<r.end_ms &&
+    r.end_ms<=full.outcomes.asof_ms?{...r,grade:'READY'}:r)
+  return sameAudit(expected,orders?full.outcomes.orders:full.outcomes.settlements)
 }
 
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
