@@ -284,3 +284,11 @@ PHASE 5·8·10·11·13. `work/research-organization`에서 [Draft #1082](https:/
 - [위험 검증](RISK_MANAGEMENT.md)에 체결 가격 범위와 차트 불일치 검사를 추가했다. [의결](DECISION_ENGINE.md)에서 DEVIL이 PULSE에 근거를 묻는다. FLOW는 호가, NOVA는 국채 등 미지원 자료의 한계를 설명한다. MEMORY는 평가 구간이 끝났는지 확인한다.
 - 18개 모듈 204건 및 Chromium·320px WebKit의 수신·누락·복원 검사를 통과했다. [실자료 재생](PERFORMANCE_REPORT.md)과 [390px WebKit](MOBILE_QA.md)에서 15인 발표 자료와 직접 질문·복원을 확인했다. [개인 모의 주문](PAPER_TRADING.md) 0건. 기존 사용자 계정, 실제 주문, 유료 서비스와 배포 환경 설정은 변경하지 않았다.
 - [출시 점검](RELEASE_CHECKLIST.md)은 13/20이다. 다음 검증은 추가 독립 자료의 출처·시각 검증, 보존 기간을 넘는 기록의 안전한 복원과 전략 버전 복구다. 추가 비용 0원. 수익성, 실물 iPhone, 장기 무인 운용은 미검증이다.
+
+### 계정 만료 후에도 읽을 수 있는 개인 회의 기록 · 14ea250
+
+PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)와 `work/research-organization`에서 `670bb02` 다음 변경으로 진행했다. 기반 `work/refresh-start-recovery`와 main은 그대로다. 기존 TXT는 계속 제공한다. 종료 회의와 사후 평가를 보관한 JSON을 기기에서 검색하는 기능을 추가했다.
+
+**분석가 데스크 → 연구 → 회의 성과 감사 → 15인 종료 회의 → 회의 결과 JSON 저장**에서 만료 전에 직접 저장한다. 열람기는 개인 프리뷰 `/reader`에서 열거나 PC용 HTML로 받을 수 있다. 7일 보존 기한, 접근 제어, 7인 분석 경로와 모의 원장은 변경하지 않았다. 계정이 삭제되면 서버는 기록을 복원할 수 없다.
+
+[가격과 표결 대조](PERFORMANCE_REPORT.md), [만료·브라우저 시험](MOBILE_QA.md), [검증 결과와 남은 조건](RELEASE_CHECKLIST.md)을 함께 확인한다. 다음 과제는 계정 간 자료가 섞이거나 미래 정보가 유입되지 않는 장기 기억 활용과 전략의 별도 표본 검증이다. 추가 결제 0원. 실주문·외부 배포·main 병합 없음.
