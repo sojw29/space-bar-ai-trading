@@ -39,7 +39,8 @@ def seed(accounts, owner, cookie, clock):
         row["timestamp_ms"] = int(START.timestamp()-10)*1000 + (i-65)*300000
     with patch.object(session, "first_round", _local):
         for seq, (n, action) in enumerate(((65, "research"), (65, "consult"), (65, "review"), (65, "finish"),
-                                           (72, "audit"), (74, "research"), (74, "review"), (74, "finish")), 1):
+                                           (72, "audit"), (72, "research"), (72, "review"),
+                                           (74, "revise"), (74, "review"), (74, "finish")), 1):
             snapshot = report(bars[:n])
             clock[0] = datetime.fromisoformat(snapshot["asof"])
             body = dict(owner=owner, request_id=f"{seq:032x}", action=action, expected=seq-1)
@@ -54,7 +55,8 @@ def seed(accounts, owner, cookie, clock):
     events = store.journal.read(cookie, owner)
     expected = committees.library(events, int(clock[0].timestamp()*1000))
     recent, original = expected["archive"]["items"]
-    assert recent["seq"] == 7 and recent["assessment"] is None
+    assert recent["seq"] == 9 and recent["assessment"] is None
+    assert recent["initial_seq"] == 8 and events[7]["kind"] == "REVISE"
     assert original["seq"] == 3 and original["assessment"]["audit_seq"] == 5
     assert original["purposes"] == ["ASSET"] and "PRIVATE_QUESTION" in json.dumps(events)
     return store, events, expected
@@ -329,6 +331,15 @@ def offline(browser, options, html, saved, source, doc, capture):
         expect(rows.last).to_contain_text("평가 #5")
         expect(rows.first).not_to_contain_text("평가 #5")
         expect(rows.last.locator(".opinion")).to_have_count(15)
+        # V1 retains the final review's input number but not the type of
+        # that input. In the newer meeting it points to a revision.
+        expect(rows.first.locator("details")).to_contain_text("최종 검토 근거 #8 · 종료 #10")
+        expect(rows.first.locator("details")).not_to_contain_text("독립 분석 #8")
+        expect(rows.last.locator("details")).to_contain_text("최종 검토 근거 #1 · 종료 #4")
+        rows.first.locator("details > summary").tap()
+        rows.first.evaluate("el=>el.scrollIntoView({block:'start'})")
+        shot("revision")
+        rows.first.locator("details > summary").tap()
         q("#reader-filters > summary").tap()
         shot("results")
         q("#reader-filters > summary").tap()

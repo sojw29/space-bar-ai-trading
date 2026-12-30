@@ -114,7 +114,7 @@
     const details=add(item,'details')
     details.open=$('agent').value!=='all'
     add(details,'summary','담당자 의견 '+opinions.length+'명 · 관측 상태와 방향')
-    add(details,'p','독립 분석 #'+row.initial_seq+' · 종료 #'+row.finish_seq,'meta')
+    add(details,'p','최종 검토 근거 #'+row.initial_seq+' · 종료 #'+row.finish_seq,'meta')
     when(details,'기준 봉 마감',row.close_ms)
     when(details,'검토 게시',row.created_ms)
     if (score) {
