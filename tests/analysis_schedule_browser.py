@@ -31,7 +31,9 @@ def exercise(browser, mobile, folder, capture=None):
     with WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         accounts = Accounts(folder/"private", base, clock=lambda: clock[0].timestamp())
-        workspace = handler(app, accounts)
+        # CI supplies the same local Three package as the research room suite.
+        graphics = not mobile and bool(os.environ.get("THREE_DIR"))
+        workspace = handler(app, accounts, three_dir=Path(os.environ["THREE_DIR"]) if graphics else None)
         server.RequestHandlerClass = workspace
         Thread(target=server.serve_forever, daemon=True).start()
         context = browser.new_context(viewport=dict(width=320, height=688) if mobile else dict(width=1320, height=880),
@@ -271,6 +273,28 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#schedule-next")).to_contain_text("21:45:30 KST")
                 assert set(requests) - {"watch"} == {"schedule", "view"}, requests
                 requests.clear()
+                q("#research-floor>summary").tap()
+                expect(q("#floor-round")).to_contain_text("기록 #1")
+                recorded = q("#floor-turn").inner_text()
+                if graphics:
+                    q("#research-3d").tap()
+                    expect(q("#research-view canvas")).to_be_visible()
+                    expect(q("#research-caption")).to_contain_text("ATLAS")
+                    # Observe the monitor texture without altering text or data.
+                    monitor = page.evaluate_handle("""()=>{
+                        const proto=CanvasRenderingContext2D.prototype, draw=proto.fillText
+                        const probe={lines:[],restore(){proto.fillText=draw}}
+                        proto.fillText=function(label,...args){
+                            if(this.canvas.width===768 && this.canvas.height===512){
+                                if(String(label).startsWith('기록 · ')) probe.lines=[]
+                                probe.lines.push(String(label))
+                            }
+                            return draw.call(this,label,...args)
+                        }
+                        return probe
+                    }""")
+                else:
+                    expect(q("#research-view canvas")).to_have_count(0)
                 for step in (8, 9):
                     advance(step)
                 clock[0] += timedelta(seconds=20)
@@ -295,6 +319,26 @@ def exercise(browser, mobile, folder, capture=None):
                         work = head["activity"]
                         assert work["action"] == "review" and work["source"] == "BYBIT"
                         assert work["close_ms"] == app.report()["market"]["close_ms"]
+                        # The worker is on a different Bybit candle, not a
+                        # replay of #1. No provisional meeting number exists.
+                        assert work["close_ms"]-enabled["team"]["close_ms"] == 45*60_000
+                        active = "2025-01-01 21:45:00 KST"
+                        shown = "열어 둔 기록 · 분석 #1 · BYBIT · 2025-01-01 21:00:00 KST 마감"
+                        expect(q("#floor-work")).to_contain_text(active)
+                        expect(q("#floor-work")).to_contain_text(shown)
+                        assert q("#floor-turn").inner_text() == recorded
+                        if graphics:
+                            expect(q("#research-work-close")).to_have_text("업무 기준 · BYBIT · "+active+" 마감")
+                            expect(q("#research-record-close")).to_have_text(shown)
+                            expect(q("#research-scope-closes")).to_have_text("업무 21:45 · 기록 #1 21:00 KST")
+                            lines = monitor.evaluate("p=>p.lines")
+                            monitor.evaluate("p=>p.restore()")
+                            monitor.dispose()
+                            assert any("저장 전 · 의견 검산" in s and "21:45 KST" in s for s in lines)
+                            assert any("BTC 5분 차트 21:00 KST" in s for s in lines)
+                            screenshot("scheduled-closes", q("#research-scope"))
+                        else:
+                            screenshot("scheduled-closes", q("#floor-work"))
                         assert q("#team-conclusion").inner_text() == prior
                         expect(q("#schedule-history")).not_to_contain_text("회의 #6")
                     worker.join(timeout=10)
@@ -310,6 +354,8 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#team-work")).to_be_hidden()
                 expect(q("#work-roles")).to_be_empty()
                 expect(q("#desk-state")).to_have_text("회의 종료")
+                expect(q("#floor-work,#research-work-close,#research-record-close,#research-scope-closes")).to_have_count(0)
+                print("WebGL" if graphics else "Text", "scheduled 21:45 KST vs saved #1 21:00 KST / cleared OK", flush=True)
                 assert set(requests) == {"watch", "view"} and requests.count("view") == 1, requests
                 print("Visible tab followed analysis #5 and meeting #6 without writing", flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
@@ -476,7 +522,8 @@ if __name__ == "__main__":
     with sync_playwright() as play:
         for mobile, engine, path in ((False, play.chromium, "CHROMIUM_PATH"), (True, play.webkit, "WEBKIT_PATH")):
             with TemporaryDirectory() as folder:
-                browser = engine.launch(executable_path=os.environ.get(path))
+                args = [] if mobile else ["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader", "--disable-gpu-sandbox"]
+                browser = engine.launch(executable_path=os.environ.get(path), args=args)
                 try:
                     exercise(browser, mobile, Path(folder), capture)
                 finally:

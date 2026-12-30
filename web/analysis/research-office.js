@@ -258,13 +258,13 @@ function monitor(scene,workOnly) {
     if (reviewing) text('검산 제외 '+count('EXCLUDED')+'명','#cf9ff3',48,478)
     map.needsUpdate=true
   }
-  return ({seq,phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering,answerRound})=>{
+  return ({seq,phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,times,receipt,answering,answerRound})=>{
     const assigned=answering?.includes(speaker)
     // Saved receipt, computation and reply assignment can all be present.
     // Reserve distinct lines above the chart; never copy a reply to the texture.
     const lines=[]
     if (receipt) lines.push([(work || assigned?'현재 분석 #'+seq+' · ':'')+'저장된 개인 답변 #'+receipt,'#b7d5ff'])
-    if (work) lines.push([work,'#ffe394'])
+    if (work) lines.push([times?work+' · '+times.task+' KST':work,'#ffe394'])
     if (assigned) lines.push([speaker+' · 답변 담당 · '+(answerRound || '회차 미확인'),'#ffb7e0'])
     const compact=lines.length>=2, full=lines.length===3
     ctx.fillStyle='#091827'
@@ -285,7 +285,8 @@ function monitor(scene,workOnly) {
       ctx.lineWidth=9
       ctx.lineJoin='round'
       ctx.stroke(line)
-      text('BTC  5분   '+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',48,382)
+      const chart=times?'BTC 5분 차트 '+times.chart+' KST · ':'BTC  5분   '
+      text(chart+closes.at(-1).toLocaleString('en-US',{maximumFractionDigits:6}),'#e6f3ff',times?40:48,382)
     }
     text(ballot || '저장된 투표 없음','#ffd69d',41,435)
     text(saved,'#b7d5ff',40,488)
@@ -510,7 +511,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         if (frame.receipt!=null && (!Number.isSafeInteger(frame.receipt) || frame.receipt<=frame.seq)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt','answering','answerRound']
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','times','receipt','answering','answerRound']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
         if (!repaint && !relight) return

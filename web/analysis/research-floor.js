@@ -19,6 +19,7 @@ const digest=v=>typeof v==='string' && /^[0-9a-f]{64}$/.test(v)
 const positive=n=>Number.isSafeInteger(n) && n>0
 const text=v=>typeof v==='string' && v.trim().length>0
 const utc=n=>new Date(n).toISOString().slice(0,19).replace('T',' ')+' UTC'
+const kst=n=>new Date(n+9*3600000).toISOString().slice(0,19).replace('T',' ')+' KST'
 const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
 
 // Transient worker receipts are independent of the currently selected recording.
@@ -83,10 +84,25 @@ export function workState(info) {
   const note=verifying?'지정한 담당자의 당시 입력으로 계산합니다. 비교 결과는 저장 후 공개되며 기존 투표는 유지됩니다.':
     reviewing?'기존 분석 오류는 검산 제외로 표시합니다. 검토 결과는 저장 후 공개됩니다.':
     '계산이 끝난 의견은 검증과 저장 후 공개됩니다.'
-  const close=verifying?new Date(info.close_ms+9*3600000).toISOString().slice(0,19).replace('T',' ')+' KST':utc(info.close_ms)
-  return {codes,title,counts,workers,reviewing,verifying,labels,note,close,
+  const close=kst(info.close_ms)
+  return {codes,title,counts,workers,reviewing,verifying,labels,note,close,source:info.source,
     key:[info.action,title,info.source,info.close_ms,...codes].join('|'),
     text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+close+'\n'+counts+'\n'+note}
+}
+
+// A scheduled review can be for a newer candle while the previously
+// published chart stays on screen. Never infer a new publication number.
+export function workTimes(work,scene) {
+  if (!work) return null
+  const saved=kst(scene.close_ms), active=work.close
+  const start=saved.slice(0,10)===active.slice(0,10)?11:saved.slice(0,4)===active.slice(0,4)?5:0
+  const short=(source,time)=>(work.source===scene.source?'':source+' ')+time.slice(start,16)
+  const task=short(work.source,active), chart=short(scene.source,saved)
+  return Object.freeze({
+    task,chart,summary:'업무 '+task+' · 기록 #'+scene.seq+' '+chart+' KST',
+    current:'업무 기준 · '+work.source+' · '+active+' 마감',
+    recording:'열어 둔 기록 · 분석 #'+scene.seq+' · '+scene.source+' · '+saved+' 마감'
+  })
 }
 
 const liveTitle=state=>'저장 전 · '+(state.reviewing?'의견 검산':'첫 분석')
@@ -305,6 +321,7 @@ function assignmentPanel(parent,listen,restore) {
   panel.setAttribute('aria-label','진행 중인 업무')
   const summary=add(panel,'div')
   const work=add(summary,'small','research-scope-work')
+  const times=add(summary,'small','research-scope-closes')
   const replies=add(summary,'small','research-scope-answers')
   const more=add(summary,'details','research-scope-more')
   add(more,'summary',null,'담당자와 회차 모두 보기')
@@ -314,10 +331,10 @@ function assignmentPanel(parent,listen,restore) {
   button.setAttribute('aria-label','전체에서 보기 · 책상과 답변 담당자')
   panel.hidden=true
   listen(button,'click',()=>{if (!panel.hidden && !button.hidden) restore()})
-  return (zoom=false,state=null,plan=null)=>{
+  return (zoom=false,state=null,plan=null,closes=null)=>{
     const text=assignmentSummary(state,plan)
     const calculation=text.calculation?'저장 전 · '+text.calculation:''
-    for (const [node,value] of [[work,calculation],[replies,text.replies],[list,text.more]]) {
+    for (const [node,value] of [[work,calculation],[times,closes?.summary || ''],[replies,text.replies],[list,text.more]]) {
       if (node.textContent!==value) node.textContent=value
       node.hidden=!value
     }
@@ -409,7 +426,10 @@ function graphics(host,listen,live,move,assignments) {
     }
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
-      if (frame.verifying) add(work,'span',null,frame.workClose+' 마감 · 열어 둔 기록은 분석 #'+frame.seq)
+      if (frame.times) {
+        add(work,'span','research-work-close',frame.times.current)
+        add(work,'span','research-record-close',frame.times.recording)
+      }
       add(work,'span',null,workOnly?'책상 표시':
         '전체 보기에서 켜진 책상 표시등을 누르면 열어 둔 회차의 담당자 서면 의견을 볼 수 있습니다.')
       for (const [code,label] of Object.entries(frame.verifying?verifyLabels:frame.reviewing?reviewLabels:workLabels))
@@ -611,7 +631,7 @@ export function createResearchFloor(root,options={}) {
       follow(){return live() && follow?.checked?{graphics:office?.enabled===true}:null}}
     current=active
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
-    let work=null, syncWork=null, follow=null
+    let work=null, times=null, syncWork=null, follow=null
     let receipts=Object.freeze({}), syncReceipts=null
     let plan=null, answering=noAnswers, syncAnswering=null
     function setAnswering(next) {
@@ -628,6 +648,7 @@ export function createResearchFloor(root,options={}) {
     function setWork(next) {
       if (work?.key===next?.key) return
       work=next
+      times=workTimes(work,scene)
       if (live()) syncWork?.()
     }
     const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
@@ -717,7 +738,7 @@ export function createResearchFloor(root,options={}) {
       const answerLabel=add(body,'small','floor-answering')
       answerLabel.setAttribute('role','status')
       answerLabel.setAttribute('aria-atomic','true')
-      if (canRender) office=graphics(body,listen,live,move,()=>[work,plan])
+      if (canRender) office=graphics(body,listen,live,move,()=>[work,plan,times])
       else add(body,'small','floor-text-only','이 서버에서는 3D 없이 발언을 선택하고 기록을 재생할 수 있습니다.')
       const position=add(body,'label','floor-position')
       position.htmlFor='floor-index'
@@ -783,7 +804,7 @@ export function createResearchFloor(root,options={}) {
           verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
         // Receipts belong to this saved round. A separate, transient job
         // (possibly on an older round) neither replaces nor owns the receipt.
-        office?.update(Object.freeze({...frame,answering,answerRound:plan?.labels[name],
+        office?.update(Object.freeze({...frame,times,answering,answerRound:plan?.labels[name],
           receipt:receipts[name] || null}))
         if (!overlayOnly && live()) notify(frame)
       }
@@ -825,7 +846,7 @@ export function createResearchFloor(root,options={}) {
       syncWork=()=>{
         workLabel.hidden=!work
         workLabel.textContent=work?.text || ''
-        if (work?.verifying) workLabel.textContent+='\n열어 둔 기록 · 분석 #'+scene.seq
+        if (times) workLabel.textContent+='\n'+times.recording
         showWorkers()
         publish()
       }

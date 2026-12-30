@@ -16,7 +16,7 @@ assert.equal(validateRoster([...roles].reverse()), true);
 // exchange changes the accompanying role, never the vote or turn index.
 {
   const floor=readFileSync(new URL("../web/analysis/research-floor.js", import.meta.url),"utf8");
-  const {participation,workState,answerRoles,answerPlan}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  const {participation,workState,workTimes,answerRoles,answerPlan}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
   // An assignment is a set of role names, never a pending question, work
   // result, saved receipt or an extra speech. Discard malformed sets whole.
   const pendingAnswers=["CHART","MEMORY"];
@@ -54,6 +54,27 @@ assert.equal(validateRoster([...roles].reverse()), true);
   assert.equal(pending.labels.EXCLUDED,"검산 제외");
   assert.match(pending.text,/저장 전 · 의견 검산/);
   assert.ok(!JSON.stringify(pending).includes("not_a_worker_receipt"));
+  // The selected replay and a fresh watch may share all 15 worker states
+  // without sharing a candle. Use KST even in a non-Korean browser zone.
+  const recording=Object.freeze({seq:1,source:"BYBIT",close_ms:Date.UTC(2025,0,1,12)});
+  const compare=(close_ms,options={})=>workTimes(workState({...review,close_ms,...options}),recording);
+  const job=compare(recording.close_ms+45*60000);
+  assert.equal(job.summary,"업무 21:45 · 기록 #1 21:00 KST");
+  assert.equal(job.current,"업무 기준 · BYBIT · 2025-01-01 21:45:00 KST 마감");
+  assert.equal(job.recording,"열어 둔 기록 · 분석 #1 · BYBIT · 2025-01-01 21:00:00 KST 마감");
+  // Appending to one recording cannot change its three time-label keys.
+  // A fresh publication, even with an identical candle, gets its own number.
+  const unchanged=workState({...review,close_ms:recording.close_ms+45*60000});
+  assert.deepEqual(workTimes(unchanged,{...recording,phase:"FINISHED",entries:[{seq:3}]}),job);
+  assert.equal(workTimes(unchanged,{...recording,seq:5}).summary,"업무 21:45 · 기록 #5 21:00 KST");
+  assert.equal(workTimes(unchanged,{...recording,seq:5,close_ms:recording.close_ms+45*60000}).summary,
+    "업무 21:45 · 기록 #5 21:45 KST");
+  assert.equal(compare(recording.close_ms).summary,"업무 21:00 · 기록 #1 21:00 KST");
+  assert.equal(compare(Date.UTC(2025,0,1,15)).summary,"업무 01-02 00:00 · 기록 #1 01-01 21:00 KST");
+  assert.equal(compare(Date.UTC(2024,11,31,14,55),{source:"CSV"}).summary,
+    "업무 CSV 2024-12-31 23:55 · 기록 #1 BYBIT 2025-01-01 21:00 KST");
+  assert.equal(workTimes(null,recording),null);
+  console.log("Independent KST work and saved chart times: same close, new slot, midnight, year and source OK");
   const ordinary={...workers,WHALE:"WAITING"};
   const recheck=workState({...review,roles:ordinary});
   assert.equal(recheck.labels.RUNNING,"검산 중");
