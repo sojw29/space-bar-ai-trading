@@ -4,7 +4,7 @@ The caller selects the authenticated, strictly earlier prefix and replays its
 receipts once. No journal lookups, price reads, trading or model updates here.
 """
 from agents.analysis_audit_score import _hit
-from agents.analysis_audit_stats import project
+from agents.analysis_audit_stats import latest_disjoint, project
 from agents.analysis_desk_evidence import NAMES
 
 
@@ -54,23 +54,12 @@ def summarize(scored, regime, role):
                 continue
             forecasts.append((record, vote))
 
-        forecasts.sort(key=lambda pair: (pair[0]["published_ms"], pair[0]["seq"]), reverse=True)
-        starts, next_start = set(), None
-        for record, vote in forecasts:
-            start, end = record["start_ms"], record["end_ms"]
-            if start in starts:
-                result["duplicates"] += 1
-                continue
-            starts.add(start)
-            # Skip only if a candle is shared with an already selected window.
-            # An excluded overlap never blocks an older adjacent forecast.
-            if next_start is not None and end > next_start:
-                result["overlaps"] += 1
-                continue
+        selected, result["duplicates"], result["overlaps"] = latest_disjoint(forecasts)
+        for record, vote in selected:
             result["samples"].append(dict(seq=record["seq"], audit_seq=record["audit_seq"],
-                                          start_ms=start, end_ms=end, direction=vote["direction"],
-                                          change_pct=record["change_pct"], hit=vote["hit"]))
-            next_start = start
+                                          start_ms=record["start_ms"], end_ms=record["end_ms"],
+                                          direction=vote["direction"], change_pct=record["change_pct"],
+                                          hit=vote["hit"]))
         return result
     except (LookupError, ValueError, TypeError, AttributeError, ArithmeticError):
         raise ValueError("AUDIT_MISMATCH") from None

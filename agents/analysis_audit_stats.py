@@ -1,6 +1,7 @@
 """Descriptive counts for already verified BTC rounds. No vote or weight changes."""
 from math import isclose, isfinite
 
+from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 
@@ -26,6 +27,60 @@ def coverage(records):
         overlaps += start < last
         through[source] = max(end, last)
     return len(windows), overlaps
+
+
+def latest_disjoint(forecasts):
+    """Select verified BTC windows for one role, independent of result or grading order.
+
+    The caller first removes ineligible votes. Publication order also orders
+    the windows, since all start at the next five-minute boundary.
+    """
+    selected, seen = [], set()
+    duplicates = overlaps = 0
+    for record, data in sorted(forecasts, key=lambda pair: (pair[0]["published_ms"], pair[0]["seq"]), reverse=True):
+        start = record["start_ms"]
+        if start in seen:
+            duplicates += 1
+            continue
+        seen.add(start)
+        # An excluded overlap never blocks an older adjacent forecast.
+        if selected and record["end_ms"] > selected[-1][0]["start_ms"]:
+            overlaps += 1
+            continue
+        selected.append((record, data))
+    return selected, duplicates, overlaps
+
+
+def revision_effects(assessments):
+    """Compare only final changes of direction, on each REVISE's own six bars."""
+    totals = {role: dict(neutral=0, unchanged=0, samples=[], improved=0, worsened=0,
+                         tied=0, misses=0) for role in ROLES}
+    candidates = {role: [] for role in ROLES}
+    for review_seq, record in assessments:
+        for vote in record["rows"]:
+            role = vote["agent"]
+            if vote["previous_hit"] is None or vote["hit"] is None:
+                totals[role]["neutral"] += 1
+            elif vote["previous"] == vote["direction"]:
+                totals[role]["unchanged"] += 1
+            else:
+                candidates[role].append((record, (review_seq, vote)))
+
+    for role, counts in totals.items():
+        selected, counts["duplicates"], counts["overlaps"] = latest_disjoint(candidates[role])
+        for record, (review_seq, vote) in selected:
+            before, after = vote["previous_hit"], vote["hit"]
+            # Flat BTC prices miss both directional predictions. They never
+            # indicate a deterioration relative to the prior forecast.
+            change = "tied" if before == after else "improved" if after else "worsened"
+            counts[change] += 1
+            counts["misses"] += int(not after)
+            counts["samples"].append(dict(
+                review_seq=review_seq, seq=record["seq"], prior_seq=record["prior_seq"],
+                audit_seq=record["audit_seq"], start_ms=record["start_ms"], end_ms=record["end_ms"],
+                previous=vote["previous"], direction=vote["direction"], previous_hit=before, hit=after,
+                change_pct=record["change_pct"], regime=record["regime"]))
+    return totals
 
 
 def statistics(records):

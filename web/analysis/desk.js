@@ -1181,6 +1181,9 @@ function answerText(parent,reply) {
   if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
     groupAnswer(/ (?=(?:ETH|SOL)USDT (?:r =|·)|한 구간의|추가 확인 필요)/,
       /(?:ETH|SOL)USDT r = [+-]\d\.\d{4}|\d{4}-\d\d-\d\d \d\d:\d\d/g)
+  } else if (reply.agent==='MEMORY' && /당시 보관함 기준 · 15인 (?:[A-Z]+ · )?여러 회의/.test(body)) {
+    groupAnswer(/ (?=\d{4}-\d{2}-\d{2} |방향을 바꾼 |제외 · |비교 \d+건 · 방향|최근 (?:개선|악화|동일) · |[A-Z]+ · 비교 |수정 후 방향이 |연속 오류를 |BTC 가격 방향만 )/,
+      /(?:회의|직전 분석|재분석|평가) #\d+|(?:개선|악화|불일치|일치 여부 동일) \d+건|BTC [+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?%/g)
   } else if (reply.agent==='MEMORY' && /당시 보관함 기준 · 15인 회의 #\d+ · 재분석 #\d+/.test(body)) {
     groupAnswer(/ (?=평가 #\d+|수정 전 (?:상승|하락)|이 구간에서만 )/,
       /(?:15인 회의|직전 분석|재분석|평가) #\d+|수정 [전후] (?:상승|하락) · (?:불일치|일치)|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?: USDT|%)/g)
@@ -1803,12 +1806,15 @@ export function createDesk({time,decision,refresh}) {
   const recallSave=$('recall-save'), recallFilter=$('recall-filter'), recallItems=$('recall-items')
   const recallStatus=$('recall-status'), recallPrev=$('recall-prev'), recallNext=$('recall-next')
   const recallBallots=$('recall-ballots'), recallRole=$('recall-role'), comparisonBox=$('recall-comparison')
+  const series=$('recall-series'), seriesFields=$('recall-series-fields')
   for (const name of researchers) add(recallRole,'option',name).value=name
   let ballots=null
   const recallSize=10
   let recallData=null, recallPage=0, recallTask=null, recallEditing=false
   function recallNotice(message='',retry=false) {
     recallData=null
+    series.open=false
+    seriesFields.replaceChildren()
     recallReference.disabled=$('recall-reference-tools').hidden=true
     ballots=null
     recallRole.value=''
@@ -1845,6 +1851,48 @@ export function createDesk({time,decision,refresh}) {
     archiveControls()
     readReport(recallRead)
     recallPanel.scrollIntoView({block:'start'})
+  }
+  // The server uses the selected historical cutoff, never the filtered list,
+  // the displayed REVIEW grade or a remembered subset of earlier meetings.
+  function seriesQuestions(doc) {
+    const round=briefData?.rounds.find(r=>r.seq===doc.round_seq && r.source==='BYBIT')
+    if (!round) return add(seriesFields,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
+    if (!round.remaining) return add(seriesFields,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
+    if (study()?.seq===round.seq && study().paused)
+      return add(seriesFields,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
+    add(seriesFields,'small','MEMORY가 분석 #'+round.seq+' 기준 시점 전에 종료된 회의의 최종 재분석을 확인합니다. 아래 목록 필터는 적용하지 않습니다.')
+    add(seriesFields,'small','BTC 예측 방향을 바꾼 경우만 담당자별로 최신순으로 비교합니다. 30분 평가 구간이 겹치면 이전 건은 제외합니다.')
+    const label=add(seriesFields,'label','수정 효과를 볼 담당자')
+    const role=add(label,'select')
+    role.id='recall-series-role'
+    role.autocomplete='off'
+    add(role,'option','담당자 선택').value=''
+    for (const name of researchers) add(role,'option',name).value=name
+    const ask=add(seriesFields,'button','수정 효과 질문 채우기')
+    ask.id='recall-series-ask'
+    ask.disabled=true
+    add(seriesFields,'small','전체 15명 중 수정 후 방향이 두 번 이상 빗나간 담당자를 확인합니다.')
+    const repeat=add(seriesFields,'button','전체 반복 오류 질문 채우기')
+    repeat.id='recall-series-repeat'
+    const note=add(seriesFields,'small')
+    note.id='recall-series-note'
+    note.setAttribute('role','status')
+    role.onchange=()=>{
+      ask.disabled=!researchers.includes(role.value)
+      note.textContent=''
+    }
+    for (const button of [ask,repeat]) {
+      button.type='button'
+      button.setAttribute('aria-controls','brief-form')
+      button.onclick=event=>{
+        const name=role.value, all=button===repeat
+        const ready=()=>series.open && recallPanel.open && doc===recallData &&
+          (all || (name===role.value && researchers.includes(name)))
+        const prompt=all?'당시 보관함 기준 15인 여러 회의에서 의견 수정 후 반복 오류를 알려줘.':
+          '당시 보관함 기준 15인 '+name+'의 여러 회의 의견 수정 효과를 알려줘.'
+        preparePrediction(event,round,note,ready,prompt)
+      }
+    }
   }
   // Both sources are tied to the selected cutoff, never today's archive.
   // The meeting number in the question is the REVIEW sequence.
@@ -2019,6 +2067,7 @@ export function createDesk({time,decision,refresh}) {
       comparisonBox.hidden=false
     }
     $('recall-result').hidden=false
+    seriesQuestions(doc)
     recallFilter.value=filter
     recallPurpose.value=purpose
     renderRecall(index)

@@ -5,7 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
-from agents.analysis_committee_archive import archive, library, recall, recall_library
+from agents.analysis_audit import recorded
+from agents.analysis_audit_stats import revision_effects
+from agents.analysis_committee_archive import archive, library, recall, recall_library, recall_revisions
 from agents.analysis_team import frame as base_frame, identity
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -478,6 +480,125 @@ class CommitteeArchiveTests(unittest.TestCase):
         for update in (dict(seq=True), dict(created_ms=False), dict(seq=3),
                        dict(created_ms=self.closed[0]["created_ms"]-1)):
             self.reject([self.closed[0], dict(self.closed[1], **update), self.closed[2]])
+
+
+class RevisionSeriesTests(unittest.TestCase):
+    """Compare the last reviewed pair per closed meeting, not every audit target."""
+    @classmethod
+    def setUpClass(cls):
+        for name in ("socket.socket", "socket.getaddrinfo", "subprocess.Popen"):
+            cls.enterClassContext(patch(name, side_effect=AssertionError(name)))
+        bars = candles(123)
+        for i in range(55, len(bars)):
+            price = (106 - (i-55)*.4 if i < 85 else
+                     94 + (i-85)*.5 if i < 115 else 109 - (i-115)*.6)
+            bars[i].update(open=price+.1, high=price+.2, low=price-.2, close=price)
+        cls.bars, cls.events = bars, []
+        # Both final opinions change direction. The first one improves,
+        # the second worsens. One saved evaluation covers all eight subjects.
+        for a, b in ((55, 80), (80, 115)):
+            _append(cls.events, report(bars[:a]), "research", "review")
+            _append(cls.events, report(bars[:b]), "revise", "review", "finish")
+        _append(cls.events, report(bars[:122]), "audit")
+        _append(cls.events, report(bars), "research")
+
+    def read(self, events, seq=None):
+        before = deepcopy(events)
+        with patch("agents.analysis_committee_archive.recorded", wraps=recorded) as calls:
+            result = recall_revisions(events, events[-1]["created_ms"], seq or len(events))
+        calls.assert_called_once()
+        self.assertEqual(before, events)
+        self.assertEqual(set(result["agents"]), set(ROLES))
+        self.assertNotRegex(json.dumps(result), "PRIVATE_|request_id|digest|opinion_id|evidence|orders|owner")
+        for counts in result["agents"].values():
+            samples = counts["samples"]
+            self.assertEqual(counts["improved"] + counts["worsened"] + counts["tied"], len(samples))
+            self.assertEqual(len(samples) + result["unscored"] + counts["neutral"] + counts["unchanged"] +
+                             counts["duplicates"] + counts["overlaps"], result["revisions"])
+            self.assertEqual(counts["misses"], sum(not x["hit"] for x in samples))
+            self.assertTrue(all(x["end_ms"] < result["cutoff_ms"] for x in samples))
+        return result
+
+    def test_actual_improvement_and_harm_on_own_publication_windows_with_one_replay(self):
+        data = self.read(self.events)
+        self.assertEqual((data["meetings"], data["revisions"], data["unscored"]), (2, 2, 0))
+        chart = data["agents"]["CHART"]
+        self.assertEqual((chart["improved"], chart["worsened"], chart["misses"]), (1, 1, 1))
+        self.assertEqual([(r["review_seq"], r["seq"], r["prior_seq"], r["audit_seq"],
+                           r["previous"], r["direction"], r["hit"]) for r in chart["samples"]],
+                         [(9, 8, 6, 11, "SHORT", "LONG", False), (4, 3, 1, 11, "LONG", "SHORT", True)])
+        self.assertEqual([r["start_ms"] for r in chart["samples"]],
+                         [self.bars[n]["timestamp_ms"] for n in (116, 81)])
+        for name in ("SHIELD", "MEMORY", "QUANT"):
+            self.assertEqual(data["agents"][name]["neutral"], 2)
+            self.assertEqual(data["agents"][name]["samples"], [])
+
+    def test_cutoff_excludes_same_close_grades_and_later_corruption(self):
+        events = deepcopy(self.events[:-1])
+        _append(events, report(self.bars[:122]), "research")
+        _append(events, report(self.bars), "research")
+        early = self.read(events, 12)
+        self.assertEqual((early["meetings"], early["unscored"]), (2, 2))
+        self.assertFalse(early["agents"]["CHART"]["samples"])
+        self.assertEqual(self.read(events)["unscored"], 0)
+        events[10]["data"]["records"][0]["digest"] = "0"*64
+        self.assertEqual(self.read(events, 12), early)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            self.read(events)
+
+    def test_missing_revision_cannot_use_review_or_another_grade_and_unfinished_is_excluded(self):
+        events = deepcopy(self.events[:-1])
+        records = events[-1]["data"]["records"]
+        records[:] = [r for r in records if r["seq"] != 3]
+        _append(events, report(self.bars), "research")
+        doc = self.read(events)
+        self.assertEqual(doc["unscored"], 1)
+        self.assertEqual([s["seq"] for s in doc["agents"]["CHART"]["samples"]], [8])
+        # A second meeting with a scored REVISE and REVIEW but no FINISH.
+        events = deepcopy(self.events[:9])
+        _append(events, report(self.bars[:122]), "audit")
+        _append(events, report(self.bars), "research")
+        doc = self.read(events)
+        self.assertEqual((doc["meetings"], doc["revisions"], doc["unscored"]), (1, 1, 0))
+        self.assertEqual([s["seq"] for s in doc["agents"]["CHART"]["samples"]], [3])
+
+    def test_only_the_immediate_prior_opinion_counts_after_two_revisions(self):
+        events = deepcopy(self.events[:4])
+        _append(events, report(self.bars[:81]), "revise", "review", "finish")
+        _append(events, report(self.bars[:110]), "research", "review", "finish")
+        _append(events, report(self.bars[:122]), "audit")
+        _append(events, report(self.bars), "research")
+        doc = self.read(events)
+        self.assertEqual((doc["meetings"], doc["revisions"]), (2, 1))
+        chart = doc["agents"]["CHART"]
+        self.assertEqual(chart["unchanged"], 1)  # SHORT → SHORT, excluding earlier LONG → SHORT
+        self.assertFalse(chart["samples"])
+
+    def test_only_latest_changed_vote_per_role_survives_duplicated_and_overlapping_periods(self):
+        # Unit check of the post-verification projection. Prices and eligible
+        # votes in the other tests come from full signal and receipt replay.
+        def pair(seq, start, role, before, after, move):
+            def hit(side):
+                return None if side == "WAIT" else move > 0 if side == "LONG" else move < 0
+            vote = dict(agent=role, direction=after, hit=hit(after), previous=before, previous_hit=hit(before))
+            return seq+1, dict(seq=seq, prior_seq=seq-2, audit_seq=100-seq, rows=[vote], start_ms=start*I,
+                               end_ms=(start+6)*I, published_ms=start*I-1, change_pct=move, regime="UP")
+        pairs = [pair(3, 55, "CHART", "SHORT", "LONG", 2),
+                 pair(8, 61, "CHART", "LONG", "SHORT", 0),
+                 pair(13, 64, "CHART", "SHORT", "LONG", 3),
+                 pair(18, 67, "CHART", "LONG", "SHORT", 1),
+                 pair(23, 67, "CHART", "SHORT", "LONG", 1),
+                 pair(28, 68, "CHART", "WAIT", "LONG", 2),
+                 pair(33, 69, "CHART", "LONG", "LONG", -1),
+                 pair(38, 70, "FLOW", "LONG", "SHORT", 2)]
+        doc = revision_effects(reversed(pairs))
+        self.assertEqual(doc, revision_effects(pairs))
+        chart = doc["CHART"]
+        self.assertEqual([row["seq"] for row in chart["samples"]], [23, 8, 3])
+        self.assertEqual([chart[k] for k in ("duplicates", "overlaps", "neutral", "unchanged")], [1]*4)
+        self.assertEqual([chart[k] for k in ("improved", "worsened", "tied", "misses")], [2, 0, 1, 1])
+        self.assertEqual([row["seq"] for row in doc["FLOW"]["samples"]], [38])
+        self.assertEqual(doc["FLOW"]["worsened"], 1)
 
 
 if __name__ == "__main__":

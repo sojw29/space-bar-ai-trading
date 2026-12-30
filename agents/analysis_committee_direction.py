@@ -1,5 +1,6 @@
-"""A single historical BTC direction check, scoped to the asking round."""
+"""Historical BTC direction checks, scoped to the asking round."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import re
 
 from agents.analysis_desk_evidence import NAMES
@@ -31,6 +32,13 @@ _REVISION = re.compile(
 )
 REVISION_GUIDE = ("MEMORY에게 ‘당시 보관함 기준 15인 회의 #4에서 CHART 의견 변경이 맞았어?’처럼 "
                   "종료된 회의 번호와 담당자 한 명을 지정하세요.")
+_REVISIONS = re.compile(
+    rf"15[인명](?:({_ROLE})(?:의)?여러회의(?:에서)?(?:의견|판단)(?:수정|변경)효과"
+    r"|여러회의(?:에서)?(?:의견|판단)(?:수정|변경)후반복(?:오류|실수))"
+    r"(?:를|을)?(?:알려줘|알려주세요|보여줘|확인해줘)?"
+)
+REVISIONS_GUIDE = ("MEMORY에게 ‘당시 보관함 기준 15인 CHART의 여러 회의 의견 수정 효과를 알려줘.’처럼 "
+                   "담당자 한 명을 지정하거나 ‘당시 보관함 기준 15인 여러 회의에서 의견 수정 후 반복 오류를 알려줘.’라고 질문하세요.")
 _GUIDE = "15인 회의 번호와 담당자 한 명을 ‘15인 회의 #2에서 CHART 예측이 맞았어?’처럼 지정하세요."
 _ABSENT = "이 회차의 기억에서 해당 번호로 종료된 15인 회의를 확인할 수 없습니다."
 _ARCHIVE_ABSENT = "당시 보관함에서 해당 번호의 종료된 15인 회의를 확인할 수 없습니다."
@@ -80,6 +88,11 @@ def query(question, *, route=False):
     archive = text.startswith(_ARCHIVE_PREFIX)
     if archive:
         text = text.removeprefix(_ARCHIVE_PREFIX)
+    if "여러회의" in text and (archive or re.search(r"수정|변경|바꾼|반복오류", text)):
+        match = _REVISIONS.fullmatch(text) if archive else None
+        if not match or re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper):
+            return Lookup("REVISIONS")
+        return Lookup("REVISIONS", role=match[1] or "ALL", archive=True)
     if (re.search(r"수정|변경|바꾼", text)
             and (archive or (re.search(r"회의|검토", text) and re.search(r"15[인명]|#|번", text)))):
         match = _REVISION.fullmatch(text) if archive else None
@@ -142,6 +155,26 @@ class History:
                 return [], None
         return records, number
 
+    def revisions(self, original, role):
+        from agents.analysis_committee_archive import recall_revisions
+
+        try:
+            seq = self.round_seq
+            if type(seq) is not int or seq < 1:
+                raise ValueError()
+            selected = self.events[seq-1]
+            if selected["data"] is not original or selected["seq"] != seq:
+                raise ValueError()
+            report = recall_revisions(self.events[:seq], selected["created_ms"], seq)
+            frozen = original["frame"]
+            if report["cutoff_ms"] != min(frozen["close_ms"], frozen["asof_ms"]):
+                raise ValueError()
+            return _effects(report, role)
+        except (LookupError, ValueError, TypeError, AttributeError, OverflowError, OSError) as exc:
+            if str(exc) == "RECALL_UNAVAILABLE":
+                return "당시 보관함에서 이 분석에 앞선 15인 회의 기록을 확인할 수 없습니다."
+            raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
+
     def review(self, original, number, role, *, archive=False, revision=False):
         from agents.analysis_committee_archive import recall, recall_review, recall_revision
 
@@ -198,6 +231,69 @@ class History:
             raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
 
 
+def _effects(report, role):
+    """Quote only the assessed final revision of each finished committee."""
+    cutoff = datetime.fromtimestamp(report["cutoff_ms"] / 1000, timezone(timedelta(hours=9)))
+    topic = ("여러 회의에서 의견 수정 후 반복 오류" if role == "ALL"
+             else f"{role} · 여러 회의 의견 수정 효과")
+    parts = [f"당시 보관함 기준 · 15인 {topic}.",
+             f'{cutoff:%Y-%m-%d %H:%M} KST 이전 종료 회의 {report["meetings"]}건 중 '
+             f'최종 재분석 {report["revisions"]}건, 그중 미평가 {report["unscored"]}건.']
+    if not report["meetings"]:
+        parts.append("당시 종료된 회의가 없습니다.")
+    elif not report["revisions"]:
+        parts.append("최종 검토에 연결된 재분석이 없습니다.")
+    elif report["revisions"] == report["unscored"]:
+        parts.append("당시 재분석의 사후 평가가 없어 비교할 수 없습니다.")
+    else:
+        parts.append("방향을 바꾼 경우만 담당자별로 최신순으로 살핍니다. 재분석 발표 다음 봉부터 "
+                     "겹치지 않는 30분씩 직전 의견과 비교하며, 보합은 양쪽 다 불일치입니다.")
+        if role == "ALL":
+            parts.extend(_repeated(report["agents"]))
+        else:
+            parts.extend(_changes(report["agents"][role]))
+    return " ".join([*parts, _SEPARATE])
+
+
+def _repeated(agents):
+    if not any(row["samples"] for row in agents.values()):
+        return ["비교할 수 있는 방향 변경이 없습니다."]
+    lines = []
+    for name in ROLES:
+        stats = agents[name]
+        if stats["misses"] >= 2:
+            misses = [s["review_seq"] for s in stats["samples"] if not s["hit"]]
+            lines.append(f'{name} · 비교 {len(stats["samples"])}건 중 불일치 {stats["misses"]}건 '
+                         f'(최근 불일치 회의 #{misses[0]}, #{misses[1]}).')
+    if not lines:
+        return ["수정 후 방향이 두 번 이상 빗나간 담당자가 없습니다."]
+    lines.append("연속 오류를 뜻하지 않습니다. 담당자 간 구간이 겹칠 수 있어 합산하지 않습니다.")
+    return lines
+
+
+def _changes(stats):
+    samples = stats["samples"]
+    yield (f'제외 · 방향 예측 부족 {stats["neutral"]}건, 방향 유지 {stats["unchanged"]}건, '
+           f'동일 구간 {stats["duplicates"]}건, 일부 겹침 {stats["overlaps"]}건.')
+    if not samples:
+        yield "비교할 수 있는 방향 변경이 없습니다."
+        return
+    yield (f'비교 {len(samples)}건 · 방향 일치 개선 {stats["improved"]}건, '
+           f'악화 {stats["worsened"]}건, 일치 여부 동일 {stats["tied"]}건.')
+    sides = {"LONG": "상승", "SHORT": "하락"}
+    seen = set()
+    for row in samples:
+        effect = ("동일" if row["previous_hit"] == row["hit"] else
+                  "개선" if row["hit"] else "악화")
+        if effect in seen:
+            continue
+        seen.add(effect)
+        yield (f'최근 {effect} · 회의 #{row["review_seq"]} · 재분석 #{row["seq"]} · '
+               f'평가 #{row["audit_seq"]} · 직전 분석 #{row["prior_seq"]}의 '
+               f'{sides[row["previous"]]}에서 {sides[row["direction"]]}으로 수정, '
+               f'BTC {row["change_pct"]:+.6g}%.')
+
+
 def _compare(events, item, role, result):
     seq = item["initial_seq"]
     origin = events[seq-1]
@@ -251,6 +347,13 @@ def _describe(item, role, status, vote, score, *, archive=False):
 
 
 def respond(request, agent, data, history):
+    if request.kind == "REVISIONS":
+        if (agent != "MEMORY" or not request.archive or request.number is not None
+                or (request.role != "ALL" and request.role not in ROLES)):
+            return REVISIONS_GUIDE
+        if history is None:
+            return "당시 보관함 기록을 확인할 수 없습니다."
+        return history.revisions(data, request.role)
     if request.kind == "REVISION":
         if (agent != "MEMORY" or not request.archive or request.role not in ROLES
                 or request.number is None):

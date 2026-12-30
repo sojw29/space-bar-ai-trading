@@ -134,7 +134,7 @@ def route(question, *, provider: TopicClassifier | None = None):
         return lookup
     past = direction.query(q, route=True)
     if past is not None:
-        resolved = past.role is not None if past.kind == "PATTERNS" else past.number is not None
+        resolved = past.role is not None if past.kind in ("PATTERNS", "REVISIONS") else past.number is not None
         return _brief("MEMORY", "ASK") if resolved else dict(view="CHOOSE")
     named = set(_ROLES.findall(q))
     if len(named) > 1:

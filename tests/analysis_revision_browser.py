@@ -14,6 +14,9 @@ from test_paper_room_advisors import history
 from test_paper_room_committee_direction import REVISION, report, revision_bars
 from test_paper_room_review_memory import _append
 
+SERIES = "당시 보관함 기준 15인 CHART의 여러 회의 의견 수정 효과를 알려줘."
+REPEAT = "당시 보관함 기준 15인 여러 회의에서 의견 수정 후 반복 오류를 알려줘."
+
 
 def seed(accounts, clock, mobile):
     bars = revision_bars()
@@ -80,14 +83,18 @@ def exercise(browser, mobile, base, accounts, clock, capture):
         q("#desk-tabs [value=team]").tap()
         return data
 
-    def compare():
-        q("#team-audit > summary").tap()
-        q("#recall-panel > summary").tap()
+    def lookup():
+        for selector in ("#team-audit", "#recall-panel"):
+            if not q(selector).evaluate("el=>el.open"):
+                q(selector + " > summary").tap()
         q("#recall-round").fill("7")
         doc = read("#recall-read", "recall")["recall"]
         row, = doc["archive"]["items"]
         assert doc["round_seq"] == 7 and row["initial_seq"] == 3 and row["seq"] == 4
         assert (row["assessment"] is None) == mobile
+
+    def compare():
+        lookup()
         panel.locator("summary").tap()
         expect(panel).to_contain_text("재분석 #3")
         expect(ask).to_be_disabled()
@@ -96,11 +103,60 @@ def exercise(browser, mobile, base, accounts, clock, capture):
         expect(ask).to_be_enabled()
         assert ask.evaluate("b=>b.getBoundingClientRect().height>=44")
 
-    def prepare():
+    def prepare(button=ask):
         with page.expect_response(lambda r: r.url == base + "/api/sandbox" and
                                   r.request.post_data_json["action"] == "check_session") as check:
-            ask.tap()
+            button.tap()
         return check.value
+
+    def series(prompt, number):
+        lookup()
+        # This presentation filter hides the only qualifying committee.
+        # It must not alter either prompt or MEMORY's cutoff.
+        q("#recall-purpose").select_option("MONTHLY")
+        expect(q("#recall-items > li")).to_have_count(0)
+        q("#recall-series > summary").tap()
+        role = q("#recall-series-role")
+        one, all_roles = q("#recall-series-ask"), q("#recall-series-repeat")
+        expect(role.locator("option:not([value=''])")).to_have_count(15)
+        expect(one).to_be_disabled()
+        expect(all_roles).to_be_enabled()
+        expect(q("#recall-series")).to_contain_text("분석 #7")
+        button = one if prompt == SERIES else all_roles
+        if prompt == SERIES:
+            role.select_option("CHART")
+            screen("series", q("#recall-series"))
+            q("#brief-question").fill("남겨 둔 질문")
+            assert prepare(button).ok
+            expect(q("#recall-series-note")).to_contain_text("작성 중인 질문")
+            expect(q("#brief-question")).to_have_value("남겨 둔 질문")
+            q("#brief-question").fill("")
+        else:
+            expect(role).to_have_value("")
+        before = journal.read(cookie, owner)
+        assert prepare(button).ok
+        for field, expected in (("round", "7"), ("agent", "MEMORY"), ("task", "ASK"), ("question", prompt)):
+            expect(q("#brief-" + field)).to_have_value(expected)
+        assert journal.read(cookie, owner) == before and actions.count("brief") == number - 9
+        sent = read("#brief-send", "brief")
+        assert sent["version"] == number and all(sent[k] == initial[k] for k in ("paper", "team", "risk", "scene"))
+        stored = sent["dialogue"]["items"][-1]
+        assert stored["seq"] == number and stored["round_seq"] == 7 and not stored["reply_seq"]
+        assert stored["agent"] == "MEMORY" and stored["task"] == "ASK" and stored["question"] == prompt
+        reply, = stored["replies"]
+        assert reply["agent"] == "MEMORY" and reply["reference"] == reference
+        rendered = q(f'#brief-items > details[data-seq="{number}"] .brief-answer')
+        expect(rendered).to_contain_text(reference[:12])
+        expect(rendered).not_to_contain_text(reference)
+        assert rendered.locator("p").text_content() == reply["answer"].removesuffix(" 의견 ID " + reference)
+        if prompt == SERIES:
+            for word in ("수정 효과", "CHART", "개선 1건"):
+                expect(rendered).to_contain_text(word)
+        else:
+            expect(rendered).to_contain_text("반복 오류")
+        assert q("#desk-body").evaluate("b=>b.scrollWidth<=b.clientWidth")
+        expect(q("#recall-series-fields")).to_be_empty()
+        return sent
 
     try:
         initial = open_team()
@@ -140,17 +196,24 @@ def exercise(browser, mobile, base, accounts, clock, capture):
         assert restored["dialogue"] == data["dialogue"]
         q("#brief-open").tap()
         expect(result).to_contain_text("방향 일치 개선")
+        series(SERIES, 10)
+        latest = series(REPEAT, 11)
+        assert open_team()["dialogue"] == latest["dialogue"]
+        q("#brief-open").tap()
+        expect(q('#brief-items > details[data-seq="11"]')).to_contain_text("반복 오류")
         compare()
         page.context.clear_cookies()
         assert not prepare().ok
         expect(q("#research-desk")).to_be_hidden()
         expect(panel).to_have_count(0)
+        expect(q("#recall-series-fields")).to_be_empty()
         expect(card).to_have_count(0)
         events = journal.read(cookie, owner)
-        assert len(events) == 9 and events[:-1] == saved and events[-1]["kind"] == "BRIEF"
-        assert not errors and actions.count("brief") == 1 and set(actions) <= {"view", "watch", "recall", "brief"}
+        assert len(events) == 11 and events[:-3] == saved and all(e["kind"] == "BRIEF" for e in events[-3:])
+        assert not errors and actions.count("brief") == 3 and set(actions) <= {"view", "watch", "recall", "brief"}
         print("WebKit" if mobile else "Chromium", width, "15-role MEMORY revision #1 → #3 / review #4 / audit #6 /",
               "selected #7 / draft / explicit send / reload / session loss PASS", flush=True)
+        print(width, "15-role MEMORY multi-meeting CHART + repeated misses / unfiltered archive PASS", flush=True)
     finally:
         page.close()
 

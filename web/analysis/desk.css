@@ -349,6 +349,12 @@
 #recall-panel :is(#recall-ballots,#recall-save,#recall-reference,#recall-refresh){width:100%;margin:8px 0 4px}
 #recall-panel p:not(:empty){margin:8px 0 4px;color:var(--signal)}
 #recall-panel #recall-status[data-error]{color:#ffce87}
+#recall-series{padding:0 10px;margin:12px 0;background:#0c192b;border-radius:8px}
+#recall-series>summary{color:#b7d5ff;min-height:44px;padding:11px 0;font-weight:650;cursor:pointer}
+#recall-series-fields{padding-bottom:10px}
+#recall-series-fields small{display:block;margin:4px 0;line-height:1.6}
+#recall-series-fields button{width:100%;margin-top:7px;color:var(--signal);font-size:13px;white-space:normal}
+#recall-series-fields [role=status]{color:#ffce87}
 :is(#recall-items,#archive-items){list-style:none;padding:0;margin:0}
 :is(#recall-items,#archive-items) li{padding:10px;background:#0c192b;border-radius:8px;margin-top:6px}
 :is(#recall-items,#archive-items) li strong{display:block;color:#cce0ff}

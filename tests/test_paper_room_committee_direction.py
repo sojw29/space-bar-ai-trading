@@ -7,12 +7,14 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
+from agents import analysis_committee_direction as direction
 from agents.analysis_accounts import Accounts
-from agents.analysis_desk_store import DeskStore
+from agents.analysis_desk_store import DeskStore, _answer
 from agents.analysis_team import frame as base_frame
 from agents.analysis_team_answers import answer
 from agents.analysis_team_dialogue import prepare
 from agents.analysis_team_instructions import route
+from agents.analysis_team_roles import ROLES
 
 if __package__:
     from .test_paper_room_audit_score import fixture
@@ -27,6 +29,8 @@ else:
 ASK = "지난 15인 회의 #2에서 CHART 예측이 맞았어?"
 ARCHIVE = "당시 보관함 기준 " + ASK
 REVISION = "당시 보관함 기준 15인 회의 #4에서 CHART 의견 변경이 맞았어?"
+SERIES = "당시 보관함 기준 15인 CHART의 여러 회의 의견 수정 효과를 알려줘."
+REPEATED = "당시 보관함 기준 15인 여러 회의에서 의견 수정 후 반복 오류를 알려줘."
 
 
 def revision_bars():
@@ -325,6 +329,92 @@ class RevisionEffectTests(unittest.TestCase):
         _append(cls.events, report(cls.bars[:87]), "audit")
         _append(cls.events, report(cls.bars), "research")
 
+    def test_series_route_requires_explicit_archive_and_a_single_role_or_the_fixed_group_question(self):
+        for text in [REPEATED, *(SERIES.replace("CHART", role) for role in ROLES)]:
+            self.assertEqual(route(text), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(_answer({}, text), direction.REVISIONS_GUIDE)
+        for short, prompt in (("15명 chart 여러 회의에서 판단 변경 효과 보여줘", SERIES),
+                              ("15인 여러 회의 의견 수정 후 반복 실수 알려주세요", REPEATED)):
+            alternate = "당시 보관함 기준 " + short
+            self.assertEqual(route(alternate), route(prompt))
+            self.assertEqual(brief(self.events, alternate), brief(self.events, prompt))
+        for text in (SERIES.removeprefix("당시 보관함 기준 "), REPEATED.removeprefix("당시 보관함 기준 "),
+                     SERIES.replace("15인", "7인"), SERIES.replace("15인", "1 5인"),
+                     SERIES.replace("CHART", "CH ART"), SERIES.replace("CHART", "CHART와 FLOW"),
+                     SERIES.replace("CHART", "ALL"), SERIES.replace("CHART", "ORBIT"),
+                     SERIES.replace("회의", "회의 #4"), SERIES + " #1", REPEATED.replace("15인", "15인 CHART")):
+            self.assertEqual(route(text)["view"], "CHOOSE", text)
+            self.assertIn(direction.REVISIONS_GUIDE, brief(self.events, text))
+        self.assertEqual(route(SERIES + " 매수해"), dict(view="LOCKED"))
+        self.assertIn(direction.REVISIONS_GUIDE, brief(self.events, SERIES, agent="CHART"))
+        self.assertIn("기록을 확인할 수 없습니다", answer(self.events[-1]["data"], "MEMORY", SERIES)["answer"])
+        self.assertIn("당시 종료된 회의가 없습니다", brief(self.events, REPEATED, seq=1))
+        self.assertIn("방향 예측 부족 1건", brief(self.events, SERIES.replace("CHART", "SHIELD")))
+
+    def test_actual_direction_flips_across_disjoint_meetings_and_two_later_misses(self):
+        bars = candles(138)
+        bars[:80] = self.bars[:80]
+        for index, row in enumerate(bars[80:]):
+            price = 96 + index*.4
+            row.update(open=price+.1, high=price+.2, low=price-.2, close=price)
+        events = deepcopy(self.events[:5])
+        _append(events, report(bars[:80]), "research", "review")
+        _append(events, report(bars[:105]), "revise", "review", "finish")
+        # On a continuing rise the first revision was worse, the second better.
+        two = deepcopy(events)
+        _append(two, report(bars[:112]), "audit")
+        _append(two, report(bars[:113]), "research")
+        reply = brief(two, SERIES)
+        for part in ("15인 CHART", "수정 효과", "비교 2건", "개선 1건", "악화 1건", "겹치지 않는 30분",
+                     "최근 개선 · 회의 #9 · 재분석 #8 · 평가 #11", "최근 악화 · 회의 #4 · 재분석 #3 · 평가 #11",
+                     "개인 모의 매매 손익"):
+            self.assertIn(part, reply)
+        self.assertIn("두 번 이상 빗나간 담당자가 없습니다", brief(two, REPEATED))
+        # Alternative future after the same two finished meetings.
+        for index, row in enumerate(bars[105:]):
+            price = 106 - index*.4
+            row.update(open=price+.1, high=price+.2, low=price-.2, close=price)
+        _append(events, report(bars[:105]), "research", "review")
+        _append(events, report(bars[:130]), "revise", "review", "finish")
+        _append(events, report(bars[:137]), "audit")
+        _append(events, report(bars), "research")
+        reply = brief(events, REPEATED)
+        for part in ("반복 오류", "CHART · 비교 3건 중 불일치 2건", "회의 #9, #4", "보합은 양쪽 다 불일치",
+                     "합산하지 않습니다", "개인 모의 매매 손익"):
+            self.assertIn(part, reply)
+        self.assertNotRegex(reply, "PRIVATE_|QUANT|SHIELD|회의 #14")
+
+    def test_series_does_not_read_a_same_close_or_later_assessment(self):
+        events = deepcopy(self.events[:5])
+        _append(events, report(self.bars[:87]), "research", "audit", "research")
+        _append(events, report(self.bars), "research")
+        for seq in (6, 8):
+            reply = brief(events, SERIES, seq=seq)
+            self.assertIn("미평가 1건", reply)
+            self.assertNotRegex(reply, "개선|악화|평가 #")
+        self.assertIn("평가 #7", brief(events, SERIES))
+        data = events[-1]["data"]
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "MEMORY", SERIES, history=direction.History(events, 8))
+        events[6]["data"]["records"][2]["digest"] = "0"*64
+        self.assertIn("미평가 1건", brief(events, SERIES, seq=8))
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            brief(events, REPEATED)
+
+    def test_group_answer_fits_all_fifteen_roles_even_at_four_digit_ids(self):
+        # Stress only rendering. A real control role cannot issue such votes.
+        sample = dict(review_seq=1000, hit=False)
+        stats = dict(misses=1000, samples=[sample]*1000)
+        summary = dict(cutoff_ms=self.events[-1]["data"]["frame"]["close_ms"], meetings=1000,
+                       revisions=1000, unscored=0, agents={name: stats for name in ROLES})
+        with patch("agents.analysis_committee_archive.recall_revisions", return_value=summary):
+            result = brief(self.events, REPEATED)
+        self.assertEqual(result.count("비교 1000건 중 불일치 1000건"), 15)
+        self.assertIn("수익률이 아닙니다. 의견 ID", result)
+        self.assertNotIn("…", result)
+        self.assertLessEqual(len(result), 1600)
+        self.assertLessEqual(len(result.encode()), 4096)
+
     def test_both_votes_use_only_the_six_bars_after_the_revision(self):
         before = deepcopy(self.events)
         for text in (REVISION, "당시 보관함 기준 15명 검토 4번 chart 판단 수정 효과 알려줘",
@@ -492,3 +582,14 @@ class RevisionEffectTests(unittest.TestCase):
             self.assertEqual(restored[key], direct[key])
         for key in ("risk", "paper", "audit"):
             self.assertEqual(restored[key], initial[key])
+        params = dict(agent="MEMORY", question=SERIES, task="ASK", round_seq=7, reply_seq=0)
+        series = send(10, "brief", **params)
+        self.assertIn("개선 1건", series["dialogue"]["items"][-1]["replies"][0]["answer"])
+        desk = reopen()
+        with patch("agents.analysis_committee_archive.recall_revisions", side_effect=AssertionError):
+            retry = send(10, "brief", **params)
+            self.assertEqual(retry["version"], 10)
+            self.assertEqual(retry["dialogue"], series["dialogue"])
+            self.assertEqual(retry["paper"], initial["paper"])
+            with self.assertRaisesRegex(OverflowError, "TEAM_REQUEST_CONFLICT"):
+                send(10, "brief", **{**params, "question": REPEATED})

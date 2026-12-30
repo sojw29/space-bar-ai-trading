@@ -5,7 +5,7 @@ This is a report, not an importable ledger or an authorization document.
 """
 from agents.analysis_audit import recorded
 from agents.analysis_audit_score import parse
-from agents.analysis_audit_stats import project
+from agents.analysis_audit_stats import project, revision_effects
 from agents.analysis_review_memory import _ACTIONS, _LIMIT, _completed, _positive, _regime, matches
 from agents.analysis_team import Agent, _attach_outcome, canonical
 from agents.analysis_team_review import _validated_round, review
@@ -281,10 +281,32 @@ def recall_revision(events, now, round_seq, number):
     origin = prefix[item["initial_seq"]-1]
     if origin["kind"] != "REVISE":
         return item, None
+    return item, _revision_score(item, origin, {r["seq"]: r for r in scored})
+
+
+def _revision_score(item, origin, scores):
     # _completed has validated the revision chain. recorded() replayed each
     # scored ballot. An ungraded revision cannot borrow a same-bar receipt.
-    record = next((r for r in scored if r["seq"] == origin["seq"]), None)
+    record = scores.get(origin["seq"])
     if record is not None:
         _require(record["kind"] == "REVISE" and record["prior_seq"] == origin["data"]["previous_seq"]
                  and record["close_ms"] == item["close_ms"] and record["published_ms"] == origin["created_ms"])
-    return item, record
+    return record
+
+
+def recall_revisions(events, now, round_seq):
+    """Rebuild the asking round's archive once, then index only final reviewed revisions."""
+    doc, prefix, _, scored = _read_recall(events, now, round_seq)
+    items = doc["archive"]["items"]
+    scores = {r["seq"]: r for r in scored}
+    assessed, unscored = [], 0
+    for item in items:
+        origin = prefix[item["initial_seq"]-1]
+        if origin["kind"] == "REVISE":
+            score = _revision_score(item, origin, scores)
+            if score is None:
+                unscored += 1
+            else:
+                assessed.append((item["seq"], score))
+    return dict(cutoff_ms=doc["cutoff_ms"], meetings=len(items), revisions=len(assessed)+unscored,
+                unscored=unscored, agents=revision_effects(assessed))

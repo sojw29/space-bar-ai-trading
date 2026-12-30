@@ -166,6 +166,8 @@ def _market(report, body, *, clock=None):
 def _answer(row, question):
     """Match bounded topics to evidence fields, without executing the text."""
     past = direction.query(question)
+    if past is not None and past.kind == "REVISIONS":
+        return direction.REVISIONS_GUIDE
     if past is not None and past.kind == "REVISION":
         return direction.REVISION_GUIDE
     if past is not None and past.kind == "PATTERNS":
