@@ -558,3 +558,17 @@ PHASE 5·7~14 · work/research-organization · 직전 기준 048e19b · [누적 
 - 23ca694 에서 [주별·월별 청산 카드와 V145 비용 대조](PAPER_TRADING.md)를 온라인·파일에 적용했다. 보강 과정에서 고정 수수료를 가정한 오래된 시험 데이터가 실패했다. 거래량과 가격으로 기준값을 생성해 기존 경계 검사를 유지했다.
 - 9d65ee6에서 [회의와 예약 보고의 미평가 건수](MEETING_ENGINE.md)를 분리했다. 2925c76에서 [연구 보고서 재검증](DECISION_ENGINE.md)과 [시계 역행 차단](RISK_MANAGEMENT.md)을 구현했다. 69f70f9와 23e18b2에서 회의실을 확대해도 동시 업무를 확인할 수 있게 하고 터치 대상이 바뀌는 문제를 고쳤다.
 - [모바일 QA](MOBILE_QA.md)와 [출시 조건](RELEASE_CHECKLIST.md)을 갱신했다. 다음 확인 대상은 장기 회의·거래 귀속과 아직 확보하지 못한 전문 자료다. 추가 비용 0원. 실거래·외부 배포·main 병합은 하지 않았다.
+
+### 2026-12-31 KST · PHASE 3·8·10·13 · 자료 수신, 추가 분석과 관측 복구
+
+누적 브랜치 work/research-organization의 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)는 기존 work/refresh-start-recovery를 기준으로 한다. 직전 커밋 d55b996의 워크플로 137개 성공과 이번 변경의 검증은 구분한다.
+
+| 변경 | 사용자가 확인할 결과 |
+|---|---|
+| 9dbdab0 | 새 회의에서 명시적으로 실패한 자료를 배제하고 정상 자료는 유지한다. [에이전트별 출처](AGENT_CAPABILITIES.md) |
+| c2ad817 | 3D에서 진행 중인 계산의 책상 표시등을 누르면 담당자를 확인할 수 있다. [모바일 QA](MOBILE_QA.md) |
+| acf8ff5 | 중단 시 민감정보를 제외한 진단과 재검증 방법을 안내한다. [실제 관측 복구](PERFORMANCE_REPORT.md) |
+| 1fc7b18 | 이력 조회 중 30분 평가 구간이 마감돼도 동일한 모의 정산·주문을 읽을 수 있다. [모의 원장](PAPER_TRADING.md) |
+| a06f4a1 | 비공개 /dashboard에서 분석가 데스크 → 연구팀 → 1대1 질문 → CHART로 들어가 15분봉과 1시간봉의 RSI·ATR을 요청한다. [회의 기록](MEETING_ENGINE.md) |
+
+기존 7인의 식별자와 계산식, SHIELD 권한, 모의 주문 제한, 계정과 원장을 유지했다. 추가 비용은 0원이다. 다음 검증은 실제 후속 가격과 사전 기록한 판단의 연결, 장기 관측 중단 사유, 동시 작업과 실물 모바일 환경이다. [출시 조건](RELEASE_CHECKLIST.md)은 별도 평가한다.
