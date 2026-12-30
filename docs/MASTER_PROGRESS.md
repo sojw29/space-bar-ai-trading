@@ -394,7 +394,7 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 
 ### 2026-12-30 · PHASE 9·12·13 · 후속 7인 제출로 사후 평가 복구
 
-`work/research-organization`의 `ad90f2d`에서 다음 제출에 필요한 가격이 모두 있어도 먼저 낸 의견이 미평가로 남았다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `635e3f5`를 누적했다. #1081 기반을 유지한다.
+`work/research-organization`의 `ad90f2d`에서 다음 제출에 필요한 가격이 모두 있어도 먼저 낸 의견이 미평가로 남았다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `635e3f5`와 `5d7b652`를 누적했다. #1081 기반을 유지한다.
 
 - 같은 작업공간에 나중에 저장된 7인 제출 한 건에서 확정 가격을 검증해 [사후 평가](DECISION_ENGINE.md)에 사용한다. [회의](MEETING_ENGINE.md)와 [담당자 기억](AGENT_CAPABILITIES.md)에서 당시 의견과 이후 평가 자료를 구분한다.
 - [위험 제한](RISK_MANAGEMENT.md)과 [모의 원장](PAPER_TRADING.md)을 유지했다. [검산과 오류](PERFORMANCE_REPORT.md), [화면](MOBILE_QA.md), [출시 조건](RELEASE_CHECKLIST.md)을 갱신했다.
