@@ -42,7 +42,12 @@ def check_cost_impact(browser, mobile):
         bars = history(1750+length)
         for bar in bars if length==300 else bars[:1950]:
             bar["volume"] = 800
-        app = Research(bars,clock=lambda:NOW)
+        # Exercise the calendar without capturing prices or scoring a future trial.
+        day, phase = {300:("2026-12-30","WAITING"), 303:("2027-01-18","TESTING"),
+                      352:("2027-02-08","ENDED")}[length]
+        asof = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+        with patch("agents.paper_room_trial._now_ms", return_value=int(asof.timestamp()*1000)):
+            app = Research(bars,clock=lambda:asof)
         with WorkspaceServer(("127.0.0.1",0),handler(app)) as server:
             thread = Thread(target=server.serve_forever,daemon=True)
             thread.start()
@@ -52,6 +57,16 @@ def check_cost_impact(browser, mobile):
                 page.goto(f"http://127.0.0.1:{server.server_port}/#test")
                 panel = page.locator("#cost-impact")
                 expect(panel).to_contain_text(label)
+                registry = page.locator("#filter-registration")
+                forward = registry.locator('[data-registration="forward-2027-01"]')
+                expect(forward).to_have_attribute("data-state", phase)
+                expect(forward).to_contain_text("등록 원본과 소스 31개 일치")
+                expect(registry).to_contain_text("평가 2027-01-18 ~ 2027-02-08 미포함 (UTC)")
+                if phase=="ENDED":
+                    expect(forward).to_contain_text("기간 종료 · 결과 미확인")
+                expect(page.locator("#filter-study")).to_be_hidden()
+                assert registry.evaluate("n=>n.scrollWidth<=n.clientWidth")
+                print("Filter registration 320", "WebKit" if mobile else "Chromium", phase, "OK", flush=True)
                 assert panel.locator("th,td,.impact-note").evaluate_all(
                     "nodes=>nodes.every(e=>e.scrollWidth<=e.clientWidth)")
                 page.locator("#export").click()

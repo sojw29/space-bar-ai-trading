@@ -1196,10 +1196,66 @@ function validFilterStudy(result) {
   return true
 }
 
+function filterRegistration(result) {
+  const record=data.filter_registration
+  let panel=$('filter-registration')
+  if (!panel) {
+    panel=document.createElement('section')
+    panel.id='filter-registration'
+    $('filter-study').before(panel)
+  }
+  panel.replaceChildren()
+  const put=(tag,text)=>{
+    const node=document.createElement(tag)
+    node.textContent=text
+    panel.append(node)
+    return node
+  }
+  put('h2','V26 필터 등록 대조')
+  const labels={WAITING:'준비 구간 시작 전',WARMUP:'준비 구간',TESTING:'평가 구간',ENDED:'기간 종료'}
+  const issues={MISSING:'등록 자료 또는 코드 없음',MISMATCH:'등록 원본 대조 실패',
+    BEFORE_REGISTRATION:'등록 시각 이전'}
+  const utc=ms=>new Date(ms).toISOString().slice(0,10)
+  const now=Date.parse(data.asof), week=7*86400000
+  let pinned=false
+  for (const [id,title,timing] of [
+    ['forward-2027-01','독립 평가','FUTURE_TEST_WINDOW'],['historical-2026-11','과거 비교','HISTORICAL']
+  ]) {
+    const row=record?.windows?.[id]
+    const line=put('p',title+' · '+(Object.hasOwn(issues,row?.state)?issues[row.state]:'등록 원본 미확인'))
+    line.dataset.registration=id
+    if (!row || !Object.hasOwn(labels,row.state)) continue
+    const {registered_ms,training_start_ms:w,test_start_ms:s,end_exclusive_ms:e}=row
+    if (![registered_ms,w,s,e].every(n=>Number.isSafeInteger(n) && n>0 && n<8640000000000000) ||
+        w%86400000 || w+week!==s || s+3*week!==e || row.timing!==timing || !(registered_ms<=now) ||
+        (timing==='HISTORICAL'?registered_ms<e:registered_ms>=w) ||
+        row.state!==(now<w?'WAITING':now<s?'WARMUP':now<e?'TESTING':'ENDED')) continue
+    const match=record.report===id && row.state==='ENDED' && result?.timing===timing &&
+      result.plan_sha256===row.plan_sha256 && result.protocol_sha256===row.protocol_sha256 &&
+      result.test_start_ms===s && result.end_exclusive_ms===e && result.captured_ms<=now
+    pinned ||= match
+    line.dataset.state=row.state
+    line.textContent=title+' · 등록 원본과 소스 31개 일치 · '+labels[row.state]+
+      (row.state==='ENDED'?(match?' · 결과 불러옴':' · 결과 미확인'):'')
+    put('p','준비 '+utc(w)+' · 평가 '+utc(s)+' ~ '+utc(e)+' 미포함 (UTC)')
+  }
+  if (record?.report==='UNAVAILABLE') put('p','지정한 비교 결과를 확인할 수 없습니다.')
+  put('p','시작 시 등록 자료를 대조합니다. 날짜는 검증 일정입니다. 수익성 미검증 · 자동 승격 없음')
+  return pinned
+}
+
+function visibleFilterStudy(result) {
+  try {
+    if (result && result.captured_ms<=Date.parse(data.asof) && validFilterStudy(result)) return result
+  } catch { /* A damaged comparison must not disable the CSV results. */ }
+}
+
 let displayedFilterStudy
 function filterStudy(result) {
   const panel=$('filter-study')
-  if (result && displayedFilterStudy===result && !panel.hidden) return
+  result=visibleFilterStudy(result)
+  const pinned=filterRegistration(result)
+  if (result && displayedFilterStudy===result && !panel.hidden && panel.dataset.pinned===String(pinned)) return
   displayedFilterStudy=null
   panel.hidden=true
   panel.replaceChildren()
@@ -1238,7 +1294,7 @@ function filterStudy(result) {
     return pair
   }
   try {
-    if (!validFilterStudy(result)) return
+    panel.dataset.pinned=String(pinned)
     const study=result.comparison, heading=add(panel,'div')
     heading.className='row'
     add(heading,'h2','V26 필터 검증')
@@ -1246,7 +1302,8 @@ function filterStudy(result) {
     state.id='filter-state'
     state.className='fold-state'
     state.dataset.screen=study.screen
-    const timing=result.timing==='HISTORICAL'?'과거 구간 재생':'미래 구간 사전 등록 후 재생'
+    const timing=!pinned?'로컬 비교 · 등록 원본 미확인':
+      result.timing==='HISTORICAL'?'등록 원본 일치 · 과거 구간 재생':'등록 원본 일치 · 사전 등록 구간 재생'
     add(panel,'p',timing+' · Bybit BTC/USDT 무기한 · UTC '+utc(result.test_start_ms)+' ~ '+
       utc(result.end_exclusive_ms)+' 미포함').id='filter-period'
     add(panel,'p','V26 상승 기회 중 CHART와 ORBIT가 모두 상승이고 HUNTER 후보의 최근 5봉 변화율이 양수인 경우만 선택합니다. '+
@@ -2881,7 +2938,8 @@ async function refresh() {
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
     acceptChart(next,hashes)
-    const trialChange=next.trialIssue!==data?.trialIssue
+    const trialChange=next.trialIssue!==data?.trialIssue ||
+      JSON.stringify(next.filter_registration)!==JSON.stringify(data?.filter_registration)
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -3126,7 +3184,9 @@ function showReport() {
     const now=viewTime()
     frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:chartFault?'UNVERIFIED':lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
-      market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},trials:trials.map(t=>({...t,equity:undefined})),
+      market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},
+      trials:trials.map(t=>({...t,equity:undefined,filter_study:visibleFilterStudy(t.filter_study)})),
+      filter_registration:trials[0].filter_study?data.filter_registration:undefined,
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       chart_incidents:data.chart_incidents||{},chart_continuity:data.chart_continuity,

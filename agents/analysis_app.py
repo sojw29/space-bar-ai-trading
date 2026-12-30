@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
+from agents import analysis_filter_registration
 from agents.atlas import calculate_atr, calculate_rsi
 from agents.analysis_accounts import Accounts, snapshot, snapshot_id
 from agents.analysis_desk_evidence import inspect_market
@@ -280,16 +281,23 @@ def compare_venues(primary, reference):
     return pair
 
 
-def filter_comparison(folder, protocol_digest, capture_digest):
+def filter_comparison(folder, protocol_digest, capture_digest, *, now_ms=None):
     """Reproduce a server-selected study once. Never publish raw pages or local paths."""
     from agents import paper_room_filter_trial as filters
     from agents import paper_room_trial as trial
 
     folder = Path(folder)
     protocol = folder / "protocol.json"
-    plan_digest = trial._read(protocol, protocol_digest, 32768)["plan_sha256"]
+    saved = trial._read(protocol, protocol_digest, 32768)
+    plan_digest = saved["plan_sha256"]
+    if now_ms is not None:
+        plan = trial._read(folder / "plan.json", plan_digest, 32768)
+        if now_ms < max(saved["registered_ms"], plan["end_exclusive_ms"]):
+            raise ValueError("TRIAL_NOT_FINISHED")
     result = filters.score(folder / "plan.json", plan_digest, protocol, protocol_digest,
                            folder / "archive.json", capture_digest)
+    if now_ms is not None and result["captured_ms"] > now_ms:
+        raise ValueError("INVALID_TRIAL_CAPTURE")
     comparison = result["comparison"]
     del comparison["limitations"]
     for fold in comparison["folds"]:
@@ -339,10 +347,12 @@ class Research:
         except ValueError as exc:
             logging.warning("Unavailable chronological screen (%s)",type(exc).__name__)
             self.trials[0]["research"] = None
-        if filter_trial is not None:
+        self.filter_registry = analysis_filter_registration.load()
+        self.filter_requested = filter_trial is not None
+        if self.filter_requested:
             try:
-                self.trials[0]["filter_study"] = filter_comparison(*filter_trial)
-            except (ValueError, OSError, LookupError, TypeError, ArithmeticError, RecursionError) as exc:
+                self.trials[0]["filter_study"] = filter_comparison(*filter_trial, now_ms=int(clock().timestamp()*1000))
+            except (ImportError, ValueError, OSError, LookupError, TypeError, ArithmeticError, RecursionError) as exc:
                 logging.warning("Unavailable filter comparison (%s)", type(exc).__name__)
         self.trial_bytes = json.dumps(self.trials, allow_nan=False, separators=(",", ":")).encode()
         self.trial_path = "/api/trials/" + sha256(self.trial_bytes).hexdigest()
@@ -965,6 +975,9 @@ class Research:
                         market=self.latest or self.archive, news=news, news_health=news_health,
                         comparison=comparison, **extra,
                         observations=observations,
+                        filter_registration=analysis_filter_registration.status(
+                            self.filter_registry, int(now.timestamp()*1000), self.trials[0].get("filter_study"),
+                            requested=self.filter_requested),
                         history=self.quality, trials_path=self.trial_path, evaluation=self.evaluation)
 
 

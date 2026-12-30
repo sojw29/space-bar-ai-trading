@@ -1,4 +1,5 @@
 """Offline registration, evidence binding and repeatability of paper comparisons."""
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,10 +9,15 @@ from unittest.mock import patch
 
 from agents import paper_room_filter_trial as filters
 from agents import paper_room_trial as trial
-from agents.analysis_app import filter_comparison
+from agents import analysis_filter_registration as registry
+from agents.analysis_accounts import snapshot
+from agents.analysis_app import Research, filter_comparison
+from agents.analysis_peer_frame import frame
 if __package__:
+    from .test_paper_room_advisors import history
     from .test_paper_room_trial import page, stamp
 else:
+    from test_paper_room_advisors import history
     from test_paper_room_trial import page, stamp
 
 
@@ -63,6 +69,77 @@ class RegisteredFilterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "TRIAL_NOT_FINISHED"):
                 filters.score(plan, saved["plan_sha256"], protocol, self.pins[name], object(), None)
         self.assertEqual({call.args[0] for call in read.call_args_list}, {plan, protocol})
+
+    def test_registration_boundaries_and_workspace_clock_do_not_read_prices(self):
+        name = "forward-2027-01"
+        finish = stamp("2027-02-08")
+        with patch.object(trial, "_now_ms", return_value=finish), \
+                patch.object(trial, "_read", wraps=trial._read) as read, \
+                patch.object(trial, "_fetch", side_effect=AssertionError("no network")), \
+                patch.object(filters, "score", side_effect=AssertionError("no model fit")):
+            entries = registry.load()
+            start = entries[name]["registered_ms"]
+            for boundary, before, at in (
+                    (start, "BEFORE_REGISTRATION", "WAITING"), (stamp("2027-01-11"), "WAITING", "WARMUP"),
+                    (stamp("2027-01-18"), "WARMUP", "TESTING"), (finish, "TESTING", "ENDED")):
+                for offset, state in ((-1, before), (0, at)):
+                    doc = registry.status(entries, boundary+offset)
+                    self.assertEqual(doc["report"], "NONE")
+                    self.assertEqual(doc["windows"][name]["state"], state)
+            with self.assertRaisesRegex(ValueError, "^TRIAL_NOT_FINISHED$"):
+                filter_comparison(self.root/name, self.pins[name], "0"*64, now_ms=finish-1)
+            self.assertEqual({call.args[0].name for call in read.call_args_list}, {"plan.json", "protocol.json"})
+
+    def test_self_consistent_changed_registration_remains_local(self):
+        name = "forward-2027-01"
+        now = stamp("2027-02-08")
+        with patch.object(trial, "_now_ms", return_value=now):
+            entries = registry.load()
+            for key, digest in self.pins.items():
+                self.assertEqual(entries[key]["protocol_sha256"], digest)
+                stub = dict(entries[key], captured_ms=now)
+                self.assertEqual(registry.status(entries, now, stub)["report"], key)
+                self.assertEqual(registry.status(entries, now-1, stub)["report"], "UNAVAILABLE")
+            entry = entries[name]
+            parent = trial._read(self.root/name/"plan.json", entry["plan_sha256"], 32768)
+            changed = trial._plan(parent["test_start_utc"], parent["registered_ms"]-1)
+            digest = sha256(trial._json(changed)).hexdigest()
+            protocol = filters._protocol(changed, digest, entry["registered_ms"]-1)
+            self.assertEqual(protocol["timing"], "FUTURE_TEST_WINDOW")
+            local = dict(entry, plan_sha256=digest, protocol_sha256=sha256(trial._json(protocol)).hexdigest(),
+                         captured_ms=now)
+            self.assertEqual(registry.status(entries, now, local)["report"], "LOCAL")
+
+    def test_changed_source_and_missing_registration_are_not_verified(self):
+        read = Path.read_bytes
+        def changed(path):
+            raw = read(path)
+            return raw+b" " if path.name == "analysis_team.py" else raw
+        with patch.object(trial, "_now_ms", return_value=stamp("2026-12-31")), \
+                patch.object(Path, "read_bytes", new=changed):
+            self.assertEqual(registry.load(), {name: {"state":"MISMATCH"} for name in self.pins})
+        with TemporaryDirectory() as folder, patch.object(registry, "_ROOT", Path(folder)):
+            self.assertEqual(registry.load(), {name: {"state":"MISSING"} for name in self.pins})
+
+    def test_calendar_is_display_only_and_not_rechecked_from_disk_on_poll(self):
+        now = stamp("2027-01-11")-1
+        clock = lambda: datetime.fromtimestamp(now/1000, timezone.utc)
+        with patch.object(trial, "_now_ms", return_value=now):
+            app = Research(history(trial.TRAIN_BARS), clock=clock)
+        with patch.object(registry, "load", side_effect=AssertionError("reloaded registry")):
+            first = app.report()
+            now += 1
+            second = app.report()
+        for value, phase in ((first,"WAITING"), (second,"WARMUP")):
+            stripped = dict(value)
+            registered = stripped.pop("filter_registration")
+            self.assertEqual(registered["windows"]["forward-2027-01"]["state"], phase)
+            self.assertEqual(snapshot(value), snapshot(stripped))
+            self.assertEqual(frame(value), frame(stripped))
+            self.assertNotIn(str(self.root), json.dumps(registered))
+            self.assertFalse(value["orders_enabled"] or value["validated_edge"])
+        self.assertEqual(first["trials_path"], second["trials_path"])
+        self.assertNotIn(b"filter_registration", app.trial_bytes)
 
 
 class RegistrationWindowTests(unittest.TestCase):
@@ -237,6 +314,7 @@ class FilterTrialTests(unittest.TestCase):
             self.assertFalse(baseline["used_for_book"] or baseline["weights_changed"] or baseline["independent_oos_verified"])
             projection = filter_comparison(self.root, self.pinned, self.archive)
             self.assertEqual(projection["comparison"]["totals"], baseline["comparison"]["totals"])
+            self.assertEqual(registry.status(registry.load(), trial._now_ms(), projection)["report"], "LOCAL")
             for text in (str(self.root), '"pages"', '"cases"', '"limitations"'):
                 self.assertNotIn(text, json.dumps(projection))
             original, restored = self.root/"report", self.root/"restored"
