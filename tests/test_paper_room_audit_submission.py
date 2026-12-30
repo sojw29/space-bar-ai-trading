@@ -1,10 +1,14 @@
 """A later verified V26 submission may supply a whole price window, never its vote."""
 from copy import deepcopy
+from datetime import datetime
+from threading import Lock
 from unittest import TestCase
 from unittest.mock import patch
 
 from agents import analysis_audit as audit
+from agents.analysis_app import Research
 from agents.analysis_team import canonical
+from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 if __package__:
@@ -198,6 +202,34 @@ class SubmissionPriceTests(TestCase):
         self.assertEqual(self.first(events, history=lambda *_: None), "GAP")
         self.assertEqual(self.first(events, history=lambda *_: None, reconcile=lambda *_: False), "CONFLICT")
         self.assertEqual(self.first(events, history=lambda *_: None, reconcile=lambda *_: True), "SUBMISSION")
+
+    def test_local_dispute_after_measured_period_excludes_whole_price_source(self):
+        bars = candles(270)
+        market = report(bars[70:])
+        close = market["market"]["close_ms"]
+        now = close + 10_000
+        app = Research.__new__(Research)
+        app.public, app.lock, app.history, app.training = True, Lock(), {}, {}
+        app.clock = lambda: datetime.fromisoformat(market["asof"])
+        rows = deepcopy(bars[64:])
+        app.observations = {"bybit": dict(checked=market["asof"], close_ms=close, incident=None,
+                                         _daily_rows=(PROVIDERS["bybit"], rows, {}))}
+        # After #1's measured period, inside #2's 55 bars, before the current chart.
+        rows[0]["volume"] += 1
+        events = [self.original, self.quote(15)]
+        args = dict(history=app.paper_history, reconcile=app.audit_prices_match)
+        checks = audit.readiness(events, market, now, **args)
+        self.assertEqual(checks["items"], [dict(seq=n, state="CONFLICT") for n in (1, 2)])
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(events, market, now, **args)
+        rows[0] = bars[64]
+        record = audit.plan(events, market, now, **args).receipt["records"][0]
+        self.assertEqual((record["seq"], record["quote_submission_seq"]), (1, 2))
+        # An independent, shorter submission does not cover the disputed bar.
+        rows[0] = dict(bars[64], volume=bars[64]["volume"] + 1)
+        events = [self.original, self.quote(7), self.quote(15, seq=3)]
+        record = audit.plan(events, market, now, **args).receipt["records"][0]
+        self.assertEqual((record["seq"], record["quote_submission_seq"]), (1, 2))
 
     def test_direct_bridge_witness_reuse_and_own_complete_sync_precede_submission(self):
         events = [self.original, self.quote()]

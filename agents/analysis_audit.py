@@ -426,6 +426,7 @@ def _batch(events, report, now, history, reconcile):
         quotes = [] if frames is not None else None
         due = list(_due(by_seq, done, close, prices=prices, frames=frames, quotes=quotes))
         selected = {}
+        quote_matches = {}
         recovered = {}
         saved = {}
         paper = None
@@ -487,10 +488,22 @@ def _batch(events, report, now, history, reconcile):
                 if joined is None:
                     for quote in quotes:
                         window = _quote_window(quote, meta, stamp, prices)
-                        if window:
-                            origin["quote_submission_seq"] = quote["seq"]
-                            joined = [dict(bar) for bar in window[1:]], 0, 0
-                            break
+                        if not window:
+                            continue
+                        # The local ledger can extend beyond the chart. Check
+                        # even unused bars once per candidate in this batch.
+                        seq = quote["seq"]
+                        if reconcile is not None:
+                            if seq not in quote_matches:
+                                quote_matches[seq] = reconcile(close, quote["data"]["audit_bars"]) is True
+                            if not quote_matches[seq]:
+                                item["state"] = "CONFLICT"
+                                continue
+                        origin["quote_submission_seq"] = seq
+                        joined = [dict(bar) for bar in window[1:]], 0, 0
+                        break
+                    if joined is None and item["state"] == "CONFLICT":
+                        continue
             if joined is None:
                 item["state"] = "GAP"
                 continue
