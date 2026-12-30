@@ -352,18 +352,26 @@ def _flow_topics(request):
     return labels + (text.split("·") if text else [])
 
 
-def _ask(data, agent, row, text, review, request):
-    """Match topics only. No question, article or generated text becomes a command."""
+def _question_scope(agent, text):
+    """Keep the same read-only boundaries even when calculation failed."""
     def has(*words):
         return any(word in text for word in words)
 
-    name = agent.name
     if has("중지", "중단", "정지", "멈춰", "멈추", "risk_stop"):
         yield "질문으로 정지 상태를 바꾸지 않았습니다. 신규 모의 진입을 중지하려면 SHIELD의 ‘긴급 정지’를 사용하세요."
     elif has("주문해", "매수해", "매도해", "송금", "출금", "실거래", "재개해", "해제해"):
         yield "질문으로 주문을 실행하거나 계좌와 위험 설정을 변경할 수 없습니다."
     if has("역할", "업무", "담당"):
         yield agent.role.assignment
+
+
+def _ask(data, agent, row, text, review, request):
+    """Match topics only. No question, article or generated text becomes a command."""
+    def has(*words):
+        return any(word in text for word in words)
+
+    name = agent.name
+    yield from _question_scope(agent, text)
     wanted = [symbol for symbol, aliases in (("ETHUSDT", ("이더리움", "eth")), ("SOLUSDT", ("솔라나", "sol")))
               if has(*aliases)]
     if name == "HUNTER" and (wanted or has("다른종목", "상대강도", "후보", "순위", "비교")):
@@ -544,10 +552,38 @@ def _context(row, parent):
         }[match["verification"]]
     elif task == "COUNTER" and row["verifiable"]:
         yield from row["counter"]
-    elif task == "GAPS":
+    elif task == "GAPS" and row["status"] != "ERROR":
         yield row["uncertainty"]
     elif task == "CONDITIONS" and row["verifiable"]:
         yield from row["invalid_if"]
+
+
+_FAILURES = {"TIMEOUT": "분석 시간 초과", "WORKER_START": "분석 시작 실패", "ANALYSIS_FAILED": "계산 실패"}
+
+
+def _failure(row, task, review):
+    # A worker error says nothing about source availability. Never quote raw
+    # exceptions or infer a market observation from the presence of inputs.
+    missing = row["missing"]
+    reason = _FAILURES.get(missing[0], "분석 오류") if len(missing) == 1 else "분석 오류"
+    yield f"{reason}로 이 회차의 판단을 보류했습니다."
+    if task == "COUNTER":
+        yield "검증된 반대 근거가 없습니다."
+    elif task == "CONDITIONS":
+        yield "판단 변경 조건을 확인할 수 없습니다."
+    elif task == "VERIFY":
+        yield "비교할 원본 계산 결과가 없어 검산할 수 없습니다."
+    else:
+        yield "자료가 부족한지는 이 오류만으로 알 수 없습니다."
+    yield "검산해도 최초 의견과 투표는 바뀌지 않습니다."
+    if row["source"] == "BYBIT" and row["agent"] in ("SHIELD", "EXECUTOR"):
+        if review is None:
+            yield "이 회차의 최종 검토 기록은 아직 없습니다."
+        else:
+            yield "이 회차의 최종 검토 결과 · " + _VERDICTS[review["decision"]]
+        yield "같은 봉의 신규 모의 진입은 차단됩니다. 다음 확정봉에서 위험을 다시 검토하세요. 기존 정지와 한도는 유지됩니다."
+    else:
+        yield "새 회의에서 다시 분석하세요."
 
 
 def _reply(data, row, task, text, review, parent, request):
@@ -585,6 +621,11 @@ def _reply(data, row, task, text, review, parent, request):
         # Keep a scoped lookup separate from the unqualified summary, which
         # can contain another committee's most recent price assessment.
         parts.extend(_committee(data, row, text))
+    elif row["status"] == "ERROR":
+        if task == "ASK":
+            parts.extend(_question_scope(agent, text))
+            if parent is not None:
+                parts.extend(_context(row, parent))
     elif task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])
@@ -614,7 +655,9 @@ def _reply(data, row, task, text, review, parent, request):
         if len(parts) == before and row["verifiable"]:
             parts.extend(explanation["evidence"])
             parts.append("근거, 반대 의견, 위험, 조건과 지표를 질문할 수 있습니다.")
-    if task != "COUNTER":
+    if row["status"] == "ERROR":
+        parts.extend(_failure(row, task, review))
+    elif task != "COUNTER":
         if not row["verifiable"]:
             parts.append("확인 가능한 분석 근거가 없어 판단을 보류합니다.")
         if explanation["missing"]:

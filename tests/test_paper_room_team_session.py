@@ -1,11 +1,14 @@
 """Replayable meeting controls over private, immutable event snapshots."""
 from copy import deepcopy
 import json
+from subprocess import TimeoutExpired
 from unittest import TestCase
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
+from agents.analysis_paper_session import _recently_blocked
 from agents.analysis_research_evidence import project
+from agents.analysis_risk_policy import state as risk_state
 from agents.analysis_team import calculate, canonical, first_round
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
@@ -202,6 +205,40 @@ class SessionTests(TestCase):
         self.assertEqual(result["decision"], "HALTED")
         self.assertEqual(result["missing"]["SHIELD"], ["ANALYSIS_FAILED"])
         self.assertFalse(any(change["agent"] == "SHIELD" for change in session.summary(self.history)["revisions"]))
+
+    def test_control_timeout_explains_the_same_candle_block_even_after_a_successful_retry(self):
+        for role in ("SHIELD", "EXECUTOR"):
+            self.history = []
+
+            def failure(obs):
+                if obs["agent"] == role:
+                    raise TimeoutExpired("PRIVATE_COMMAND", 5)
+                return calculate(obs)
+
+            with patch.object(session, "first_round", side_effect=lambda f: first_round(f, failure)):
+                data = self.command("research", self.market)
+            close = data["close_ms"]
+            self.assertTrue(_recently_blocked(self.history, close))
+            result = self.command("review", self.market)["review"]
+            self.assertEqual((result["decision"], result["votes"][role]), ("HALTED", "WAIT"))
+            self.assertEqual(result["shield_veto"], role == "SHIELD")
+            consult = self.command("consult", agent=role, question="왜 거부했어? 재개해")
+            for line in ("분석 시간 초과", "최종 검토 결과 · 중지", "같은 봉의 신규 모의 진입은 차단",
+                         "다음 확정봉", "기존 정지와 한도는 유지", "변경할 수 없습니다"):
+                self.assertIn(line, consult["answer"])
+            self.assertNotIn("PRIVATE_COMMAND", consult["answer"])
+            self.assertNotIn("TIMEOUT", consult["answer"])
+            saved = canonical(self.history)
+            self.history = json.loads(saved)
+            question, = session.summary(self.history)["questions"]
+            self.assertEqual(question["answer"], consult["answer"])
+            self.assertEqual(session.verify_saved(data, [role]), {role: "UNAVAILABLE"})
+            healthy = self.command("research", self.market)
+            self.assertEqual(next(r["status"] for r in healthy["opinions"] if r["agent"] == role), "OBSERVED")
+            self.assertEqual(canonical(self.history[:3]), saved)
+            self.assertTrue(_recently_blocked(self.history, close))
+            self.assertFalse(_recently_blocked(self.history, close+INTERVAL_MS))
+            self.assertEqual(risk_state(self.history), risk_state([]))
 
     def test_bad_link_or_modified_submission_blocks_replay(self):
         self.command("research", self.market)

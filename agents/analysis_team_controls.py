@@ -2,13 +2,11 @@
 from datetime import datetime, timezone
 from math import isfinite
 
-from agents.analysis_desk_evidence import run as desk_calculation
 from agents.analysis_risk_policy import validate_policy
 from agents.analysis_team import finding
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 from agents.offline_paper_execution_v145 import simulate_fill
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
-from agents.paper_room_checks import _matches
 
 
 NAMES = ("ATLAS", "DEVIL", "SHIELD", "EXECUTOR", "AUDITOR")
@@ -65,6 +63,10 @@ def _number(value):
 
 
 def _check_book(book):
+    # The full observation checks import pricing and news dependencies.
+    # Missing-ledger and price-only workers do not need those modules.
+    from agents.paper_room_checks import _matches
+
     cost, closed = book["costs"], book["closed"]
     amounts = (book["equity"], book["quantity"], book["close"], closed["net_pnl"],
                cost["realized"], cost["unrealized"], cost["fees"], cost["slippage"],
@@ -87,6 +89,8 @@ def _check_book(book):
 
 
 def _guards(risk, equity=None, *, with_levels=False):
+    from agents.paper_room_checks import _matches
+
     if (type(risk["daily_stopped"]) is not bool or type(risk["drawdown_halted"]) is not bool
             or not all(_number(risk[k]) for k in ("daily_floor", "day_pnl", "drawdown_floor",
                                                    "current_drawdown_pct"))
@@ -123,6 +127,8 @@ def _guards(risk, equity=None, *, with_levels=False):
 
 
 def _entry(name, obs, bars, book, policy, reasons, daily, drawdown):
+    from agents.analysis_desk_evidence import run as desk_calculation
+
     price, volume = bars[-1]["close"], bars[-1]["volume"]
     mark, held = book["equity"], book["quantity"]
     if held:

@@ -1,6 +1,7 @@
 """Optional private WebGL replay with the same authenticated API as the desk."""
 from datetime import datetime, timezone
 from pathlib import Path
+from subprocess import TimeoutExpired
 import json
 import os
 import sys
@@ -620,6 +621,13 @@ def exercise(browser, base, samples, mobile, capture):
         old_canvas=canvas.element_handle()
     before=posted.value.json()
     old_card=q("#floor-turn").element_handle()
+    # Only CHART times out. All other workers, the journal and the authenticated
+    # follow response remain real, including the original failed opinion ID.
+    def one_timeout(observation):
+        if observation["agent"]=="CHART":
+            raise TimeoutExpired("chart-test",5)
+        return isolated(observation)
+
     actions=[]
     def record(request):
         if request.url==base+"/api/desk":
@@ -633,10 +641,13 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#floor-play")).to_have_text("재생 멈춤")
         with page.expect_response(lambda r:r.url==base+"/api/desk" and
                                   r.request.post_data_json["action"]=="view") as updated:
-            response=page.context.request.post(base+"/api/desk",headers={"Origin":base},data=dict(
-                posted.value.request.post_data_json,expected=before["version"],request_id=os.urandom(16).hex()))
+            with patch("agents.analysis_team.isolated",new=one_timeout):
+                response=page.context.request.post(base+"/api/desk",headers={"Origin":base},data=dict(
+                    posted.value.request.post_data_json,expected=before["version"],request_id=os.urandom(16).hex()))
             assert response.ok
             after=response.json()
+            chart,=[o for o in after["team"]["opinions"] if o["status"]=="ERROR"]
+            assert chart["agent"]=="CHART" and chart["missing"]==["TIMEOUT"] and not chart["verifiable"]
             assert after["team"]["seq"]==before["version"]+1
             assert after["scene"]["entries"][0]["created_ms"]==before["scene"]["entries"][0]["created_ms"]
         assert updated.value.ok and updated.value.json()["scene"]==after["scene"]
@@ -657,6 +668,21 @@ def exercise(browser, base, samples, mobile, capture):
             assert not old_canvas.evaluate("n=>n.isConnected")
             expect(q("#research-caption")).to_contain_text(f'최근 저장 #{after["team"]["seq"]}')
         screenshot("follow","#floor-follow-label")
+        failures,jump=q("#team-errors"),q("#team-error-action")
+        expect(failures).to_contain_text("CHART · 분석 시간 초과")
+        expect(jump).to_have_attribute("aria-controls","desk-research")
+        seat=q("#floor-agents [data-agent=CHART]")
+        expect(seat).to_contain_text("투표 제외")
+        seat.tap()
+        expect(q("#floor-reference")).to_contain_text("CHART · 분석 시간 초과 · 투표 제외")
+        expect(q("#floor-reference")).to_contain_text(chart["opinion_id"][:12])
+        if not mobile:
+            expect(q("#research-caption")).to_contain_text("CHART · 분석 시간 초과 · 투표 제외")
+        screenshot("timeout","#floor-turn")
+        expect(q("#desk-team details[data-agent=CHART] .desk-verdict")).to_have_text("분석 시간 초과 · 투표 제외")
+        expect(q("#evidence-rows [data-agent=CHART]")).to_contain_text("분석 시간 초과 · 투표 제외")
+        jump.tap()
+        expect(q("#desk-research")).to_be_in_viewport()
         assert set(actions)=={"watch","view"} and actions.count("view")==1
     finally:
         page.remove_listener("request",record)
@@ -664,6 +690,20 @@ def exercise(browser, base, samples, mobile, capture):
     q("#research-floor>summary").tap()
     expect(follow).to_have_count(0)
     expect(canvas).to_have_count(0)
+    command("#team-pause","pause","PAUSED")
+    expect(jump).to_have_attribute("aria-controls","team-resume")
+    expect(q("#desk-research")).to_be_disabled()
+    command("#team-resume","resume","PUBLISHED")
+    checked=command("#desk-review","review","REVIEWED")
+    assert next(a for a in checked["scene"]["agents"] if a["agent"]=="CHART")["vote"] is None
+    command("#team-finish","finish","FINISHED")
+    expect(failures).to_contain_text("종료된 회의")
+    expect(jump).to_have_attribute("aria-controls","desk-research")
+    purpose.select_option("STRATEGY")
+    recovered=command("#desk-research","research","PUBLISHED")
+    assert next(o for o in recovered["team"]["opinions"] if o["agent"]=="CHART")["status"]!="ERROR"
+    expect(failures).to_have_count(0)
+    expect(jump).to_have_count(0)
     q("#research-floor>summary").tap()
     expect(follow).not_to_be_checked()
     expect(canvas).to_have_count(0)

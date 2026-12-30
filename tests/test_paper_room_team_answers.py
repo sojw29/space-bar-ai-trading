@@ -1,10 +1,12 @@
 """Grounded Korean replies for personal and department queries, without network access."""
 from copy import deepcopy
 from datetime import datetime
+from subprocess import TimeoutExpired
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity
+from agents import analysis_peer_frame as extended
+from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity, unavailable
 from agents.analysis_team_answers import CHANNELS, TASKS, answer, replies, _seven, seven_query
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
@@ -13,11 +15,13 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 if __package__:
     from .test_paper_room import candles
     from .test_paper_room_personal_memory import example
+    from .test_paper_room_source_frame import sample, source
     from .test_paper_room_team_context import article
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
     from test_paper_room_personal_memory import example
+    from test_paper_room_source_frame import sample, source
     from test_paper_room_team_context import article
     from test_paper_room_team_controls import report
 
@@ -126,6 +130,47 @@ class TeamAnswerTests(TestCase):
         self.assertIn("독립 관측용", answer(with_closed, "AUDITOR", question)["answer"])
         self.assertIn("우열을 정할 수 없습니다", answer(market, "STRATEGY", "가장 성과가 좋은 전략은?")["answer"])
         self.assertIn("비교 자료는 없습니다", answer(market, "HUNTER", "이더리움과 비트코인 비교")["answer"])
+
+    def test_worker_failures_are_not_missing_market_data_or_raw_exceptions(self):
+        market = source()
+        market["sources"] = sample(market)
+        original = extended.frame(market)
+
+        def partial(obs):
+            if obs["agent"] == "FLOW":
+                raise TimeoutExpired("private_worker", 5)
+            if obs["agent"] == "HUNTER":
+                raise RuntimeError("private_worker")
+            if obs["agent"] == "CHART":
+                return unavailable("WORKER_START", error=True)
+            if obs["agent"] == "PULSE":
+                return unavailable("private_worker", error=True)
+            return extended.calculate(obs)
+
+        data = dict(frame=original, opinions=extended.first_round(original, partial))
+        rows = by_name(data)
+        self.assertEqual(rows["WHALE"]["metrics"]["prints"]["count"], 100)
+        self.assertEqual(rows["FLOW"]["input_ids"]["trades"], rows["WHALE"]["input_ids"]["trades"])
+        saved = canonical(data)
+        faults = {"FLOW": "분석 시간 초과", "HUNTER": "계산 실패", "CHART": "분석 시작 실패", "PULSE": "분석 오류"}
+        for task in TASKS:
+            results = replies(data, "MARKET", task, "체결 표본과 다른 종목 비교")
+            for row in results:
+                name = row["agent"]
+                if name in faults:
+                    self.assertEqual((row["status"], row["reference"]), ("ERROR", rows[name]["opinion_id"]))
+                    self.assertIn(faults[name], row["answer"])
+                    self.assertIn("판단을 보류", row["answer"])
+                    self.assertNotIn("표본이 부족", row["answer"])
+                    self.assertNotIn("비교 자료는 없습니다", row["answer"])
+                    self.assertNotIn("private_worker", row["answer"])
+        self.assertIn("분석 시간 초과", answer(data, "FLOW", "호가 잔량은?")["answer"])
+        self.assertIn("개인 모의 원장", answer(data, "FLOW", "개인 주문 체결은?")["answer"])
+        self.assertIn("긴급 정지", answer(data, "FLOW", "거래를 중지해")["answer"])
+        self.assertIn("실행하거나", answer(data, "FLOW", "실거래 주문해")["answer"])
+        self.assertIn("해당 번호로 종료된 15인 회의", answer(
+            data, "CHART", "15인 회의 #2에서 CHART 예측이 맞았어?")["answer"])
+        self.assertEqual(canonical(data), saved)
 
     def test_seven_submission_receipt_and_time_boundaries(self):
         close = self.data["close_ms"] - 8 * INTERVAL_MS

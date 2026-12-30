@@ -5,12 +5,12 @@ studies. Never give a supplemental feed a vote or a second evidence family.
 """
 from math import isfinite
 
+from agents.analysis_peer_receipt import SYMBOLS as _SYMBOLS, valid
 from agents.analysis_team import calculate as original
 from agents.analysis_team_signals import _hunter
 from agents.atlas import analyze_volume
 
 
-_SYMBOLS = ("ETHUSDT", "SOLUSDT")
 _INVALID = (ValueError, ArithmeticError, TypeError, KeyError, IndexError, AttributeError, OSError)
 
 
@@ -19,8 +19,6 @@ def _mean_volume(bars):
 
 
 def _peer(obs, peer, source, symbol):
-    from agents.analysis_peers import valid
-
     if not valid(peer, source, symbol, obs["close_ms"], obs["asof_ms"]):
         raise ValueError("INVALID_PEER")
     bars = peer["bars"]

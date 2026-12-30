@@ -9,6 +9,7 @@ from threading import Lock, Thread
 from time import monotonic
 from urllib.error import HTTPError
 
+from agents.analysis_peer_receipt import INVALID as _INVALID, SYMBOLS as _SYMBOLS, valid
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
 from agents.ohlcv_indicators_v225 import completed_bars, fetch_public
 from agents.paper_room_http import _retry_seconds
@@ -16,9 +17,6 @@ from agents.paper_room_observer import POLL_OFFSET, check_market_status
 from agents.paper_room_timing import slot_ms
 
 
-_SYMBOLS = ("ETHUSDT", "SOLUSDT")
-_FIELDS = {"source", "symbol", "received_ms", "provider_ms", "bars"}
-_INVALID = (ValueError, TypeError, LookupError, ArithmeticError, AttributeError, OSError, RecursionError)
 _TRANSPORT = _INVALID + (HTTPException, RuntimeError)
 _TIMEOUT_MS = 15_000  # V225 transport timeout. Leave the slot boundary to BTC.
 
@@ -27,31 +25,6 @@ def _ms(stamp):
     if stamp.utcoffset() is None:
         raise ValueError("NAIVE_PEER_TIME")
     return int(stamp.timestamp()*1000)
-
-
-def valid(peer, source, symbol, close_ms, asof_ms):
-    """Revalidate the exact compact evidence at its original meeting cutoff."""
-    try:
-        if (type(peer) is not dict or peer.keys() != _FIELDS
-                or source != peer["source"] or symbol != peer["symbol"]
-                or type(close_ms) is not int or type(asof_ms) is not int
-                or type(peer["received_ms"]) is not int
-                or not 0 < close_ms <= peer["received_ms"] <= asof_ms < close_ms + I):
-            return False
-        provider = peer["provider_ms"]
-        if source == "BYBIT":
-            if (symbol not in _SYMBOLS or type(provider) is not int
-                    or not close_ms <= provider <= min(asof_ms, peer["received_ms"]+1000)):
-                return False
-        elif source != "OKX" or symbol != "BTCUSDT" or provider is not None:
-            return False
-        bars = peer["bars"]
-        if type(bars) is not list or len(bars) != 21 or bars[-1]["timestamp_ms"] + I != close_ms:
-            return False
-        validate_candles(bars, now=datetime.fromtimestamp(close_ms//1000, timezone.utc), min_bars=21)
-        return True
-    except _INVALID:
-        return False
 
 
 def _chart(view, close, now):

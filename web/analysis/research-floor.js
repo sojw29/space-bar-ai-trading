@@ -6,6 +6,14 @@ const phases={PUBLISHED:'의견 제출 완료',REVIEWED:'검토 완료',PAUSED:'
 const kinds={RESEARCH:'최초 서면 의견',REVISE:'수정 서면 의견',REVIEW:'상호 검토',CONSULT:'사용자 질문 답변',
   PAUSE:'회의 일시정지',RESUME:'회의 재개',FINISH:'회의 종료'}
 const states={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
+// A live worker state carries no diagnostic. Only a published opinion
+// can identify a failure; never copy an unknown missing field onto the board.
+export const analysisErrors=Object.freeze({TIMEOUT:'분석 시간 초과',WORKER_START:'분석 시작 실패',ANALYSIS_FAILED:'계산 실패'})
+export function failureReason(opinion) {
+  if (opinion?.status!=='ERROR') return ''
+  const code=Array.isArray(opinion.missing) && opinion.missing.length===1?opinion.missing[0]:null
+  return typeof code==='string' && Object.hasOwn(analysisErrors,code)?analysisErrors[code]:states.ERROR
+}
 const votes={LONG:'상승',SHORT:'하락',WAIT:'관망'}
 const digest=v=>typeof v==='string' && /^[0-9a-f]{64}$/.test(v)
 const positive=n=>Number.isSafeInteger(n) && n>0
@@ -563,7 +571,8 @@ export function createResearchFloor(root,options={}) {
         const cited=agents.find(a=>a.reference===reference)
         const speakerState=states[agent.status]
         const recordRole=selectedRole(step,seatRolesByIndex[roles.indexOf(speaker)])
-        const citation='참조 '+cited.agent+' · '+states[cited.status]
+        const failure=failureReason(team.opinions[roles.indexOf(cited.agent)])
+        const citation='참조 '+cited.agent+' · '+(failure?failure+' · 투표 제외':states[cited.status])
         for (const button of buttons) {
           button.setAttribute('aria-pressed',String(button.dataset.agent===speaker))
           button.toggleAttribute('data-target',button.dataset.agent===target)
@@ -654,9 +663,10 @@ export function createResearchFloor(root,options={}) {
         showParticipation()
         for (const [i,a] of agents.entries()) {
           const state=a.verifiable || a.status!=='OBSERVED'?states[a.status]:'검증 보류'
-          seatLabels[i].textContent=state
-          seatVotes[i].hidden=!team.review
-          seatVotes[i].textContent=team.review?(a.vote?'투표 · '+votes[a.vote]:'집계 제외'):''
+          const failure=failureReason(team.opinions[i])
+          seatLabels[i].textContent=failure || state
+          seatVotes[i].hidden=!team.review && !failure
+          seatVotes[i].textContent=failure?'투표 제외':team.review?(a.vote?'투표 · '+votes[a.vote]:'집계 제외'):''
         }
         select.replaceChildren()
         bySpeaker.clear()

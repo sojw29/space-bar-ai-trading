@@ -164,14 +164,16 @@ def verify_saved(data, names):
             raise ValueError("RESEARCH_REPLAY_MISMATCH")
         for name in names:
             Agent(name).explain(originals[name])
-        results = {}
-        for row in first_round(frozen, names=names):
+        # Verify identities even for unavailable opinions, but do not spend a
+        # worker slot retrying a timeout or trying to create missing evidence.
+        results = dict.fromkeys(names, "UNAVAILABLE")
+        eligible = tuple(name for name in names if originals[name]["verifiable"])
+        if not eligible:
+            return results
+        for row in first_round(frozen, names=eligible):
             name = row["agent"]
-            stored = originals[name]
-            if not stored["verifiable"] or not row["verifiable"]:
-                results[name] = "UNAVAILABLE"
-            else:
-                results[name] = "MATCH" if canonical(row) == canonical(stored) else "MISMATCH"
+            if row["verifiable"]:
+                results[name] = "MATCH" if canonical(row) == canonical(originals[name]) else "MISMATCH"
         return results
     finally:
         _CAPACITY.release()

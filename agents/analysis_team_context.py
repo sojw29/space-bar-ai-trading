@@ -3,13 +3,8 @@ from collections import Counter
 from datetime import datetime, timezone
 import re
 
-from agents.analysis_news import headline_lists
 from agents.analysis_team import finding, unavailable, verified_outcome
-from agents.analysis_team_controls import _check_book
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents.news_event_clustering_v136 import cluster
-from agents.news_taxonomy_v128 import classify_article
-from agents.paper_room_news import FEEDS, MAX_AGE
 
 
 NAMES = ("PULSE", "NOVA", "WHALE", "SECRETARY", "MEMORY")
@@ -27,6 +22,13 @@ def _coverage(obs):
             return None
         limit = 36
     cutoff = datetime.fromtimestamp(obs["asof_ms"] / 1000, timezone.utc)
+    if not feed:
+        return None
+    # Each analyst starts in a fresh process. Keep RSS dependencies out of
+    # the WHALE and MEMORY workers and out of rounds with no headlines.
+    from agents.news_taxonomy_v128 import classify_article
+    from agents.paper_room_news import FEEDS, MAX_AGE
+
     articles = {}
     for item in feed[:limit]:
         try:
@@ -48,6 +50,9 @@ def _coverage(obs):
             continue
     if not articles:
         return None
+
+    from agents.analysis_news import headline_lists
+    from agents.news_event_clustering_v136 import cluster
 
     # V136 uses URL equality and receipt time. RSS IDs already hash canonical
     # URLs. The .invalid keys preserve equality only and are never fetched.
@@ -116,6 +121,8 @@ def _ledger(obs):
     book = obs["inputs"].get("ledger")
     if obs["status"] != "CURRENT" or not isinstance(book, dict):
         return None
+    from agents.analysis_team_controls import _check_book
+
     try:
         _check_book(book)
     except (KeyError, ValueError, TypeError, ArithmeticError):

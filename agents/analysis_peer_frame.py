@@ -6,12 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from agents.analysis_peers import valid
 from agents.analysis_research_roles import ROLES, ResearchAgent
-from agents.analysis_sources import accepted, chart_conflict
 from agents.analysis_team_activity import record_work
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents import analysis_perp, analysis_research_news, analysis_team as team
+from agents import analysis_team as team
 
 
 def _unchanged(peer, old):
@@ -33,6 +31,7 @@ def _saved_trades(report, frozen, events):
     page from this owner's verified prefix, never a different candle or ledger.
     """
     from agents.analysis_audit_score import parse
+    from agents.analysis_sources import accepted, chart_conflict
     from agents.analysis_team_controls import _check_book
 
     close, asof = frozen["close_ms"], frozen["asof_ms"]
@@ -85,6 +84,7 @@ def prior_perp(frozen, events):
     reach past a damaged candidate to cherry-pick a different change.
     """
     from agents.analysis_audit_score import _round
+    from agents import analysis_perp
 
     close = frozen["close_ms"]
     for index in range(len(events)-1, -1, -1):
@@ -126,6 +126,12 @@ def frame(report, *, events=(), policy=None):
     sources = report.get("sources")
     if frozen["status"] != "CURRENT":
         return frozen
+    # Isolated analysts import calculate() from this module. Keep the
+    # collection stack on the server side of the JSON boundary.
+    from agents import analysis_research_news
+    from agents.analysis_peer_receipt import valid
+    from agents.analysis_sources import accepted, chart_conflict
+
     analysis_research_news.attach(frozen, report)
     if events:
         from agents.analysis_review_memory import attach
@@ -209,7 +215,8 @@ def calculate(obs):
         from agents.analysis_rates import calculate as rates
         base = rates(obs, base)
     if "rss" in obs["inputs"]:
-        return analysis_research_news.calculate(obs, base)
+        from agents.analysis_research_news import calculate as news
+        return news(obs, base)
     if "trades" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         base = prints(obs, base)

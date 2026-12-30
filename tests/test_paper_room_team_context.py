@@ -1,11 +1,15 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+import json
+from pathlib import Path
+import subprocess
+import sys
 from threading import Lock
 import unittest
 from unittest.mock import patch
 
-from agents.analysis_team import Agent, canonical, first_round, frame
+from agents.analysis_team import Agent, calculate, canonical, first_round, frame
 from agents.analysis_team_context import analyze
 from agents import analysis_peer_frame as peer
 from agents import analysis_research_news
@@ -48,6 +52,42 @@ def event(**changes):
 
 
 class ContextTests(unittest.TestCase):
+    def test_cold_calculations_load_only_the_needed_analysts(self):
+        # Inspect a fresh interpreter, not sys.modules already populated by
+        # the test suite. This checks dependencies, not machine-specific speed.
+        market = report(candles(55))
+        full = frame(market)
+        prices = frame(dict(market, observations={}))
+        cases = [observation("WHALE"), observation("MEMORY", memory=[event()]),
+                 observation("PULSE", news=[]), observation("SECRETARY"),
+                 Agent("ATLAS").observe(prices), Agent("SHIELD").observe(prices),
+                 observation("PULSE", news=[article("Bitcoin inflation", "sample")]),
+                 Agent("AUDITOR").observe(full), Agent("SHIELD").observe(full)]
+        probe = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from agents.analysis_team import calculate, canonical
+tracked = {"analysis_news", "paper_room_news", "analysis_team_controls",
+           "paper_room_checks", "analysis_desk_evidence"}
+results = []
+for obs in json.load(sys.stdin.buffer):
+    result = calculate(obs)
+    results.append([result, sorted(name for name in tracked if 'agents.' + name in sys.modules)])
+sys.stdout.buffer.write(canonical(results).encode())
+"""
+        response = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", probe, str(Path(__file__).resolve().parents[1])],
+            input=canonical(cases).encode(), stdout=subprocess.PIPE, env={}, close_fds=True, timeout=5, check=True)
+        findings, loaded = zip(*json.loads(response.stdout))
+        self.assertEqual(canonical(findings), canonical([calculate(obs) for obs in cases]))
+        self.assertEqual(loaded[:4], ([],) * 4)
+        self.assertEqual(loaded[4:6], (["analysis_team_controls"],) * 2)
+        self.assertIn("analysis_news", loaded[6])
+        self.assertNotIn("paper_room_checks", loaded[6])
+        self.assertIn("paper_room_checks", loaded[7])
+        self.assertNotIn("analysis_desk_evidence", loaded[7])
+        self.assertIn("analysis_desk_evidence", loaded[8])
+
     def test_first_round_separates_sources_and_withholds_all_votes(self):
         bars = [dict(timestamp_ms=CLOSE-i*INTERVAL_MS, open=100, high=101, low=99, close=100, volume=1)
                 for i in range(55, 0, -1)]

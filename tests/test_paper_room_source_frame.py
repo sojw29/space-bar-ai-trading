@@ -3,6 +3,9 @@ from copy import copy, deepcopy
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
+from pathlib import Path
+import subprocess
+import sys
 from unittest import TestCase
 from unittest.mock import Mock, PropertyMock, patch
 from urllib.error import HTTPError
@@ -14,6 +17,7 @@ from agents.analysis_audit_score import target
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_peers import Peers
 from agents.analysis_prints import parse as parse_prints
+from agents.analysis_research_roles import ResearchAgent
 from agents.analysis_research_evidence import project
 from agents.analysis_sources import Sources, chart_conflict
 from agents.analysis_team_answers import answer
@@ -264,6 +268,55 @@ class SupplementaryRound(TestCase):
                     asof=current["asof"], agent="ALL", trip=False, policy_version=0)
         event = dict(seq=1, kind="RESEARCH", created_ms=frozen["asof_ms"], data=data)
         return current, event, {r["agent"]: r for r in opinions}
+
+    def test_verify_checks_every_id_but_only_runs_originally_verifiable_roles(self):
+        _, event, rows = self.confirmed(n=99, failed="FLOW")
+        data = event["data"]
+        original = btc.canonical(data)
+        self.assertEqual(rows["FLOW"]["status"], "ERROR")
+        self.assertEqual(rows["WHALE"]["status"], "INSUFFICIENT")
+        with patch.object(session, "first_round", wraps=session.first_round) as workers:
+            self.assertEqual(session.verify_saved(data, ("WHALE", "FLOW")),
+                             {"WHALE": "UNAVAILABLE", "FLOW": "UNAVAILABLE"})
+            workers.assert_not_called()
+            self.assertEqual(session.verify_saved(data, ("WHALE", "CHART", "FLOW")),
+                             {"WHALE": "UNAVAILABLE", "CHART": "MATCH", "FLOW": "UNAVAILABLE"})
+            workers.assert_called_once_with(data["frame"], names=("CHART",))
+        self.assertEqual(btc.canonical(data), original)
+        for role in ("WHALE", "FLOW"):
+            with self.subTest(role=role), patch.object(session, "first_round") as workers:
+                damaged = deepcopy(data)
+                next(o for o in damaged["opinions"] if o["agent"] == role)["summary"] += "?"
+                with self.assertRaisesRegex(ValueError, "^OPINION_CHANGED$"):
+                    session.verify_saved(damaged, ("CHART", role))
+                workers.assert_not_called()
+
+    def test_isolated_supplements_reuse_validation_without_starting_collectors(self):
+        current = source()
+        current["sources"] = sample(current)
+        frozen = session.frame(current)
+        # Unlike the parent process, an analyst reading a frozen receipt
+        # should not need collectors, the owner database or the observer.
+        probe = """
+import sys, json
+sys.path.insert(0, sys.argv[1])
+from agents.analysis_peer_frame import calculate
+from agents.analysis_team import canonical
+rows = [calculate(item) for item in json.load(sys.stdin.buffer)]
+sys.stdout.buffer.write(canonical([rows, sorted(sys.modules)]).encode())
+"""
+        names = ("NOVA", "WHALE", "HUNTER", "FLOW")
+        cases = [ResearchAgent(name).observe(frozen) for name in names]
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", probe, str(Path(__file__).resolve().parents[1])],
+            input=btc.canonical(cases).encode(), stdout=subprocess.PIPE, env={}, close_fds=True,
+            timeout=5, check=True)
+        actual, modules = json.loads(result.stdout)
+        self.assertEqual(btc.canonical(actual), btc.canonical([session.calculate(o) for o in cases]))
+        self.assertIn("agents.analysis_peer_receipt", modules)
+        self.assertTrue({"peer", "prints"} <= actual[-1]["metrics"].keys())
+        self.assertFalse({"agents.analysis_sources", "agents.analysis_peers", "agents.paper_room_observer",
+                          "agents.analysis_perp", "agents.analysis_research_news", "sqlite3"} & set(modules))
 
     def test_confirmed_sample_projection_questions_and_replay(self):
         current, event, rows = self.confirmed()

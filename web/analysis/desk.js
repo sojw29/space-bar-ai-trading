@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {citedAnswer,createResearchFloor,speechText,workLabels,workState} from './research-floor.js'
+import {analysisErrors,citedAnswer,createResearchFloor,failureReason,speechText,workLabels,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
@@ -109,7 +109,7 @@ const inputRoles={
 }
 const rssStates={OK:'수신 완료',PARTIAL:'일부 수신',EMPTY:'유효 기사 없음',PENDING:'수신 대기',DELAYED:'수신 지연',UNAVAILABLE:'수신 실패'}
 const issues={
-  TIMEOUT:'분석 시간 초과',ANALYSIS_FAILED:'계산 실패',WORKER_START:'분석 시작 실패',
+  ...analysisErrors,
   STALE_MARKET:'최근 봉과 불일치',MISSING_BARS:'확정봉 누락',INVALID_BARS:'봉 검증 실패',
   MISSING_LEDGER:'모의 원장 누락',INVALID_LEDGER:'모의 원장 불일치',MISSING_RISK:'위험 한도 누락',
   INVALID_RISK:'한도 검증 실패',INVALID_POLICY:'위험 정책 불일치',ADMIN_STOP:'관리자 긴급 정지',
@@ -2649,7 +2649,8 @@ export function createDesk({time,decision,refresh}) {
     const current=briefData?.rounds[0]
     note.textContent=team.paused?'회의를 재개한 뒤 요청하세요.':
       current?.seq!==team.seq?'대화 기록을 다시 확인하세요.':!current.remaining?'이번 회차의 요청 한도를 모두 사용했습니다.':''
-    for (const {agent,opinion_id,status,input_ids,missing} of team.opinions) {
+    for (const opinion of team.opinions) {
+      const {agent,opinion_id,status,input_ids,missing}=opinion
       const row=add(evidenceRows,'article')
       Object.assign(row.dataset,{agent,status})
       add(row,'b',agent+' · '+findings[status])
@@ -2666,7 +2667,8 @@ export function createDesk({time,decision,refresh}) {
         add(input,'small','참조 '+r.id.slice(0,12))
       }
       if (missing.length) {
-        add(row,'p','확인 필요 · '+missing.map(k=>code(issues,k)?issues[k]:k).join(' · '))
+        add(row,'p',status==='ERROR'?failureReason(opinion)+' · 투표 제외. 누락 확인은 저장 기록만 조회합니다.':
+          '확인 필요 · '+missing.map(k=>code(issues,k)?issues[k]:k).join(' · '))
         const receipt=taskReceipt(team,agent,opinion_id,'GAPS')
         if (receipt) add(row,'small','누락 확인 답변 #'+receipt.seq)
       }
@@ -2846,7 +2848,8 @@ export function createDesk({time,decision,refresh}) {
       add(who,'small',r.title)
       add(heading,'span',findings[r.status],r.status)
       add(item,'p',r.task)
-      add(item,'b',decision[r.direction]+' · '+r.summary,'desk-verdict')
+      const failure=failureReason(r)
+      add(item,'b',failure?failure+' · 투표 제외':decision[r.direction]+' · '+r.summary,'desk-verdict')
       if (r.agent==='MEMORY') memoryEntry(item,r,saved)
       teamMetrics(item,r)
       teamDepth(item,saved,r)
@@ -2854,7 +2857,7 @@ export function createDesk({time,decision,refresh}) {
       teamSources(item,saved,r)
       teamPeers(item,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],
-        ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',r.missing]]) {
+        ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',failure?[]:r.missing]]) {
         if (!lines.length) continue
         const block=add(item,'div',null,'desk-line')
         add(block,'b',label)
@@ -2954,6 +2957,40 @@ export function createDesk({time,decision,refresh}) {
       transcript(item,event.data)
     }
   }
+  function showFailures(meta,saved) {
+    const failed=saved.opinions.filter(o=>o.status==='ERROR')
+    if (!failed.length || document.hidden) return
+    const box=add(meta,'div')
+    box.id='team-errors'
+    const message=add(box,'div')
+    message.setAttribute('role','status')
+    add(message,'b','분석 오류 '+failed.length+'명 · 투표 제외','desk-limit')
+    for (const role of failed) add(message,'div',role.agent+' · '+failureReason(role))
+    add(message,'div','의견 검토는 실패한 담당자를 다시 실행하지 않습니다.')
+    if (saved.source==='BYBIT' && failed.some(o=>['SHIELD','EXECUTOR'].includes(o.agent)))
+      add(message,'div','해당 봉의 신규 모의 진입은 차단됩니다. 같은 봉에서 다시 계산해도 차단은 유지됩니다. 다음 확정봉에서 위험을 다시 검토하세요.','desk-limit')
+    if (op) return
+    const action=saved.paused?'resume':teamAllowed('revise')?'revise':'research'
+    const button=$(action==='research'?'desk-research':'team-'+action)
+    const hint=saved.paused?'일시정지 중입니다. 회의를 재개하거나 종료한 뒤 새 회의를 시작하세요.':
+      !teamAllowed(action)?'자료와 연결 상태를 다시 확인한 뒤 새 회의를 시작하세요.':
+      action==='revise'?'새 봉 재분석으로 다음 회차를 시작할 수 있습니다.':
+      (saved.finished?'종료된 회의입니다. ':'')+'새 회의를 시작하면 15명이 다시 분석합니다. 기존 기록은 유지됩니다.'
+    add(message,'div',hint)
+    if (!teamAllowed(action) || button.disabled || button.closest('[hidden]')) return
+    // Navigation only. A separate explicit action uses the existing controls
+    // and all their normal session, freshness and policy checks.
+    const jump=add(box,'button',button.textContent+' 버튼으로 이동')
+    jump.id='team-error-action'
+    jump.type='button'
+    jump.setAttribute('aria-controls',button.id)
+    jump.onclick=event=>{
+      if (!event.isTrusted || !jump.isConnected || saved!==study() || !dialog.open ||
+          !teamAllowed(action) || button.disabled || button.closest('[hidden]')) return
+      button.focus({preventScroll:true})
+      button.scrollIntoView({block:'center'})
+    }
+  }
   function draw() {
     if (!dialog.open || !data) return
     const [status,why]=displayState(), name=select.value
@@ -3045,6 +3082,7 @@ export function createDesk({time,decision,refresh}) {
     $('team-finish').hidden=$('team-ask').hidden=!!saved?.finished
     for (const action of ['pause','resume','finish','revise','export'])
       $('team-'+action).disabled=!teamAllowed(action)
+    if (team && saved) showFailures(meta,saved)
     drawBrief()
     drawAgenda(team && saved && !document.hidden?saved:null)
     for (const input of $('team-ask').elements) input.disabled=!teamAllowed('consult')
