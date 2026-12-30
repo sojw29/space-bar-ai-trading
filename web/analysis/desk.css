@@ -240,6 +240,19 @@
 #team-audit :is(#archive-status,#trade-status,#order-status,#history-status,#outcome-status){margin:8px 0 0;color:var(--signal)}
 #team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export,#history-refresh,#history-export,#history-close){margin-top:8px}
 #team-audit :is(#archive-status,#trade-status,#order-status,#history-status,#outcome-status)[data-error]{color:#ffce87}
+#audit-archive{word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#audit-archive #archive-read:enabled{background:var(--signal);border-color:transparent;color:#092736}
+#audit-archive :is(#archive-save,#archive-close){margin:7px 0 4px}
+#archive-summary{background:#0c192b;padding:10px;border-radius:8px;margin:8px 0}
+#archive-summary :is(b,strong){display:block;margin:4px 0}
+#archive-summary strong,#archive-items [data-state=scored] strong{color:var(--signal)}
+#archive-items [data-state=due] strong{color:#ffce87}
+#archive-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:8px;margin-top:10px}
+#archive-controls label{font-size:12px;min-width:0}
+#archive-controls select{display:block;width:100%;min-width:0;padding:7px;margin-top:4px;font-size:16px}
+#team-audit #archive-count{color:var(--signal);margin:8px 0 4px}
+#archive-selection{margin-top:4px}
+#audit-archive #archive-close{color:var(--soft);background:transparent}
 #audit-outcomes{word-break:keep-all;font-variant-numeric:tabular-nums}
 #audit-outcomes #outcome-review:enabled{background:var(--signal);border-color:transparent;color:#092736}
 #outcome-summary:not(:empty){padding:10px 12px;margin:8px 0 12px;border-radius:8px;background:#0c192b}
@@ -279,7 +292,7 @@
 #audit-items{margin:6px 0}
 #history-panel{word-break:keep-all;font-variant-numeric:tabular-nums}
 #history-status small{display:block}
-#history-nav,#recall-nav,#outcome-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
+#history-nav,#recall-nav,#outcome-nav,#archive-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:8px}
 #team-audit #recall-panel{margin:12px 0;background:var(--card);border:1px solid #365576;border-radius:10px;padding:0 12px;word-break:keep-all}
 #team-audit #recall-panel[open]{padding-bottom:12px}
 #recall-panel label{display:block;margin:10px 0 4px;font-size:12px}
@@ -290,11 +303,11 @@
 #recall-panel :is(#recall-save,#recall-refresh){width:100%;margin:8px 0 4px}
 #recall-panel p:not(:empty){margin:8px 0 4px;color:var(--signal)}
 #recall-panel #recall-status[data-error]{color:#ffce87}
-#recall-items{list-style:none;padding:0;margin:0}
-#recall-items li{padding:10px;background:#0c192b;border-radius:8px;margin-top:6px}
-#recall-items li strong{display:block;color:#cce0ff}
-#recall-items li small{margin-top:3px}
-#recall-items li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
+:is(#recall-items,#archive-items){list-style:none;padding:0;margin:0}
+:is(#recall-items,#archive-items) li{padding:10px;background:#0c192b;border-radius:8px;margin-top:6px}
+:is(#recall-items,#archive-items) li strong{display:block;color:#cce0ff}
+:is(#recall-items,#archive-items) li small{margin-top:3px}
+:is(#recall-items,#archive-items) li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
 #recall-items li[data-input=true] strong{color:var(--signal)}
 #team-audit .recall-link{display:block;width:100%;margin:6px 0;font-size:13px}
 #history-panel #history-close{color:var(--soft);background:transparent}

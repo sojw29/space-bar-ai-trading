@@ -169,6 +169,43 @@ class AuditSessionTests(unittest.TestCase):
         self.restart()
         self.assertEqual(self.view()["audit"]["scored"], 2)
 
+    def test_archived_frame_cannot_override_disagreement_in_a_short_local_ledger(self):
+        self.submit()
+        self.at(62)
+        self.send("research")
+        self.at(260)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        app = Research.__new__(Research)
+        app.public, app.lock, app.history, app.training = True, Lock(), {}, {}
+        app.clock = lambda: datetime.fromisoformat(self.data["asof"])
+        # Too short to reach the original submission. A discrepancy before
+        # today's 200-bar chart is still sufficient to block the saved frame.
+        rows = deepcopy(self.bars[56:])
+        rows[0]["volume"] += 1
+        view = dict(checked=self.data["asof"], close_ms=self.data["market"]["close_ms"], incident=None,
+                    _daily_rows=(PROVIDERS["bybit"], rows, {}))
+        app.observations = {"bybit": view}
+        self.store = DeskStore(self.accounts, history=app.paper_history, reconcile=app.audit_prices_match)
+        result = self.send("audit")
+        self.assertEqual(result["audit_queue"], dict(scored=1, missing=0, remaining=0, conflicts=1))
+        with self.assertRaises(audit.AuditConflict):
+            self.send("audit")
+        app.history[rows[0]["timestamp_ms"]] = rows[0]
+        rows[0] = self.bars[56]
+        with self.assertRaises(audit.AuditConflict):
+            self.send("audit")
+        app.training, app.history = app.history, {}
+        with self.assertRaises(audit.AuditConflict):
+            self.send("audit")
+        app.training.clear()
+        before = self.view()
+        graded = self.send("audit")
+        self.assertEqual(graded["audit"]["items"][-1]["witness_seq"], 3)
+        for key in ("events", "paper", "risk", "team", "dialogue"):
+            self.assertEqual(graded[key], before[key])
+        self.restart()
+        self.assertEqual(self.view(), graded)
+
     def test_changed_prior_conflicts_with_result_outside_current_chart(self):
         self.submit()
         self.at(62)

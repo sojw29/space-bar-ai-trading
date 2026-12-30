@@ -258,9 +258,13 @@ function validAudit(audit,version,complete=false) {
   const meta=['seq','kind','source','close_ms','published_ms','start_ms','end_ms','decision','status']
   const score=['open','close','change_pct','reference_price','rows','prior_seq','regime','audit_seq','recorded_ms',
     'bridged','indirect']
+  // Newest first. Even the recent 30 must contain any later price witness.
+  const frames=new Map()
   return audit.items.every((item,i)=>{
     const scored=item?.status==='SCORED'
-    if (!exact(item,scored?[...meta,...score]:meta) || !seq(item.seq) || i && item.seq>=audit.items[i-1].seq ||
+    const witnessed=scored && Object.hasOwn(item,'witness_seq')
+    if (!exact(item,scored?[...meta,...score,...(witnessed?['witness_seq']:[])]:meta) ||
+        !seq(item.seq) || i && item.seq>=audit.items[i-1].seq ||
         !code(auditStatuses,item.status) || !code(auditKinds,item.kind) ||
         ![item.close_ms,item.published_ms].every(stamp)) return false
     if (item.status==='INVALID') return ['UNKNOWN','CSV','BYBIT'].includes(item.source) && item.decision==='UNKNOWN' &&
@@ -269,7 +273,16 @@ function validAudit(audit,version,complete=false) {
         item.start_ms!==(Math.floor(item.published_ms/300000)+1)*300000 || item.end_ms!==item.start_ms+1800000 ||
         !(item.kind==='SUBMIT'?sides.includes(item.decision):item.kind==='REVIEW'?
           code(conclusions,item.decision):item.decision==='OPINIONS')) return false
+    if (['RESEARCH','REVISE'].includes(item.kind) && ['SCORED','PENDING','READY'].includes(item.status))
+      frames.set(item.seq,item)
     if (!scored) return true
+    if (witnessed) {
+      const frame=frames.get(item.witness_seq)
+      if (!frame || item.bridged || frame.seq<=item.seq || frame.seq>=item.audit_seq ||
+          frame.source!==item.source || frame.close_ms<item.end_ms || frame.published_ms>item.recorded_ms ||
+          frame.close_ms%300000 || frame.published_ms>=frame.close_ms+300000 ||
+          frame.close_ms-item.close_ms>=200*300000) return false
+    }
     const legacy=item.kind==='SUBMIT', members=legacy?names:item.kind==='REVIEW'?[]:researchers
     if (item.source!=='BYBIT' || !seq(item.audit_seq) || item.audit_seq<=item.seq ||
         !count(item.bridged) || !count(item.indirect) || item.indirect>item.bridged ||
@@ -393,7 +406,7 @@ function validCommittees(doc,journal,before=null) {
     const scored=seen?.status==='SCORED' && (before===null || seen.recorded_ms<=doc.asof_ms)
     if (seen && (seen.kind!=='REVIEW' || seen.source!=='BYBIT' || seen.close_ms!==r.close_ms ||
         seen.published_ms!==r.created_ms || seen.decision!==r.decision || scored!==(a!==null) ||
-        (a && (seen.regime!==r.regime || score.some(k=>seen[k]!==a[k]))))) return false
+        (a && (seen.prior_seq!==r.initial_seq || seen.regime!==r.regime || score.some(k=>seen[k]!==a[k]))))) return false
   }
   return !Array.from(assessments.keys()).some(n=>meetings.has(n))
 }
@@ -618,6 +631,16 @@ function verifiedOutcomes(result,journal) {
 }
 
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
+const archiveStates={scored:'평가 완료',due:'평가 확인 필요',pending:'마감 대기'}
+// Eligible reviews are published within their close slot. Skip that slot and
+// wait for six full bars. Reaching the boundary does not prove price coverage.
+const archiveEnd=row=>row.close_ms+7*300000
+const archiveState=(row,asof)=>row.assessment?'scored':archiveEnd(row)<=asof?'due':'pending'
+function archiveCoverage(doc) {
+  const counts={scored:0,due:0,pending:0}
+  for (const row of doc.items) counts[archiveState(row,doc.asof_ms)]++
+  return Object.keys(counts).map(k=>archiveStates[k]+' '+counts[k]+'건').join(' · ')
+}
 function recallLabel(doc,r) {
   return doc.included.includes(r.seq)?'당시 입력 포함':'당시 입력 제외'
 }
@@ -626,7 +649,7 @@ function recallScore(doc,r) {
   if (!doc.assessed.includes(r.seq)) return '이 평가는 당시 입력에서 제외'
   return doc.included.includes(r.seq)?'평가도 당시 입력에 포함':'평가만 당시 입력에 포함'
 }
-function archiveText(doc,recall=null) {
+function archiveText(doc,recall=null,selection=null) {
   const at=reportTime
   const count=doc.items.length
   const scope=recall?'분석 기준 시점 이전':'내 계정 전 기간'
@@ -639,14 +662,28 @@ function archiveText(doc,recall=null) {
   if (recall) lines.unshift('분석 #'+recall.round_seq+' · '+regimes[recall.regime]+' · '+at(recall.cutoff_ms)+' 직전',
     '당시 기억 자료 총 '+recall.memory_count+'행 · 종료 회의 '+recall.included.length+'건 포함 · 연결 평가 '+recall.assessed.length+'건 포함',
     '기준 시점 전에 확인된 기록을 대조합니다. 원본 입력과 판단은 변경하지 않습니다.')
-  for (const r of doc.items) {
+  else {
+    lines.push('전체 수록 기준 · '+archiveCoverage(doc),'평가 확인 필요는 구간이 끝났으나 평가가 없는 상태입니다. 시세 검증이 필요합니다.')
+    if (selection) {
+      const {state,purpose,rows}=selection
+      lines.push('저장 조건 · '+(state==='all'?'전체 상태':archiveStates[state])+' · '+
+        (purpose==='all'?'전체 목적':purpose==='unassigned'?'목적 미지정':purposes[purpose][0]),
+        '조건 일치 '+rows.length+'건 · 다른 수록 회의 '+(count-rows.length)+'건은 이 파일에서 제외했습니다.')
+    } else lines.push('필터와 관계없이 수록된 전체 회의를 저장했습니다.')
+  }
+  for (const r of selection?.rows??doc.items) {
     lines.push('', '원본 #'+r.initial_seq+' · 검토 #'+r.seq+' · 종료 #'+r.finish_seq,
       purposeLabel(r),
       '결론 · '+conclusions[r.decision]+' · '+regimes[r.regime]+' · SHIELD 거부권 '+(r.shield_veto?'발동':'미발동'),
       '기준 봉 마감 '+at(r.close_ms),'검토 게시 '+at(r.created_ms),'회의 종료 '+at(r.finished_ms))
     if (recall) lines.push(recallLabel(recall,r)+' · '+recallScore(recall,r))
+    else lines.push('조회 시점 · '+archiveStates[archiveState(r,doc.asof_ms)])
     const a=r.assessment
-    if (!a) {lines.push('평가 없음');continue}
+    if (!a) {
+      lines.push('평가 없음')
+      if (!recall) lines.push('평가 구간 종료 '+at(archiveEnd(r)))
+      continue
+    }
     const delta=a.change_pct
     lines.push('평가 #'+a.audit_seq+' · 기록 '+at(a.recorded_ms),
       '평가 시작 '+at(a.start_ms),'평가 종료 '+at(a.end_ms),
@@ -887,6 +924,7 @@ export function createDesk({time,decision,refresh}) {
     const label=purposes[key][0]
     add(teamPurpose,'option',label+(key==='ASSET'?' · BTC':'')).value=key
     add(recallPurpose,'option',label).value=key
+    add($('archive-purpose'),'option',label).value=key
   }
   // Only a choice made for this session can change a new research request.
   let chosenPurpose=''
@@ -1210,10 +1248,98 @@ export function createDesk({time,decision,refresh}) {
   }
   let auditData=null, auditZone='', archiveTask=null
   const archiveButton=$('archive-save'), archiveStatus=$('archive-status'), archiveRefresh=$('archive-refresh')
+  const archiveRead=$('archive-read'), archiveFiltered=$('archive-filtered-save'), archiveClose=$('archive-close')
+  const archiveFilter=$('archive-filter'), archivePurpose=$('archive-purpose'), archiveItems=$('archive-items')
+  const archivePrev=$('archive-prev'), archiveNext=$('archive-next'), archiveSize=10
+  let archiveView=null
   function archiveNotice(message='',retry=false) {
+    archiveView=null
+    archiveFilter.value=archivePurpose.value='all'
+    $('archive-result').hidden=$('archive-nav').hidden=archiveFiltered.hidden=$('archive-selection').hidden=true
+    $('archive-count').textContent=''
+    $('archive-summary').replaceChildren()
+    archiveItems.replaceChildren()
     archiveStatus.textContent=message
     archiveStatus.toggleAttribute('data-error',retry)
     archiveRefresh.hidden=!retry
+  }
+  function renderArchive(doc,state,purpose,index) {
+    const rows=doc.items.filter(r=>(state==='all' || state===archiveState(r,doc.asof_ms)) &&
+      (purpose==='all' || (purpose==='unassigned'?!r.purposes:r.purposes?.includes(purpose))))
+    const pages=Math.ceil(rows.length/archiveSize)
+    const page=Math.max(0,Math.min(index,pages-1))
+    archiveView={doc,state,purpose,page,rows}
+    archiveFilter.value=state
+    archivePurpose.value=purpose
+    $('archive-count').textContent=pages?'조건 일치 '+rows.length+'건 · '+(page+1)+' / '+pages+'쪽':
+      '조건 일치 0건 · 이 조건에 맞는 종료 회의가 없습니다.'
+    archiveFiltered.hidden=$('archive-selection').hidden=!pages || (state==='all' && purpose==='all')
+    $('archive-nav').hidden=pages<2
+    archivePrev.disabled=!page
+    archiveNext.disabled=page+1>=pages
+    archiveItems.replaceChildren()
+    for (const r of rows.slice(page*archiveSize,(page+1)*archiveSize)) {
+      const item=add(archiveItems,'li')
+      item.dataset.seq=r.seq
+      item.dataset.state=archiveState(r,doc.asof_ms)
+      add(item,'strong','검토 #'+r.seq+' · '+archiveStates[item.dataset.state])
+      add(item,'small','원본 #'+r.initial_seq+' · 종료 #'+r.finish_seq)
+      add(item,'small',purposeLabel(r))
+      add(item,'span',conclusions[r.decision]+' · '+regimes[r.regime]+' · SHIELD '+(r.shield_veto?'거부':'거부권 미발동'))
+      add(item,'small','회의 종료 '+shortReport(r.finished_ms))
+      const a=r.assessment
+      if (a) {
+        add(item,'b','30분 가격 변화 '+a.change_pct.toLocaleString('ko-KR',
+          {maximumSignificantDigits:4,signDisplay:'exceptZero'})+'%')
+        add(item,'small','평가 #'+a.audit_seq+' · '+shortReport(a.recorded_ms))
+      } else add(item,'small','평가 구간 종료 '+shortReport(archiveEnd(r)))
+    }
+  }
+  function showArchive(doc,button,version,prior) {
+    const count=doc.items.length, filtered=button===archiveFiltered
+    if (!count) {
+      archiveNotice((button===archiveRead?'조회할':'저장할')+' 종료 회의가 없습니다. '+
+        (doc.total?'전체 '+doc.total+'건 제외 · '+archiveScope:'15인 연구를 시작하고 의장 검토 후 회의를 종료하세요.'))
+      return
+    }
+    archiveNotice('종료 회의 '+count+'건 · 제외 '+(doc.total-count)+'건')
+    if (button===archiveRead || prior) {
+      const summary=$('archive-summary')
+      $('archive-result').hidden=false
+      add(summary,'small',shortReport(doc.asof_ms)+' 조회 기준')
+      add(summary,'b','전체 시작 '+doc.total+'건 · 수록 '+count+'건 · 제외 '+(doc.total-count)+'건')
+      add(summary,'strong',archiveCoverage(doc))
+      if (doc.items.some(r=>archiveState(r,doc.asof_ms)==='due'))
+        add(summary,'small','구간이 끝난 미평가 회의가 있습니다. 최신 Bybit 시세로 위의 성과 평가를 실행하세요. 모든 유형 중 검증된 기록을 최대 24건 저장합니다.')
+      renderArchive(doc,prior?.state??'all',prior?.purpose??'all',prior?.page??0)
+    }
+    if (button===archiveRead) return
+    if (filtered && !archiveView.rows.length) {
+      archiveStatus.textContent='다시 확인한 결과 조건에 맞는 회의가 없어 저장하지 않았습니다.'
+      return
+    }
+    saveFile(archiveText(doc,null,filtered?archiveView:null),'text/plain;charset=utf-8',
+      'space-bar-committee-'+(filtered?'filtered-':'')+'v'+version+'.txt')
+    if (filtered) archiveStatus.textContent='조건 일치 '+archiveView.rows.length+'건'
+    archiveStatus.textContent+=' · TXT 저장 요청 완료'
+  }
+  async function browseArchive(event) {
+    const button=event.currentTarget, view=archiveView
+    const filtering=button===archiveFilter || button===archivePurpose
+    if (!view || button.disabled || (!filtering && !event.isTrusted) || archiveTask || !archiveAllowed()) return
+    const state=archiveFilter.value, purpose=archivePurpose.value
+    if (!(state==='all' || code(archiveStates,state)) ||
+        !(['all','unassigned'].includes(purpose) || code(purposes,purpose))) return
+    if (!await signedIn() || archiveTask || view!==archiveView || state!==archiveFilter.value ||
+        purpose!==archivePurpose.value || !archiveAllowed()) return
+    renderArchive(view.doc,state,purpose,filtering?0:view.page+(button===archivePrev?-1:1))
+    if (!filtering) $('archive-count').scrollIntoView({block:'nearest'})
+  }
+  archiveFilter.onchange=archivePurpose.onchange=archivePrev.onclick=archiveNext.onclick=browseArchive
+  archiveClose.onclick=event=>{
+    if (!event.isTrusted || !archiveView || archiveTask || !archiveAllowed()) return
+    archiveNotice()
+    archiveRead.focus()
   }
   const tradeItems=$('trade-items'),tradeButton=$('trade-review'),tradeExport=$('trade-export')
   const orderItems=$('order-items'),orderButton=$('order-review'),orderExport=$('order-export')
@@ -1517,6 +1643,8 @@ export function createDesk({time,decision,refresh}) {
   }
   function archiveControls(disabled=!!archiveTask || !archiveAllowed()) {
     outcomes.controls(disabled)
+    archiveRead.disabled=disabled
+    archiveFilter.disabled=archivePurpose.disabled=archiveClose.disabled=archiveFiltered.disabled=disabled || !archiveView
     historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
     recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
     archiveButton.disabled=tradeButton.disabled=tradeExport.disabled=orderButton.disabled=orderExport.disabled=disabled
@@ -1629,6 +1757,7 @@ export function createDesk({time,decision,refresh}) {
       if (e.status!=='SCORED') continue
       add(box,'small','감사 #'+e.audit_seq+' · '+stamp(e.recorded_ms)+' 기록'+(e.prior_seq?' · 참조 #'+e.prior_seq:''))
       if (e.bridged) add(box,'small','관측 원장으로 연결한 봉 '+e.bridged+'개 · 간접 확인 '+e.indirect+'개')
+      if (e.witness_seq) add(box,'small','후속 분석 #'+e.witness_seq+'에 저장된 Bybit 확정봉 7개로 검증 · 발표 중 1개 제외')
       add(box,'p','기준가 '+display(e.reference_price)+' USDT · 당시 '+regimes[e.regime])
       const prices=add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · ')
       add(prices,'span',display(e.change_pct)+'%','audit-move')
@@ -2910,7 +3039,7 @@ export function createDesk({time,decision,refresh}) {
   }
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
-  for (const button of [archiveButton,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,
+  for (const button of [archiveButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,
     recallRead,recallSave,outcomes.review,outcomes.download]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
@@ -2922,7 +3051,11 @@ export function createDesk({time,decision,refresh}) {
     const recall=button===recallRead || button===recallSave
     const comparison=button===outcomes.review || button===outcomes.download
     const prior=comparison && outcomes.selection()
-    const download=[tradeExport,orderExport,historyExport,recallSave,outcomes.download].includes(button)
+    const previousArchive=(button===archiveButton || button===archiveFiltered)?archiveView:null
+    if (button===archiveFiltered && (!previousArchive || !previousArchive.rows.length ||
+        previousArchive.state!==archiveFilter.value || previousArchive.purpose!==archivePurpose.value ||
+        (previousArchive.state==='all' && previousArchive.purpose==='all'))) return
+    const download=[tradeExport,orderExport,historyExport,recallSave,outcomes.download,archiveFiltered].includes(button)
     const index=download?(history?page:recall?recallPage:0):0
     const action=comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
     const notice=orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
@@ -2987,14 +3120,7 @@ export function createDesk({time,decision,refresh}) {
       if (history) return showHistory(result.audit_history,download,current.version,index)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)
-      const doc=result.archive, count=doc.items.length
-      if (!count) {
-        archiveNotice('저장할 종료 회의가 없습니다. '+(doc.total?'전체 '+doc.total+'건 제외 · '+archiveScope:
-          '15인 연구를 시작하고 의장 검토 후 회의를 종료하세요.'))
-        return
-      }
-      saveFile(archiveText(doc),'text/plain;charset=utf-8','space-bar-committee-v'+current.version+'.txt')
-      archiveNotice('종료 회의 '+count+'건 · 제외 '+(doc.total-count)+'건 · TXT 저장 요청 완료')
+      showArchive(result.archive,button,current.version,previousArchive)
     } catch {
       if (active()) notice(verb+' 실패 · 연결과 기록을 확인할 수 없습니다. 개인 기록을 새로고침한 뒤 다시 시도하세요.',true)
     } finally {

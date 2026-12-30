@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from agents.analysis_audit_score import parse, score_parsed
 from agents.analysis_audit_stats import statistics
-from agents.analysis_team import _ms, identity
+from agents.analysis_team import _ms, _paper, identity
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
 from agents.paper_room import LOOKBACK
 
@@ -82,6 +82,35 @@ class AuditConflict(ValueError):
         self.counts = dict(scored=0, missing=missing, conflicts=conflicts, remaining=0)
 
 
+def _can_recover(report, close, stamp):
+    """Use the same observer checks as the original research snapshot."""
+    try:
+        return "ledger" in _paper(report, close, stamp)
+    except _ERRORS:
+        # A missing optional ledger must not prevent direct chart scores.
+        return False
+
+
+def _witness_window(event, subject, cutoff):
+    """One authenticated, later research frame, never a splice of unrelated bars.
+
+    Call only after parse() verifies this frame. A frozen observer ledger is
+    attached only for a contemporaneous matched chart. Its balances and the
+    later opinions play no part in scoring the earlier decision.
+    """
+    if (event["kind"] not in ("RESEARCH", "REVISE") or event["seq"] <= subject["seq"]
+            or not subject["end_ms"] <= event["created_ms"] <= cutoff):
+        return None
+    inputs = event["data"]["frame"]["inputs"]
+    bars = inputs["bars"]
+    offset = (subject["close_ms"] - bars[0]["timestamp_ms"]) // I
+    if ("ledger" not in inputs or inputs["ledger"]["close"] != bars[-1]["close"]
+            or offset < 1 or offset+7 > len(bars)):
+        return None
+    # Include the signal's last closed bar as a common boundary.
+    return bars[offset-1:offset+7]
+
+
 def _receipt(event, by_seq, prices, results):
     data, stamp = event["data"], event["created_ms"]
     _check(data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
@@ -92,21 +121,36 @@ def _receipt(event, by_seq, prices, results):
            and data["close_ms"] <= data["asof_ms"] <= stamp < data["close_ms"] + I
            and type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
     cutoff = _time(data["asof_ms"])
+    checked = set()
     for entry in data["records"]:
         seq, bars = entry["seq"], entry["bars"]
-        _check(entry.keys() == {"seq", "bars", "digest", "bridged", "indirect"}
+        origin = {}
+        if "witness_seq" in entry:
+            witness = entry["witness_seq"]
+            _check(type(witness) is int and type(seq) is int and seq < witness < event["seq"]
+                   and entry["bridged"] == 0)
+            origin["witness_seq"] = witness
+        _check(entry.keys() == {"seq", "bars", "digest", "bridged", "indirect", *origin}
                and type(seq) is int and 0 < seq < event["seq"] and seq not in results
                and type(entry["bridged"]) is int and type(entry["indirect"]) is int
                and 0 <= entry["indirect"] <= entry["bridged"] and len(bars) == 7)
         validate_candles(bars, now=cutoff, min_bars=7)
         parsed = parse(by_seq[seq], by_seq)
         _check(parsed[0]["status"] == "ELIGIBLE")
+        if origin:
+            frame = by_seq[witness]
+            if witness not in checked:
+                _check(parse(frame, by_seq)[0]["status"] == "ELIGIBLE")
+                checked.add(witness)
+            _check(_witness_window(frame, parsed[0], data["asof_ms"]) == [parsed[1][-1], *bars])
         _merge(prices, parsed[1])
         _merge(prices, bars)
         outcome = score_parsed(parsed, bars[1:], now=cutoff)
-        _check(outcome["end_ms"] <= data["close_ms"] and identity(outcome) == entry["digest"])
+        # Bind recovery provenance to the calculation. Legacy/direct receipts
+        # retain their exact digest, but a saved-frame link cannot be stripped.
+        _check(outcome["end_ms"] <= data["close_ms"] and identity({**outcome, **origin}) == entry["digest"])
         results[seq] = dict(outcome, audit_seq=event["seq"], recorded_ms=stamp,
-                            bridged=entry["bridged"], indirect=entry["indirect"])
+                            bridged=entry["bridged"], indirect=entry["indirect"], **origin)
 
 
 def _verified(events, *, before=None):
@@ -199,14 +243,21 @@ def _join(prior, chart, history):
     return (bridge[:7] + chart[offset:offset+7])[:7], len(bridge), indirect
 
 
-def _due(by_seq, done, close, *, prices=None):
+def _due(by_seq, done, close, *, prices=None, frames=None):
     """Yield validated, mature subjects in journal order, without looking up prices."""
     for seq, event in by_seq.items():
-        if seq in done or event["kind"] not in _SUBJECTS:
+        if event["kind"] not in _SUBJECTS:
             continue
-        parsed = parse(event, by_seq)
-        meta = parsed[0]
-        if meta["status"] != "ELIGIBLE":
+        if seq not in done:
+            parsed = parse(event, by_seq)
+            meta = parsed[0]
+            if meta["status"] != "ELIGIBLE":
+                continue
+        # _verified already checked every scored subject, including frames
+        # graded in an earlier batch while an older gap was still open.
+        if frames is not None and event["kind"] in ("RESEARCH", "REVISE"):
+            frames.append(event)
+        if seq in done:
             continue
         if prices is not None:
             # A newer opinion may already have seen a bar an older score
@@ -224,7 +275,7 @@ def has_due(events, close):
     return next(_due(by_seq, done, close), None) is not None
 
 
-def plan(events, report, now, history=None):
+def plan(events, report, now, history=None, *, reconcile=None):
     """Keep damaged receipts fatal and quarantine only ambiguous observations.
 
     Index all published inputs before selecting up to 24 scores. A later subject
@@ -237,14 +288,35 @@ def plan(events, report, now, history=None):
     try:
         _observe(prices, chart)
         _pin_orders(by_seq.values(), prices)
-        due = list(_due(by_seq, done, close, prices=prices))
+        frames = [] if ((history is None or reconcile is not None)
+                        and _can_recover(report, close, stamp)) else None
+        due = list(_due(by_seq, done, close, prices=prices, frames=frames))
         selected = {}
+        recovered = {}
         for index, parsed in enumerate(due):
             meta, prior = parsed[:2]
             if any(prices[bar["timestamp_ms"]] is None for bar in prior):
                 conflicts += 1
                 continue
             joined = _join(prior, chart, history)
+            origin = {}
+            if joined is None and frames:
+                start = meta["close_ms"]
+                if start not in recovered:
+                    recovered[start] = None
+                    for frame in frames:
+                        window = _witness_window(frame, meta, stamp)
+                        if window:
+                            recovered[start] = (frame["seq"], window)
+                            break
+                if recovered[start]:
+                    witness, window = recovered[start]
+                    if (window[0] != prior[-1] or
+                            (reconcile is not None and reconcile(close, prior+window[1:]) is not True)):
+                        conflicts += 1
+                        continue
+                    joined = window[1:], 0, 0
+                    origin["witness_seq"] = witness
             if joined is None:
                 missing += 1
                 continue
@@ -256,8 +328,8 @@ def plan(events, report, now, history=None):
             # A bridge contradicting another bridge in this very read
             # indicates an inconsistent source, not a local amendment.
             _merge(selected, bars)
-            records.append(dict(seq=meta["seq"], bars=bars, digest=identity(outcome),
-                                bridged=bridged, indirect=indirect))
+            records.append(dict(seq=meta["seq"], bars=bars, digest=identity({**outcome, **origin}),
+                                bridged=bridged, indirect=indirect, **origin))
             if len(records) == _BATCH:
                 remaining = len(due) - index - 1
                 break

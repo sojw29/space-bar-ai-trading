@@ -385,6 +385,27 @@ class Research:
                        if prior[-1]["timestamp_ms"] < r["timestamp_ms"] < bars[0]["timestamp_ms"])
         return bridge, indirect
 
+    def audit_prices_match(self, close, bars):
+        """Check a proposed audit window against local prices, never fill a paper gap."""
+        with self.lock:
+            view = self.observations.get("bybit")
+            training = self.training
+            now = self.clock()
+        if (not self.public or not view or view.get("close_ms") != close
+                or observation_status(view, now)["status"] != "CURRENT"
+                or any(source.get(r["timestamp_ms"], r) != r for source in (self.history, training) for r in bars)):
+            return False
+        known = {r["timestamp_ms"]: r for r in bars}
+        if "_receipt_window" in view and any(
+                known.get(r["timestamp_ms"], r) != r for r in view["_receipt_window"][0]):
+            return False
+        for key in ("_daily_rows", "_chart"):
+            if key in view:
+                source, rows, _ = view[key]
+                if source != PROVIDERS["bybit"] or any(known.get(r["timestamp_ms"], r) != r for r in rows):
+                    return False
+        return True
+
     def observed_window(self, provider, now):
         with self.lock:
             return self._observed_window_locked(provider, now)
@@ -1076,6 +1097,7 @@ def desk_summary(report, archive_checked):
 def handler(research, accounts=None, *, three_dir=None, classifier=None):
     three = three_assets(three_dir) if three_dir else {}
     private = DeskStore(accounts, history=getattr(research, "paper_history", None),
+                        reconcile=getattr(research, "audit_prices_match", None),
                         classifier=classifier) if accounts else None
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.

@@ -480,11 +480,42 @@
         <div id="trade-items"></div>
       </div>
       <div id="audit-archive">
-        <b>15인 종료 회의 · 전 기간</b>
-        <small id="archive-guide">내 계정의 Bybit BTCUSDT 최종 검토와 사후 평가만 저장합니다. 발언 원문과 계정 정보는 제외합니다. 평문 파일이므로 개인 기기에 보관하세요. 기록이나 접근 권한을 복원할 수 없습니다.</small>
+        <b>15인 종료 회의 · 사후 평가 현황</b>
+        <small id="archive-guide">내 계정의 Bybit BTCUSDT 회의 중 제때 게시한 마지막 검토와 종료가 모두 확인된 회의만 봅니다. 전체 TXT는 필터와 관계없이 수록된 모든 회의를 저장합니다.</small>
+        <button id="archive-read" type="button" aria-controls="archive-result" aria-describedby="archive-guide" disabled>종료 회의 조회</button>
         <button id="archive-save" type="button" aria-describedby="archive-guide" disabled>종료 회의 TXT 저장</button>
+        <small>발언 원문과 계정 정보가 없는 개인 보관용 평문입니다. 접근 권한이나 기록은 복원할 수 없습니다.</small>
         <p id="archive-status" role="status"></p>
         <button id="archive-refresh" type="button" hidden>개인 기록 새로고침</button>
+        <div id="archive-result" hidden>
+          <div id="archive-summary"></div>
+          <small>진행 중이거나 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 30분 가격 변화는 매매 손익이나 적중률을 뜻하지 않습니다.</small>
+          <div id="archive-controls">
+            <label>평가 상태
+              <select id="archive-filter" aria-controls="archive-items" autocomplete="off" disabled>
+                <option value="all">전체 상태</option>
+                <option value="scored">평가 완료</option>
+                <option value="due">평가 확인 필요</option>
+                <option value="pending">마감 대기</option>
+              </select>
+            </label>
+            <label>회의 목적
+              <select id="archive-purpose" aria-controls="archive-items" autocomplete="off" disabled>
+                <option value="all">전체 목적</option>
+                <option value="unassigned">목적 미지정</option>
+              </select>
+            </label>
+          </div>
+          <p id="archive-count" role="status"></p>
+          <button id="archive-filtered-save" type="button" aria-describedby="archive-selection" hidden disabled>선택 조건 TXT 저장</button>
+          <small id="archive-selection" hidden>저장할 때 다시 조회해 선택한 조건에 맞는 모든 쪽을 저장합니다. 평가 시점이 지나면 목록이 달라질 수 있습니다.</small>
+          <div id="archive-nav" hidden>
+            <button id="archive-prev" type="button" aria-controls="archive-items" disabled>이전 쪽</button>
+            <button id="archive-next" type="button" aria-controls="archive-items" disabled>다음 쪽</button>
+          </div>
+          <ol id="archive-items"></ol>
+          <button id="archive-close" type="button">보기 닫기</button>
+        </div>
       </div>
       <div id="audit-statistics"></div>
       <details id="audit-breakdown">

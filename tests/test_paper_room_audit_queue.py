@@ -158,6 +158,79 @@ class AuditQueueTests(TestCase):
         with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
             audit.has_due(self.events, self.close)
 
+    def test_later_checked_frame_recovers_aged_out_window_without_repricing_it(self):
+        bars = candles(262)
+        # The later research includes the publication bar and all six
+        # observation bars. Neither the live chart nor a bridge does.
+        witness = dict(fixture(bars[:62])[2], seq=4)
+        events = self.events + [witness]
+        market, now = report(bars[62:]), self.now+200*I
+        direct = audit.prepare(self.events, self.market, self.now)
+        plan = audit.plan(events, market, now)
+        self.assertEqual(plan.counts(), dict(scored=4, missing=0, conflicts=0, remaining=0))
+        rows = plan.receipt["records"]
+        for row, expected in zip(rows[:3], direct["records"], strict=True):
+            self.assertEqual(row, dict(expected, witness_seq=4, digest=row["digest"]))
+            self.assertNotEqual(row["digest"], expected["digest"])
+        stripped = dict(rows[0])
+        stripped.pop("witness_seq")
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            audit.verify_pending(events, dict(plan.receipt, records=[stripped]), now)
+        self.assertNotIn("witness_seq", rows[-1])
+        bridge = audit.prepare(events, market, now, lambda *_: (bars[55:62], 3))
+        self.assertEqual(bridge["records"][0], dict(direct["records"][0], bridged=7, indirect=3))
+        for patch_data in (dict(witness_seq=2), dict(witness_seq=4.0), dict(witness_seq=5), dict(bridged=1)):
+            forged = dict(plan.receipt, records=[dict(rows[0], **patch_data)])
+            with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+                audit.verify_pending(events, forged, now)
+        # A previously graded frame must remain usable on a later batch.
+        _commit(events, dict(plan.receipt, records=rows[-1:]), now)
+        retry = audit.prepare(events, market, now)
+        self.assertEqual(retry["records"], rows[:3])
+        _commit(events, retry, now)
+        direct_events = deepcopy(self.events)
+        _commit(direct_events, direct, self.now)
+        for old, saved in zip(audit.recorded(direct_events), audit.recorded(events)[1:], strict=True):
+            self.assertEqual(saved, dict(old, witness_seq=4, recorded_ms=now, audit_seq=6))
+        self.assertFalse(audit.has_due(events, market["market"]["close_ms"]))
+        self.assertEqual([r.get("witness_seq") for r in audit.recorded(events)], [None, 4, 4, 4])
+        events[-1]["data"]["records"][0]["witness_seq"] = 3
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            audit.recorded(events)
+
+    def test_no_archive_recovery_from_missing_unchecked_or_disputed_evidence(self):
+        bars = candles(263)
+        witness = dict(fixture(bars[:62])[2], seq=4)
+        market, now = report(bars[63:]), self.now+201*I
+        broken = deepcopy(witness)
+        broken["data"]["frame"]["inputs"]["bars"][-1]["volume"] += 1
+        for bad in (broken, dict(witness, created_ms=witness["created_ms"]+I),
+                    dict(fixture(bars[:62], source="CSV")[2], seq=4)):
+            with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+                audit.prepare(self.events+[bad], market, now)
+        # No piecing together a partial window, or bypassing a provider
+        # that cannot independently check local overlap.
+        partial = dict(fixture(bars[:61])[2], seq=4)
+        with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+            audit.prepare(self.events+[partial], market, now)
+        with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+            audit.prepare(self.events+[witness], market, now, lambda *_: None)
+        with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+            audit.prepare(self.events+[witness], dict(market, observations={}), now)
+        for change in (dict(orders_enabled=True), dict(paper_only=False), dict(checked="not a date"),
+                       dict(checked="2500-01-01T00:00:00+00:00"), dict(status="FAILED")):
+            view = dict(market["observations"]["bybit"], **change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+                audit.prepare(self.events+[witness], dict(market, observations={"bybit": view}), now)
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(self.events+[witness], market, now, lambda *_: None, reconcile=lambda *_: False)
+        # A contradiction confined to one of the seven saved bars blocks
+        # both snapshots even when their own historical frames are valid.
+        altered = deepcopy(bars[:62])
+        altered[-1]["volume"] += 1
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(self.events+[witness, dict(fixture(altered)[2], seq=5)], market, now)
+
     def test_refuse_stale_or_divergent_market_and_incomplete_bridge(self):
         for now in (self.now-1, self.close+I):
             with self.assertRaisesRegex(ValueError, "AUDIT_STALE"):

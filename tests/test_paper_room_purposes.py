@@ -292,6 +292,36 @@ class MeetingPurposes(ScheduleFixture):
         for phrase in ("지난회의의손실원인", "분석회의", "어제회의", "주간성과"):
             self.assertEqual(requested(phrase), [])
 
+    def test_numbered_committee_and_briefing_names_filter_the_exact_assessed_review(self):
+        for i, purpose in enumerate(("MONTHLY", "MARKET", "MONTHLY")):
+            self.send("research", i*3, purpose=purpose)
+            self.send("review", i*3+1)
+            self.send("finish", i*3+2)
+        self.advance(7)
+        self.scheduler.handle(self.cookie, dict(action="audit", owner=self.owner, expected=9, request_id="a"*32))
+        self.advance(8)
+        self.send("research", 10, purpose="DIRECT")
+        examples = (
+            ("월간 투자위원회 #2 결과", 2), ("2번 월간 투자위원회", 2),
+            ("지난 월간 투자위원회 번호 8번 결과", 8), ("시장 브리핑 #5", 5),
+            ("5번 정기 시장 브리핑", 5), ("15인 정기 시장 브리핑 5번 결과", 5),
+            ("정기 시장 회의 #5 결과", 5),
+            ("시장 브리핑 #2 결과", None), ("월간 투자위원회 #5 결과", None),
+            ("월간 투자위원회 #2와 #8 결과", None), ("시장 브리핑 #05 결과", None),
+            ("월간 투자위원회와 시장 브리핑 #2 비교", None),
+        )
+        for version, (text, target) in enumerate(examples, 11):
+            with self.subTest(question=text):
+                body = dict(self.command("consult", version), agent="MEMORY", question=text)
+                answer = self.scheduler.handle(self.cookie, body)["team"]["questions"][-1]["answer"]
+                self.assertEqual(route(text), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+                if target:
+                    self.assertIn(f"연구 검토 {target}번", answer)
+                    self.assertIn(f"평가 기록 10번 · 원본 {target}번", answer)
+                else:
+                    self.assertNotRegex(answer, "연구 검토|평가 기록|원본|%")
+                    self.assertRegex(answer, "번호|찾지 못|하나만")
+
     def test_explicit_research_navigation_only_suggests_one_purpose(self):
         names = ("정기 시장 브리핑", "신규 투자 후보 회의", "비트코인 종목 분석 회의", "BTC 긴급회의",
                  "보유 포지션 검토 회의", "손실 원인 분석 회의", "전략 개발 회의", "주간 성과 평가 회의",

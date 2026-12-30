@@ -1,7 +1,7 @@
 """Authenticated intervention and revision of persisted paper research rounds."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -241,6 +241,34 @@ class InterventionTests(unittest.TestCase):
         self.advance(69)
         self.reject("revise", snapshot=ahead(self.data))
         self.assertEqual(self.send("revise")["previous_seq"], first["seq"])
+
+    def test_review_rejects_earlier_same_candle_report_before_persisting(self):
+        for action, count in (("research", 68), ("revise", 69)):
+            self.advance(count)
+            earlier = self.data
+            cutoff = datetime.fromisoformat(earlier["asof"]) + timedelta(seconds=10)
+            self.now = cutoff.timestamp()+10
+            local = cutoff.astimezone(timezone(timedelta(hours=9)))
+            self.data = dict(earlier, asof=local.isoformat())
+            original = self.send(action)
+            # The bars, source, checked ledger and server clock agree. Only
+            # the report's as-of time regressed within this same candle.
+            with self.assertRaisesRegex(ValueError, "^DESK_MARKET_CHANGED$"):
+                self.store.handle(self.cookie, self.command("review"), lambda: earlier)
+            self.assertEqual(self.view()["team"], original)
+            self.assertEqual(self.view()["version"], self.version)
+            # An equivalent UTC timestamp is valid and the same request can retry.
+            self.data = dict(earlier, asof=cutoff.isoformat())
+            self.send("review")
+            self.assertIsNone(self.view()["scene_error"])
+        self.send("finish")
+        self.restart()
+        request = dict(action="archive", owner=self.owner, expected=self.version)
+        saved, = self.store.handle(self.cookie, request, None)["archive"]["items"]
+        self.assertEqual((saved["initial_seq"], saved["seq"]), (3, 4))
+        self.advance(70)
+        memory = opinions(self.send("research"))["MEMORY"]
+        self.assertEqual(memory["metrics"]["committee_last"]["seq"], 4)
 
     def test_authority_scope_and_immutable_server_fields(self):
         first = self.send("research")

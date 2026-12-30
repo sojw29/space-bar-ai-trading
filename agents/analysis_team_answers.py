@@ -33,8 +33,8 @@ def _specific_meeting(text):
 
 
 def meeting_query(text):
-    if requested(text) and any(k in text for k in (
-            "최근", "지난", "직전", "이전", "과거", "결과", "결론", "어제", "맞았")):
+    if requested(text) and (re.search(r"#|\d번", text) or any(k in text for k in (
+            "최근", "지난", "직전", "이전", "과거", "결과", "결론", "어제", "맞았"))):
         return True
     return "회의" in text and (_specific_meeting(text) or any(k in text for k in (
         "최근", "지난", "직전", "이전", "과거", "유사", "같은국면", "비슷한", "전회의")))
@@ -129,7 +129,10 @@ def _committee(data, row, text):
         return
     # The displayed number is a REVIEW sequence, never a FINISH, SUBMIT
     # or AUDIT sequence. Reject other identifiers rather than guessing.
-    subject = re.sub(r"(?<![#\d])15(?:인|명)", "", text)
+    # These two purpose names do not end in 회의. Normalize the label only
+    # after capturing the purpose, so a number cannot select a different type.
+    subject = re.sub(r"(?:정기)?시장브리핑|월간투자위원회", "회의", text)
+    subject = re.sub(r"(?<![#\d])15(?:인|명)", "", subject)
     label = re.search(r"(?<![#\d.-])([1-9][0-9]{0,8})번회의|"
                       r"회의(?:번호)?(?:#([1-9][0-9]{0,8})번?|([1-9][0-9]{0,8})번)(?![\da-z])", subject)
     remainder = subject if not label else subject[:label.start()] + subject[label.end():]

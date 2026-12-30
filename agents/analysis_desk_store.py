@@ -203,9 +203,10 @@ def _analyze(body, report, active):
 
 
 class DeskStore:
-    def __init__(self, accounts, *, history=None, classifier=None):
+    def __init__(self, accounts, *, history=None, reconcile=None, classifier=None):
         self.classifier = classifier
         self.history = history
+        self.reconcile = reconcile
         self.accounts = accounts
         self.journal = TeamStore(accounts)
         self.activity = Activity()
@@ -289,7 +290,7 @@ class DeskStore:
             if body["action"] == "audit":
                 now = int(self.accounts.clock()*1000)
                 try:
-                    plan = audit.plan(events, snapshot, now, self.history)
+                    plan = audit.plan(events, snapshot, now, self.history, reconcile=self.reconcile)
                 except audit.AuditConflict:
                     self.journal.check_snapshot(cookie, owner, events, now)
                     raise

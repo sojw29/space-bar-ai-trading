@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
 from agents.analysis_risk_policy import state as risk_state, trip
-from agents.analysis_team import Agent, canonical, identity
+from agents.analysis_team import Agent, _ms, canonical, identity
 from agents.analysis_peer_frame import calculate, frame, first_round
 from agents.analysis_meeting_purposes import meeting_purposes
 from agents.analysis_team_answers import answer as _answer
@@ -212,7 +212,10 @@ def _new_round(body, report, events, state):
 
 def _review(initial, report):
     frozen = _stored_frame(initial)
-    if (frozen["inputs"]["bars"] != report["market"]["bars"]
+    # The audit parser requires a review no earlier than its frozen round,
+    # even when the candle and the observer ledger are otherwise identical.
+    if (_ms(report["asof"]) < frozen["asof_ms"]
+            or frozen["inputs"]["bars"] != report["market"]["bars"]
             or frozen["close_ms"] != report["market"]["close_ms"]
             or frozen["status"] != report["status"]
             or (report["status"] != "HISTORY" and frozen["source"] != report["source"])):

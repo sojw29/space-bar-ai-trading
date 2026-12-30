@@ -349,7 +349,7 @@ class Scheduler:
             # Only prior matured observations. Today's results never enter the
             # independently frozen opinions of this meeting.
             try:
-                assessment = audit.plan(events, report, now, self.desk.history)
+                assessment = audit.plan(events, report, now, self.desk.history, reconcile=self.desk.reconcile)
             except audit.AuditConflict as exc:
                 notice = _deferrals(exc.counts) + " · 저장된 기록과 Bybit 확정봉을 대조하세요."
             except ValueError as exc:

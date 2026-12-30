@@ -144,6 +144,60 @@ class AgendaTests(TestCase):
         self.assertEqual((abstain["status"], technical["status"]), ("INSUFFICIENT", "READY"))
         self.assertNotIn("999", text(abstain))
 
+    def test_position_follows_open_partial_and_settle_first_only_before_the_close(self):
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                t = _Tape()
+                t.buy()
+                t.bars[56]["volume"] = 25. if partial else 0.
+                t.bars[57]["volume"] = 0.
+                if partial:
+                    t.at(57)
+                    t.command("paper_sync")
+                t.at(58)
+                data, _ = publish(t.market, t.events)
+                pending = t.personal.view(t.events, t.now)["pending"]
+                self.assertEqual(pending["status"], "PARTIAL" if partial else "OPEN")
+                waiting, = briefing(["POSITION"], data, None, t.events)
+                self.assertEqual(waiting["status"], "PARTIAL")
+                self.assertIn("매수 대기", text(waiting))
+                self.assertIn("부분 체결" if partial else "보유 0 BTC", text(waiting))
+                # Exactly at the cutoff, even the stop is too late for this mark.
+                t.now = t.close
+                t.append("RISK_STOP", {})
+                self.assertEqual(briefing(["POSITION"], data, None, t.events), [waiting])
+                self.assertEqual(t.personal.view(t.events, t.now)["pending"]["status"], "SETTLE_FIRST")
+                t.at(59)
+                stopped = publish(t.market, t.events)
+                before = canonical(t.events)
+                row, = briefing(["POSITION"], *stopped, t.events)
+                self.assertEqual(canonical(t.events), before)
+                self.assertEqual(row["status"], "PARTIAL")
+                self.assertIn("7인 제출 #1", text(row))
+                self.assertIn("모의 주문 #2", text(row))
+                self.assertIn("보유 0.25 BTC" if partial else "보유 0 BTC", text(row))
+                self.assertIn("변경 전 마감 봉 정산 필요", text(row))
+                self.assertIn(f'잔량 {pending["remaining"]:.9g} BTC', text(row))
+                self.assertNotIn("매수 대기", text(row))
+                # The late settlement changes only subsequent briefs.
+                t.command("paper_sync")
+                self.assertEqual(briefing(["POSITION"], *stopped, t.events), [row])
+                t.at(60)
+                current, = briefing(["POSITION"], *publish(t.market, t.events), t.events)
+                self.assertEqual(current["status"], "PARTIAL" if partial else "INSUFFICIENT")
+                self.assertNotIn("잔량", text(current))
+                self.assertNotIn("정산 필요", text(current))
+
+    def test_position_requires_a_verified_buy_even_when_unfilled(self):
+        t = _Tape()
+        t.buy()
+        t.at(56)
+        published = publish(t.market, t.events)
+        t.events[-1]["data"]["evidence_id"] = "changed"
+        position, asset = briefing(["POSITION", "ASSET"], *published, t.events)
+        self.assertEqual((position["status"], asset["status"]), ("INSUFFICIENT", "READY"))
+        self.assertNotIn("모의 주문", text(position))
+
     def test_six_bar_audit_uses_kst_period_end_and_strict_commit_cutoff(self):
         t = _Tape()
         end = int(datetime.fromisoformat("2024-02-29T23:55:00+09:00").timestamp()*1000)

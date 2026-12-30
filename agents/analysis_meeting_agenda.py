@@ -97,7 +97,7 @@ def _brief(key, rows, bars, verdict):
     return ("READY" if row["status"] == "OBSERVED" else "PARTIAL"), lines
 
 
-def _history(events, cutoff):
+def _history(events, cutoff, *, position):
     # A later replay must not use a same-close sync, settlement or assessment.
     prefix = []
     for event in events:
@@ -107,22 +107,39 @@ def _history(events, cutoff):
             break
         prefix.append(event)
     records = recorded(prefix)
-    _, settled, book = _replay(prefix, cutoff-1, include_orders=False, audit={"items": records})
+    orders, settled, book = _replay(prefix, cutoff-1, include_orders=position, audit={"items": records})
+    if position and book["pending"]:
+        # The raw book omits a cancellation deferred until earlier closes
+        # are settled. Use the same verified order as the owner's review.
+        order = orders[0]
+        _require(order["seq"] == book["pending"]["seq"] and
+                 order["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST"))
+        book = dict(book, pending=order)
     return records, settled, book
 
 
 def _personal(key, cutoff, records, settled, book):
     if key == "POSITION":
-        if not book["quantity"]:
+        order = book["pending"]
+        if not book["quantity"] and not order:
             return "INSUFFICIENT", ["마감 전 개인 모의 원장에 보유한 BTC가 없습니다."]
-        lines = [f'개인 모의 원장 · {_kst(book["close_ms"]):%Y-%m-%d %H:%M} KST 정산 기준',
-                 f'보유 {book["quantity"]:.9g} BTC · 평가 가격 {book["price"]:.9g} USDT · '
-                 f'미실현 손익 {book["unrealized"]:+.9g} USDT',
-                 f'보유 비중 {100*book["quantity"]*book["price"]/book["equity"]:.5g}% · 이번 마감은 미반영입니다.']
-        if book["pending"]:
-            order = book["pending"]
+        lines = [f'개인 모의 원장 · {_kst(book["close_ms"]):%Y-%m-%d %H:%M} KST 정산 기준']
+        if book["quantity"]:
+            lines.append(f'보유 {book["quantity"]:.9g} BTC · 평가 가격 {book["price"]:.9g} USDT · '
+                         f'미실현 손익 {book["unrealized"]:+.9g} USDT')
+            lines.append(f'보유 비중 {100*book["quantity"]*book["price"]/book["equity"]:.5g}% · 이번 마감은 미반영입니다.')
+        else:
+            lines.append("보유 0 BTC · 이번 마감은 미반영입니다.")
+        if order:
             side = {"BUY": "매수", "SELL": "매도"}[order["side"]]
-            lines.append(f'{side} 대기 · 잔량 {order["remaining"]:.9g} BTC')
+            ref = f'7인 제출 #{order["submission"]} · 모의 주문 #{order["seq"]}'
+            remaining = f'잔량 {order["remaining"]:.9g} BTC'
+            if order["status"] == "SETTLE_FIRST":
+                lines.append(f'{ref} · {side} · 변경 전 마감 봉 정산 필요')
+                lines.append(f'갱신 전 {remaining} · 정산 후 남은 수량만 취소합니다.')
+            else:
+                partial = "부분 체결 후 " if order["status"] == "PARTIAL" else ""
+                lines.append(f'{ref} · {partial}{side} 대기 · {remaining}')
         return "PARTIAL", lines
     if key == "LOSS":
         losses = [s for s in settled if s["net"] < 0]
@@ -185,7 +202,7 @@ def briefing(purposes, data, review, events):
         history = None
         if frame["status"] == "CURRENT" and _PRIVATE.intersection(purposes):
             try:
-                history = _history(events, close)
+                history = _history(events, close, position="POSITION" in purposes)
             except _ERRORS:
                 pass  # Corrupt private inputs cannot invalidate unrelated market observations.
         output = []

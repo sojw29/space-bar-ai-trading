@@ -55,11 +55,29 @@ def exercise(browser, mobile, folder, capture=None):
         run = q("#audit-run")
         items = q("#audit-items > details")
         save = q("#archive-save")
+        archive_read = q("#archive-read")
         archive_status = q("#archive-status")
+        archive_rows = q("#archive-items > li")
+        filtered_save = q("#archive-filtered-save")
         history_button = q("#audit-history")
         history_items = q("#history-items > details")
         history_status = q("#history-status")
         history_export = q("#history-export")
+
+        def read_archive(current, button=archive_read):
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "archive") as reply:
+                button.tap()
+            response = reply.value
+            owner, version = current["owner"], current["version"]
+            assert response.ok and response.headers["cache-control"] == "no-store"
+            assert response.request.post_data_json == dict(action="archive", owner=owner, expected=version)
+            body = response.json()
+            assert body["owner"] == owner and body["version"] == version
+            assert body["paper_only"] and not body["orders_enabled"]
+            doc = body["archive"]
+            assert doc["format"] == "SPACE_BAR_COMMITTEE_V1" and doc["asof_ms"] == int(clock[0].timestamp()*1000)
+            return doc
 
         def read_history(current, button):
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
@@ -291,10 +309,62 @@ def exercise(browser, mobile, folder, capture=None):
                 return doc
 
             reopen()
+            # This is the whole current journal, not a frozen round's recall.
+            # The open round and the unreviewed revision count as exclusions.
+            ids = [first+1+3*i for i in reversed(range(10))] + [reviewed]
+            archive = read_archive(current)
+            assert archive["total"] == 13 and [r["seq"] for r in archive["items"]] == ids
+            report = q("#archive-summary")
+            page_count = q("#archive-count")
+            state, topic = q("#archive-filter"), q("#archive-purpose")
+            expect(report).to_contain_text("전체 시작 13건 · 수록 11건 · 제외 2건")
+            expect(report).to_contain_text("평가 완료 1건 · 평가 확인 필요 0건 · 마감 대기 10건")
+            expect(page_count).to_contain_text("조건 일치 11건 · 1 / 2쪽")
+            expect(filtered_save).to_be_hidden()
+            expect(q("#archive-prev")).to_be_disabled()
+            assert archive_rows.evaluate_all("a=>a.map(n=>+n.dataset.seq)") == ids[:10]
+            expect(q('#archive-items > li[data-state="pending"]')).to_have_count(10)
+            capture_history("archive", report)
+            q("#archive-next").tap()
+            expect(page_count).to_contain_text("2 / 2쪽")
+            expect(q("#archive-next")).to_be_disabled()
+            expect(archive_rows).to_have_count(1)
+            expect(archive_rows.first).to_have_attribute("data-state", "scored")
+            expect(archive_rows.first).to_have_attribute("data-seq", str(reviewed))
+            expect(archive_rows.first).to_contain_text(f"검토 #{reviewed}")
+            expect(archive_rows.first).to_contain_text(f"평가 #{audit_seq}")
+            q("#archive-prev").tap()
+            expect(page_count).to_contain_text("1 / 2쪽")
+            select_filter("unassigned", topic)
+            expect(q("#archive-nav")).to_be_hidden()
+            expect(archive_rows).to_have_count(10)
+            select_filter("scored", state)
+            expect(archive_rows).to_have_count(0)
+            select_filter("ASSET", topic)
+            expect(archive_rows).to_have_count(1)
+            expect(archive_rows.first).to_have_attribute("data-seq", str(reviewed))
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("archive-filtered", state)
+            # Each download reauthenticates and fetches a fresh snapshot.
+            # The original unfiltered TXT must include both pages.
+            for button, suffix, expected in ((filtered_save, "-filtered", [reviewed]), (save, "", ids)):
+                with page.expect_download() as download:
+                    assert read_archive(current, button) == archive
+                assert download.value.suggested_filename == f"space-bar-committee{suffix}-v{latest}.txt"
+                raw = download.value.path().read_text(encoding="utf-8")
+                assert raw.count("검토 #") == len(expected) and all(f"검토 #{seq} ·" in raw for seq in expected)
+                assert f"평가 #{audit_seq}" in raw and raw.count("회의 목적 · 특정 종목 분석") == 1
+                assert not any(s in raw for s in (owner, "request_id", "meeting_id", "question", "frame"))
+                if suffix:
+                    assert "저장 조건 · 평가 완료 · 특정 종목 분석" in raw and "조건 일치 1건" in raw
+            q("#archive-close").tap()
+            expect(archive_rows).to_have_count(0)
+            expect(q("#archive-result")).to_be_hidden()
+            expect(filtered_save).to_be_hidden()
+
             q("#recall-panel > summary").tap()
             expect(field).to_have_value(str(latest))
             doc = lookup(latest)
-            ids = [first+1+3*i for i in reversed(range(10))] + [reviewed]
             assert [row["seq"] for row in doc["archive"]["items"]] == ids
             assert doc["archive"]["items"][-1]["purposes"] == ["ASSET"]
             assert all("purposes" not in item for item in doc["archive"]["items"][:-1])
@@ -406,23 +476,42 @@ def exercise(browser, mobile, folder, capture=None):
             expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
             expect(rows.first).not_to_contain_text("평가 #")
             assert len(downloads) == count
+            assert read_archive(current) == archive
+            expect(archive_rows).to_have_count(10)
             page.evaluate("window.dispatchEvent(new Event('offline'))")
             expect(panel).to_be_hidden()
+            expect(archive_rows).to_have_count(0)
+            expect(report).to_be_empty()
+            expect(archive_status).to_be_empty()
+            expect(q("#archive-result")).to_be_hidden()
             expect(status).to_be_empty()
             expect(field).to_have_value("")
             expect(rows).to_have_count(0)
+            # Even a local page change rechecks the owner. Drop only this
+            # isolated browser's cookie after loading an authenticated report.
+            reopen()
+            assert read_archive(current) == archive
+            expect(archive_rows).to_have_count(10)
+            page.context.clear_cookies()
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json.get("action") == "check_session") as denied:
+                q("#archive-next").tap()
+            assert denied.value.status == 403
+            expect(q("#research-desk")).to_be_hidden()
+            expect(archive_rows).to_have_count(0)
+            expect(report).to_be_empty()
+            expect(archive_status).to_be_empty()
+            assert len(downloads) == count
             assert store.journal.read(cookie, owner) == frozen
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "11 eligible committees, paging, status and purpose, both TXT scopes, prior mismatch and session loss OK")
             print("WebKit 320" if mobile else "Chromium desktop",
                   "11 committee recalls, cutoff, session-checked filters, paging, TXT, tamper, assist, no writes and offline OK")
 
         def export_summary(current, *, assessed):
             version = current["version"]
-            with page.expect_download() as download, page.expect_response(
-                    lambda r: r.url.endswith("/api/desk") and r.request.post_data_json["action"] == "archive") as reply:
-                save.tap()
-            assert reply.value.request.post_data_json == dict(action="archive", owner=current["owner"], expected=version)
-            assert reply.value.ok and reply.value.headers["cache-control"] == "no-store"
-            record, = reply.value.json()["archive"]["items"]
+            with page.expect_download() as download:
+                record, = read_archive(current, save)["items"]
             assert record["purposes"] == ["ASSET"]
             expect(archive_status).to_contain_text("종료 회의 1건 · 제외 1건")
             assert download.value.suggested_filename == f"space-bar-committee-v{version}.txt"
@@ -474,6 +563,7 @@ def exercise(browser, mobile, folder, capture=None):
             opener.tap()
             team.tap()
             expect(panel).to_be_hidden()
+            expect(archive_read).to_be_hidden()
             expect(history_button).to_be_hidden()
             q("#desk-login").tap()
             page.get_by_text("체험 계정 생성", exact=True).tap()
@@ -617,12 +707,37 @@ def exercise(browser, mobile, folder, capture=None):
             export_summary(finished, assessed=False)
             advance(16)
             reopen()
+            due, = read_archive(finished)["items"]
+            assert due["seq"] == finished["version"]-1 and due["assessment"] is None
+            expect(archive_rows.first).to_have_attribute("data-state", "due")
+            expect(archive_rows.first).to_contain_text("평가 확인 필요")
             final = command("audit", "#audit-run")
+            expect(archive_rows).to_have_count(0)
             reopen()
             export_summary(final, assessed=True)
             downloads = []
             page.on("download", lambda item: downloads.append(item))
             original = analysis_committee_archive.archive
+
+            # A genuine earlier analysis is still the wrong source for this
+            # grade. The newest review and audit receipt themselves are intact.
+            def wrong_origin(events, stamp):
+                result = original(events, stamp)
+                row, = result["items"]
+                grade = next(e for e in final["audit"]["items"] if e["seq"] == row["seq"])
+                assert grade["status"] == "SCORED" and grade["prior_seq"] == row["initial_seq"]
+                row["initial_seq"] = revised["team"]["seq"]
+                assert row["initial_seq"] < grade["prior_seq"]
+                return result
+
+            with patch.object(analysis_committee_archive, "archive", side_effect=wrong_origin) as changed:
+                for button, failure in ((archive_read, "조회 실패"), (save, "저장 실패")):
+                    read_archive(final, button)
+                    expect(archive_status).to_contain_text(failure)
+                    expect(archive_rows).to_have_count(0)
+                    expect(filtered_save).to_be_hidden()
+                    expect(q("#risk-stop")).to_be_enabled()
+                assert changed.call_count == 2 and not downloads
 
             def damaged_archive(events, stamp):
                 result = original(events, stamp)
@@ -679,6 +794,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(run).to_be_disabled()
                 expect(q("#audit-export")).to_be_disabled()
                 expect(save).to_be_disabled()
+                expect(archive_read).to_be_disabled()
                 expect(history_button).to_be_disabled()
                 expect(q("#risk-stop")).to_be_enabled()
                 expect(items).to_have_count(0)
