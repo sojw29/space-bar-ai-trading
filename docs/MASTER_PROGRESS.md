@@ -540,3 +540,11 @@ PHASE 3·5·8~11·13~14 · [누적 초안 #1082](https://github.com/sojw29/space
 - `b8b2b7d`에서 관측 기록과 충돌하는 비교 자료를 제외한다. `30f9590`에서 [CHART](AGENT_CAPABILITIES.md)가 질문한 시간 단위와 확정 시각을 대조한다. 원래 저장한 분석 결과, 역할 ID와 주문 정책은 유지했다.
 - `49818c9`에서 답변 표시를 누르면 인접한 역할이 열리는 문제를 고쳤다. [모바일 확인 및 시험 중 실패](MOBILE_QA.md), [출시 기준](RELEASE_CHECKLIST.md)을 함께 기록했다.
 - 다음 검증 대상은 시간 구간이 겹치는 실제 후속 가격, 남은 전문 원자료와 장기 거래 귀속이다. 추가 비용 0원. 실거래·외부 배포·main 병합 없이 진행했다.
+
+### 2026-12-31 KST · 같은 봉의 선행 매수와 거부 기록
+
+PHASE 6·7·9·11·13~14 · `work/research-organization` · 직전 기준 `7c51842` · [Draft PR #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)
+
+- [시장 담당 6명 검산](AGENT_CAPABILITIES.md), [15인 회의 재조회](MEETING_ENGINE.md), [30분 후속 관측](PERFORMANCE_REPORT.md)을 마쳤다. Bybit의 추가 종목 조회 제한이 끝난 뒤 01시 05분 마감 ETH와 SOL, OKX 비교 및 뉴스 수신을 다시 확인했다.
+- `3fd32c9`에서 [진입 제한](DECISION_ENGINE.md)에 사용된 기록 번호를 제출 시점 기준으로 대조했다. `e5e5518`에서 [개인 화면과 TXT·파일](PAPER_TRADING.md)에 사전 심사 통과와 추가 차단을 분리했다. [권한과 파일 검증 한계](RISK_MANAGEMENT.md), [모바일 재현](MOBILE_QA.md), [검증 결과](RELEASE_CHECKLIST.md)를 남겼다.
+- 실거래·주문 조건·기존 사용자 원장은 변경하지 않았다. 추가 비용 0원. 다음 과제는 여러 회의의 장기 손익 귀속 및 검증되지 않은 전문 원자료다. 독립 표본과 실물 기기 검증은 별도로 남는다.
