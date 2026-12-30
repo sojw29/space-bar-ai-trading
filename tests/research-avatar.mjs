@@ -219,6 +219,115 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   }
 }
 
+// Drive the real room's frame loop and Three camera on the CPU. The fake
+// renderer below only records submissions and lets a fence stay pending.
+// A pending camera or offscreen selection must never accept a seat click.
+{
+  const canvas=Object.assign(new EventTarget(),{style:{},isConnected:true,
+    setAttribute(){},remove(){this.isConnected=false;},
+    getBoundingClientRect:()=>({left:0,top:0,width:600,height:500})});
+  const frames=new Map(), submitted=[], selected=[], labels=[], motion={matches:true};
+  let blocked=false, camera, intersection, id=0, clock=0;
+  const gl={TIMEOUT_EXPIRED:1,WAIT_FAILED:2,clientWaitSync:()=>blocked?1:0,
+    isContextLost:()=>false,deleteSync(){},fenceSync:()=>({}),flush(){}};
+  function makeRenderer() {
+    return {domElement:canvas,getContext:()=>gl,setSize(){},setPixelRatio(){},
+      dispose(){},forceContextLoss(){},render(scene,view){
+        camera=view;
+        view.updateMatrixWorld();
+        scene.updateMatrixWorld();
+        submitted.push(labels.slice());
+      }};
+  }
+  const test={makeRenderer,devicePixelRatio:1,performance:{now:()=>clock},
+    document:{hidden:false,createElement:()=>({getContext:()=>({
+      fillRect(){labels.length=0;},fillText(t){labels.push(t);}
+    })})},
+    matchMedia:()=>motion,window:{IntersectionObserver:true},
+    IntersectionObserver:class {
+      constructor(cb){intersection=on=>cb([{isIntersecting:on}]);}
+      observe(){} disconnect(){}
+    },
+    ResizeObserver:class {observe(){} disconnect(){}},
+    requestAnimationFrame(cb){frames.set(++id,cb);return id;},
+    cancelAnimationFrame(n){frames.delete(n);}
+  };
+  function draw() {
+    assert.equal(frames.size,1);
+    const [[key,cb]]=frames;
+    frames.delete(key);
+    cb(clock+=16);
+  }
+  function tap(name,progress=1) {
+    const {x,z}=pose(name,progress);
+    const p=new THREE.Vector3(x,.82,z).project(camera);
+    assert.ok(Math.abs(p.x)<1 && Math.abs(p.y)<1);
+    for(const type of ["pointerdown","pointerup","click"])
+      canvas.dispatchEvent(Object.assign(new Event(type),{pointerId:1,pointerType:"touch",
+        isPrimary:true,button:0,detail:type==="click"?1:0,clientX:(1+p.x)*300,clientY:(1-p.y)*250}));
+  }
+  // Inject the platform boundary into this module only.
+  const platform="const {"+Object.keys(test).join(",")+"}=globalThis.researchTest;\n";
+  globalThis.researchTest=test;
+  const {createResearchOffice}=await import("data:text/javascript;charset=utf-8,"+
+    encodeURIComponent(platform+office.replace("new THREE.WebGLRenderer(","makeRenderer(")));
+  delete globalThis.researchTest;
+  const roomView=createResearchOffice({append(){},clientWidth:600,clientHeight:500},
+    {onSelect:name=>selected.push(name),onError:()=>assert.fail("frame loop")});
+  const recording={seq:1,phase:"PAUSED",agents:roster.map(agent=>({agent})),answering:[]};
+  roomView.update({...recording,speaker:"ATLAS"});
+  intersection(true);
+  draw();
+  tap("ATLAS");
+  assert.deepEqual(selected.splice(0),["ATLAS"]);
+  intersection(false);
+  for(const speaker of ["QUANT","MEMORY","CHART"]) roomView.update({...recording,speaker});
+  assert.equal(frames.size,0);
+  assert.equal(submitted.length,1);
+  intersection(true);
+  blocked=true;
+  draw();
+  tap("ATLAS");
+  assert.deepEqual(selected,[],"stale recording accepted a click on return");
+  assert.equal(canvas.style.opacity,"0");
+  blocked=false;
+  draw();
+  assert.ok(submitted.length===2 && submitted.at(-1).includes("CHART"));
+  assert.notEqual(canvas.style.opacity,"0");
+  tap("CHART");
+  assert.deepEqual(selected.splice(0),["CHART"]);
+  roomView.focus(true);
+  blocked=true;
+  draw();
+  tap("WHALE");
+  assert.deepEqual(selected,[],"new projection accepted before the camera rendered");
+  blocked=false;
+  draw();
+  tap("WHALE");
+  assert.deepEqual(selected.splice(0),["WHALE"]);
+  roomView.update({...recording,speaker:"WHALE"});
+  assert.notEqual(canvas.style.opacity,"0","ordinary visible selections must not flicker");
+  draw();
+  // A new choice during a delayed animation must not restart its clock.
+  motion.matches=false;
+  roomView.focus(false);
+  blocked=true;
+  roomView.update({...recording,phase:"FINISHED",speaker:"ATLAS"});
+  draw();
+  clock+=2450;
+  roomView.update({...recording,phase:"FINISHED",speaker:"MEMORY"});
+  assert.notEqual(canvas.style.opacity,"0");
+  blocked=false;
+  draw();
+  assert.ok(submitted.at(-1).includes("MEMORY"));
+  assert.equal(frames.size,0,"selection reset the return to desks");
+  tap("MEMORY",0);
+  assert.deepEqual(selected.splice(0),["MEMORY"]);
+  roomView.dispose();
+  assert.equal(frames.size,0);
+  console.log("CPU frame loop: hidden selections, pending zoom, animation clock and post-render touch OK");
+}
+
 // At the turn into the meeting chairs a reply dot can project over a
 // neighbour's lower leg. Check the actual surface (including furniture)
 // rather than assuming that every pixel near a dot is part of that dot.

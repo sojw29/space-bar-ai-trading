@@ -312,7 +312,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
-  let fence=null, drawnAssignments=null, drawnWorkers=null, unbindSelection
+  let fence=null, drawn=null, unbindSelection
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -326,6 +326,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     } else {
       cancelAnimationFrame(task)
       task=0
+      if (drawn!==current) canvas.style.opacity='0'
     }
   })
   const observer=new ResizeObserver(resize)
@@ -338,8 +339,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     unbindSelection?.()
     cancelAnimationFrame(task)
     current=null
-    drawnAssignments=null
-    drawnWorkers=null
+    drawn=null
     if (fence && !gl.isContextLost()) gl.deleteSync(fence)
     fence=null
     const resources=new Set()
@@ -363,19 +363,27 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     onError()
   }
   function pick(event) {
-    // An assignment poll may have advanced while the renderer waits on its
-    // GPU fence. Neither the markers nor the desk lights may be stale.
-    if (!current || stopped || document.hidden || !canvas.isConnected || gl.isContextLost() ||
-        drawnAssignments!==current.answering || drawnWorkers!==current.workers) return
-    return pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event,lights)
+    // The recording may change with the same assignments. A camera change
+    // also invalidates the hit projection until its first submitted frame.
+    if (!visible || !current || drawn!==current || stopped || document.hidden ||
+        !canvas.isConnected || gl.isContextLost()) return
+    return pickResearchSeat(people,markers,drawn.answering,camera,canvas.getBoundingClientRect(),event,lights)
   }
   function schedule() {
-    if (!task && !stopped && visible && current) task=requestAnimationFrame(draw)
+    if (stopped || !current) return
+    // While offscreen, retain the layout but never reveal superseded pixels
+    // on re-entry. Visible playback keeps its last frame until the next draw.
+    if (!visible) {
+      if (drawn!==current) canvas.style.opacity='0'
+      return
+    }
+    if (!task) task=requestAnimationFrame(draw)
   }
   function resize() {
     if (stopped) return
     const w=root.clientWidth, h=root.clientHeight
     if (!w || !h) return
+    drawn=null
     const aspect=w/h
     const half=Math.max(focused?5.33:10.54,(focused?4.8:8.92)*aspect)
     camera.left=-half
@@ -446,8 +454,8 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         ring.material.color.setHex(selected?(target?active:0x8bbcff):destination)
       }
       renderer.render(scene,camera)
-      drawnAssignments=current.answering
-      drawnWorkers=current.workers
+      drawn=current
+      if (canvas.style.opacity) canvas.style.opacity=''
       fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
       gl.flush()
       if (progress!==goal) schedule()
@@ -519,7 +527,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         current=frame
         if (relight) lights.update(frame.workers)
         if (repaint) paint(frame)
-        last=performance.now()
+        if (!task) last=performance.now()
         schedule()
       } catch {fail()}
     }
