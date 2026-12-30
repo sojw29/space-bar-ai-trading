@@ -52,6 +52,38 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer) {
   return picked
 }
 
+// Only a click commits a selection. A watch update can remove a dot between
+// press and release, exposing somebody else's seat at the very same pixel.
+export function bindSeatSelection(canvas,pick,onSelect) {
+  const controls=new AbortController(), options={signal:controls.signal}
+  let press=null
+  function cancel() {press=null}
+  canvas.addEventListener('pointerdown',event=>{
+    cancel()
+    if (!event.isPrimary || event.button!==0) return
+    const name=pick(event)
+    if (name) press={id:event.pointerId,name,released:false}
+  },options)
+  canvas.addEventListener('pointerup',event=>{
+    if (!press || press.id!==event.pointerId || event.button!==0 || pick(event)!==press.name) cancel()
+    else press.released=true
+  },options)
+  canvas.addEventListener('pointercancel',cancel,options)
+  canvas.addEventListener('click',event=>{
+    const prior=press
+    cancel()
+    const name=pick(event)
+    // Some touch browsers synthesize a MouseEvent without a pointer ID.
+    // Keyboard and programmatic activation have no press and zero detail.
+    if (event.detail || event.pointerType) {
+      if (!prior?.released || prior.name!==name ||
+          (event.pointerType && event.pointerId!==prior.id)) return
+    }
+    if (name) onSelect(name)
+  },options)
+  return ()=>{cancel();controls.abort()}
+}
+
 function structure(scene) {
   const box=new THREE.BoxGeometry(), disk=new THREE.CylinderGeometry(1,1,1,96)
   const part=new THREE.Object3D(), items=[]
@@ -222,7 +254,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
-  let fence=null, drawnAssignments=null
+  let fence=null, drawnAssignments=null, unbindSelection
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -245,7 +277,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     observer.disconnect()
     visibility?.disconnect()
     canvas.removeEventListener('webglcontextlost',fail)
-    canvas.removeEventListener('click',select)
+    unbindSelection?.()
     cancelAnimationFrame(task)
     current=null
     drawnAssignments=null
@@ -271,13 +303,12 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     dispose()
     onError()
   }
-  function select(event) {
+  function pick(event) {
     // An assignment poll may have advanced while the renderer waits on its
     // GPU fence. Never interpret an old instance index using a new roster.
     if (!current || stopped || document.hidden || !canvas.isConnected || gl.isContextLost() ||
         drawnAssignments!==current.answering) return
-    const picked=pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event)
-    if (picked) onSelect(picked)
+    return pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event)
   }
   function schedule() {
     if (!task && !stopped && visible && current) task=requestAnimationFrame(draw)
@@ -382,7 +413,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       people.set(name,{person,ring,yaw:0})
     }
     canvas.addEventListener('webglcontextlost',fail)
-    if (!workOnly) canvas.addEventListener('click',select)
+    if (!workOnly) unbindSelection=bindSeatSelection(canvas,pick,onSelect)
     observer.observe(root)
     visibility?.observe(root)
     resize()

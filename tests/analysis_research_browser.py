@@ -566,7 +566,12 @@ def exercise(browser, base, samples, mobile, capture):
         return canvas.evaluate_handle("""async canvas=>{
             const T=await import('/three/three.module.min.js')
             const proto=T.Scene.prototype, old=proto.onAfterRender, own=Object.hasOwn(proto,'onAfterRender')
-            const state={point:null,restore(){if (own) proto.onAfterRender=old; else delete proto.onAfterRender}}
+            const state={point:null,clicks:0,restore(){
+                canvas.removeEventListener('click',observe)
+                if (own) proto.onAfterRender=old; else delete proto.onAfterRender
+            }}
+            const observe=e=>{if(e.isTrusted) state.clicks++}
+            canvas.addEventListener('click',observe)
             proto.onAfterRender=function(renderer,scene,camera){
                 old.apply(this,arguments)
                 if (renderer.domElement!==canvas) return
@@ -584,7 +589,20 @@ def exercise(browser, base, samples, mobile, capture):
 
     def tap_reply_dot():
         page.wait_for_function("probe=>!!probe.point",arg=probe,timeout=6000)
-        canvas.tap(position=probe.evaluate("probe=>probe.point"))
+        point=probe.evaluate("probe=>probe.point")
+        # A drag from the empty table to the active dot still generates
+        # a native canvas click. It must not select the release target.
+        canvas.hover()
+        box=canvas.bounding_box()
+        page.mouse.down()
+        try:
+            page.mouse.move(box["x"]+point["x"],box["y"]+point["y"])
+        finally:
+            page.mouse.up()
+        assert probe.evaluate("probe=>probe.clicks") == 1
+        expect(q("#floor-index")).to_have_value(selected)
+        assert q("#floor-turn").inner_text()==prior
+        canvas.tap(position=point)
         expect(q("#floor-turn b")).to_have_text("CHART")
         expect(q("#research-answering")).to_contain_text("CHART · 답변 담당")
         expect(q("#floor-receipt")).to_have_count(0)

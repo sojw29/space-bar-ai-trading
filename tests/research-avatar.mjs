@@ -110,7 +110,7 @@ assert.deepEqual([...disposals.values()], [1,1,1,1,1]);
 const office=readFileSync(new URL("../web/analysis/research-office.js",import.meta.url),"utf8")
   .replace("/three/three.module.min.js", threeURL.href)
   .replace("./research-layout.js",layoutURL).replace("./research-avatar.js",avatarURL);
-const {pickResearchSeat}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
+const {pickResearchSeat,bindSeatSelection}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
 const roster=stations.map(s=>s.name);
 const dots=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),new THREE.MeshBasicMaterial(),roster.length);
 let checked=0;
@@ -141,6 +141,39 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   dots.visible=false;
   if (progress===1) assert.equal(pick(point(dots,roster.indexOf("WHALE"))),width===240?"CHART":undefined);
   assert.equal(pick(new THREE.Vector3(0,0,0)),undefined);
+  if (width===240) {
+    const canvas=new EventTarget(), selected=[];
+    const spot=pointer(point(dots,roster.indexOf("WHALE")));
+    const unbind=bindSeatSelection(canvas,event=>pickResearchSeat(people,dots,roster,camera,rect,event),
+      name=>selected.push(name));
+    function send(type,overrides={}) {
+      canvas.dispatchEvent(Object.assign(new Event(type),spot,{pointerId:8,pointerType:"touch",
+        button:0,isPrimary:true,detail:type==="click"?1:0},overrides));
+    }
+    // Underlying CHART must not replace the WHALE target during either
+    // half of the gesture, even if the next frame has finished rendering.
+    for (const hideBeforeRelease of [true,false]) {
+      dots.visible=true;
+      send("pointerdown");
+      if (hideBeforeRelease) dots.visible=false;
+      send("pointerup");
+      dots.visible=false;
+      send("click");
+    }
+    send("pointerdown"); send("pointercancel"); send("pointerup"); send("click");
+    send("pointerdown"); send("pointerup",{pointerId:9}); send("click");
+    send("pointerdown"); send("pointerup"); send("click",{pointerId:9});
+    assert.deepEqual(selected,[]);
+    send("pointerdown"); send("pointerup"); send("click");
+    dots.visible=true;
+    send("pointerdown"); send("pointerup");
+    send("click",{pointerType:undefined,pointerId:undefined}); // MouseEvent after a touch
+    send("click",{detail:0,pointerType:"",pointerId:-1});
+    send("pointerdown"); unbind(); send("pointerup"); send("click");
+    send("click",{detail:0,pointerType:"",pointerId:-1});
+    assert.deepEqual(selected,["CHART","WHALE","WHALE"]);
+    console.log("WHALE → CHART held pointer, cancellation, touch click and cleanup checked");
+  }
 }
 dots.dispose();
 dots.geometry.dispose();
