@@ -306,3 +306,9 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 2026-12-30 KST, [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `c35f23e` 뒤 `fa8cb6a`를 검증했다. **분석가 데스크 → 연구 → FLOW**에서 수신한 시점의 공개 BTCUSDT 무기한 자료를 확인한다. 이번 단계는 [FLOW의 관측 범위](AGENT_CAPABILITIES.md)를 넓혔다. 다른 14명의 입력과 기존 7인 규칙을 보존했다.
 
 11시 10분 마감 뒤 공개 체결 848건과 호가, 미결제약정, 정산 전 펀딩비율이 모두 수신됐다. [검산](PERFORMANCE_REPORT.md), [모바일 문답](MOBILE_QA.md), [회의](MEETING_ENGINE.md), [판단](DECISION_ENGINE.md), [위험 관리](RISK_MANAGEMENT.md)와 [원장 경계](PAPER_TRADING.md)를 구분해 기록했다. 추가 비용은 0원이다. [출시 확인](RELEASE_CHECKLIST.md)은 13/20으로 유지한다. 다음 검증 대상은 복수 관측분의 시점별 변화와 보존된 자료의 장기 활용이다.
+
+## PHASE 3~5·8~9·11~13 · 개인 회의 사이의 FLOW 미결제약정 비교
+
+2026-12-30 한국 시간, [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) 브랜치 `work/research-organization`에서 `699f06b` 다음으로 `d961837`을 구현했다. 기존 단일 관측은 두 번째 관측이 없어 증감을 계산할 수 없었다. 이제 **분석가 데스크 → 연구 → 15명 독립 분석 → 의견 검토 → 다음 확정봉에서 새 봉 재분석 → FLOW**에서 두 시각과 실제 변화를 대조한다. 원자료가 있는 경우에만 표를 표시한다.
+
+11시 35분과 40분 마감 봉을 새 시험 계정에 재생했다. [계산](PERFORMANCE_REPORT.md)과 [질의·반박](MEETING_ENGINE.md), [모바일 QA](MOBILE_QA.md)를 확인했다. 새로고침 후에도 이전 의견과 재검토 내역이 동일했다. 추가 비용은 0원이다. 서버 보존 기간은 그대로이며, [출시 조건](RELEASE_CHECKLIST.md) 중 장기 기억과 모든 회의 평가가 남았다. 다음 과제는 회의 당시 확인할 수 있던 역할별 예측 평가를 조회하는 것이다.
