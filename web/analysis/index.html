@@ -513,8 +513,8 @@
       </div>
       <div id="audit-archive">
         <b>15인 종료 회의 · 사후 평가 현황</b>
-        <small id="archive-guide">내 계정의 Bybit BTCUSDT 회의 중 제때 게시한 마지막 검토와 종료가 모두 확인된 회의만 봅니다. 전체 TXT는 필터와 관계없이 수록된 모든 회의를 저장합니다.</small>
-        <button id="archive-read" type="button" aria-controls="archive-result" aria-describedby="archive-guide" disabled>종료 회의 조회</button>
+        <small id="archive-guide">Bybit BTCUSDT 회의 중 제때 게시한 마지막 검토와 종료가 모두 확인된 회의를 수록합니다. 제외 사유는 화면에서 회의별로 볼 수 있습니다. 전체 TXT에는 필터와 관계없이 수록된 모든 회의가 담깁니다.</small>
+        <button id="archive-read" type="button" aria-controls="archive-omissions archive-result" aria-describedby="archive-guide" disabled>종료 회의 조회</button>
         <button id="archive-save" type="button" aria-describedby="archive-guide" disabled>종료 회의 TXT 저장</button>
         <small>발언 원문과 계정 정보가 없는 개인 보관용 평문입니다. 접근 권한이나 기록은 복원할 수 없습니다.</small>
         <div id="library-tools">
@@ -527,6 +527,11 @@
         </div>
         <p id="archive-status" role="status"></p>
         <button id="archive-refresh" type="button" hidden>개인 기록 새로고침</button>
+        <details id="archive-omissions" hidden>
+          <summary></summary>
+          <small>전체 시작 기록 기준입니다. 독립 분석이 가격 평가를 받았더라도 종료 회의로 수록되지 않을 수 있습니다. 평가 번호는 전체 감사 조회에서 확인하세요.</small>
+          <ol id="archive-excluded"></ol>
+        </details>
         <div id="archive-result" hidden>
           <div id="archive-summary"></div>
           <small>진행 중이거나 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 30분 가격 변화는 매매 손익이나 적중률을 뜻하지 않습니다.</small>

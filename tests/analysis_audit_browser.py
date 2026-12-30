@@ -238,6 +238,32 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 q("#history-" + name).select_option(key)
             assert checked.value.ok and checked.value.json()["signed_in"] is True
 
+        def revoke_during_paging(selector, revoke):
+            # The passive watch can close the dialog before Playwright taps.
+            # Hold just the user gesture's actual authorization request, then
+            # revoke the session. No replacement responses or mocked cookies.
+            button = q(selector)
+            button.evaluate("""button => {
+              button.addEventListener('click', () => {
+                const send = window.fetch
+                window.fetch = (url, init) => {
+                  window.fetch = send
+                  if (url !== '/api/sandbox' || JSON.parse(init.body).action !== 'check_session')
+                    throw Error('expected a session check before paging')
+                  return new Promise(resolve => {
+                    window.releasePageCheck = () => resolve(send.call(window, url, init))
+                  })
+                }
+              }, {capture: true, once: true})
+            }""")
+            button.tap()
+            assert page.evaluate("typeof window.releasePageCheck === 'function'")
+            revoke()
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and r.status == 403 and
+                                      r.request.post_data_json.get("action") == "check_session"):
+                page.evaluate("() => {window.releasePageCheck(); delete window.releasePageCheck}")
+            expect(q("#research-desk")).to_be_hidden()
+
         def read_archive(current, button=archive_read):
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "archive") as reply:
@@ -245,12 +271,13 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             response = reply.value
             owner, version = current["owner"], current["version"]
             assert response.ok and response.headers["cache-control"] == "no-store"
-            assert response.request.post_data_json == dict(action="archive", owner=owner, expected=version)
+            assert response.request.post_data_json == dict(action="archive", owner=owner, expected=version, coverage=True)
             body = response.json()
             assert body["owner"] == owner and body["version"] == version
             assert body["paper_only"] and not body["orders_enabled"]
             doc = body["archive"]
             assert doc["format"] == "SPACE_BAR_COMMITTEE_V1" and doc["asof_ms"] == int(clock[0].timestamp()*1000)
+            assert len(body["coverage"]) == doc["total"]
             return doc
 
         def read_history(current, button):
@@ -596,6 +623,16 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             ids = [first+1+3*i for i in reversed(range(10))] + [reviewed]
             archive = read_archive(current)
             assert archive["total"] == 13 and [r["seq"] for r in archive["items"]] == ids
+            omitted = q("#archive-excluded > li")
+            q("#archive-omissions summary").tap()
+            expect(omitted).to_have_count(2)
+            expect(omitted.first).to_contain_text(f"시작 #{latest}")
+            expect(omitted.first).to_have_attribute("data-state", "ACTIVE")
+            expect(omitted.last).to_contain_text(f"마지막 재분석 #{revision}")
+            expect(omitted.last).to_have_attribute("data-state", "UNREVIEWED")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("excluded", q("#archive-omissions"))
+            q("#archive-omissions summary").tap()
             report = q("#archive-summary")
             page_count = q("#archive-count")
             state, topic = q("#archive-filter"), q("#archive-purpose")
@@ -640,6 +677,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 if suffix:
                     assert "저장 조건 · 평가 완료 · 특정 종목 분석" in raw and "조건 일치 1건" in raw
             q("#archive-close").tap()
+            expect(q("#archive-excluded")).to_be_empty()
+            expect(q("#archive-omissions")).to_be_hidden()
             expect(archive_rows).to_have_count(0)
             expect(q("#archive-result")).to_be_hidden()
             expect(filtered_save).to_be_hidden()
@@ -932,12 +971,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             reopen()
             assert read_archive(current) == archive
             expect(archive_rows).to_have_count(10)
-            page.context.clear_cookies()
-            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
-                                      r.request.post_data_json.get("action") == "check_session") as denied:
-                q("#archive-next").tap()
-            assert denied.value.status == 403
-            expect(q("#research-desk")).to_be_hidden()
+            revoke_during_paging("#archive-next", page.context.clear_cookies)
             expect(archive_rows).to_have_count(0)
             expect(report).to_be_empty()
             expect(archive_status).to_be_empty()
@@ -1264,12 +1298,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert text.count("당시 평가 없음 · 마감 후 미저장") == 3
             assert not any(label in text for label in ("평가 #", "시세 공백", account["id"]))
             q("#recall-panel > summary").tap()
-            accounts.handle(dict(action="logout", account=account["id"]), session, None)
-            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
-                                      r.request.post_data_json.get("action") == "check_session") as denied:
-                q("#history-next").tap()
-            assert denied.value.status == 403
-            expect(q("#research-desk")).to_be_hidden()
+            revoke_during_paging("#history-next", lambda: accounts.handle(
+                dict(action="logout", account=account["id"]), session, None))
             expect(diagnosis).to_be_empty()
             expect(history_items).to_have_count(0)
             print("WebKit 320" if mobile else "Chromium desktop",
@@ -1663,6 +1693,16 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             reopen()
             save.tap()
             expect(archive_status).to_contain_text("저장할 종료 회의가 없습니다")
+            expect(q("#archive-result")).to_be_hidden()
+            q("#archive-omissions summary").tap()
+            omitted = q("#archive-excluded > li")
+            expect(omitted).to_have_count(1)
+            expect(omitted).to_have_attribute("data-state", "UNREVIEWED")
+            expect(omitted).to_contain_text(f"마지막 재분석 #{revised['team']['seq']}")
+            expect(omitted).to_contain_text(f"종료 #{finished_revision['version']}")
+            expect(omitted).to_contain_text(f"분석 평가 #{data['version']}")
+            expect(omitted).not_to_contain_text("검토 평가 #")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             # Refuse a publication that would make the recovered chart
             # conflict permanent. A rejection refreshes only the snapshot.
             with patch.object(app, "report", return_value=amended):
@@ -1696,20 +1736,20 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             export_summary(final, assessed=True)
             downloads = []
             page.on("download", lambda item: downloads.append(item))
-            original = analysis_committee_archive.archive
+            original = analysis_committee_archive.archive_with_coverage
 
             # A genuine earlier analysis is still the wrong source for this
             # grade. The newest review and audit receipt themselves are intact.
             def wrong_origin(events, stamp):
-                result = original(events, stamp)
+                result, coverage = original(events, stamp)
                 row, = result["items"]
                 grade = next(e for e in final["audit"]["items"] if e["seq"] == row["seq"])
                 assert grade["status"] == "SCORED" and grade["prior_seq"] == row["initial_seq"]
                 row["initial_seq"] = revised["team"]["seq"]
                 assert row["initial_seq"] < grade["prior_seq"]
-                return result
+                return result, coverage
 
-            with patch.object(analysis_committee_archive, "archive", side_effect=wrong_origin) as changed:
+            with patch.object(analysis_committee_archive, "archive_with_coverage", side_effect=wrong_origin) as changed:
                 for button, failure in ((archive_read, "조회 실패"), (save, "저장 실패")):
                     read_archive(final, button)
                     expect(archive_status).to_contain_text(failure)
@@ -1718,29 +1758,44 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                     expect(q("#risk-stop")).to_be_enabled()
                 assert changed.call_count == 2 and not downloads
 
-            def damaged_archive(events, stamp):
-                result = original(events, stamp)
-                result["items"][0]["assessment"]["end_ms"] += 1
-                return result
+            def mismatched_coverage(events, stamp):
+                result, coverage = original(events, stamp)
+                omitted = coverage[-1]
+                assert omitted["state"] == "UNREVIEWED" and omitted["round_audit_seq"]
+                omitted["round_audit_seq"] = coverage[0]["review_audit_seq"]
+                return result, coverage
 
-            with patch.object(analysis_committee_archive, "archive", side_effect=damaged_archive):
+            with patch.object(analysis_committee_archive, "archive_with_coverage", side_effect=mismatched_coverage):
+                read_archive(final)
+                expect(archive_status).to_contain_text("조회 실패")
+                expect(q("#archive-excluded")).to_be_empty()
+                expect(q("#archive-omissions")).to_be_hidden()
+                expect(q("#risk-stop")).to_be_enabled()
+            print("Committee coverage, unreviewed revisions, independent grade and substituted receipt checks OK")
+
+            def damaged_archive(events, stamp):
+                result, coverage = original(events, stamp)
+                result["items"][0]["assessment"]["end_ms"] += 1
+                return result, coverage
+
+            with patch.object(analysis_committee_archive, "archive_with_coverage", side_effect=damaged_archive):
                 save.tap()
                 expect(archive_status).to_contain_text("저장 실패")
                 expect(q("#risk-stop")).to_be_enabled()
 
             def damaged_purpose(events, stamp):
-                result = original(events, stamp)
+                result, coverage = original(events, stamp)
                 result["items"][0]["purposes"] = ["UNKNOWN"]
-                return result
+                return result, coverage
 
-            with patch.object(analysis_committee_archive, "archive", side_effect=damaged_purpose) as broken:
+            with patch.object(analysis_committee_archive, "archive_with_coverage", side_effect=damaged_purpose) as broken:
                 expect(save).to_be_enabled()
                 with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                           r.request.post_data_json["action"] == "archive"):
                     save.tap()
                 expect(archive_status).to_contain_text("저장 실패")
                 broken.assert_called_once()
-            with patch.object(analysis_committee_archive, "archive", side_effect=OverflowError("TEAM_VERSION_CONFLICT")):
+            with patch.object(analysis_committee_archive, "archive_with_coverage", side_effect=OverflowError("TEAM_VERSION_CONFLICT")):
                 save.tap()
                 expect(archive_status).to_contain_text("저장 중단")
                 expect(q("#archive-refresh")).to_be_visible()

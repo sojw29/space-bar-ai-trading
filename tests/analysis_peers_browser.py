@@ -238,6 +238,19 @@ def exercise(browser, mobile, folder):
             command("#brief-send", "brief")
             expect(latest).to_contain_text("저장된 상관계수가 없습니다")
             expect(latest).not_to_contain_text("r =")
+            for venue, label in (("bybit", "Bybit"), ("okx", "OKX")):
+                report["peer_coverage"].update(blocked_chart=venue, symbols=["ETHUSDT"] if venue == "okx" else [])
+                page.reload()
+                loaded = command("#ballots [data-inspect=COMMANDER]", "view")
+                assert loaded["team"] == no_peers["team"]
+                q("#desk-tabs [value=team]").tap()
+                expect(q("#team-coverage")).to_contain_text(label+" 차트 검증 실패")
+                expect(q("#team-coverage")).to_contain_text("다시 확인")
+                expect(q("#desk-meta")).not_to_contain_text("비교 자료 미수신")
+                if venue == "okx":
+                    expect(q("#desk-meta")).to_contain_text("새 회의 비교 가능 · ETHUSDT")
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("Bybit and OKX comparison exclusions, recovery instructions and preserved round OK")
             assert not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop",
                   "private HUNTER ranking, FLOW venue spread, QUANT correlations, cutoff replay, export and absent inputs OK")

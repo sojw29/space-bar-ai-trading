@@ -447,8 +447,61 @@ function validHistory(result,journal) {
   return scored===audit.scored && pending===audit.pending &&
     windows.size===audit.statistics.windows && overlaps===audit.statistics.overlaps
 }
+const coverageReasons={
+  ACTIVE:'종료 전 · 마지막 회차를 검토하고 회의를 종료하세요.',
+  REPLACED:'종료 기록 없이 다음 회의가 시작됐습니다.',
+  UNREVIEWED:'마지막 회차의 의장 검토 없이 종료했습니다.',
+  ARCHIVE:'과거 CSV로 검토한 회의입니다.',
+  LATE:'다음 봉이 마감된 뒤 검토가 게시됐습니다.'
+}
 function validArchive(result,journal) {
-  return validReport(result,journal,'archive') && validCommittees(result.archive,journal)
+  const {coverage,...report}=result
+  const doc=report.archive
+  if (!validReport(report,journal,'archive') || !validCommittees(doc,journal) ||
+      !Array.isArray(coverage) || coverage.length!==doc.total) return false
+  // An audit can score multiple subjects. It cannot itself be an analysis,
+  // review or closure. Compare the last round and its own review separately.
+  const subjects=new Map(journal.audit.items.map(r=>[r.seq,r]))
+  const oldest=journal.audit.total===subjects.size?1:journal.audit.items.at(-1)?.seq
+  const used=new Set(subjects.keys()), receipts=new Set(journal.audit.items.map(r=>r.audit_seq))
+  const seq=n=>Number.isSafeInteger(n) && n>0 && n<=journal.version
+  function subject(id,kind,receipt) {
+    const seen=subjects.get(id)
+    if (id>=oldest && (!seen || seen.kind!==kind || (seen.audit_seq??null)!==receipt)) return false
+    used.add(id)
+    if (receipt===null) return true
+    if (!seq(receipt) || receipt<=id) return false
+    receipts.add(receipt)
+    return true
+  }
+  let upper=journal.version+1, included=0
+  for (const row of coverage) {
+    if (!exact(row,['seq','round_seq','review_seq','finish_seq','state','round_audit_seq','review_audit_seq'])) return false
+    const {seq:start,round_seq:round,review_seq:vote,finish_seq:end,state}=row
+    if (!seq(start) || !seq(round) || start>round || round>=upper ||
+        (start>=oldest && subjects.get(start)?.kind!=='RESEARCH') ||
+        !subject(round,round===start?'RESEARCH':'REVISE',row.round_audit_seq)) return false
+    used.add(start)
+    if (vote===null) {
+      if (row.review_audit_seq!==null) return false
+    } else if (!seq(vote) || vote<=round || vote>=upper || !subject(vote,'REVIEW',row.review_audit_seq)) return false
+    if (end===null) {
+      if (state!==(upper===journal.version+1?'ACTIVE':'REPLACED')) return false
+    } else {
+      if (!seq(end) || end<=(vote??round) || end>=upper || used.has(end)) return false
+      used.add(end)
+      if (vote===null) {
+        if (state!=='UNREVIEWED') return false
+      } else if (state==='INCLUDED') {
+        const item=doc.items[included++]
+        if (item?.seq!==vote || item.initial_seq!==round || item.finish_seq!==end ||
+            (item.assessment?.audit_seq??null)!==row.review_audit_seq) return false
+      } else if (!['ARCHIVE','LATE'].includes(state) || row.review_audit_seq!==null ||
+                 (subjects.has(vote) && subjects.get(vote).status!==state)) return false
+    }
+    upper=start
+  }
+  return included===doc.items.length && ![...receipts].some(n=>used.has(n))
 }
 function validCommittees(doc,journal,before=null) {
   const {version,audit}=journal
@@ -1635,9 +1688,14 @@ export function createDesk({time,decision,refresh}) {
   const archiveRead=$('archive-read'), archiveFiltered=$('archive-filtered-save'), archiveClose=$('archive-close')
   const archiveFilter=$('archive-filter'), archivePurpose=$('archive-purpose'), archiveItems=$('archive-items')
   const archivePrev=$('archive-prev'), archiveNext=$('archive-next'), archiveSize=10
+  const omissions=$('archive-omissions'), excluded=$('archive-excluded')
   let archiveView=null
   function archiveNotice(message='',retry=false) {
     archiveView=null
+    omissions.hidden=true
+    omissions.open=false
+    omissions.querySelector('summary').textContent=''
+    excluded.replaceChildren()
     archiveFilter.value=archivePurpose.value='all'
     $('archive-result').hidden=$('archive-nav').hidden=archiveFiltered.hidden=$('archive-selection').hidden=true
     $('archive-count').textContent=''
@@ -1647,12 +1705,31 @@ export function createDesk({time,decision,refresh}) {
     archiveStatus.toggleAttribute('data-error',retry)
     archiveRefresh.hidden=!retry
   }
-  function renderArchive(doc,state,purpose,index) {
+  function showOmissions(coverage) {
+    for (const r of coverage) {
+      if (r.state==='INCLUDED') continue
+      const item=add(excluded,'li')
+      item.dataset.state=r.state
+      add(item,'strong','시작 #'+r.seq+(r.round_seq!==r.seq?' · 마지막 재분석 #'+r.round_seq:''))
+      add(item,'span',coverageReasons[r.state])
+      const trail=[]
+      if (r.review_seq) trail.push('검토 #'+r.review_seq)
+      if (r.finish_seq) trail.push('종료 #'+r.finish_seq)
+      if (r.round_audit_seq) trail.push('분석 평가 #'+r.round_audit_seq)
+      if (r.review_audit_seq) trail.push('검토 평가 #'+r.review_audit_seq)
+      if (trail.length) add(item,'small',trail.join(' · '))
+    }
+    if (!excluded.childElementCount) return
+    omissions.querySelector('summary').textContent='제외된 회의 '+excluded.childElementCount+'건 · 사유와 기록 번호'
+    omissions.hidden=false
+    excluded.scrollTop=0
+  }
+  function renderArchive(doc,state,purpose,index,links=archiveView.links) {
     const rows=doc.items.filter(r=>(state==='all' || state===archiveState(r,doc.asof_ms)) &&
       (purpose==='all' || (purpose==='unassigned'?!r.purposes:r.purposes?.includes(purpose))))
     const pages=Math.ceil(rows.length/archiveSize)
     const page=Math.max(0,Math.min(index,pages-1))
-    archiveView={doc,state,purpose,page,rows}
+    archiveView={doc,state,purpose,page,rows,links}
     archiveFilter.value=state
     archivePurpose.value=purpose
     $('archive-count').textContent=pages?'조건 일치 '+rows.length+'건 · '+(page+1)+' / '+pages+'쪽':
@@ -1667,7 +1744,9 @@ export function createDesk({time,decision,refresh}) {
       item.dataset.seq=r.seq
       item.dataset.state=archiveState(r,doc.asof_ms)
       add(item,'strong','검토 #'+r.seq+' · '+archiveStates[item.dataset.state])
-      add(item,'small','원본 #'+r.initial_seq+' · 종료 #'+r.finish_seq)
+      const link=links.get(r.seq)
+      add(item,'small',(link.seq!==r.initial_seq?'시작 #'+link.seq+' · ':'')+'원본 #'+r.initial_seq+' · 종료 #'+r.finish_seq)
+      if (link.round_audit_seq) add(item,'small','독립 분석 평가 #'+link.round_audit_seq)
       add(item,'small',purposeLabel(r))
       add(item,'span',conclusions[r.decision]+' · '+regimes[r.regime]+' · SHIELD '+(r.shield_veto?'거부':'거부권 미발동'))
       add(item,'small','회의 종료 '+shortReport(r.finished_ms))
@@ -1679,15 +1758,17 @@ export function createDesk({time,decision,refresh}) {
       } else add(item,'small','평가 구간 종료 '+shortReport(archiveEnd(r)))
     }
   }
-  function showArchive(doc,button,version,prior) {
+  function showArchive({archive:doc,coverage},button,version,prior) {
     const count=doc.items.length, filtered=button===archiveFiltered
     if (!count) {
       archiveNotice((button===archiveRead?'조회할':'저장할')+' 종료 회의가 없습니다. '+
         (doc.total?'전체 '+doc.total+'건 제외 · '+archiveScope:'15인 연구를 시작하고 의장 검토 후 회의를 종료하세요.'))
+      showOmissions(coverage)
       return
     }
     archiveNotice('종료 회의 '+count+'건 · 제외 '+(doc.total-count)+'건')
     if (button===archiveRead || prior) {
+      showOmissions(coverage)
       const summary=$('archive-summary')
       $('archive-result').hidden=false
       add(summary,'small',shortReport(doc.asof_ms)+' 조회 기준')
@@ -1695,7 +1776,8 @@ export function createDesk({time,decision,refresh}) {
       add(summary,'strong',archiveCoverage(doc))
       if (doc.items.some(r=>archiveState(r,doc.asof_ms)==='due'))
         add(summary,'small','구간이 끝난 미평가 회의가 있습니다. 최신 Bybit 시세로 위의 성과 평가를 실행하세요. 모든 유형 중 검증된 기록을 최대 24건 저장합니다.')
-      renderArchive(doc,prior?.state??'all',prior?.purpose??'all',prior?.page??0)
+      const links=new Map(coverage.filter(r=>r.state==='INCLUDED').map(r=>[r.review_seq,r]))
+      renderArchive(doc,prior?.state??'all',prior?.purpose??'all',prior?.page??0,links)
     }
     if (button===archiveRead) return
     if (filtered && !archiveView.rows.length) {
@@ -3551,11 +3633,19 @@ export function createDesk({time,decision,refresh}) {
       const coverage=data.peer_coverage
       if (journal && paperCurrent() && coverage?.close_ms===data.market.close_ms &&
           Array.isArray(coverage.symbols) && typeof coverage.okx==='boolean') {
-        const peers=comparisons.filter(s=>coverage.symbols.includes(s))
-        if (coverage.okx) peers.push('OKX BTC')
+        const primary=coverage.blocked_chart==='bybit'
+        const secondary=coverage.blocked_chart==='okx'
+        const peers=primary?[]:comparisons.filter(s=>coverage.symbols.includes(s))
+        if (coverage.okx && !primary && !secondary) peers.push('OKX BTC')
         const waiting=coverage.collecting===true
-        add(meta,'span',peers.length?'새 회의 비교 가능 · '+peers.join(' · ')+(waiting?' · 추가 자료 수집 중':''):
-          waiting?'이번 봉의 비교 자료를 수집하고 있습니다.':'이번 봉 비교 자료 미수신 · 새 회의는 BTC만 분석합니다.').id='team-coverage'
+        const label=peers.length?'새 회의 비교 가능 · '+peers.join(' · ')+(waiting?' · 추가 자료 수집 중':''):
+          waiting?'이번 봉의 비교 자료를 수집하고 있습니다.':'이번 봉 비교 자료 미수신 · 새 회의는 BTC만 분석합니다.'
+        const blocked=primary?'Bybit 차트 검증 실패 · 새 회의의 종목 순위, 상관관계와 거래소 비교를 보류합니다.':
+          secondary?'OKX 차트 검증 실패 · 새 회의의 거래소 비교를 보류합니다.':''
+        if (blocked) {
+          add(meta,'span',blocked+' 관측 기록이 갱신되면 다시 확인하세요.','desk-limit').id='team-coverage'
+          if (peers.length) add(meta,'span',label)
+        } else add(meta,'span',label).id='team-coverage'
       }
       sourceCoverage(meta)
       if (triggeredStop()) add(meta,'span','이 회의의 위험 한도 초과로 자동 정지했습니다. 같은 회차의 근거를 검토할 수 있습니다.','desk-limit')
@@ -4319,6 +4409,7 @@ export function createDesk({time,decision,refresh}) {
     const verb=button===archiveButton || download?'저장':'조회'
     const current=journal, task=new AbortController()
     const request={action,owner:current.owner,expected:current.version}
+    if (action==='archive') request.coverage=true
     const filter=recall && (download || compareRoles)?recallFilter.value:'all'
     const purpose=recall && (download || compareRoles)?recallPurpose.value:'all'
     if (recall) {
@@ -4417,7 +4508,7 @@ export function createDesk({time,decision,refresh}) {
       if (history) return showHistory(result.audit_history,download,current.version,index,choices)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)
-      showArchive(result.archive,button,current.version,previousArchive)
+      showArchive(result,button,current.version,previousArchive)
     } catch {
       if (active()) notice(verb+' 실패 · 연결과 기록을 확인할 수 없습니다. 개인 기록을 새로고침한 뒤 다시 시도하세요.',true)
     } finally {

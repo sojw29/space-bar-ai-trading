@@ -281,6 +281,10 @@
 #archive-summary :is(b,strong){display:block;margin:4px 0}
 #archive-summary strong,#archive-items [data-state=scored] strong{color:var(--signal)}
 #archive-items [data-state=due] strong{color:#ffce87}
+#archive-omissions summary{cursor:pointer;color:#ffce87;padding:12px 0;line-height:1.55}
+#archive-excluded{list-style:none;padding:0;margin:4px 0;max-height:48dvh;overflow:auto;overflow-wrap:anywhere}
+#archive-excluded li{border-top:1px solid var(--line);padding:10px 0;line-height:1.6}
+#archive-excluded strong{display:block;color:#cce0ff}
 #archive-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:8px;margin-top:10px}
 #archive-controls label{font-size:12px;min-width:0}
 #archive-controls select{display:block;width:100%;min-width:0;padding:7px;margin-top:4px;font-size:16px}
