@@ -130,14 +130,17 @@ _CYCLE = re.compile(
     r"(?:memory(?:에게|한테)?)?(?:개인)?(?:모의)?(?:원장(?:에서)?)?(?:7[인명]|v26)?제출"
     r"(?:(?:번호)?#([1-9][0-9]{0,8})번?|(?:번호)?([1-9][0-9]{0,8})번|번호([1-9][0-9]{0,8}))"
     r"(?:의|에서|은|는)?(?:개인)?(?:모의)?(?:매매|거래|매수|매도|체결|청산|실현|순|비용후)?"
-    rf"(?:{_CYCLE_TOPIC})(?:결과|상태|내역|금액|량)?(?:이|가|은|는|을|를)?"
+    rf"(?:{_CYCLE_TOPIC}|매도(?:사유|이유|잔량과수수료|수수료와잔량))(?:결과|상태|내역|금액|량)?(?:이|가|은|는|을|를)?"
     r"(?:어때|얼마야?|얼마인가요|뭐야|보여줘|알려줘|확인해줘|보여주세요|알려주세요)?[?？.!。]*"
 )
 
 
 def paper_submission(question):
     """Only an explicit single submission, retaining spaces between digits."""
-    match = _CYCLE.fullmatch("".join(question.casefold().split()))
+    text = "".join(question.casefold().split())
+    if "매수" in text and "매도" in text:
+        return None
+    match = _CYCLE.fullmatch(text)
     if match and not re.search(r"\d\s+\d", question):
         return int(match[1] or match[2] or match[3])
     return None
@@ -158,6 +161,21 @@ def _cycle_question(text):
             (any(p in text for p in _PERIODS) or bool(re.search(r"\d(?:년|월|일|주|시간)", text))))
 
 
+def _describe_sale(number, sale, sold):
+    reason = sale["exit_reason"]
+    why = "사용자 전량 매도 요청" if reason == "USER_EXIT" else entries._CANCEL[reason]
+    status = entries._STATUS[sale["status"]]
+    when = datetime.fromtimestamp(sale["recorded_ms"]/1000, timezone(timedelta(hours=9)))
+    text = (f'7인 제출 #{number} · 최근 매도 #{sale["seq"]} · {why} · {status}. '
+            f'체결량 {sale["filled"]:.10g} BTC, 잔량 {sale["remaining"]:.10g} BTC, '
+            f'매도 수수료 {sale["fees"]:.10g} USDT. 기록 #{sale["event_seq"]} · '
+            f'{when:%Y-%m-%d %H:%M:%S} KST. ')
+    if sale["count"] > 1:
+        text += (f'매도 주문 {sale["count"]}건(기한 만료 {sale["expired"]}건) · '
+                 f'누적 매도 체결량 {sold:.10g} BTC · 누적 매도 수수료 {sale["total_fees"]:.10g} USDT. ')
+    return text
+
+
 def _cycle_answer(data, agent, question, history):
     from agents.analysis_trade_review import submission_cycle
 
@@ -172,17 +190,27 @@ def _cycle_answer(data, agent, question, history):
     cutoff = min(data["frame"]["close_ms"], data["frame"]["asof_ms"])
     stamp = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
     intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
-    if buy is None:
+    text = "".join(question.split())
+    selling = "매도" in text
+    if selling:
+        if not result["sale"]:
+            return intro + f'7인 제출 #{number}에 연결된 매도 주문이 없습니다.'
+        intro += _describe_sale(number, result["sale"], item["sold"])
+    elif buy is None:
         return intro + f'7인 제출 #{number}에는 연결된 주문이 없어 손익을 계산하지 않습니다.'
     # A partial buy can already be held, sold or closed. Its unfilled
     # remainder belongs to the order and cannot be inferred from holdings.
-    if buy["remaining"]:
-        intro += entries.describe(dict(buy, submission=number)) + " 미체결분에는 손익을 매기지 않습니다."
+    elif buy["remaining"] or "매수" in text:
+        intro += entries.describe(dict(buy, submission=number))
+        if buy["remaining"]:
+            intro += " 미체결분에는 손익을 매기지 않습니다."
         if not item["bought"]:
             return intro
         intro += " "
     else:
         intro += f'7인 제출 #{number} · 매수 #{buy["seq"]} · 체결량 {item["bought"]:.10g} BTC. '
+    if selling:
+        intro += "매수·매도 합산 기준 · "
     closed = result["settlement"]
     if closed:
         return (intro + f'전량 청산 기록 #{closed["sync_seq"]} · 비용 전 {closed["gross"]:+.9g} USDT · '

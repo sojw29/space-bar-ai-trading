@@ -1,6 +1,7 @@
 """Local V26 quotes and real paper engine replay, without a server or network."""
 from copy import deepcopy
 from datetime import datetime, timezone
+from math import fsum
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -462,9 +463,18 @@ class SubmissionAnswerTests(TestCase):
         old = self.ask(question)
         self.assertIn("매도 진행 중", old)
         self.assertNotIn("청산 기록", old)
+        sale = "7인 제출 #1 매도 체결량"
+        pending = self.ask(sale)
+        for text in ("매도 #4", "체결 대기", "체결량 0 BTC", "매도 수수료 0 USDT"):
+            self.assertIn(text, pending)
+        self.assertNotIn("청산 기록", pending)
         t.at(60)
         _append(t.events, t.market, "research")
         self.assertIn("전량 청산 기록 #5", self.ask(question))
+        self.assertIn("전량 체결", self.ask(sale))
+        self.assertIn("잔량 0 BTC", self.ask(sale))
+        earlier = brief(dict(agent="MEMORY", task="ASK", question=sale, round_seq=6, reply_seq=0), t.events)
+        self.assertEqual(earlier["replies"][0]["answer"], pending)
         reply = brief(dict(agent="MEMORY", task="ASK", question=question, round_seq=6, reply_seq=0), t.events)
         self.assertEqual(reply["replies"][0]["answer"], old)
 
@@ -547,6 +557,15 @@ class SubmissionAnswerTests(TestCase):
         for text in (f"잔량 {remainder:.10g} BTC", "사용자 취소", "체결량 1 BTC",
                      "보유량 0.75 BTC", "부분 매도 0.25 BTC"):
             self.assertIn(text, partial)
+        sale = "7인 제출 #1 매도 잔량"
+        self.assertEqual(route(sale), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        selling = self.ask(sale)
+        for text in ("매도 #5", "전량 매도 요청", "부분 체결", "체결량 0.25 BTC",
+                     "잔량 0.75 BTC", "매도 수수료 0.0147011172 USDT", "기록 #6"):
+            self.assertIn(text, selling)
+        self.assertNotIn(f"잔량 {remainder:.10g}", selling)
+        self.assertNotIn("청산 기록", selling)
+        self.assertEqual(self.ask("7인 제출 #1 매도 수수료"), selling)
         t.command("paper_sync")
         t.at(61)
         _append(t.events, t.market, "research")
@@ -554,8 +573,104 @@ class SubmissionAnswerTests(TestCase):
         self.assertIn(f"잔량 {remainder:.10g} BTC", closed)
         self.assertIn("전량 청산 기록 #8", closed)
         self.assertNotIn("보유량", closed)
+        sold = self.ask(sale)
+        for text in ("매도 #5", "전량 체결", "체결량 1 BTC", "잔량 0 BTC",
+                     "매도 수수료 0.058853949 USDT", "전량 청산 기록 #8"):
+            self.assertIn(text, sold)
+        self.assertNotIn(f"잔량 {remainder:.10g}", sold)
+        old = brief(dict(agent="MEMORY", task="ASK", question=sale, round_seq=7, reply_seq=0), t.events)
+        self.assertEqual(old["replies"][0]["answer"], selling)
         earlier = brief(dict(agent="MEMORY", task="ASK", question=question, round_seq=7, reply_seq=0), t.events)
         self.assertEqual(earlier["replies"][0]["answer"], partial)
+
+    def test_no_sale_does_not_quote_buy_fees_or_sibling_fills(self):
+        for state in ("cancelled", "open", "held"):
+            with self.subTest(state=state):
+                t = self.t = _Tape()
+                t.submit()
+                t.buy()
+                if state == "cancelled":
+                    t.command("paper_cancel")
+                elif state == "held":
+                    t.at(57)
+                    t.command("paper_sync")
+                t.at(60)
+                _append(t.events, t.market, "research")
+                original = canonical(t.events)
+                for seq in (1, 2):
+                    reply = self.ask(f"7인 제출 #{seq} 매도 수수료")
+                    self.assertIn(f"7인 제출 #{seq}", reply)
+                    self.assertIn("매도 주문이 없습니다", reply)
+                    self.assertNotRegex(reply, "USDT|BTC|매도 #|매수 #|청산 기록")
+                self.assertEqual(original, canonical(t.events))
+
+    def test_expiry_without_liquidity_neither_charges_nor_doubles_unfilled_sell(self):
+        t = self.t
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_sell")
+        for bar in t.bars[58:61]:
+            bar["volume"] = 0.
+        t.at(61)
+        t.command("paper_sync")
+        t.at(62)
+        _append(t.events, t.market, "research")
+        latest, expired, buy = order_review(t.events, t.now)["items"]
+        self.assertEqual((latest["status"], expired["status"]), ("OPEN", "EXPIRED"))
+        self.assertEqual(latest["remaining"], buy["quantity"])
+        q = "7인 제출 #1 매도 잔량과 수수료"
+        self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        message = self.ask(q)
+        for text in ("최근 매도 #5", "체결 대기", f'잔량 {buy["quantity"]:.10g} BTC',
+                     "매도 주문 2건", "기한 만료 1건", "누적 매도 체결량 0 BTC", "누적 매도 수수료 0 USDT"):
+            self.assertIn(text, message)
+        self.assertNotRegex(message, "청산 기록|실현 순손익|매수 #")
+
+    def test_reissued_sales_attribute_only_real_fills_and_latest_remaining(self):
+        t = self.t
+        t.bars = candles(70)
+        t.at(55)
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.bars[57].update(open=105., close=105., low=104., high=106.)
+        for n in (58, 62, 66):
+            if n > 58:
+                for bar in t.bars[n-3:n]:
+                    bar["volume"] = 25.
+            t.at(n)
+            t.command("paper_sync")
+        t.at(67)
+        _append(t.events, t.market, "research")
+        q = "7인 제출 #1 매도 사유가 뭐야?"
+        for done in (False, True):
+            if done:
+                t.at(68)
+                t.command("paper_sync")
+                t.at(69)
+                _append(t.events, t.market, "research")
+            doc = order_review(t.events, t.now)
+            latest, older, oldest, buy = doc["items"]
+            self.assertEqual((older["status"], oldest["status"]), ("EXPIRED", "EXPIRED"))
+            fills = [h for row in doc["items"][:-1] for h in row["history"] if h["quantity"]]
+            reply = self.ask(q)
+            self.assertEqual(reply, self.ask("7인 제출 #1 매도 수수료"))
+            for text in ("매도 #6", "손실 제한", "매도 주문 3건", "기한 만료 2건",
+                         f'잔량 {latest["remaining"]:.10g} BTC',
+                         f'매도 수수료 {fsum(h["fee"] for h in latest["history"]):.10g} USDT',
+                         f'누적 매도 체결량 {fsum(h["quantity"] for h in fills):.10g} BTC',
+                         f'누적 매도 수수료 {fsum(h["fee"] for h in fills):.10g} USDT'):
+                self.assertIn(text, reply)
+            self.assertNotIn(f'잔량 {oldest["remaining"]:.10g} BTC', reply)
+            if done:
+                self.assertIn("전량 청산 기록 #8", reply)
+            else:
+                self.assertIn("체결 대기", reply)
+                self.assertIn("체결량 0 BTC", reply)
+                self.assertNotIn("청산 기록", reply)
+            self.assertIn(f'매수 수수료 {buy["history"][0]["fee"]:.10g} USDT',
+                          self.ask("7인 제출 #1 매수 수수료"))
 
     def test_no_fallback_for_ambiguous_other_scope_and_tampered_cycle(self):
         t = self.t
@@ -566,18 +681,21 @@ class SubmissionAnswerTests(TestCase):
         for q in ("제출 #1과 #9 손익", "제출 #1 2 손익", "제출 #1.5 손익", "제출 #-1 손익",
                   "제출 #01 손익", "제출 #1 말고 다른 손익", "지난달 제출 #1 손익", "어제 개인 모의 손익",
                   "2024년 1월 개인 손익", "주문 #1 손익", "15인 제출 #1 손익", "제출 #1 손익 보고 매도해",
-                  "제출 #2 손익", "제출 #1 BTC 방향 결과와 실현액", "ETH 제출 #1 손익"):
+                  "제출 #2 손익", "제출 #1 BTC 방향 결과와 실현액", "ETH 제출 #1 손익",
+                  "제출 #1 매수 매도", "제출 #1 매도 잔량과 #2 수수료", "어제 제출 #1 매도 사유"):
             self.assertNotRegex(self.ask(q), r"USDT|청산 기록|매수 #|평가 #|제출 #\d")
-        q = "7인 제출 #1 청산손익"
-        self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", q)["answer"])
-        for agent in ("AUDITOR", "EXECUTOR", "SHIELD", "OFFICE", "ORG"):
-            replies = brief(dict(agent=agent, task="ASK", question=q, round_seq=6, reply_seq=0), t.events)["replies"]
-            for row in replies:
-                self.assertIn("MEMORY에게", row["answer"])
-                self.assertNotIn("USDT", row["answer"])
+        questions = ("7인 제출 #1 청산손익", "7인 제출 #1 매도 수수료")
+        for q in questions:
+            self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", q)["answer"])
+            for agent in ("AUDITOR", "EXECUTOR", "SHIELD", "OFFICE", "ORG"):
+                replies = brief(dict(agent=agent, task="ASK", question=q, round_seq=6, reply_seq=0), t.events)["replies"]
+                for row in replies:
+                    self.assertIn("MEMORY에게", row["answer"])
+                    self.assertNotRegex(row["answer"], "USDT|매도 #")
         t.events[4]["data"]["outcome"]["fees"] += 1
-        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
-            self.ask(q)
+        for q in questions:
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                self.ask(q)
 
     def test_no_private_cycle_from_evicted_submission_or_unbound_round(self):
         t = self.t
@@ -598,6 +716,8 @@ class SubmissionAnswerTests(TestCase):
         self.assertTrue(any(r.get("subject_seq") == 1 for r in memory))
         self.assertFalse(any(r["seq"] == 1 for r in memory))
         self.assertIn("해당 제출을 확인할 수 없습니다", self.ask("7인 제출 #1의 청산손익은?"))
+        self.assertIn("해당 제출을 확인할 수 없습니다", self.ask("7인 제출 #1 매도 수수료"))
         self.assertIn("연결된 주문이 없어", self.ask("7인 제출 #102의 청산손익은?"))
+        self.assertIn("매도 주문이 없습니다", self.ask("7인 제출 #102 매도 잔량"))
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             submission_cycle(t.events, len(t.events), deepcopy(frozen), 102)

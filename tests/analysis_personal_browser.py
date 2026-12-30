@@ -382,7 +382,10 @@ def exercise(browser, mobile, folder, capture=None):
                     calls = []
                     def monitor(req):
                         if req.url.endswith("/api/desk"):
-                            calls.append(req.post_data_json["action"])
+                            # Auto-sync checks the journal version independently
+                            # of the form, including while a screenshot is taken.
+                            if req.post_data_json["action"] != "watch":
+                                calls.append(req.post_data_json["action"])
                     page.on("request",monitor)
                     try:
                         q("#memory-entry-ask").tap()
@@ -411,10 +414,51 @@ def exercise(browser, mobile, folder, capture=None):
                         expect(rendered).not_to_contain_text(answer["reference"])
                         expect(rendered).not_to_contain_text(saved["owner"])
                         screenshot("memory-answer",q("#brief-items details"))
-                        assert calls==["brief"]
+                        assert calls==["brief"], calls
                     finally:
                         page.remove_listener("request",monitor)
                     return answer
+
+                def ask_about_sale(research, settled, latest):
+                    # The market data and a newer submission have moved on.
+                    # The reply still has to use the original round's SELL.
+                    sale, buy = settled["order_review"]["items"]
+                    assert sale["side"]=="SELL" and buy["side"]=="BUY"
+                    quantity = sum(f["quantity"] for f in sale["history"])
+                    fees = sum(f["fee"] for f in sale["history"])
+                    question = f'7인 제출 #{sale["submission"]} 매도 수수료'
+                    q("#desk-tabs [value=detail]").tap()
+                    q("#desk-question").fill(question)
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="assist") as route:
+                        q("#desk-assist").tap()
+                    assert route.value.json()["suggestion"]==dict(view="BRIEF",agent="MEMORY",task="ASK")
+                    expect(q("#brief-agent")).to_have_value("MEMORY")
+                    expect(q("#brief-question")).to_have_value(question)
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="brief") as response:
+                        q("#brief-send").tap()
+                    saved = response.value.json()
+                    assert saved["version"]==latest["version"]+1 and not saved["orders_enabled"]
+                    assert saved["paper"]==latest["paper"] and saved["risk"]==latest["risk"]
+                    item = saved["dialogue"]["items"][-1]
+                    assert item["question"]==question and item["round_seq"]==research["team"]["seq"]
+                    reply, = item["replies"]
+                    assert reply["reference"]==next(o["opinion_id"] for o in research["team"]["opinions"]
+                                                   if o["agent"]=="MEMORY")
+                    node = q(f'#brief-items details[data-seq="{item["seq"]}"] .brief-answer')
+                    for text in (f'최근 매도 #{sale["seq"]}',f'체결량 {quantity:.10g} BTC',"잔량 0 BTC",
+                                 f'매도 수수료 {fees:.10g} USDT',f'전량 청산 기록 #{sale["settled_seq"]}'):
+                        expect(node).to_contain_text(text)
+                    if buy["remaining"]:
+                        expect(node).not_to_contain_text(f'잔량 {buy["remaining"]:.10g} BTC')
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("memory-sale",node)
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(node).to_contain_text(reply["answer"].removesuffix("의견 ID "+reply["reference"]).strip())
+                    print("WebKit 320" if mobile else "Chromium 1320",
+                          "MEMORY sell fees, remaining quantity, original round and reload OK",flush=True)
 
                 def review_entry(research, reference):
                     reviewed = request("review",full=True)
@@ -759,6 +803,7 @@ def exercise(browser, mobile, folder, capture=None):
                     q("#desk-tabs [value=team]").tap()
                     q("#team-audit > summary").tap()
                     check_comparison(latest,row)
+                    ask_about_sale(research,settled,latest)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)

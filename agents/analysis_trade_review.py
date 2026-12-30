@@ -350,6 +350,23 @@ def _buy_receipt(order):
                 at_ms=last["at_ms"] if last else order["created_ms"])
 
 
+def _sale_receipt(sales):
+    """Latest sell state plus fees on actual fills of this submission only.
+
+    A replacement order inherits the unfilled position, not the fills or
+    fees of its predecessor. Never add expired remainders to the open one.
+    """
+    if not sales:
+        return None
+    latest = sales[0]  # _outcomes orders are newest first, already checked by _cycle.
+    detail = {k: latest[k] for k in ("seq", "status", "exit_reason", "remaining",
+                                     "event_seq", "recorded_ms")}
+    return dict(detail, filled=fsum(h["quantity"] for h in latest["history"]),
+                fees=fsum(h["fee"] for h in latest["history"] if h["quantity"]),
+                count=len(sales), expired=sum(s["status"] == "EXPIRED" for s in sales),
+                total_fees=fsum(h["fee"] for s in sales for h in s["history"] if h["quantity"]))
+
+
 def submission_cycle(events, round_seq, original, number):
     """Reconcile just the requested MEMORY subject with the strictly prior ledger.
 
@@ -385,7 +402,8 @@ def submission_cycle(events, round_seq, original, number):
         elif item["sold"]:
             from agents.analysis_meeting_agenda import _partial_sale
             partial = _partial_sale(orders, report["settlements"], book)
-        return dict(item=item, buy=entries.get(number), settlement=settlement, partial=partial)
+        return dict(item=item, buy=entries.get(number), sale=_sale_receipt(orders[:-1]),
+                    settlement=settlement, partial=partial)
     except _ERRORS:
         raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
 
