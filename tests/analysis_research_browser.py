@@ -17,7 +17,7 @@ from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_schedule import Scheduler
 from agents.analysis_team import isolated
 from agents.analysis_team_session import calculate
-from agents.analysis_team_answers import answer
+from agents.analysis_team_answers import answer, replies
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_team_scene import scene
@@ -605,6 +605,7 @@ def exercise(browser, base, samples, mobile, capture):
         if not mobile:
             expect(q("#research-answering")).to_contain_text("1명")
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
+            expect(q("#research-scope-answers")).to_contain_text(f'현재 분석 #{reviewed["team"]["seq"]} · 담당 CHART')
         screenshot("answering","#research-floor" if mobile else "#research-graphics")
         if not mobile:
             tap_reply_dot()
@@ -653,6 +654,9 @@ def exercise(browser, base, samples, mobile, capture):
     print(width,"delayed VERIFY + CONSULT watch expires together without changing replay OK",flush=True)
     expect(q("#team-answering")).to_be_empty()
     expect(q("#floor-agents [data-answering], #research-answering")).to_have_count(0)
+    if not mobile:
+        expect(q("#research-scope")).to_be_hidden()
+        expect(q("#research-scope-answers")).to_be_empty()
     print(width,"consultation recipients, live desk, unchanged floor and stop available OK",flush=True)
     participation(asked)
     entry=asked["scene"]["entries"][-1]
@@ -763,6 +767,59 @@ def exercise(browser, base, samples, mobile, capture):
     expect(jump).to_be_hidden()
     if not mobile:
         expect(canvas).to_be_visible()
+        # The finished recording returns to desks, outside the table view.
+        # Keep ATLAS selected while two independent real jobs run there.
+        q("#research-table").tap()
+        q("#floor-agents [data-agent=ATLAS]").tap()
+        cursor=q("#floor-index").input_value()
+        original=q("#floor-turn").inner_text()
+        q("#brief-agent").select_option("CHART")
+        q("#brief-task").select_option("VERIFY")
+        q("#brief-question").fill("이 회의의 원래 자료로 다시 계산해줘")
+        gate=Event()
+        remote=dict(action="brief",task="ASK",agent="MEMORY",question="지난 회의의 판단 근거는?",
+                    owner=finished["owner"],expected=finished["version"],request_id=os.urandom(16).hex(),
+                    round_seq=finished["team"]["seq"],reply_seq=0)
+
+        def wait_memory(*args,**kwargs):
+            if args[1]=="MEMORY" and not gate.wait(24):
+                raise TimeoutError
+            return replies(*args,**kwargs)
+
+        def show_desks():
+            scope=q("#research-scope")
+            expect(scope).to_be_visible(timeout=8000)
+            expect(q("#research-scope-work")).to_contain_text(f'독립 재계산 · 분석 #{remote["round_seq"]}')
+            expect(q("#research-scope-work")).to_contain_text("CHART 재계산 중")
+            expect(q("#research-scope-answers")).to_contain_text(f'현재 분석 #{remote["round_seq"]} · 담당 MEMORY')
+            expect(scope).not_to_contain_text(remote["question"])
+            expect(q("#research-table")).to_have_attribute("aria-pressed","true")
+            expect(q("#risk-stop")).to_be_enabled()
+            screenshot("table-assignments","#research-scope")
+            q("#research-overview").tap()
+            expect(q("#research-wide")).to_have_attribute("aria-pressed","true")
+            expect(scope).to_be_hidden()
+            expect(q("#research-scope-answers")).to_be_empty()
+            expect(q("#research-answering")).to_contain_text("1명")
+            expect(q("#floor-index")).to_have_value(cursor)
+            assert q("#floor-turn").inner_text()==original
+            q("#research-table").tap()
+            expect(q("#research-scope-answers")).to_contain_text("MEMORY")
+
+        with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                  r.request.post_data_json.get("request_id")==remote["request_id"]) as other:
+            with patch("agents.analysis_team_dialogue.replies",new=wait_memory):
+                try:
+                    page.evaluate("""body=>{fetch('/api/desk',{method:'POST',
+                        headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}""",remote)
+                    checked=command("#brief-send","brief","FINISHED",show_desks)
+                finally:
+                    gate.set()
+        assert other.value.status==409 and checked["scene"]==finished["scene"]
+        expect(q("#research-scope")).to_be_hidden()
+        expect(q("#research-scope-answers")).to_be_empty()
+        expect(q("#research-scope-work")).to_be_empty()
+        print("WebGL zoom: concurrent desk roles, explicit overview and unchanged finished recording OK",flush=True)
         q("#research-wide").tap()
         page.wait_for_timeout(2700)
         screenshot("finished","#research-graphics")
@@ -946,11 +1003,13 @@ def exercise(browser, base, samples, mobile, capture):
         q("#brief-task").select_option("VERIFY")
         question="직전 회차의 원본으로 다시 계산해줘"
         q("#brief-question").fill(question)
+        q("#research-table").tap()
         monitor=monitor_text()
 
         def during_older_verification():
             prior=f'독립 재계산 · 분석 #{old_seq}'
             expect(q("#research-work")).to_contain_text(prior,timeout=10000)
+            expect(q("#research-scope-work")).to_contain_text(prior+" · CHART 재계산 중")
             expect(q("#research-receipt")).to_have_text(caption)
             expect(q("#floor-agents [data-agent=CHART]")).to_have_attribute("data-work","RUNNING")
             expect(q("#floor-receipt")).to_have_attribute("data-receipt",str(item["seq"]))

@@ -260,9 +260,68 @@ export function speechText(parent,text) {
   return body
 }
 
+// Zoom excludes the desk lights and, after a meeting, most reply markers.
+// Derive this summary from the validated work and assignment snapshots only.
+// The recorded speaker has no bearing on who is doing either job.
+export function assignmentSummary(work,plan) {
+  const more=[]
+  let calculation='', replies=''
+  if (work) {
+    const labels=[]
+    for (const state of ['RUNNING','WAITING','ERROR','RETURNED','UNAVAILABLE','EXCLUDED']) {
+      for (const name of roles) if (work.workers[name]===state) labels.push(name+' '+work.labels[state])
+    }
+    if (labels.length) {
+      calculation=work.title+' · '+labels[0]
+      if (labels.length>1) {
+        calculation+=' · '+labels.length+'명 상태'
+        more.push(work.title+' · '+labels.join(', '))
+      }
+    }
+  }
+  if (plan) {
+    replies='답변 · '+plan.text
+    if (plan.names.length>2 || plan.text.length>56) {
+      more.push(replies)
+      const first=plan.names[0], scopes=plan.labels[first].split(', ')
+      replies='답변 담당 · '+first+' · '+scopes[0]+(scopes.length>1?' 외 '+(scopes.length-1)+'회차':'')
+      if (plan.names.length>1) replies+=' · 총 '+plan.names.length+'명'
+    }
+  }
+  return {calculation,replies,more:more.join('\n')}
+}
+
+// Keep this control mounted as the polls change. Never take camera control
+// away from the reader, restart playback or pass the roster text to WebGL.
+function zoomActivity(parent,listen,restore) {
+  const panel=add(parent,'section','research-scope')
+  panel.setAttribute('aria-label','진행 중인 업무')
+  const summary=add(panel,'div')
+  const work=add(summary,'small','research-scope-work')
+  const replies=add(summary,'small','research-scope-answers')
+  const more=add(summary,'details','research-scope-more')
+  add(more,'summary',null,'담당자와 회차 모두 보기')
+  const list=add(more,'small')
+  const button=add(panel,'button','research-overview','전체에서 보기')
+  button.setAttribute('aria-controls','research-view')
+  button.setAttribute('aria-label','전체에서 보기 · 책상과 답변 담당자')
+  panel.hidden=true
+  listen(button,'click',()=>{if (!panel.hidden) restore()})
+  return (state=null,plan=null)=>{
+    const text=assignmentSummary(state,plan)
+    for (const [node,value] of [[work,text.calculation],[replies,text.replies],[list,text.more]]) {
+      if (node.textContent!==value) node.textContent=value
+      node.hidden=!value
+    }
+    more.hidden=!text.more
+    if (more.hidden) more.open=false
+    panel.hidden=!text.calculation && !text.replies
+  }
+}
+
 // The text controls remain usable without WebGL, including while an import
 // is pending. No renderer module or context is requested until a direct click.
-function graphics(parent,listen,live,move) {
+function graphics(parent,listen,live,move,assignments) {
   const workOnly=!move
   const tools=add(parent,'div','research-graphics')
   const toggle=add(tools,'button','research-3d','3D 켜기')
@@ -273,6 +332,13 @@ function graphics(parent,listen,live,move) {
   const status=add(parent,'small','research-graphics-status')
   status.setAttribute('role','status')
   const view=add(parent,'div','research-view')
+  const scope=workOnly?null:zoomActivity(parent,listen,()=>{
+    focus(false)
+    if (viewer) {
+      wide.focus({preventScroll:true})
+      tools.scrollIntoView({block:'nearest'})
+    }
+  })
   const caption=add(parent,'div','research-caption')
   wide.hidden=table.hidden=view.hidden=caption.hidden=true
   let viewer=null, loading=false, frame=null, zones=null, epoch=0
@@ -287,6 +353,7 @@ function graphics(parent,listen,live,move) {
     viewer=null
     release(previous)
     view.replaceChildren()
+    scope?.()
     caption.replaceChildren()
     wide.hidden=table.hidden=view.hidden=caption.hidden=true
     toggle.setAttribute('aria-expanded','false')
@@ -297,6 +364,7 @@ function graphics(parent,listen,live,move) {
   function update(next) {
     frame=next
     if (!viewer || !live()) return
+    if (scope && table.getAttribute('aria-pressed')==='true') scope(...assignments())
     caption.replaceChildren()
     if (workOnly) add(caption,'b',null,liveTitle(frame))
     else {
@@ -329,6 +397,7 @@ function graphics(parent,listen,live,move) {
     if (!viewer) return
     wide.setAttribute('aria-pressed',String(!zoom))
     table.setAttribute('aria-pressed',String(zoom))
+    if (scope) scope(...(zoom?assignments():[]))
     try {viewer.focus(zoom)} catch {close(true)}
   }
   listen(wide,'click',()=>focus(false))
@@ -618,7 +687,7 @@ export function createResearchFloor(root,options={}) {
       const answerLabel=add(body,'small','floor-answering')
       answerLabel.setAttribute('role','status')
       answerLabel.setAttribute('aria-atomic','true')
-      if (canRender) office=graphics(body,listen,live,move)
+      if (canRender) office=graphics(body,listen,live,move,()=>[work,plan])
       else add(body,'small','floor-text-only','이 서버에서는 3D 없이 발언을 선택하고 기록을 재생할 수 있습니다.')
       const position=add(body,'label','floor-position')
       position.htmlFor='floor-index'

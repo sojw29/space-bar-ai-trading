@@ -146,3 +146,31 @@ dots.dispose();
 dots.geometry.dispose();
 dots.material.dispose();
 console.log("Projected response dots and body targets checked:",checked);
+
+// A zoomed table cannot show the desk lights or all markers after a meeting.
+// Ensure the compact alternative covers even roles outside the camera and
+// never assigns old replies to the currently selected recording.
+const {assignmentSummary,answerPlan,workState}=await import(moduleURL("research-floor.js"));
+const rounds=Array.from({length:12},(_,i)=>({seq:12-i,remaining:1}));
+const roles=Object.fromEntries(roster.map(n=>[n,n==="CHART"?"RUNNING":"UNASSIGNED"]));
+const verify=workState({action:"verify",round_seq:1,source:"CSV",close_ms:1800000000000,roles});
+const mixed=assignmentSummary(verify,answerPlan(["MEMORY"],[{round_seq:12,roles:["MEMORY"]}],rounds));
+assert.equal(mixed.calculation,"독립 재계산 · 분석 #1 · CHART 재계산 중");
+assert.equal(mixed.replies,"답변 · 현재 분석 #12 · 담당 MEMORY");
+assert.deepEqual(assignmentSummary(),{calculation:"",replies:"",more:""});
+for (let mask=1;mask<1<<roster.length;mask++) {
+  const members=roster.filter((_,i)=>mask&(1<<i));
+  const plan=answerPlan(members,[{round_seq:12,roles:members}],rounds);
+  const view=assignmentSummary(null,plan);
+  assert.equal(view.more || view.replies,"답변 · 현재 분석 #12 · 담당 "+members.join(", "));
+  assert.ok(view.replies.length<=56);
+}
+for (let mask=1;mask<1<<rounds.length;mask++) {
+  const active=rounds.filter((_,i)=>mask&(1<<i)).map(r=>r.seq);
+  const groups=active.map(round_seq=>({round_seq,roles:["CHART"]})).reverse();
+  const view=assignmentSummary(verify,answerPlan(["CHART"],groups,rounds));
+  const scopes=active.map(seq=>(seq===12?"현재":"이전")+" 분석 #"+seq+" · 담당 CHART");
+  assert.equal(view.more || view.replies,"답변 · "+scopes.join(" / "));
+  assert.equal(view.calculation,mixed.calculation);
+}
+console.log("Zoom assignment labels: 32767 single-round rosters and 4095 CHART round sets checked");
