@@ -159,6 +159,36 @@ def reopen(destination, initial, *, latest=None, cycles=0, retry_once=False, bri
                    retry_once=retry_once,bridge_gap=bridge_gap,clock=clock,sleep=sleep,collect=collect,**pins)
 
 
+def _stop_message(error, public):
+    """Keep stdout replayable and expose only known internal codes on stderr."""
+    # Neither arbitrary exception text (including uppercase strings) nor
+    # paths, checkpoint values, provider payloads or SQL belong in the log.
+    code, hint = "UNCLASSIFIED", "저장한 실행 결과와 로컬 원장의 무결성을 확인하세요."
+    if isinstance(error, sqlite3.Error):
+        code, hint = "LOCAL_DB", "원장 파일의 잠금 상태와 읽기·쓰기 권한을 확인하세요."
+    elif isinstance(error, OSError):
+        code, hint = "LOCAL_IO", "보관 파일의 위치와 접근 권한, 남은 저장 공간을 확인하세요."
+    elif type(error) in (RuntimeError, ValueError) and len(error.args) == 1 and type(error.args[0]) is str:
+        reason = error.args[0]
+        if reason in ("INCOMPLETE_HANDOFF", "INVALID_HANDOFF", "EMPTY_CYCLE_RESULTS", "OVERSIZED_HANDOFF",
+                      "CYCLE_PREFIX_MISMATCH", "CYCLE_HISTORY_CHANGED", "STARTUP_RESULT_CHANGED",
+                      "STARTUP_RESULT_MISMATCH", "INVALID_CYCLE_ORDER", "FOREIGN_ROOM_RECEIPT"):
+            code, hint = reason, "동일한 관측기의 초기 결과와 마지막 실행 결과 원본을 대조하세요."
+        elif reason in ("MISSED_SESSION_PHASE", "MISSED_POLL_SLOT", "OUTSIDE_FORECAST_WINDOW",
+                        "LATE_FORECAST_WRITE", "FORECAST_CLOCK_ROLLBACK", "CLOCK_ROLLBACK"):
+            code, hint = reason, "서버 시각과 마지막 관측·예측 시각을 대조하세요. 지난 시각의 예측은 추가하지 마세요."
+        elif reason in ("NO_DIRECT_OBSERVATION", "TRADER_WORKERS_UNAVAILABLE", "ADVISORY_NOT_CURRENT",
+                        "INVALID_MODEL_REVIEW", "UNVERIFIED_SESSION_VOTE"):
+            code, hint = reason, "마지막 시세와 모델 검산 상태를 확인하세요. 이전 예측으로 대체하지 마세요."
+        elif reason in ("SESSION_FILE_CHANGED", "HANDOFF_INPUT_CHANGED", "SESSION_HISTORY_CHANGED",
+                        "VOTE_MISMATCH", "UNVERIFIED_VOTE_JOURNAL", "UNVERIFIED_SUPERVISION"):
+            code, hint = reason, "동시 기록 여부를 확인하고 변경 전 백업과 원장을 비교하세요."
+        elif reason in ("SESSION_CAPACITY_REACHED", "VOTE_JOURNAL_FULL"):
+            code, hint = reason, "보관 한도에 도달했습니다. 기존 원장과 실행 결과를 별도로 보존하세요."
+    check = " 재개하기 전에 --public 없이 로컬 검증을 실행하세요." if public else ""
+    return f"Reopen stopped. [{code}] {hint}{check}\n"
+
+
 def main():
     cli = argparse.ArgumentParser(description="Verify a stopped private paper room before resuming")
     cli.add_argument("destination",type=Path)
@@ -188,8 +218,8 @@ def main():
             else:
                 failed = row["evidence_screen"]=="BLOCKED"
     except (ValueError,KeyError,TypeError,RuntimeError,ArithmeticError,IndexError,AttributeError,
-            sqlite3.Error,OSError,csv.Error):
-        cli.exit(1,"Reopen stopped. Check the retained results and local histories before resuming.\n")
+            sqlite3.Error,OSError,csv.Error) as error:
+        cli.exit(1, _stop_message(error, args.public))
     return 2 if failed else 0
 
 
