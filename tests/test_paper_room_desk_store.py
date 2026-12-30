@@ -134,9 +134,40 @@ class DeskTests(unittest.TestCase):
             self.assertEqual(recall["cutoff_ms"], market_view(candles(count))["close_ms"])
             self.assertEqual(recall["archive"]["asof_ms"], recall["cutoff_ms"] - 1)
             self.assertFalse(recall["archive"]["items"])
+            detail = self.store.handle(self.cookie, dict(body, action="recall_library", round_seq=seq), None)
+            self.assertEqual(detail, dict(owner=self.owner, version=4, paper_only=True, orders_enabled=False,
+                                          recall_library=dict(recall=recall, details=[])))
         for seq in (2, 4, 5):
             with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
                 self.store.handle(self.cookie, dict(body, round_seq=seq), None)
+        self.assertEqual(self.view(), before)
+
+    def test_recall_library_keeps_the_selected_cutoff_after_reopening_the_journal(self):
+        def current():
+            return self.report(status="CURRENT", source="BYBIT")
+
+        def local(frozen, compute=calculate, names=None):
+            return first_round(frozen, compute, names)
+
+        with patch("agents.analysis_team_session.first_round", local):
+            for i, (n, action) in enumerate(((200, "research"), (200, "review"), (200, "finish"),
+                                             (201, "research"), (207, "audit"), (208, "research"))):
+                self.market = market_view(candles(n))
+                self.close = self.market["close_ms"]
+                self.now = self.close / 1000 + 21
+                body = self.command(action, i, source="BYBIT")
+                if action == "audit":
+                    body = {k: body[k] for k in ("action", "owner", "expected", "request_id")}
+                self.store.handle(self.cookie, body, current)
+        self.store = DeskStore(self.accounts)
+        before = self.view()
+        for seq, prices in ((4, (None, None)), (6, (candles(207)[-6]["open"], candles(207)[-1]["close"]))):
+            body = dict(action="recall_library", owner=self.owner, expected=6, round_seq=seq)
+            doc = self.store.handle(self.cookie, body, None)["recall_library"]
+            self.assertEqual(doc["recall"], self.store.handle(self.cookie, dict(body, action="recall"), None)["recall"])
+            item, = doc["details"]
+            self.assertEqual(item["seq"], 2)
+            self.assertEqual((item["opening"], item["closing"]), prices)
         self.assertEqual(self.view(), before)
 
     def test_library_survives_restart_and_discards_snapshots_on_stop_or_expiry(self):

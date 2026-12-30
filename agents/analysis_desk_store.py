@@ -32,7 +32,8 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check", "recall", "outcomes", "library")
+EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check",
+           "recall", "recall_library", "outcomes", "library")
 
 
 def _validate(body):
@@ -52,7 +53,7 @@ def _validate(body):
         fields = {"action", "owner", "expected"}
         if action == "assist":
             fields.add("question")
-        if action == "recall":
+        if action in ("recall", "recall_library"):
             fields.add("round_seq")
             if type(body.get("round_seq")) is not int or not 0 < body["round_seq"] < 2**53:
                 raise ValueError("DESK_REQUEST_INVALID")
@@ -262,7 +263,8 @@ class DeskStore:
                 render = {"archive": committees.archive, "library": committees.library, "trade_review": trades.review,
                           "outcomes": trades.outcomes,
                           "order_review": trades.order_review, "audit_history": audit.audit_history,
-                          "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"])}
+                          "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"]),
+                          "recall_library": lambda rows, stamp: committees.recall_library(rows, stamp, body["round_seq"])}
                 try:
                     if key == "audit_check":
                         snapshot = report()

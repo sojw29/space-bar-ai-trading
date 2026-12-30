@@ -96,26 +96,29 @@ def archive(events, now):
     return _archive(events, now)[0]
 
 
+def _details(events, doc, audits):
+    """Use the exact event prefix and verified receipts that produced doc."""
+    details = []
+    for item in doc["items"]:
+        # A revision can replace the first ballot. Keep final roster order.
+        origin = events[item["initial_seq"]-1]["data"]
+        rows = _validated_round(origin["opinions"])
+        opinions = [dict(agent=name, status=row["status"], direction=Agent(name).vote(row))
+                    for name, row in rows.items()]
+        # Never substitute a sibling's price assessment on the same candle.
+        audit = audits.get(item["seq"])
+        details.append(dict(seq=item["seq"], opening=audit["open"] if audit else None,
+                            closing=audit["close"] if audit else None, opinions=opinions))
+    return details
+
+
 def library(events, now):
     """One text-free snapshot for local reading. No raw journal or account identifiers."""
     try:
         doc, _, audits = _archive(events, now)
-        details = []
-        for item in doc["items"]:
-            # For revisions this is the round that actually produced the final
-            # ballot, not the first round of the meeting. Preserve roster order.
-            origin = events[item["initial_seq"]-1]["data"]
-            rows = _validated_round(origin["opinions"])
-            opinions = [dict(agent=name, status=row["status"], direction=Agent(name).vote(row))
-                        for name, row in rows.items()]
-            # _archive checked the review's own six-bar assessment. A score for
-            # the original research, even on the same bar, must not fill a gap.
-            audit = audits.get(item["seq"])
-            details.append(dict(seq=item["seq"], opening=audit["open"] if audit else None,
-                                closing=audit["close"] if audit else None, opinions=opinions))
         return dict(format="SPACE_BAR_LIBRARY_V1", source="BYBIT", symbol="BTCUSDT",
                     interval_ms=INTERVAL_MS, paper_only=True, orders_enabled=False,
-                    used_for_book=False, archive=doc, details=details)
+                    used_for_book=False, archive=doc, details=_details(events, doc, audits))
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 
@@ -176,7 +179,7 @@ def _membership(memory, prefix, cutoff, regime, reviews, audits):
             [seq for seq in reviews if seq in assessed])
 
 
-def _recall(events, now, round_seq):
+def _recall(events, now, round_seq, *, with_details):
     _require(type(events) in (list, tuple) and _positive(now))
     if not _positive(round_seq) or round_seq > len(events):
         return None
@@ -205,17 +208,31 @@ def _recall(events, now, round_seq):
     regime = _regime(bars)
     memory = frozen["inputs"].get("memory", [])
     included, assessed = _membership(memory, prefix, cutoff, regime, reviews, audits)
-    return dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
-                cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
-                included=included, assessed=assessed, archive=result)
+    doc = dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
+               cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
+               included=included, assessed=assessed, archive=result)
+    if with_details:
+        # Expose the historical archive separately. Never add these ballots to
+        # the asking round's frozen inputs, even when a receipt is remembered.
+        return dict(recall=doc, details=_details(prefix, result, audits))
+    return doc
 
 
-def recall(events, now, round_seq):
-    """Reconstruct what was available before a saved round's cutoff, not its later results."""
+def _read_recall(events, now, round_seq, *, with_details):
     try:
-        result = _recall(events, now, round_seq)
+        result = _recall(events, now, round_seq, with_details=with_details)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
     if result is None:
         raise ValueError("RECALL_UNAVAILABLE")
     return result
+
+
+def recall(events, now, round_seq):
+    """Reconstruct what was available before a saved round's cutoff, not its later results."""
+    return _read_recall(events, now, round_seq, with_details=False)
+
+
+def recall_library(events, now, round_seq):
+    """Read earlier final ballots and only prices verified before the selected cutoff."""
+    return _read_recall(events, now, round_seq, with_details=True)

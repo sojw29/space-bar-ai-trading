@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
-from agents.analysis_committee_archive import archive, library, recall
+from agents.analysis_committee_archive import archive, library, recall, recall_library
 from agents.analysis_team import frame as base_frame, identity
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -90,6 +90,13 @@ class CommitteeArchiveTests(unittest.TestCase):
         doc["details"][0]["opinions"][0]["direction"] = "PRIVATE"
         self.assertEqual(events, original)
         self.assertEqual(archive(events, now), saved)
+
+        # The later lookup must identify the revised ballot (#3) behind #5.
+        _append(events, report(candles(74)), "research")
+        prior = recall_library(events, events[-1]["created_ms"], 8)
+        self.assertEqual(prior["recall"]["archive"]["items"], saved["items"])
+        self.assertEqual(prior["details"], library(original, now)["details"])
+        self.assertNotIn("PRIVATE", json.dumps(prior))
 
     def test_library_never_borrows_same_candle_prices_or_a_sibling_assessment(self):
         events = deepcopy(self.closed)
@@ -195,6 +202,60 @@ class CommitteeArchiveTests(unittest.TestCase):
         self.assertEqual(prior["assessed"], [])
         self.assertEqual(prior["archive"]["items"], output["items"])
 
+    def test_recall_library_retains_verified_ballots_beyond_frozen_memory(self):
+        events = []
+        for _ in range(34):
+            repeat(events, self.closed)
+        # 34 reviews + 68 assessments. Memory drops the two oldest reviews
+        # while retaining their later receipts. The archive keeps both.
+        _append(events, report(candles(72)), "audit", "audit", "audit")
+        expected = library(events, self.now)
+        _append(events, report(candles(73)), "research")
+        now, seq = events[-1]["created_ms"], events[-1]["seq"]
+        saved = deepcopy(events[-1])
+        prior = recall(events, now, seq)
+        doc = recall_library(events, now, seq)
+        self.assertEqual(doc, dict(recall=prior, details=expected["details"]))
+        self.assertEqual(prior["memory_count"], 100)
+        self.assertEqual(set(prior["assessed"]) - set(prior["included"]), {2, 5})
+        self.assertEqual([d["seq"] for d in doc["details"]], list(range(101, 1, -3)))
+        self.assertEqual([r["agent"] for r in doc["details"][-1]["opinions"]], list(ROLES))
+        self.assertEqual(doc["details"][-1]["closing"], candles(72)[-1]["close"])
+        doc["details"][-1]["opinions"].clear()
+        self.assertEqual(events[-1], saved)
+        self.assertEqual(recall(events, now, seq), prior)
+
+    def test_recall_library_never_borrows_the_same_close_or_later_receipts(self):
+        events = deepcopy(self.closed)
+        repeat(events, self.closed)
+        _append(events, report(candles(72)), "audit")
+        # The second research was scored but its REVIEW was not.
+        records = events[-1]["data"]["records"]
+        records[:] = [r for r in records if r["seq"] != 5]
+        _append(events, report(candles(73)), "research", "review", "finish")
+        original = deepcopy(events)
+        _append(events, report(candles(80)), "audit")
+        now = events[-1]["created_ms"]
+        selected = recall_library(events, now, 8)
+        self.assertEqual(selected, dict(recall=recall(events, now, 8),
+                                        details=library(original[:7], self.now)["details"]))
+        latest, older = selected["details"]
+        self.assertEqual((latest["seq"], latest["opening"], latest["closing"]), (5, None, None))
+        self.assertEqual((older["seq"], older["closing"]), (2, candles(72)[-1]["close"]))
+        self.assertEqual(library(events, now)["details"][1]["closing"], older["closing"])
+        self.assertEqual(recall_library(events[:8] + [None], now, 8), selected)
+        self.assertEqual(events[:-1], original)
+        for change in ("opinion", "vote", "receipt"):
+            broken = deepcopy(events)
+            if change == "opinion":
+                broken[0]["data"]["opinions"][0]["opinion_id"] = "0"*64
+            elif change == "vote":
+                broken[1]["data"]["review"]["votes"]["CHART"] = "SHORT"
+            else:
+                broken[6]["data"]["records"][1]["digest"] = "0"*64
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                recall_library(broken, now, 8)
+
     def test_recall_frozen_membership_at_research_and_revision_without_later_results(self):
         events = deepcopy(self.closed)
         _append(events, report(candles(66)), "research", "review")
@@ -211,6 +272,10 @@ class CommitteeArchiveTests(unittest.TestCase):
         self.assertEqual((revised["included"], revised["assessed"], revised["memory_count"]), ([2], [2], 3))
         self.assertEqual(revised["archive"], archive(events[:6], revised["cutoff_ms"]-1))
         self.assertEqual(revised["archive"]["items"][0]["assessment"]["audit_seq"], 6)
+        self.assertEqual(recall_library(events, now, 4),
+                         dict(recall=initial, details=library(self.closed, cutoff-1)["details"]))
+        self.assertEqual(recall_library(events, now, 7),
+                         dict(recall=revised, details=library(events[:6], revised["cutoff_ms"]-1)["details"]))
         self.assertEqual(events, saved)
         self.assertEqual(recall(events[:4]+[None], now, 4), initial)
         revised["archive"]["items"][0]["assessment"]["change_pct"] += 1
@@ -229,11 +294,14 @@ class CommitteeArchiveTests(unittest.TestCase):
             prior = recall(events, self.now, 5)
             self.assertEqual((prior["included"], prior["assessed"]), ([2], []))
             self.assertIsNone(prior["archive"]["items"][0]["assessment"])
+            row, = recall_library(events, self.now, 5)["details"]
+            self.assertEqual((row["seq"], row["opening"], row["closing"]), (2, None, None))
             events = deepcopy(self.closed)
             events[-1]["created_ms"] = cutoff + offset
             _append(events, market, "research")
             prior = recall(events, self.now, 4)
             self.assertEqual((prior["memory_count"], prior["included"], prior["archive"]["items"]), (0, [], []))
+            self.assertEqual(recall_library(events, self.now, 4), dict(recall=prior, details=[]))
 
     def test_recall_no_retroactive_membership_and_no_substitute_for_exact_audit(self):
         for prefix, count in ((self.closed, 0), (self.audited, 2)):
@@ -324,6 +392,8 @@ class CommitteeArchiveTests(unittest.TestCase):
         for seq in (True, 0, -1, 1.0, "1", 2, 3, 4, 5):
             with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
                 recall(self.audited, self.now, seq)
+            with self.subTest(seq=seq), self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
+                recall_library(self.audited, self.now, seq)
         event = deepcopy(self.closed[0])
         event["created_ms"] += I
         with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):

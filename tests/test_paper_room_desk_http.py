@@ -253,11 +253,17 @@ class DeskHTTPTests(unittest.TestCase):
         return dict(action="recall", expected=1, owner=self.owner, round_seq=1)
 
     def test_recall_requires_exact_owner_and_round_without_market_or_schedule_access(self):
-        body = self._recall_target()
+        self.check_recall_access("recall")
+
+    def test_recall_library_shares_the_read_only_session_and_round_guards(self):
+        self.check_recall_access("recall_library")
+
+    def check_recall_access(self, action):
+        body = dict(self._recall_target(), action=action)
         before, _ = self.request(200, dict(action="view"))
         other, token = self.accounts.handle({"action": "create"}, "", None)
         headers = {"Cookie": token.split(";")[0]}
-        with patch.object(committees, "recall", side_effect=AssertionError) as render:
+        with patch.object(committees, action, side_effect=AssertionError) as render:
             for fields in (headers, {"Cookie": None}, {"Origin": "https://other.example"},
                            {"Sec-Fetch-Site": "cross-site"}):
                 self.request(403, body, headers=fields)
@@ -269,34 +275,42 @@ class DeskHTTPTests(unittest.TestCase):
                 self.request(400, dict(body, round_seq=seq))
             for more in (dict(expected=True), dict(expected=-1), dict(request_id="a"*32),
                          dict(close_ms=self.market["close_ms"]), dict(asof_ms=1), dict(cutoff_ms=1),
-                         dict(memory=[]), dict(now=1), dict(question="조회")):
+                         dict(memory=[]), dict(now=1), dict(question="조회"), dict(details=[]),
+                         dict(agent="CHART"), dict(review_seq=1), dict(assessment={})):
                 self.request(400, dict(body, **more))
             render.assert_not_called()
         with patch.object(self, "report", side_effect=AssertionError), \
                 patch.object(self.scheduler, "view", side_effect=AssertionError):
             result, _ = self.request(200, body)
-            row = result["recall"]
+            row = self.request(200, dict(body, action="recall"))[0]["recall"]
+            expected = row if action == "recall" else dict(recall=row, details=[])
             self.assertEqual(result, dict(owner=self.owner, version=1, paper_only=True,
-                                          orders_enabled=False, recall=row))
+                                          orders_enabled=False, **{action: expected}))
             self.assertEqual(row["format"], "SPACE_BAR_RECALL_V1")
             self.assertEqual(row["asof_ms"], int(self.now*1000))
             self.assertEqual(row["round_seq"], 1)
             self.assertEqual(row["cutoff_ms"], self.market["close_ms"])
             self.assertEqual(self.request(400, dict(body, round_seq=2))[0], {"reason": "RECALL_UNAVAILABLE"})
-            with patch.object(committees, "recall", side_effect=ValueError("AUDIT_MISMATCH")):
+            with patch.object(committees, action, side_effect=ValueError("AUDIT_MISMATCH")):
                 self.assertEqual(self.request(400, body)[0], {"reason": "AUDIT_MISMATCH"})
             self.assertEqual(self.request(200, body)[0], result)
         self.assertEqual(self.request(200, dict(action="view"))[0], before)
 
     def test_recall_rechecks_session_even_for_unavailable_rounds(self):
-        body = self._recall_target()
-        original, start = committees.recall, self.now
+        self.check_recall_expiry("recall")
+
+    def test_recall_library_rechecks_session_even_for_unavailable_rounds(self):
+        self.check_recall_expiry("recall_library")
+
+    def check_recall_expiry(self, action):
+        body = dict(self._recall_target(), action=action)
+        original, start = getattr(committees, action), self.now
 
         def expire(events, stamp, seq):
             self.now = start + SESSION_TTL
             return original(events, stamp, seq)
 
-        with patch.object(committees, "recall", side_effect=expire) as render:
+        with patch.object(committees, action, side_effect=expire) as render:
             for seq in (1, 2):
                 self.now = start
                 self.request(403, dict(body, round_seq=seq))
@@ -379,6 +393,9 @@ class DeskHTTPTests(unittest.TestCase):
     def test_recall_shares_export_budget_and_discards_results_after_emergency_stop(self):
         self.check_concurrent_stop("recall", committees, self._recall_target())
 
+    def test_recall_library_does_not_block_a_stop_and_rejects_an_obsolete_result(self):
+        self.check_concurrent_stop("recall_library", committees, dict(self._recall_target(), action="recall_library"))
+
     def test_outcomes_cannot_block_protective_stop_or_return_a_stale_result(self):
         self.check_concurrent_stop("outcomes", trades)
 
@@ -398,8 +415,9 @@ class DeskHTTPTests(unittest.TestCase):
                 self.assertTrue(started.wait(2))
                 for task in ("order_review", "trade_review", "archive", "audit_history", "audit_check", "outcomes", "library"):
                     self.assertEqual(self.request(409, dict(fields, action=task))[0], {"reason": "RESEARCH_BUSY"})
-                recall = dict(fields, action="recall", round_seq=1)
-                self.assertEqual(self.request(409, recall)[0], {"reason": "RESEARCH_BUSY"})
+                for task in ("recall", "recall_library"):
+                    recall = dict(fields, action=task, round_seq=1)
+                    self.assertEqual(self.request(409, recall)[0], {"reason": "RESEARCH_BUSY"})
                 stopped, _ = self.request(200, dict(fields, action="risk_stop", request_id="d"*32))
                 self.assertTrue(stopped["risk"]["halted"])
                 self.assertFalse(saving.done())
