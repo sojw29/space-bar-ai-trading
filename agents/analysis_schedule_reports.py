@@ -7,10 +7,10 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_DOWN
 from math import fsum
 
-from agents.analysis_audit import conflicts_with_history, recorded, validated_market
-from agents.analysis_audit_stats import statistics
+from agents.analysis_audit import audit_history, conflicts_with_history, validated_market
 from agents.analysis_desk_store import _active
 from agents.analysis_paper_session import Personal
+from agents.analysis_period_audit import period_summary
 from agents.analysis_risk_policy import state as risk_state
 from agents.analysis_schedule_timing import _kst
 from agents.analysis_team_session import research, summary
@@ -44,7 +44,7 @@ def _position(s, policy, close):
                        f'미실현 {s["unrealized"]:+.2f} USDT'])
 
 
-def _performance(topics, events, close):
+def _performance(topics, events, close, now_ms):
     """Limit knowledge to before the close, then group by the actual end time."""
     if not _PERIODS.keys() & set(topics):
         return []
@@ -54,7 +54,7 @@ def _performance(topics, events, close):
     # or invalid audit receipts from the normal live checks.
     outcomes = [e["data"]["outcome"] for e in events
                 if e["kind"] == "PAPER_SYNC" and e["created_ms"] < close and e["data"]["outcome"]]
-    records = [r for r in recorded(events) if r["recorded_ms"] < close]
+    records = audit_history(events, now_ms)["audit"]["items"]
     local = _kst(close)
     midnight = local.replace(hour=0, minute=0)
     month = midnight.replace(day=1)
@@ -66,15 +66,14 @@ def _performance(topics, events, close):
         if key not in topics:
             continue
         start, end = periods[key]
-        totals = statistics(r for r in records if start <= _kst(r["end_ms"]) < end)
+        totals = period_summary(records, start, end, close)
         net = [o["net"] for o in outcomes if start <= _kst(o["closed_ms"]) < end]
         if not totals["windows"]:
             score = "평가 기록 없음"
         else:
-            samples = sum(a["samples"] for a in totals["agents"])
-            hits = sum(a["hits"] for a in totals["agents"])
-            votes = f"방향 적중 {hits}/{samples}표" if samples else "방향 표본 없음"
-            score = f'평가 {totals["windows"]}구간(중첩 {totals["overlaps"]}) · {votes}'
+            score = f'평가 {totals["windows"]}구간(중첩 {totals["overlaps"]}) · {totals["votes"]}'
+        if totals["counts"]:
+            score += " · " + totals["counts"]
         pnl = f" {fsum(net):+.2f} USDT" if net else ""
         lines.append(f"{label} · {score} · 개인 모의 청산 {len(net)}건{pnl}")
     return lines
@@ -128,7 +127,7 @@ def prepare(config, candidates, report, events, now_ms):
         lines.insert(0, "아침 브리핑")
     if "positions" in topics:
         lines.append(_position(snapshot, risk_state(events), close))
-    lines.extend(_performance(topics, events, close))
+    lines.extend(_performance(topics, events, close, now_ms))
     reason = _skip(events, close, snapshot["pending"])
     if reason:
         return topics, " · ".join([*lines, f"회의 생략 · {reason}"]), []

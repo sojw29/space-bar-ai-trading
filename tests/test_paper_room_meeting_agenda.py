@@ -11,7 +11,7 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 if __package__:
     from .test_paper_room import candles
     from .test_paper_room_peer_signals import peer
-    from .test_paper_room_review_memory import _local
+    from .test_paper_room_review_memory import _append, _local
     from .test_paper_room_rule_evidence import flat
     from .test_paper_room_team_context import article
     from .test_paper_room_team_controls import report
@@ -19,7 +19,7 @@ if __package__:
 else:
     from test_paper_room import candles
     from test_paper_room_peer_signals import peer
-    from test_paper_room_review_memory import _local
+    from test_paper_room_review_memory import _append, _local
     from test_paper_room_rule_evidence import flat
     from test_paper_room_team_context import article
     from test_paper_room_team_controls import report
@@ -338,6 +338,72 @@ class AgendaTests(TestCase):
         for row in briefing(["WEEKLY", "MONTHLY", "LOSS", "POSITION"], *historical, t.events):
             self.assertEqual(row["status"], "INSUFFICIENT")
             self.assertNotIn("USDT", text(row))
+
+    def test_period_subjects_and_directions_separate_teams_from_chair_and_duplicates(self):
+        t = _Tape()
+        end = int(datetime.fromisoformat("2024-02-29T23:55:00+09:00").timestamp()*1000)
+        for i, bar in enumerate(t.bars):
+            bar["timestamp_ms"] = end + (i-62)*I
+        t.at(55)
+        t.submit()
+        t.submit()
+        _append(t.events, t.market, "research", "review", "finish")
+        t.audit()
+        t.at(63)
+        for events, counts in ((t.events[:-1], "0/2 · 15인 분석 0/1 · 검토 0/1"),
+                               (t.events, "2/0 · 15인 분석 1/0 · 검토 1/0")):
+            before = canonical(events)
+            sections = briefing(["WEEKLY", "MONTHLY"], *publish(t.market, events), events)
+            self.assertEqual(canonical(events), before)
+            for row in sections:
+                self.assertIn("평가 완료/미평가(건) · 7인 제출 " + counts, text(row))
+                self.assertLessEqual(len(row["lines"]), 5)
+                self.assertIn("개인 모의 청산 기록 없음", text(row))
+                if events[-1]["kind"] == "AUDIT":
+                    self.assertIn("평가 1구간", text(row))
+                    self.assertIn("방향 적중 6/6표 (7인 5/5표 · 15인 1/1표)", text(row))
+                    self.assertIn("마지막 평가 #6", text(row))
+                else:
+                    self.assertIn("방향 표본 없음", text(row))
+                    self.assertNotIn("마지막 평가", text(row))
+
+    def test_midnight_revision_uses_its_own_window_even_if_both_are_audited_in_march(self):
+        t = _Tape()
+        midnight = int(datetime.fromisoformat("2024-03-01T00:00:00+09:00").timestamp()*1000)
+        for i, bar in enumerate(t.bars):
+            bar["timestamp_ms"] = midnight + (i-63)*I
+        t.at(55)
+        _append(t.events, t.market, "research", "review")
+        t.at(56)
+        _append(t.events, t.market, "revise", "review", "finish")
+        t.at(63)
+        _append(t.events, t.market, "audit")
+        t.at(64)
+        month, week = briefing(["MONTHLY", "WEEKLY"], *publish(t.market, t.events), t.events)
+        self.assertIn("2024-03-01 00:00 전까지 · 2024-03-01 00:05 마감 전 저장분", text(month))
+        self.assertIn("15인 분석 1/0 · 검토 1/0", text(month))
+        self.assertIn("15인 분석 2/0 · 검토 2/0", text(week))
+        self.assertIn("평가 2구간 · 중첩 1구간 · 방향 적중 2/2표", text(week))
+        self.assertTrue(all("마지막 평가 #6" in text(row) for row in (month, week)))
+
+    def test_period_counts_all_mature_subjects_beyond_page_but_not_excluded_or_open_windows(self):
+        t = _Tape()
+        for _ in range(31):
+            t.submit()
+        t.submit()
+        t.events[-1]["data"].pop("audit_bars")
+        t.submit()
+        t.events[-1]["data"].update(source="CSV", status="HISTORY")
+        t.submit()
+        t.events[-1]["created_ms"] += I
+        t.audit()  # 24 of the eligible submissions in the first batch.
+        t.at(63)
+        _append(t.events, t.market, "research", "review", "finish")
+        t.at(64)
+        row, = briefing(["WEEKLY"], *publish(t.market, t.events), t.events)
+        self.assertIn("7인 제출 24/7 · 15인 분석 0/0 · 검토 0/0", text(row))
+        self.assertIn("평가 1구간", text(row))
+        self.assertIn("7인 5/5표 · 15인 표본 없음", text(row))
 
     def test_reject_mixed_frames_votes_malformed_scope_and_non_finite_inputs(self):
         data, result = publish(report(candles(65)))

@@ -6,11 +6,11 @@ history and audited prices are separate evidence, never input to a new vote.
 from datetime import timedelta
 from math import fsum, isclose
 
-from agents.analysis_audit import recorded
+from agents.analysis_audit import audit_history, recorded
 from agents.analysis_audit_score import _chair, _round
-from agents.analysis_audit_stats import statistics
 from agents.analysis_entry_memory import flat_before_cost
 from agents.analysis_meeting_purposes import LEADS, PURPOSES
+from agents.analysis_period_audit import period_summary
 from agents.analysis_schedule_timing import _kst
 from agents.analysis_team import _ms
 from agents.analysis_team_controls import _REASONS
@@ -123,7 +123,7 @@ def _partial_sale(orders, settled, book):
             f'{_kst(book["close_ms"]):%Y-%m-%d %H:%M} KST 정산 기준')
 
 
-def _history(events, cutoff, *, position):
+def _history(events, cutoff, *, position, periods):
     # A later replay must not use a same-close sync, settlement or assessment.
     prefix = []
     for event in events:
@@ -132,7 +132,7 @@ def _history(events, cutoff, *, position):
         if stamp >= cutoff:
             break
         prefix.append(event)
-    records = recorded(prefix)
+    records = audit_history(prefix, cutoff-1)["audit"]["items"] if periods else recorded(prefix)
     orders, settled, book = _replay(prefix, cutoff-1, include_orders=position, audit={"items": records})
     if position and book["pending"]:
         # The raw book omits a cancellation deferred until earlier closes
@@ -198,17 +198,16 @@ def _personal(key, cutoff, records, settled, book):
         end = today.replace(day=1)
         start = (end - timedelta(days=1)).replace(day=1)
         label = "지난달"
-    graded = [r for r in records if start <= _kst(r["end_ms"]) < end]
-    stats = statistics(graded)
+    stats = period_summary(records, start, end, cutoff)
     pnl = [s["net"] for s in settled if start <= _kst(s["closed_ms"]) < end]
-    views = sum(r["samples"] for r in stats["agents"])
-    hits = sum(r["hits"] for r in stats["agents"])
-    lines = [f"{label} · {start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 저장된 기록",
-             f'평가 {stats["windows"]}구간 · 중첩 {stats["overlaps"]}구간 · ' +
-             (f"방향 적중 {hits}/{views}표" if views else "방향 표본 없음"),
-             f"개인 모의 청산 {len(pnl)}건 · 순손익 {fsum(pnl):+.9g} USDT" if pnl else "개인 모의 청산 기록 없음"]
-    if graded:
-        lines.append(f'마지막 평가 #{max(r["audit_seq"] for r in graded)} · 방향 의견과 개인 손익은 별도 집계입니다.')
+    lines = [f"{label} · 평가 종료·청산 {start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} 전까지"
+             f" · {now:%Y-%m-%d %H:%M} 마감 전 저장분 (KST)",
+             f'평가 {stats["windows"]}구간 · 중첩 {stats["overlaps"]}구간 · {stats["votes"]}']
+    if stats["counts"]:
+        lines.append(stats["counts"])
+    lines.append(f"개인 모의 청산 {len(pnl)}건 · 순손익 {fsum(pnl):+.9g} USDT" if pnl else "개인 모의 청산 기록 없음")
+    if stats["last"]:
+        lines.append(f'마지막 평가 #{stats["last"]} · 방향 의견과 개인 손익은 별도 집계입니다.')
     return ("PARTIAL" if stats["windows"] or pnl else "INSUFFICIENT"), lines
 
 
@@ -238,7 +237,8 @@ def briefing(purposes, data, review, events):
         history = None
         if frame["status"] == "CURRENT" and _PRIVATE.intersection(purposes):
             try:
-                history = _history(events, close, position=bool({"POSITION", "LOSS"}.intersection(purposes)))
+                history = _history(events, close, position=bool({"POSITION", "LOSS"}.intersection(purposes)),
+                                   periods=bool({"WEEKLY", "MONTHLY"}.intersection(purposes)))
             except _ERRORS:
                 pass  # Corrupt private inputs cannot invalidate unrelated market observations.
         output = []

@@ -206,6 +206,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("이번 주 · 평가 1구간", text)
         self.assertIn("지난달 · 평가 1구간", text)
         self.assertEqual(text.count("방향 적중"), 2)
+        self.assertEqual(text.count("7인 제출 0/0 · 15인 분석 1/0 · 검토 1/0"), 2)
+        self.assertEqual(text.count("7인 표본 없음 · 15인 1/1표"), 2)
         self.assertEqual(len(batch), 3)
         self.assertLessEqual(len(text), 500)
         receipt["records"][0]["digest"] = "invalid"
@@ -242,10 +244,14 @@ class ReportTests(unittest.TestCase):
                     sections = project_agenda(events, summary(events))["agenda"]
                     self.assertEqual([s["purpose"] for s in sections], ["WEEKLY", "MONTHLY"])
                     known = stamp < data["market"]["close_ms"]
+                    counts = "1/0" if known else "0/1"
+                    detail = f"7인 제출 0/0 · 15인 분석 {counts} · 검토 {counts}"
+                    self.assertEqual(text.count(detail), 2)
                     for label, section in zip(("이번 주", "지난달"), sections):
                         score = "평가 1구간" if known else "평가 기록 없음"
                         self.assertIn(f"{label} · {score}", text)
                         self.assertIn(f"평가 {int(known)}구간", section["lines"][1])
+                        self.assertIn(detail, " ".join(section["lines"]))
                         self.assertEqual("마지막 평가 #4" in " ".join(section["lines"]), known)
 
     def test_late_sync_updates_exposure_now_but_closed_profit_only_next_report(self):
