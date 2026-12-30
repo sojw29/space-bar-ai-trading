@@ -24,8 +24,8 @@ _PERP_LABELS = ("펀딩비", "미결제약정", "표시가격과 지수가격의
 _FLOW_WORDS = re.compile(
     r"btc(?:/?usdt)?|비트코인|bybit|바이비트|무기한|선물|flow|호가창?|오더북|orderbook|bid[/·-]?ask|"
     r"스프레드|spread|불균형|매수|매도|차이|잔량|수량|가격|최우선|최고|최저|5단계|양쪽|합계|규모|비율|"
-    r"펀딩(?:비율|비|금리|률|율)?|funding(?:rate)?|미결제약정|oi|openinterest|(?:강제)?청산(?:통계|맵)?|liquidations?|"
-    r"정산|예정|시간|주기|다음|8시간|평가액|표시가격|지수가격|지수|괴리율?|markprice|indexprice|"
+    r"펀딩(?:비율|비|금리|률|율)?|funding(?:rate)?|미결제약정|o\.?i\.?|openinterest|(?:강제)?청산(?:통계|맵)?|liquidations?|"
+    r"정산|예정|시간|주기|다음|8시간|평가액|표시가격|기준가|마크가격|지수가격?|지수|대비|괴리율?|markprice|indexprice|"
     r"테이커|체결량?|표본|거래량|거래소|수급|근거|분석|결과|자료|시장|기록|회의|회차|기준|현재|지금|이번|"
     r"마지막|최근|저장된|관측|시각|언제|몇|얼마야?|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
     r"에게|에서|대한|대해|하고|있어|인가요|입니까|뭐야|[의과와랑및은는이가을를도만좀줘해돼되나요값]|[^\w]"
@@ -37,7 +37,7 @@ def source_question(text):
     """Name requested series separately from similarly worded available figures."""
     # Expand stand-alone acronyms before removing spaces. BTC OI must not
     # disappear, while COIN and VOICE are not open interest requests.
-    text = re.sub(r"(?<![a-z])oi(?![a-z])", "미결제약정", text.casefold())
+    text = re.sub(r"(?<![a-z])o(?:\s*\.\s*)?i\.?(?![a-z])", "미결제약정", text.casefold())
     text = re.sub(r"(?<![a-z])nfp(?![a-z])", "비농업", text)
     text = "".join(text.split())
     for agent, series in (
@@ -45,7 +45,8 @@ def source_question(text):
             (_DEPTH_LABEL, r"(?<![신번선암기])호가|오더북|orderbook|bid[/·-]?ask"),
             (_PERP_LABELS[0], r"펀딩|funding"),
             (_PERP_LABELS[1], r"미결제약정|openinterest"),
-            (_PERP_LABELS[2], r"표시가격|지수가격|markprice|indexprice"),
+            (_PERP_LABELS[2], r"표시가격|기준가|마크가격|지수가격|괴리율|markprice|indexprice|"
+                              r"(?<!달러)(?<!물가)(?<!선행)(?<!공포)(?<!심리)지수가(?!격)"),
             ("강제 청산 통계", r"강제청산|청산규모|청산맵|청산통계|liquidations?"),
         )),
         ("NOVA", (
@@ -358,6 +359,14 @@ def _ask(data, agent, row, text, review, request):
     elif wanted or has("다른종목"):
         yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
     available = _supplements(row) if name == "FLOW" else {}
+    # A generic request for evidence must not fall through to the BTC
+    # summary when it names a different ticker. OKX is allowed only as
+    # the existing peer comparison, never as a substitute BTC ticker.
+    if "perp" in available and not request:
+        other = _FLOW_WORDS.sub("", text.replace("okx", ""))
+        if re.search(r"[a-z]", other) or has("바이낸스", "업비트", "빗썸", "코인베이스", "이더리움", "솔라나", "현물"):
+            yield "이 시장을 확인할 자료가 없어 BTCUSDT 수치를 인용하지 않습니다."
+            return
     topics = _flow_topics(request) if name == "FLOW" else []
     spread = has("스프레드", "spread") and not has("종가차이", "거래소간")
     book = "depth" in available and (spread or _DEPTH_LABEL in topics)

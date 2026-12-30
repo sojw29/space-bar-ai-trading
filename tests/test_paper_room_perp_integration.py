@@ -189,7 +189,8 @@ class TickerRound(TestCase):
         data = meeting(paired())
         def ask(t):
             return answer(data, "FLOW", t)["answer"]
-        for text in ("비트코인 펀딩비 얼마야?", "BTC OI", "FLOW OI 값", "OI, funding rate", "표시가격과 지수가격 괴리"):
+        for text in ("비트코인 펀딩비 얼마야?", "BTC OI", "FLOW OI 값", "OI, funding rate", "표시가격과 지수가격 괴리",
+                     "FLOW 지수가 대비 괴리율", "BTC 선물 마크 가격", "O.I.", "Bybit BTCUSDT 기준가"):
             self.assertEqual(route(text)["agent"], "FLOW")
             self.assertIn("+0.000683%", ask(text), text)
             self.assertIn("20.003 BTC", ask(text))
@@ -198,9 +199,12 @@ class TickerRound(TestCase):
         for key in ("5단계 호가", "테이커 매수 50건", "+0.000683%", "20.003 BTC", "강제 청산 통계 자료가 없어"):
             self.assertIn(key, combined)
         for text in ("XRP 펀딩비", "OKX BTC 미결제약정", "코인베이스 OI", "오늘 내 계좌 펀딩비", "BTC 현물 OI",
-                     "ETHUSDT funding rate", "어제 확정 펀딩비", "호가만", "체결 표본", "OKX와 종가 차이"):
+                     "ETHUSDT funding rate", "어제 확정 펀딩비", "호가만", "체결 표본", "OKX와 종가 차이",
+                     "FLOW XRP 기준가", "FLOW 바이낸스 마크 가격", "FLOW XRP O.I.", "빗썸 지수가", "ETH 괴리율",
+                     "XRP 분석 근거", "FLOW BNB", "바이낸스 선물 수급 근거", "현물 분석 근거"):
             self.assertNotIn("+0.000683%", ask(text), text)
             self.assertNotIn("20.003 BTC", ask(text))
+        self.assertEqual(route("지금 달러 지수가 어떻게 돼?")["agent"], "NOVA")
         self.assertIn("개인 지급액", ask("내 계좌에서 펀딩비 얼마나 차감됐어?"))
         self.assertIn("증감을 계산할 수 없습니다", ask("Bybit BTC 미결제약정 증가했어?"))
         self.assertIn("테이커 매수 50건", ask("체결 표본"))
