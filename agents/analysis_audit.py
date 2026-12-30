@@ -307,8 +307,7 @@ def recorded(events):
     return list(_verified(events)[2].values())
 
 
-def _summary(events, now, *, complete):
-    by_seq, _, graded = _verified(events)
+def _project(by_seq, graded, now, *, complete):
     total, pending, items = 0, 0, []
     for seq, event in reversed(by_seq.items()):
         if event["kind"] not in _SUBJECTS:
@@ -324,12 +323,9 @@ def _summary(events, now, *, complete):
                 statistics=statistics(graded.values()), paper_only=True, orders_enabled=False, used_for_book=False)
 
 
-def summary(events, now):
-    return _summary(events, now, complete=False)
-
-
-def audit_history(events, now):
-    """Project every subject from a verified owner snapshot, without fetching prices."""
+def _summary(events, now, *, complete):
+    # Both views count every saved score, even outside the latest 30 items.
+    # Check the entire snapshot against the same inclusive read timestamp.
     try:
         _check(type(now) is int and 0 < now < 2**53 and type(events) in (list, tuple))
         last = 0
@@ -338,9 +334,19 @@ def audit_history(events, now):
             _check(type(event["seq"]) is int and event["seq"] == seq and type(stamp) is int
                    and 0 < stamp <= now and last <= stamp)
             last = stamp
-        return dict(asof_ms=now, audit=_summary(events, now, complete=True))
+        by_seq, _, graded = _verified(events)
+        return _project(by_seq, graded, now, complete=complete)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
+
+
+def summary(events, now):
+    return _summary(events, now, complete=False)
+
+
+def audit_history(events, now):
+    """Project every subject from a verified owner snapshot, without fetching prices."""
+    return dict(asof_ms=now, audit=_summary(events, now, complete=True))
 
 
 def validated_market(report, now):

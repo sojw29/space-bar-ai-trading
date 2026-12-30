@@ -74,8 +74,9 @@ class AuditHistoryTests(TestCase):
         return audit
 
     def rejected(self, events, now):
-        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
-            audit_history(events, now)
+        for read in (audit_history, summary):
+            with self.subTest(read=read.__name__), self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                read(events, now)
 
     def test_thirty_one_unentered_meetings_recover_every_signal_and_price_window(self):
         self.assertEqual(self.batches, [24, 7])
@@ -142,6 +143,23 @@ class AuditHistoryTests(TestCase):
         self.assertTrue(all("audit_seq" not in r for r in ready["items"]))
         self.rejected(self.scored, self.now-1)
         self.assertEqual(audit_history(self.scored, self.now)["audit"]["scored"], 31)
+
+    def test_shared_window_matures_before_its_score_becomes_knowable(self):
+        events = []
+        market = report(self.bars[:55])
+        _committee(events, market)
+        _append(events, market, "research", "review", "finish")
+        self.assertEqual(_grade(events, report(self.bars[:62])), 3)
+        saved = events[-1]["created_ms"]
+        before = self.document(events[:-1], saved-1)
+        self.assertEqual([item["status"] for item in before["items"]], ["READY"]*3)
+        self.assertEqual(before["statistics"], dict(agents=[], windows=0, overlaps=0))
+        self.rejected(events, saved-1)
+        at = self.document(events, saved)
+        self.assertEqual([item["kind"] for item in at["items"]], ["REVIEW", "RESEARCH", "SUBMIT"])
+        self.assertEqual([item["recorded_ms"] for item in at["items"]], [saved]*3)
+        self.assertEqual((at["scored"], at["pending"], at["statistics"]["windows"]), (3, 0, 1))
+        self.assertEqual(summary(events, saved+1), at)
 
     def test_legacy_and_ineligible_signals_have_reasons_without_invented_grades(self):
         current = fixture(candles())[1]
