@@ -1298,8 +1298,10 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 return self.reply(400)
             try:
                 request = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
+                if len(self.headers.get_all("Cookie", [])) > 1:
+                    return self.reply(403)
                 if self.path == "/api/desk":
-                    if len(self.headers.get_all("Cookie", [])) != 1:
+                    if not self.headers.get("Cookie"):
                         return self.reply(403)
                     result = self.scheduler.handle(self.headers["Cookie"], request)
                     cookie = None
@@ -1375,7 +1377,11 @@ def main():
     parser.add_argument("--cloud-preview", action="store_true", help="Bind for an authenticated Cloud preview")
     parser.add_argument("--three-dir",type=Path,help="Local three@0.180.0 package directory for the 3D office")
     parser.add_argument("--sandbox-dir",type=Path,help="Opt in to private test profiles and simulated plans")
+    parser.add_argument("--offer-research-profiles", action="store_true",
+                        help="Offer a separate 90-day profile at signup on a private workspace")
     args = parser.parse_args()
+    if args.offer_research_profiles and not args.sandbox_dir:
+        parser.error("--offer-research-profiles requires --sandbox-dir")
     if args.cloud_preview and not os.environ.get("CODEX_PREVIEW_HOST"):
         parser.error("Set CODEX_PREVIEW_HOST for the private preview")
     if args.desktop_history and args.public:
@@ -1413,7 +1419,7 @@ def main():
     address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
-    accounts = Accounts(args.sandbox_dir,origin) if args.sandbox_dir else None
+    accounts = Accounts(args.sandbox_dir,origin,offer_research=args.offer_research_profiles) if args.sandbox_dir else None
     workspace = handler(app, accounts, three_dir=args.three_dir)
     with WorkspaceServer(address, workspace) as httpd, \
             (accounts.maintenance() if accounts else nullcontext()), \

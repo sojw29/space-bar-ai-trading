@@ -28,6 +28,8 @@ else:
 
 ASK = "지난 15인 회의 #2에서 CHART 예측이 맞았어?"
 ARCHIVE = "당시 보관함 기준 " + ASK
+VERDICT = "15인 회의 #2 결과가 맞았어?"
+ARCHIVE_VERDICT = "당시 보관함 기준 " + VERDICT
 REVISION = "당시 보관함 기준 15인 회의 #4에서 CHART 의견 변경이 맞았어?"
 SERIES = "당시 보관함 기준 15인 CHART의 여러 회의 의견 수정 효과를 알려줘."
 REPEATED = "당시 보관함 기준 15인 여러 회의에서 의견 수정 후 반복 오류를 알려줘."
@@ -161,6 +163,87 @@ class CommitteeDirectionTests(unittest.TestCase):
         events[3]["data"]["opinions"][0]["opinion_id"] = "0"*64
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             brief(events, ASK.replace("#2", "#5"))
+
+    def test_named_verdict_recovers_exact_evicted_review_only_with_its_retained_receipt(self):
+        events = self.crowded()
+        snapshot = deepcopy(events)
+        for question in (VERDICT, "회의 2번 결과", "지난 2번 회의 결과", "오늘 15인 회의 #2 결론"):
+            result = brief(events, question)
+            for key in ("보관함의 회의 원본", "연구 검토 2번", "SHIELD", "평가 기록 7번 · 원본 2번",
+                        "방향 적중 여부를 판정하지 않습니다"):
+                self.assertIn(key, result)
+            self.assertNotIn("원본 5번", result)
+        for question in ("15인 회의 #2와 #5 결과", "어제 회의 #2 결과", "긴급회의 #2 결과",
+                         "회의 #1 결과", "15인 회의 #3 결과", "15인 회의 #7 결과",
+                         "ETH 회의 #2 결과", "솔라나 15인 회의 #2 결과"):
+            self.assertNotRegex(brief(events, question), r"연구 검토 \d+번|평가 기록 \d+번|%", question)
+        self.assertIn("찾지 못했습니다", brief(events, "지난 15인 회의 결과"))
+        self.assertEqual(events, snapshot)
+        other = self.crowded(omit=2)
+        self.assertIn("찾지 못했습니다", brief(other, VERDICT))
+        self.assertIn("평가 기록 7번 · 원본 5번", brief(other, VERDICT.replace("#2", "#5")))
+        self.assertIn("평가가 아직 없어", brief(other, ARCHIVE_VERDICT))
+        self.assertNotIn("%", brief(other, ARCHIVE_VERDICT))
+        events[1]["data"]["review"]["votes"]["CHART"] = "SHORT"
+        for question in (VERDICT, ARCHIVE_VERDICT):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                brief(events, question)
+
+    def test_verdict_particles_and_full_result_are_not_an_agent_or_fill_request(self):
+        for title in ("결과는?", "결론은?", "의 사후 평가는?", "전체 결과를 알려줘"):
+            question = "당시 보관함 기준 15인 회의 #2 " + title
+            self.assertEqual(route(question), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(brief(self.events, question), brief(self.events, ARCHIVE_VERDICT))
+        for title in ("전체 결과", "전체 결론은?"):
+            question = "15인 회의 #2 " + title
+            self.assertEqual(route(question), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            result = brief(self.events, question)
+            self.assertEqual(result, brief(self.events, VERDICT))
+            self.assertNotRegex(result, "개인 모의 원장|당시 보관함 기준")
+        self.assertEqual(route("전체에게 의견 알려줘")["agent"], "ORG")
+        self.assertEqual(route("7인 제출 #2 체결 결과"), dict(view="OUTCOMES", seq=2))
+
+    def test_excluded_number_never_chooses_a_retained_or_evicted_verdict(self):
+        for events in (self.events, self.crowded()):
+            for clause in ("말고 다른 회의", "를 제외한", "빼고", "가 아닌 전체"):
+                text = brief(events, "15인 회의 #2 " + clause + " 결과")
+                self.assertIn("회의 제외 조건", text)
+                self.assertNotRegex(text, "연구 검토|평가 기록|%|개인 모의 원장")
+            self.assertNotIn("연구 검토", brief(events, "15인 회의 #2 결과 (리플)"))
+            self.assertIn("연구 검토 2번", brief(events, "15인 회의 #2 전체 결과"))
+
+    def test_explicit_archived_verdict_after_both_rows_evicted_stays_bound_to_final_revision(self):
+        events = deepcopy(self.events[:2])
+        _append(events, report(candles(66)), "revise", "review", "finish")
+        _append(events, report(candles(73)), "audit")
+        fresh = fixture(candles(73))[1]
+        for _ in range(100):
+            events.append(dict(fresh, seq=len(events)+1))
+        _append(events, report(candles(74)), "research")
+        snapshot = deepcopy(events)
+        self.assertIn("찾지 못했습니다", brief(events, VERDICT.replace("#2", "#4")))
+        self.assertIn("확인할 수 없습니다", brief(events, ARCHIVE_VERDICT))
+        for form in ("회의 #4", "4번 회의", "회의 4번"):
+            question = ARCHIVE_VERDICT.replace("회의 #2", form)
+            self.assertEqual(route(question), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            result = brief(events, question)
+            for key in ("당시 보관함 기준", "연구 검토 4번", "평가 기록 6번 · 원본 4번", "SHIELD"):
+                self.assertIn(key, result)
+            self.assertNotIn("원본 2번", result)
+            self.assertNotIn("%", brief(events, question, agent="CHART"))
+        for term in ("#4와 #2", "#04", "#4.0", "#4 1", "#6", "#107", "#999"):
+            self.assertNotRegex(brief(events, ARCHIVE_VERDICT.replace("#2", term)), r"연구 검토 \d+번|%")
+        self.assertEqual(events, snapshot)
+
+    def test_verdict_archive_strictly_excludes_same_close_and_future_grades(self):
+        events = deepcopy(self.events[:3])
+        _append(events, report(candles(72)), "audit", "research")
+        _append(events, report(candles(73)), "research")
+        earlier = brief(events, ARCHIVE_VERDICT, seq=5)
+        self.assertIn("당시 보관함에는 해당 검토의 사후 평가가 아직 없어", earlier)
+        self.assertNotIn("%", earlier)
+        self.assertIn("평가 기록 4번 · 원본 2번", brief(events, ARCHIVE_VERDICT))
+        self.assertEqual(earlier, brief(events, ARCHIVE_VERDICT, seq=5))
 
     def test_explicit_archive_can_retrieve_both_evicted_rows_without_changing_memory(self):
         events = deepcopy(self.events[:4])

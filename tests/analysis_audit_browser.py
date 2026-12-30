@@ -748,6 +748,17 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(q("#brief-round")).to_have_value(str(latest))
             assert store.journal.read(cookie, owner) == frozen
             q("#brief-direct").tap()
+            conclusion = prediction.locator(".recall-subject")
+            conclusion.tap()
+            expect(q("#brief-question")).to_have_value(f"당시 보관함 기준 15인 회의 #{reviewed} 결과가 맞았어?")
+            expect(q("#brief-round")).to_have_value(str(latest))
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            q("#brief-direct").tap()
+            source.select_option("memory")
+            conclusion.tap()
+            expect(q("#brief-question")).to_have_value(f"15인 회의 #{reviewed} 결과가 맞았어?")
+            assert store.journal.read(cookie, owner) == frozen
+            q("#brief-direct").tap()
             with page.expect_download() as download:
                 assert lookup(latest, export) == doc
             assert download.value.suggested_filename == f"space-bar-recall-{latest}-v{latest}.txt"
@@ -1007,7 +1018,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(fill).to_be_disabled()
             expect(chooser.locator("option")).to_have_count(9)
             expect(source).to_have_value("memory")
+            profit = card.locator(".recall-subject")
+            expect(profit).to_be_visible()
             source.select_option("archive")
+            expect(profit).to_be_hidden()
             chooser.select_option("ALL")
             fill.tap()
             expect(q("#brief-agent")).to_have_value("MEMORY")
@@ -1018,6 +1032,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             source.select_option("memory")
             chooser.select_option("QUANT")
             q("#team-question").fill("임시 질문")
+            profit.tap()
+            expect(card.locator(".recall-prediction [role=status]")).to_contain_text("작성 중인 질문")
             fill.tap()
             expect(card.locator(".recall-prediction [role=status]")).to_contain_text("작성 중인 질문")
             expect(q("#team-question")).to_have_value("임시 질문")
@@ -1072,6 +1088,21 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             q("#brief-direct").tap()
             expect(q("#team-question")).to_have_value("1대1 초안")
             q("#team-question").fill("")
+
+            reopen()
+            card.locator("summary").tap()
+            profit.tap()
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-question")).to_have_value("7인 제출 #2의 청산 손익은?")
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == 6
+            response = command("brief", "#brief-send")
+            assert response["version"] == 7 and response["paper"] == current["paper"]
+            expect(answer).to_contain_text("제출 #2에는 연결된 주문이 없어")
+            expect(answer).not_to_contain_text("USDT")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("submission-no-order", answer)
+            q("#brief-direct").tap()
 
             # Select the original research round while a newer one is paused.
             # Its seven-person review must not fall back to the new meeting.

@@ -247,14 +247,14 @@ class DeskStore:
             raise PermissionError() from None
         uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
-            row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?", (session,)).fetchone()
+            row = db.execute("SELECT id,expires,created,retention_days FROM account_access WHERE session=?", (session,)).fetchone()
         if not row:
             raise PermissionError()
         return row
 
     def handle(self, cookie, body, report, schedule_refs=None):
         _validate(body)
-        owner, expires, created = self._session(cookie)
+        owner, *window = self._session(cookie)
         if body.get("owner", owner) != owner:
             raise PermissionError()
         if body["action"] == "watch":
@@ -268,7 +268,7 @@ class DeskStore:
         if body["action"] in EXPORTS:
             # Limit full-journal scans without occupying the research worker,
             # a write transaction, or the protective actions' execution path.
-            self.accounts.session_window(expires, created)
+            self.accounts.session_window(*window)
             if not self._export_slot.acquire(blocking=False):
                 raise OverflowError("RESEARCH_BUSY")
             try:
@@ -406,4 +406,4 @@ class DeskStore:
                     active=_active(desk), team=team, dialogue=dialogue.summary(events),
                     risk=risk.state(events, history=True),
                     paper_only=True, orders_enabled=False,
-                    **diagnostics, **self.accounts.session_window(expires, created))
+                    **diagnostics, **self.accounts.session_window(*window))

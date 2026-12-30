@@ -10,7 +10,7 @@ from typing import Protocol
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_meeting_purposes import invitation
-from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, personal_fill,
+from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, paper_submission, personal_fill,
                                          meeting_query, seven_query, source_question)
 from agents.analysis_team_roles import ROLES
 
@@ -132,6 +132,8 @@ def route(question, *, provider: TopicClassifier | None = None):
     lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
+    if paper_submission(q) is not None:
+        return _brief("MEMORY", "ASK")
     past = direction.query(q, route=True)
     if past is not None:
         resolved = past.role is not None if past.kind in ("PATTERNS", "REVISIONS") else past.number is not None

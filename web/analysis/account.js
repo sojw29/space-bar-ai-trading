@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id)
 const labels = {approve_test:'승인',decline_test:'거절',cancel_test:'해지'}
 const message = {approve_test:'승인 처리했습니다.',decline_test:'거절 처리했습니다.',cancel_test:'해지했습니다.',
   remove_record:'선택한 회의록 한 건을 삭제했습니다.',
-  save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'체험 계정과 저장 자료를 삭제했습니다.'}
+  save:'해당 마감 시각의 분석이 보관함에 있습니다.',delete:'계정과 저장 자료를 삭제했습니다.'}
 
 export function attach(current, format, helpers) {
   const {analysisNotes,decision:verdict,reason,number,appendModelRecord,downloadJSON,desktopWindow}=helpers
@@ -171,11 +171,19 @@ export function attach(current, format, helpers) {
     if (!member) {
       element('h3','체험 계정 만들기')
       element('p','이메일 없이 체험 코드로 로그인합니다. 세션은 최대 8시간 유지되며 새로 로그인하면 이전 세션이 종료됩니다.')
-      element('p','계정 생성 7일 후 접근이 만료됩니다. 서버가 실행 중이면 5분마다, 서버가 다시 시작될 때도 만료된 계정과 회의록, 모의 결제 내역을 삭제합니다.')
+      element('p','체험 계정 생성 7일 후 접근이 만료됩니다. 서버가 실행 중이면 5분마다, 서버가 다시 시작될 때도 만료된 계정과 회의록, 모의 결제 내역을 삭제합니다.')
       element('p','분석가 데스크의 분석 요청과 질문도 계정에 저장되며 함께 삭제됩니다. 질문에 비밀번호나 개인정보를 입력하지 마세요.')
       button('체험 계정 생성','create').className='primary'
+      if (result.research_days===90) {
+        const option=element('details','')
+        option.id='research-profile'
+        element('summary','새 연구 계정으로 90일간 기록 보관',option)
+        element('p','새 코드로 시작합니다. 기존 계정과 기록은 옮기거나 연장하지 않습니다. 별도 결제와 자동 갱신은 없습니다.',option)
+        element('p','회의·분석·질문과 개인 모의 원장을 생성일부터 90일간 이 비공개 서버에 보관합니다. 만료 전에 직접 삭제할 수 있습니다. 기존 저장 한도와 8시간 세션 제한은 그대로입니다.',option)
+        button('90일 보관에 동의하고 연구 계정 생성','create_research',option)
+      }
       element('h3','기존 계정으로 로그인')
-      const label=element('label','SPACE BAR 체험 코드')
+      const label=element('label','SPACE BAR 로그인 코드')
       const input=element('input','',label)
       input.autocomplete='off'
       input.type='password'
@@ -186,21 +194,23 @@ export function attach(current, format, helpers) {
       return
     }
     if (member.code) {
-      element('h3','체험 코드를 별도로 보관하세요')
+      element('h3',member.retention_days===90?'연구 계정 코드를 별도로 보관하세요':'체험 코드를 별도로 보관하세요')
       element('p','이 화면을 벗어나면 코드가 사라집니다. 지금 안전한 곳에 보관하고 다른 사람과 공유하지 마세요.')
       const secret=element('code',member.code)
       secret.id='new-code'
       delete member.code
     }
-    element('h3',member.premium?'프리미엄 체험':'기본 체험')
-    element('p','계정 '+member.id+' · 체험 종료 '+stamp(member.expires*1000))
-    element('p','체험 종료 후 계정과 기록은 자동 삭제됩니다. 필요한 회의록은 종료 전에 내려받으세요.')
+    const research=member.retention_days===90
+    const plan=member.premium?'프리미엄 체험':'기본 체험'
+    element('h3',research?'90일 연구 계정 · '+plan:plan)
+    element('p','계정 '+member.id+(research?' · 보관 종료 ':' · 체험 종료 ')+stamp(member.expires*1000))
+    element('p','기한이 지나면 계정과 기록은 자동 삭제됩니다. 필요한 회의록은 종료 전에 내려받으세요.')
     element('p','세션 종료 '+stamp(member.session_expires*1000)+' · 다른 화면으로 이동하면 보관함이 닫힙니다.').id='session-limit'
     const actions=element('div','')
     button('로그아웃','logout',actions)
     const remove=button('계정 삭제','delete',actions)
     remove.onclick=()=>{
-      if (confirm('체험 계정과 저장한 회의록, 모의 결제 내역을 삭제할까요? 이미 내려받은 파일은 기기에 남습니다.')) request('delete')
+      if (confirm('계정과 저장한 분석, 질문, 회의록, 개인 모의 원장과 모의 결제 내역을 삭제할까요? 이미 내려받은 파일은 기기에 남습니다.')) request('delete')
     }
     const limit=member.premium?30:5
     const count=member.history.length
@@ -279,7 +289,8 @@ export function attach(current, format, helpers) {
     try {
       const result=await send(payload,control)
       if (control!==active || !dialog.open || document.hidden) return
-      if (['create','login','logout','delete','remove_record'].includes(action)) changes?.postMessage('reset')
+      if (['create','create_research','login','logout','delete','remove_record'].includes(action)) changes?.postMessage('reset')
+      if (action==='create_research') dialog.scrollTop=0
       if (member && left(deadline)<=0) return lock()
       render(result,start)
       if (active===control) note.textContent=result.save_conflict?
@@ -289,8 +300,10 @@ export function attach(current, format, helpers) {
     } catch(error) {
       if (control!==active || !dialog.open) return
       if (error.message==='403') {
-        render({signed_in:false})
-        note.textContent='세션 또는 체험 코드를 확인하세요. 계정이 바뀐 경우 다시 열어주세요.'
+        // The current signed-out view already has the server's signup
+        // choices. A rejected code does not invalidate those choices.
+        if (action!=='login' || member) render({signed_in:false})
+        note.textContent='세션 또는 로그인 코드를 확인하세요. 계정이 바뀐 경우 다시 열어주세요.'
       } else if (action==='remove_record' && error.message==='400') {
         note.textContent='삭제하지 않았습니다. 보관함을 다시 열어 해당 회의록을 확인하세요.'
         dialog.scrollTop=0

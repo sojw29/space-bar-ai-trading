@@ -141,11 +141,11 @@ class TeamStore:
             session = self.accounts.session(cookie)
         except CookieError:
             raise PermissionError() from None
-        row = db.execute("SELECT id,expires,created FROM accounts WHERE session=?", (session,)).fetchone()
+        row = db.execute("SELECT id,expires,created,retention_days FROM account_access WHERE session=?", (session,)).fetchone()
         if not row or row[0] != owner:
             raise PermissionError()
-        self.accounts.session_window(row[1], row[2])
-        return (row[1], row[2]), session
+        self.accounts.session_window(*row[1:])
+        return row[1:], session
 
     def _check_private(self, owner, cookie, session, raw):
         # An accidental copy of the request or an internal error into the
@@ -248,6 +248,10 @@ class TeamStore:
         The initial read authenticated every event. Do not hold its transaction
         open across replay or block a concurrent stop, logout or deletion.
         """
+        # A clock rollback during an already authenticated export is a
+        # service failure, even when it crosses the session issue time.
+        if int(self.accounts.clock() * 1000) < asof_ms:
+            raise sqlite3.DatabaseError("TEAM_CLOCK_ROLLBACK")
         uri = self.accounts.path.absolute().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
             db.execute("BEGIN")

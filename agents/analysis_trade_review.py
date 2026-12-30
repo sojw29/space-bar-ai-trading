@@ -293,7 +293,7 @@ def _cycle(signal, orders, settlement):
                 settlement_seq=settled, bought=bought, sold=sold, held=held, fees=fees)
 
 
-def outcomes(events, now):
+def _outcomes(events, now):
     """Reconcile all submissions and fills against one authenticated journal snapshot."""
     try:
         audit = audit_history(events, now)["audit"]
@@ -325,9 +325,69 @@ def outcomes(events, now):
         _require(isclose(book["quantity"], fsum(i["held"] for i in items), abs_tol=1e-12)
                  and isclose(book["fees"], fsum(i["fees"] for i in items), abs_tol=1e-9))
         return dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=now, audit=audit,
-                    orders=_public_orders(orders), settlements=settlements, items=items)
+                    orders=orders, settlements=settlements, items=items), book
     except _ERRORS:
         raise ValueError("OUTCOME_INVALID") from None
+
+
+def outcomes(events, now):
+    """Public projection excludes the internal order transition timestamps."""
+    report, _ = _outcomes(events, now)
+    _public_orders(report["orders"])
+    return report
+
+
+def _buy_receipt(order):
+    history = order["history"]
+    last = history[-1] if history else None
+    detail = {k: order[k] for k in ("seq", "created_ms", "quantity", "remaining", "status",
+                                    "event_seq", "recorded_ms")}
+    # Summing the partial lots separately may overshoot the order by one ULP.
+    filled = order["quantity"] if order["status"] == "FILLED" else sum(r["quantity"] for r in history)
+    return dict(detail, mode="MARKET" if order["limit"] is None else "LIMIT",
+                filled=filled, fees=sum(r["fee"] for r in history),
+                reason=last["reason"] if last else None,
+                at_ms=last["at_ms"] if last else order["created_ms"])
+
+
+def submission_cycle(events, round_seq, original, number):
+    """Reconcile just the requested MEMORY subject with the strictly prior ledger.
+
+    A surviving price assessment cannot restore a missing private order. Only
+    a SUBMIT retained by this round authorizes a lookup of its own cycle.
+    """
+    from agents.analysis_committee_archive import _submission
+    from agents.analysis_submission_memory import _scope
+
+    try:
+        _require(_positive(number))
+        memory, indexed = _scope(events, round_seq, original)
+        matches = [r for r in memory if r["kind"] == "SUBMIT" and r["seq"] == number]
+        if not matches:
+            return None
+        saved, = matches
+        if indexed[number]["created_ms"] >= saved["close_ms"] + I:
+            return None
+        cutoff = min(original["frame"]["close_ms"], original["frame"]["asof_ms"])
+        prefix = list(indexed.values())
+        report, book = _outcomes(prefix, cutoff-1)
+        item, = [i for i in report["items"] if i["seq"] == number]
+        orders = [o for o in report["orders"] if o["submission"] == number]
+        entries = {number: _buy_receipt(orders[-1])} if orders else {}
+        _require(canonical(saved) == canonical(_submission(saved, prefix, cutoff, entries)))
+        if "outcome" not in saved and (item["state"] == "CLOSED" or orders and "entry_order" not in saved):
+            # Older frames may predate order evidence. Do not infer "no order".
+            return None
+        settlement = partial = None
+        if item["state"] == "CLOSED":
+            settlement, = [s for s in report["settlements"] if s["submission"] == number]
+            _require(settlement["sync_seq"] == saved["outcome"]["sync_seq"])
+        elif item["sold"]:
+            from agents.analysis_meeting_agenda import _partial_sale
+            partial = _partial_sale(orders, report["settlements"], book)
+        return dict(item=item, buy=entries.get(number), settlement=settlement, partial=partial)
+    except _ERRORS:
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
 
 
 def entry_receipts(events, cutoff):
@@ -348,18 +408,7 @@ def entry_receipts(events, cutoff):
                 continue
             submission = order["submission"]
             _require(submission not in receipts)
-            history = order["history"]
-            last = history[-1] if history else None
-            detail = {k: order[k] for k in ("seq", "created_ms", "quantity", "remaining", "status",
-                                            "event_seq", "recorded_ms")}
-            # The last partial lot uses the engine's exact outstanding quantity.
-            # Summing the lots separately may overshoot that order by one ULP.
-            filled = order["quantity"] if order["status"] == "FILLED" else sum(r["quantity"] for r in history)
-            receipts[submission] = dict(detail, mode="MARKET" if order["limit"] is None else "LIMIT",
-                                        filled=filled,
-                                        fees=sum(r["fee"] for r in history),
-                                        reason=last["reason"] if last else None,
-                                        at_ms=last["at_ms"] if last else order["created_ms"])
+            receipts[submission] = _buy_receipt(order)
         return receipts
     except _ERRORS:
         # An unverified optional source must not block research or a protective exit.

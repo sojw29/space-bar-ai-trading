@@ -253,6 +253,7 @@
 #paper-balance dd{margin:1px 0;font-weight:650;font-size:15px;font-variant-numeric:tabular-nums}
 #paper-performance{margin:8px 0 16px}
 #paper-performance .paper-result{background:#0c192b;border-radius:9px;padding:12px;margin-top:6px;font-variant-numeric:tabular-nums}
+#paper-performance .paper-result p span{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 #paper-performance strong{display:block;font-size:16px;line-height:1.5;margin:6px 0}
 #paper-performance .gain{color:var(--signal)}
 #paper-performance .loss{color:#ffb3b9}
@@ -388,7 +389,8 @@
 #team-audit :is(.recall-agent,.recall-source,.recall-revision-agent){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
 #team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
 #team-audit .recall-revision-agent{background:#0c192b}
-#team-audit :is(.recall-ask,.recall-revision-ask){width:100%;margin:4px 0;font-size:13px}
+#team-audit :is(.recall-ask,.recall-revision-ask,.recall-subject){width:100%;margin:4px 0;font-size:13px}
+#team-audit .recall-subject{min-height:44px;overflow-wrap:anywhere;white-space:normal}
 #team-audit :is(.recall-ask,.recall-revision-ask):enabled{color:var(--signal)}
 #team-audit :is(.recall-ask,.recall-revision-ask):disabled{cursor:default}
 #recall-items [role=status]{color:#ffce87}

@@ -1179,7 +1179,10 @@ function answerText(parent,reply) {
       paragraph.append(body.slice(offset))
     }
   }
-  if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
+  if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
+    groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|잔여 [\d.])/,
+      /(?:7인 제출|매수|전량 청산 기록) #\d+|\d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
+  } else if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
     groupAnswer(/ (?=(?:ETH|SOL)USDT (?:r =|·)|한 구간의|추가 확인 필요)/,
       /(?:ETH|SOL)USDT r = [+-]\d\.\d{4}|\d{4}-\d\d-\d\d \d\d:\d\d/g)
   } else if (reply.agent==='MEMORY' && /당시 보관함 기준 · 15인 (?:[A-Z]+ · )?여러 회의/.test(body)) {
@@ -1441,7 +1444,10 @@ export function createDesk({time,decision,refresh}) {
       const sign=entry.net>0?'+':''
       add(cell,'strong','순손익 '+sign+display(entry.net)+' USDT',entry.net>0?'gain':entry.net<0?'loss':'')
       const cost=entry.fees+entry.spread+entry.slippage
-      add(cell,'p','비용 전 손익 '+display(entry.gross)+' USDT · 총비용 '+display(cost)+' USDT')
+      const totals=add(cell,'p','비용 전 손익 ')
+      add(totals,'span',display(entry.gross)+' USDT')
+      totals.append(' · 총비용 ')
+      add(totals,'span',display(cost)+' USDT')
       add(cell,'small','수수료 '+display(entry.fees)+' · 스프레드 '+display(entry.spread)+' · 슬리피지 '+display(entry.slippage)+' USDT')
       add(cell,'p','청산 이유 · '+explainPaper(entry.reason))
       for (const key of ['signal_ms','opened_ms','closed_ms']) add(cell,'small',measures[key]+' · '+stamp(entry[key]))
@@ -2062,13 +2068,28 @@ export function createDesk({time,decision,refresh}) {
     ask.type='button'
     ask.disabled=true
     ask.setAttribute('aria-controls','brief-form')
+    const subjectAsk=add(panel,'button',seven?'제출 #'+seq+' 모의 손익 질문 채우기':
+      '회의 #'+seq+' 결론·평가 질문 채우기','recall-subject')
+    subjectAsk.type='button'
+    subjectAsk.setAttribute('aria-controls','brief-form')
     const note=add(panel,'small')
     note.setAttribute('role','status')
     const validSource=()=>source.value==='archive' || (!archiveOnly && source.value==='memory')
     source.onchange=agent.onchange=()=>{
       describeSource()
       ask.disabled=!validSource() || !options.includes(agent.value)
+      // The paper lookup requires an actual SUBMIT in the frozen memory.
+      // A price-only archive cannot prove which trade the agent knew about.
+      subjectAsk.hidden=seven && source.value!=='memory'
       note.textContent=''
+    }
+    subjectAsk.onclick=event=>{
+      const selected=source.value
+      const ready=()=>available() && validSource() && source.value===selected &&
+        (seven?selected==='memory':panel.open)
+      const prefix=selected==='archive'?'당시 보관함 기준 ':''
+      const prompt=seven?'7인 제출 #'+seq+'의 청산 손익은?':prefix+'15인 회의 #'+seq+' 결과가 맞았어?'
+      preparePrediction(event,round,note,ready,prompt)
     }
     ask.onclick=event=>{
       const name=agent.value, selected=source.value
@@ -3340,7 +3361,7 @@ export function createDesk({time,decision,refresh}) {
     }
     if (tab==='history') {
       const events=recent().filter(e=>e.data.rows?.[select.value])
-      add(content,'p',journal?'최근 '+journal.events.length+'건 중 '+select.value+' 참여 '+events.length+'건 · 체험 계정 만료 시 삭제됩니다.':
+      add(content,'p',journal?'최근 '+journal.events.length+'건 중 '+select.value+' 참여 '+events.length+'건 · 계정 만료 시 삭제됩니다.':
         '내 보관함에 로그인하면 분석·질문·회의 기록을 확인할 수 있습니다.')
       for (const {kind,data:d,created_ms,seq} of events) {
         const item=add(content,'details')

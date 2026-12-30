@@ -134,6 +134,16 @@ def open_audit(page):
     q("#team-audit > summary").tap()
 
 
+def leave_desk(page):
+    # Stop authenticated watch polling before switching origins or owners.
+    # A pending WebKit fetch can otherwise be aborted by navigation and
+    # reported as an access-control error on the next document.
+    dialog = page.locator("#research-desk")
+    if dialog.is_visible():
+        page.locator("#desk-close").tap()
+        expect(dialog).to_be_hidden()
+
+
 def reference(page, base, owner, version, seq, folder, secrets, *, stale=False):
     """The authenticated re-read must reproduce the selected round before downloading."""
     q = page.locator
@@ -187,6 +197,7 @@ def download(page, base, owner, events, expected, folder, secrets):
     page.on("download", lambda item: downloads.append(item.suggested_filename))
 
     def load():
+        leave_desk(page)
         page.reload()
         open_audit(page)
         expect(save).to_be_enabled()
@@ -310,6 +321,11 @@ def online(browser, options, folder):
         try:
             page.goto(base+"/dashboard")
             expect(page.locator("#library-public")).to_have_attribute("href", "/reader")
+            page.locator("#profile").tap()
+            expect(page.locator("#login-code")).to_be_visible()
+            expect(page.locator("#research-profile")).to_have_count(0)
+            assert post(dict(action="create_research"), "sandbox").status == 403
+            page.locator("#close-account").tap()
             response = post(dict(action="create"), "sandbox")
             assert response.ok
             account = response.json()
@@ -325,6 +341,7 @@ def online(browser, options, folder):
             secrets = (owner, token, account["code"])
             html, saved, source, refs = download(page, base, owner, events, doc, folder, secrets)
             assert store.journal.read(cookie, owner) == events
+            leave_desk(page)
             page.goto("about:blank")
             expire(accounts, clock, post, body, account["code"])
             # Another trial supplies a later search key, never another opinion or price.
@@ -341,11 +358,123 @@ def online(browser, options, folder):
             refs["later"] = reference(page, base, second["id"], 1, 1, folder,
                                       (*secrets, second["id"], second["code"], cookie))
             assert json.loads(refs["later"].read_bytes())["document"]["cutoff_ms"] > doc["archive"]["asof_ms"]
+            leave_desk(page)
             page.goto("about:blank")
             assert post(dict(action="delete", account=second["id"]), "sandbox").ok
             public_reader(page, base, html, saved, refs)
             assert not errors, errors
             return html, saved, source, doc, refs
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
+def research_profile(browser, options, folder, capture):
+    """An explicit 90-day choice keeps its own journal, never a longer session."""
+    clock = [START]
+    app = Research(history(TRAIN_BARS), clock=lambda: clock[0])
+    with WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        accounts = Accounts(folder / "research", base, clock=lambda: clock[0].timestamp(), offer_research=True)
+        server.RequestHandlerClass = handler(app, accounts)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        page = browser.new_page(**options, service_workers="block")
+        page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base+"/") else r.abort())
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        q = page.locator
+        choice, body = q("#research-profile"), q("#account-body")
+
+        def post(payload, service="desk"):
+            return page.request.post(base+"/api/"+service, headers={"Origin": base}, data=payload)
+
+        def tap(action, button):
+            with page.expect_response(lambda r: r.url == base+"/api/sandbox" and
+                                      r.request.post_data_json["action"] == action) as result:
+                button.tap()
+            assert result.value.ok, (action, result.value.status)
+            data = result.value.json()
+            assert data["charged"] is False
+            return data
+
+        def create():
+            result = tap("create_research", choice.locator("button"))
+            expect(q("#new-code")).to_be_visible()
+            expect(body).to_contain_text("연구 계정 코드를 별도로 보관하세요")
+            expect(body).to_contain_text("90일 연구 계정")
+            assert result["retention_days"] == 90 and not result["premium"]
+            assert result["expires"] == int(clock[0].timestamp()) + 90*86400
+            assert result["session_remaining_ms"] == SESSION_TTL*1000 == 8*3600000
+            assert q("#sandbox").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            return result
+
+        try:
+            page.goto(base+"/dashboard")
+            q("#profile").tap()
+            expect(body).to_contain_text("생성 7일 후")
+            expect(body).to_contain_text("SPACE BAR 로그인 코드")
+            expect(choice).to_have_js_property("open", False)
+            expect(choice.locator("button")).to_be_hidden()
+            choice.locator("summary").tap()
+            expect(choice).to_contain_text("8시간 세션")
+            expect(choice).to_contain_text("옮기거나 연장하지 않습니다")
+            choice.evaluate("n=>n.scrollIntoView({block:'center'})")
+            assert q("#sandbox").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            assert choice.evaluate("""n=>[...n.querySelectorAll('summary,button')].every(b=>
+                b.clientHeight>=42 && b.scrollWidth<=b.clientWidth && b.scrollHeight<=b.clientHeight)""")
+            if capture:
+                assert not q("#new-code").count() and not q("#login-code").input_value()
+                q("#sandbox").screenshot(path=str(capture / f'research-offer-{options["viewport"]["width"]}.png'))
+            account = create()
+            q("#close-account").tap()
+            cookie, = [c["value"] for c in page.context.cookies(base) if c["name"] == accounts.name]
+            _, events, saved = seed(accounts, account["id"], accounts.name+"="+cookie, clock)
+            request = dict(action="library", owner=account["id"], expected=len(events))
+            clock[0] = START + timedelta(hours=8) - timedelta(seconds=1)
+            assert post(request).ok
+            clock[0] += timedelta(seconds=1)
+            assert post(request).status == 403
+            clock[0] = START + timedelta(days=8)
+            q("#profile").tap()
+            q("#login-code").fill(account["code"])
+            restored = tap("login", body.get_by_role("button", name="로그인", exact=True))
+            expect(body).to_contain_text("90일 연구 계정")
+            expect(q("#new-code")).to_have_count(0)
+            assert restored["id"] == account["id"] and restored["expires"] == account["expires"]
+            assert restored["session_remaining_ms"] == SESSION_TTL*1000
+            returned = post(request).json()["library"]
+            assert returned["details"] == saved["details"] and returned["archive"]["items"] == saved["archive"]["items"]
+            tap("logout", body.get_by_role("button", name="로그아웃"))
+            choice.locator("summary").tap()
+            second = create()
+            assert second["id"] != account["id"] and post(request).status == 403
+            page.once("dialog", lambda dialog: dialog.accept())
+            tap("delete", body.get_by_role("button", name="계정 삭제"))
+            expect(q("#account-status")).to_contain_text("삭제했습니다")
+            expect(q("#new-code")).to_have_count(0)
+            q("#login-code").fill(second["code"])
+            with page.expect_response(lambda r: r.url == base+"/api/sandbox" and
+                                      r.request.post_data_json["action"] == "login") as refused:
+                body.get_by_role("button", name="로그인", exact=True).tap()
+            assert refused.value.status == 403
+            expect(q("#account-status")).to_contain_text("로그인 코드를 확인하세요")
+            expect(q("#login-code")).to_have_value("")
+            expect(choice).to_be_visible()
+            clock[0] = START + timedelta(days=90) - timedelta(seconds=1)
+            login = dict(action="login", code=account["code"])
+            assert post(login, "sandbox").json()["session_remaining_ms"] == 1000
+            assert post(request).ok
+            clock[0] += timedelta(seconds=1)
+            assert post(request).status == 403
+            assert post(dict(action="view"), "sandbox").json()["signed_in"] is False
+            assert post(login, "sandbox").status == 403
+            with closing(sqlite3.connect(accounts.path.as_uri()+"?mode=ro", uri=True)) as db:
+                for table in ("accounts", "team_events", "team_heads"):
+                    assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+            assert not errors, errors
+            print(options["viewport"]["width"], "opt-in 90 days, 8-hour session, day 8 restore, isolated delete and expiry OK")
         finally:
             page.close()
             server.shutdown()
@@ -592,6 +721,7 @@ if __name__ == "__main__":
                 with TemporaryDirectory() as folder:
                     files = online(browser, options, Path(folder))
                     offline(browser, options, *files, capture)
+                    research_profile(browser, options, Path(folder), capture)
                 print("WebKit 320" if mobile else "Chromium desktop",
                       "library download, trial expiry, offline KST cutoff, role search, tamper and teardown OK")
             finally:

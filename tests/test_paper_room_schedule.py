@@ -82,6 +82,55 @@ class ScheduleFixture(TestCase):
 
 
 class ScheduleTests(ScheduleFixture):
+    def test_research_profile_recalls_week_old_committee_after_login_not_automatic_renewal(self):
+        self.accounts = Accounts(Path(self.temp), self.accounts.origin, clock=lambda: self.now/1000,
+                                 offer_research=True)
+        member, header = self.accounts.handle(dict(action="create_research"), "", None)
+        self.cookie = header.split(";")[0]
+        self.owner = member["id"]
+        self.desk = DeskStore(self.accounts)
+        self.scheduler = schedule.Scheduler(self.desk, self.source)
+        with self.running():
+            self.now = self.save()["next_ms"]
+            self.scheduler.tick()
+            before = self.desk.journal.read(self.cookie, self.owner)
+            self.assertEqual([e["kind"] for e in before], ["RESEARCH","REVIEW","FINISH"])
+        self.advance(8*288)
+        self.now = self.close + 2000
+        self.accounts = Accounts(Path(self.temp), self.accounts.origin, clock=lambda: self.now/1000)
+        self.desk = DeskStore(self.accounts)
+        self.scheduler = schedule.Scheduler(self.desk, self.source)
+        with self.running():
+            self.scheduler.tick()
+            self.assertEqual(self.source.calls, 1)
+            with self.assertRaises(PermissionError):
+                self.view()
+            restored, header = self.accounts.handle(dict(action="login",code=member["code"]), "", None)
+            self.cookie = header.split(";")[0]
+            self.assertEqual(restored["expires"],member["expires"])
+            self.assertEqual(self.view()["schedule"]["status"],"REAUTHORIZE")
+            self.assertEqual(self.desk.journal.read(self.cookie,self.owner),before)
+            next_ms = self.save(1)["next_ms"]
+            self.assertEqual(next_ms,self.close + LAG_MS)
+            with patch.object(self.source, "sources", object(), create=True), self.scheduler._reader() as db:
+                self.assertEqual(self.scheduler._upcoming(db, self.now),self.close)
+            self.now = next_ms
+            self.scheduler.tick()
+            self.scheduler.tick()
+            later = self.desk.journal.read(self.cookie,self.owner)
+            self.assertEqual(later[:3],before)
+            self.assertEqual([e["kind"] for e in later[3:]],["RESEARCH","REVIEW","FINISH"])
+            past = later[3]["data"]["frame"]["inputs"]["memory"]
+            self.assertEqual([row["seq"] for row in past if row["kind"]=="REVIEW"],[2])
+            self.assertEqual(self.view()["paper"]["history"],[])
+            self.assertEqual(self.source.calls,2)
+            self.accounts.handle(dict(action="delete",account=self.owner),self.cookie,None)
+            with self.assertRaises(PermissionError):
+                self.view()
+            with self.scheduler._reader() as db:
+                for table in ("accounts","team_events","team_heads","schedules","schedule_runs"):
+                    self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+
     def test_watch_sees_scheduled_workers_until_the_atomic_commit(self):
         from agents.analysis_peer_frame import first_round as tracked
 

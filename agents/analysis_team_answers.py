@@ -125,6 +125,67 @@ def personal_fill(text):
 
 _PERIODS = ("오늘", "어제", "이번달", "지난달", "이번주", "지난주", "그제", "그저께", "내일")
 
+_CYCLE_TOPIC = r"손익|손실|수익|실현액|비용|청산|수수료|슬리피지|스프레드|주문|체결|매수|매도|미체결|보유|잔량"
+_CYCLE = re.compile(
+    r"(?:memory(?:에게|한테)?)?(?:개인)?(?:모의)?(?:원장(?:에서)?)?(?:7[인명]|v26)?제출"
+    r"(?:(?:번호)?#([1-9][0-9]{0,8})번?|(?:번호)?([1-9][0-9]{0,8})번|번호([1-9][0-9]{0,8}))"
+    r"(?:의|에서|은|는)?(?:개인)?(?:모의)?(?:매매|거래|매수|매도|체결|청산|실현|순|비용후)?"
+    rf"(?:{_CYCLE_TOPIC})(?:결과|상태|내역|금액|량)?(?:이|가|은|는|을|를)?"
+    r"(?:어때|얼마야?|얼마인가요|뭐야|보여줘|알려줘|확인해줘|보여주세요|알려주세요)?[?？.!。]*"
+)
+
+
+def paper_submission(question):
+    """Only an explicit single submission, retaining spaces between digits."""
+    match = _CYCLE.fullmatch("".join(question.casefold().split()))
+    if match and not re.search(r"\d\s+\d", question):
+        return int(match[1] or match[2] or match[3])
+    return None
+
+
+def _cycle_question(text):
+    # Unsupported scopes must not silently turn into the latest profit,
+    # buy or six-candle forecast. Unqualified summaries keep their scope.
+    # Joining Korean tokens must not turn '전체 결과' into a fill ('체결').
+    text = re.sub(r"전체(?=결과|결론)", "", text)
+    if not re.search(_CYCLE_TOPIC + r"|개인|원장|모의거래|정산", text):
+        return False
+    # A LOSS or POSITION meeting title alone does not request a paper cycle.
+    if requested(text) and not re.search(r"제출|손익|개인|원장|청산|수수료|슬리피지", text):
+        return False
+    return (bool(re.search(r"제출|#|＃|번호|\d번", text)) or
+            bool(re.search(r"개인|모의|손익|손실|수수료|슬리피지", text)) and
+            (any(p in text for p in _PERIODS) or bool(re.search(r"\d(?:년|월|일|주|시간)", text))))
+
+
+def _cycle_answer(data, agent, question, history):
+    from agents.analysis_trade_review import submission_cycle
+
+    number = paper_submission(question)
+    if agent != "MEMORY" or number is None:
+        return ("개인 모의 원장은 MEMORY에게 ‘7인 제출 #번호의 청산 손익은?’처럼 "
+                "제출 번호 하나만 지정해 직접 질문하세요.")
+    result = submission_cycle(history.events, history.round_seq, data, number) if history else None
+    if not result:
+        return "이 회차의 기억과 기준 봉 마감 전 개인 모의 원장에서 해당 제출을 확인할 수 없습니다."
+    item, buy = result["item"], result["buy"]
+    cutoff = min(data["frame"]["close_ms"], data["frame"]["asof_ms"])
+    stamp = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
+    intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+    if buy is None:
+        return intro + f'7인 제출 #{number}에는 연결된 주문이 없어 손익을 계산하지 않습니다.'
+    if item["state"] in ("PENDING", "UNFILLED"):
+        return intro + entries.describe(dict(buy, submission=number)) + " 미체결분에는 손익을 매기지 않습니다."
+    intro += f'7인 제출 #{number} · 매수 #{buy["seq"]} · 체결량 {item["bought"]:.10g} BTC. '
+    closed = result["settlement"]
+    if closed:
+        return (intro + f'전량 청산 기록 #{closed["sync_seq"]} · 비용 전 {closed["gross"]:+.9g} USDT · '
+                f'비용 후 실현 순손익 {closed["net"]:+.9g} USDT. 수수료 {closed["fees"]:.9g} · '
+                f'스프레드 {closed["spread"]:.9g} · 슬리피지 {closed["slippage"]:.9g} USDT가 반영됐습니다.')
+    status = "매도 진행 중" if item["state"] == "EXITING" else "보유 중"
+    return (intro + f'{status} · 잔여 {item["held"]:.10g} BTC · 누적 수수료 {item["fees"]:.9g} USDT. '
+            + (result["partial"] or "전량 청산 전이라 최종 손익은 미확정입니다."))
+
 
 def _specific_meeting(text):
     return bool(re.search(r"#|\d", text) or any(k in text for k in _PERIODS) or requested(text))
@@ -227,10 +288,10 @@ def _seven(data, row, text, history=None):
     yield "가격 변동과 개인 모의 매매 손익은 별도로 평가합니다."
 
 
-def _committee(data, row, text):
+def _committee(data, row, text, history=None, *, archive=False):
     """Cite a saved chair conclusion. Never substitute another round's evaluation."""
     from agents.analysis_audit_stats import valid_memory
-    from agents.analysis_review_memory import describe, valid
+    from agents.analysis_review_memory import _LIMIT, describe, valid
 
     similar = any(w in text for w in ("같은국면", "비슷한", "유사"))
     purposes = requested(text)
@@ -250,6 +311,13 @@ def _committee(data, row, text):
         yield "종료된 15인 회의 번호 하나를 ‘회의 #2’ 또는 ‘2번 회의’ 형식으로 지정하세요."
         return
     number = int(next(part for part in label.groups() if part)) if label else None
+    if label and re.match(r"[이가은는을를]?(?:말고|제외|빼고|아니고|아닌(?!가|지))", subject[label.end():]):
+        yield "회의 제외 조건은 지원하지 않습니다. 확인할 회의 번호 하나를 지정하세요."
+        return
+    if number is not None and re.search(r"이더리움|솔라나|리플(?!레이)|[a-z]",
+                                        re.sub(r"btc(?:usdt)?|memory|bybit|kst", "", text)):
+        yield "회의 번호로 조회할 수 있는 시장은 Bybit BTCUSDT입니다."
+        return
     periods = [key for key in _PERIODS if key in text]
     if len(periods) > 1 or (periods and periods[0] not in ("오늘", "어제")):
         yield "기간은 분석 시점의 한국 시간 기준으로 오늘 또는 어제 하루만 지정하세요."
@@ -258,10 +326,19 @@ def _committee(data, row, text):
     cutoff = min(row["close_ms"], row["asof_ms"])
     day = datetime.fromtimestamp(row["asof_ms"]/1000, kst).date()
     records = data.get("frame", {}).get("inputs", {}).get("memory", [])
-    if (not row["verifiable"] or type(records) is not list
-            or row["input_ids"].get("memory") != identity(records)):
+    if not archive and (not row["verifiable"] or type(records) is not list
+                        or row["input_ids"].get("memory") != identity(records)):
         yield "이 회차의 저장된 검토 자료와 출처를 대조할 수 없습니다."
         return
+    recovered = False
+    # A retained assessment can name its own evicted verdict. A generic
+    # question cannot look beyond the selected round's frozen memory.
+    if number is not None and history is not None and (archive or (
+            len(records) == _LIMIT and any(r.get("subject_kind") == "REVIEW"
+                                          and r.get("subject_seq") == number for r in records))):
+        review, score, recovered = history.retained_review(data, number, archive=archive)
+        if archive or recovered:
+            records = [item for item in (review, score) if item is not None]
     reviews, audits = {}, {}
     for item in records:
         if valid_memory(item, cutoff) and item["subject_kind"] == "REVIEW":
@@ -276,6 +353,9 @@ def _committee(data, row, text):
                 continue
             reviews[item["seq"]] = item
     if not reviews:
+        if archive:
+            yield "당시 보관함에서 해당 번호의 종료된 15인 회의를 확인할 수 없습니다."
+            return
         if purposes:
             yield "이 회차의 기억에서 목적과 조회 조건이 일치하는 종료된 15인 검토를 찾지 못했습니다. 목적이 기록되지 않은 회의는 제외합니다."
             return
@@ -290,6 +370,10 @@ def _committee(data, row, text):
     regime = _REGIMES[target["regime"]]
     decision = _VERDICTS[target["decision"]]
     veto = "거부권 발동" if target["shield_veto"] else "거부권 미발동"
+    if archive:
+        yield "당시 보관함 기준 ·"
+    elif recovered:
+        yield "저장된 평가와 당시 보관함의 회의 원본을 대조했습니다."
     yield (f'연구 검토 {target["seq"]}번 · {stamp:%Y-%m-%d %H:%M:%S} KST 종료 · '
            f'{regime} · {decision} · SHIELD {veto}.')
     if similar:
@@ -300,7 +384,8 @@ def _committee(data, row, text):
         published = reviews[target["seq"]]["created_ms"]
         end_ms = (published // interval + 7) * interval
         end = datetime.fromtimestamp(end_ms/1000, kst)
-        yield "이 회차의 기억에는 해당 검토의 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
+        scope = "당시 보관함" if archive else "이 회차의 기억"
+        yield f"{scope}에는 해당 검토의 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
         if cutoff < end_ms:
             yield f"발표 다음 봉부터 6개 봉이 마감되는 {end:%Y-%m-%d %H:%M} KST 이후 평가할 수 있습니다."
         elif cutoff == end_ms:
@@ -683,7 +768,7 @@ def _reply(data, row, task, text, review, parent, request, history):
           and not any(k in text for k in ("개인", "청산", "수수료", "슬리피지"))):
         # Keep a scoped lookup separate from the unqualified summary, which
         # can contain another committee's most recent price assessment.
-        parts.extend(_committee(data, row, text))
+        parts.extend(_committee(data, row, text, history))
     elif row["status"] == "ERROR":
         if task == "ASK":
             parts.extend(_question_scope(agent, text))
@@ -740,6 +825,11 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     text = re.sub(r"(?<!\d) | (?!\d)", "", " ".join(question.casefold().split()))
     rows = _opinions(data, review)
     targets = [agent] if agent in ROLES else CHANNELS[agent]["members"]
+    if task == "ASK" and _cycle_question(text):
+        message = _cycle_answer(data, agent, question, history)
+        return [dict(agent=name, status=rows[name]["status"], reference=rows[name]["opinion_id"],
+                     answer=_bounded([f"{name} 규칙 기반 답변 ·", message], rows[name]["opinion_id"]))
+                for name in targets]
     past = direction.query(question) if task == "ASK" else None
     if past is not None:
         # The answering role still cites its selected round. The explicitly

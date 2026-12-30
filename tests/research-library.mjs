@@ -65,6 +65,71 @@ for (const change of changes) {
 }
 console.log('Committee library: time cutoffs, shared receipt and',changes.length,'invalid documents rejected')
 
+// The server resolves failures and risk limits before it considers direction
+// or disagreement. Older V1 meetings need not have a purpose.
+function ballot(decision,shield_veto,updates={}) {
+  const sample=structuredClone(doc)
+  const row=sample.archive.items[0]
+  delete row.purposes
+  Object.assign(row,{decision,shield_veto})
+  // The base fixture shares one opinions array between its two reviews.
+  sample.details[0].opinions=structuredClone(opinions)
+  for (const opinion of sample.details[0].opinions) {
+    const value=updates[opinion.agent]
+    if (!value) continue
+    if (['LONG','SHORT','WAIT'].includes(value)) opinion.direction=value
+    else Object.assign(opinion,{status:value,direction:'WAIT'})
+  }
+  return sample
+}
+const accepted=[
+  ballot('WAIT',false,{CHART:'WAIT',DEVIL:'PARTIAL',WHALE:'ERROR'}),
+  ballot('MORE_ANALYSIS',false), // CHART alone votes LONG.
+  ballot('MORE_ANALYSIS',false,{STRATEGY:'SHORT'}),
+  ballot('RISK_LIMIT',true,{STRATEGY:'SHORT',EXECUTOR:'ERROR'}),
+  ballot('INSUFFICIENT',true,{SHIELD:'INSUFFICIENT'}),
+  ballot('INSUFFICIENT',false,{CHART:'ERROR'}),
+  ballot('HALTED',true,{SHIELD:'ERROR'}),
+  ballot('HALTED',true,{SHIELD:'INSUFFICIENT'}),
+  ballot('HALTED',false,{EXECUTOR:'ERROR'})
+]
+for (const sample of accepted) assert.deepEqual(await decode(await encodeLibrary(sample)),sample)
+const impossible=[
+  ballot('RISK_LIMIT',true,{SHIELD:'ERROR'}),
+  ballot('RISK_LIMIT',true,{SHIELD:'INSUFFICIENT'}),
+  ballot('INSUFFICIENT',true,{SHIELD:'ERROR'}),
+  ballot('WAIT',false), // A directional ballot cannot produce WAIT.
+  ballot('WAIT',false,{CHART:'WAIT',EXECUTOR:'ERROR'}),
+  ballot('MORE_ANALYSIS',false,{CHART:'WAIT'}),
+  ballot('MORE_ANALYSIS',false,{DEVIL:'INSUFFICIENT'})
+]
+for (const sample of impossible) {
+  await assert.rejects(encodeLibrary(sample))
+  await assert.rejects(decode(envelope(sample)))
+}
+
+// #4 is an analysis, #5 an audit of the earlier review #2 and #6 a new
+// review. #5 may coincide with the new close, but cannot be even 1 ms
+// earlier. Its own 6-bar window was already complete at t + 7 * step.
+const interleaved=structuredClone(doc), boundary=t+8*step
+interleaved.archive.asof_ms=boundary+100
+Object.assign(interleaved.archive.items[0],{initial_seq:4,seq:6,finish_seq:7,
+  close_ms:boundary,created_ms:boundary+50,finished_ms:boundary+80,assessment:null})
+Object.assign(interleaved.details[0],{seq:6,opening:null,closing:null})
+const receipt=interleaved.archive.items[1].assessment
+receipt.audit_seq=5
+for (const offset of [0,1,50]) {
+  receipt.recorded_ms=boundary+offset
+  assert.deepEqual(await decode(await encodeLibrary(interleaved)),interleaved)
+}
+for (const offset of [-1,51]) {
+  receipt.recorded_ms=boundary+offset
+  await assert.rejects(encodeLibrary(interleaved))
+  await assert.rejects(decode(envelope(interleaved)))
+  assert.throws(()=>memoryBefore(interleaved,{cutoff_ms:boundary+step,regime:'UP'},'CHART'))
+}
+console.log('Committee library: legacy decisions, vetoes, conflicts and interleaved analysis/audit chronology OK')
+
 // One authenticated analysis supplies only a cutoff and a market regime.
 const later=t+60*step
 const key=(cutoff_ms,regime='UP')=>({cutoff_ms,regime})

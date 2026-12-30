@@ -1,5 +1,6 @@
 """Local V26 quotes and real paper engine replay, without a server or network."""
 from copy import deepcopy
+from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -8,7 +9,11 @@ from agents.analysis_desk_evidence import run
 from agents.analysis_paper_session import Personal, _check
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical
-from agents.analysis_trade_review import order_review, outcomes, review
+from agents.analysis_team_answers import answer
+from agents.analysis_team_dialogue import prepare as brief, summary
+from agents.analysis_team_instructions import route
+from agents.analysis_team_session import research
+from agents.analysis_trade_review import order_review, outcomes, review, submission_cycle
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room import INITIAL_EQUITY
 
@@ -388,3 +393,146 @@ class OutcomeTests(TestCase):
         t.events[0]["data"]["rows"]["COMMANDER"]["decision"] = "LONG"
         with self.assertRaisesRegex(ValueError, "^OUTCOME_INVALID$"):
             outcomes(t.events, t.now)
+
+
+class SubmissionAnswerTests(TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
+        self.t = _Tape()
+
+    def ask(self, question, agent="MEMORY"):
+        body = dict(action="consult", agent=agent, source="BYBIT", close_ms=self.t.close, question=question)
+        return research(body, None, self.t.events)["answer"]
+
+    def test_same_close_siblings_no_order_and_cost_loss_for_only_one(self):
+        t = self.t
+        entry = t.bars[56]["close"]
+        t.bars[58].update(low=entry, close=entry+.10)
+        t.submit()
+        t.buy()
+        t.submit()
+        t.exit()
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+        for n, question in ((1, "제출 1번의 손익이 어때?"), (4, "개인 모의 원장 제출 #4 손익")):
+            reply = self.ask(question)
+            self.assertIn(f"7인 제출 #{n}에는 연결된 주문이 없어", reply)
+            self.assertNotRegex(reply, "USDT|%|매수 #3|청산 기록 #7")
+        question = "7인 제출 #2의 청산손익은?"
+        closed, = t.items()
+        self.assertLess(closed["net"], 0)
+        self.assertGreater(closed["change_pct"], 0)
+        result = self.ask(question)
+        for part in ("7인 제출 #2", "매수 #3", "청산 기록 #7", "KST 마감 전",
+                     f'비용 전 {closed["gross"]:+.9g}', f'실현 순손익 {closed["net"]:+.9g}',
+                     f'수수료 {closed["fees"]:.9g}', f'스프레드 {closed["spread"]:.9g}',
+                     f'슬리피지 {closed["slippage"]:.9g}'):
+            self.assertIn(part, result)
+        self.assertNotRegex(result, "%|평가 #|PRIVATE_|주문 승인")
+        for query in (question, "제출 #2의 수수료는?", "MEMORY에게 7인 제출 #2 손익 알려줘"):
+            self.assertEqual(route(query), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(self.ask(query), result)
+        self.assertEqual(route("제출 #2 모의 손익"), dict(view="OUTCOMES", seq=2))
+        self.assertIn("평가 #8", self.ask("7인 제출 #2 결과"))
+        message = brief(dict(agent="MEMORY", task="ASK", question=question, round_seq=9, reply_seq=0), t.events)
+        self.assertEqual(message["replies"][0]["answer"], result)
+        self.assertEqual(before, canonical(t.events))
+        # A pre-upgrade reply remains stored verbatim even after the fix.
+        old = deepcopy(message)
+        old["replies"][0]["answer"] = "이전 회차의 저장된 답변"
+        t.append("BRIEF", old)
+        self.assertEqual(summary(t.events)["items"][-1]["replies"], old["replies"])
+
+    def test_exclude_same_millisecond_settlement_and_later_records_on_reask(self):
+        t = self.t
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_sell")
+        t.at(59)
+        t.now = t.close
+        t.market["asof"] = datetime.fromtimestamp(t.close/1000, timezone.utc).isoformat()
+        t.market["observations"]["bybit"]["checked"] = t.market["asof"]
+        # Store the completed sale exactly at the next research cutoff.
+        t.command("paper_sync")
+        _append(t.events, t.market, "research")
+        question = "제출 #1 청산손익은?"
+        old = self.ask(question)
+        self.assertIn("매도 진행 중", old)
+        self.assertNotIn("청산 기록", old)
+        t.at(60)
+        _append(t.events, t.market, "research")
+        self.assertIn("전량 청산 기록 #5", self.ask(question))
+        reply = brief(dict(agent="MEMORY", task="ASK", question=question, round_seq=6, reply_seq=0), t.events)
+        self.assertEqual(reply["replies"][0]["answer"], old)
+
+    def test_no_inferred_profit_for_pending_cancelled_held_and_partial_sale(self):
+        for status in ("체결 대기", "사용자 취소", "보유 중", "부분 매도"):
+            with self.subTest(status=status):
+                t = self.t = _Tape()
+                t.buy()
+                if status == "부분 매도":
+                    t.bars[58]["volume"] = 100.
+                    t.exit()
+                elif status == "보유 중":
+                    t.at(57)
+                    t.command("paper_sync")
+                elif status == "사용자 취소":
+                    t.command("paper_cancel")
+                t.at(60)
+                _append(t.events, t.market, "research")
+                reply = self.ask("7인 제출 #1 모의 손익")
+                self.assertIn(status, reply)
+                self.assertNotRegex(reply, "전량 청산 기록|비용 전|평가 #")
+                if status == "부분 매도":
+                    self.assertIn(f'실현 순손익 {t.personal.book.snapshot()["realized"]:+.9g}', reply)
+                    self.assertIn("전량 청산 통계에서 제외", reply)
+                else:
+                    self.assertNotIn("실현 순손익", reply)
+
+    def test_no_fallback_for_ambiguous_other_scope_and_tampered_cycle(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        for q in ("제출 #1과 #9 손익", "제출 #1 2 손익", "제출 #1.5 손익", "제출 #-1 손익",
+                  "제출 #01 손익", "제출 #1 말고 다른 손익", "지난달 제출 #1 손익", "어제 개인 모의 손익",
+                  "2024년 1월 개인 손익", "주문 #1 손익", "15인 제출 #1 손익", "제출 #1 손익 보고 매도해",
+                  "제출 #2 손익", "제출 #1 BTC 방향 결과와 실현액", "ETH 제출 #1 손익"):
+            self.assertNotRegex(self.ask(q), r"USDT|청산 기록|매수 #|평가 #|제출 #\d")
+        q = "7인 제출 #1 청산손익"
+        self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", q)["answer"])
+        for agent in ("AUDITOR", "EXECUTOR", "SHIELD", "OFFICE", "ORG"):
+            replies = brief(dict(agent=agent, task="ASK", question=q, round_seq=6, reply_seq=0), t.events)["replies"]
+            for row in replies:
+                self.assertIn("MEMORY에게", row["answer"])
+                self.assertNotIn("USDT", row["answer"])
+        t.events[4]["data"]["outcome"]["fees"] += 1
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            self.ask(q)
+
+    def test_no_private_cycle_from_evicted_submission_or_unbound_round(self):
+        t = self.t
+        t.buy()
+        t.submit()
+        # 100 newer ballots displace the selected SUBMIT. A price receipt
+        # left in the frame would still not authorize a settlement lookup.
+        sibling = t.events[-1]["data"]
+        for _ in range(99):
+            t.append("SUBMIT", sibling)
+        t.exit()
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        frozen = t.events[-1]["data"]
+        memory = frozen["frame"]["inputs"]["memory"]
+        self.assertEqual(len(memory), 100)
+        self.assertTrue(any(r.get("subject_seq") == 1 for r in memory))
+        self.assertFalse(any(r["seq"] == 1 for r in memory))
+        self.assertIn("해당 제출을 확인할 수 없습니다", self.ask("7인 제출 #1의 청산손익은?"))
+        self.assertIn("연결된 주문이 없어", self.ask("7인 제출 #102의 청산손익은?"))
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            submission_cycle(t.events, len(t.events), deepcopy(frozen), 102)

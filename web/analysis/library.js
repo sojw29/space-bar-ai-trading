@@ -64,6 +64,22 @@ export function validCommitteeRows(doc,version,before=null) {
   return !Array.from(assessments.keys()).some(n=>meetings.has(n))
 }
 
+// Necessary conditions from analysis_team_review._decision. The V1 file has
+// final votes but no policy or missing-input details. In particular, a halt
+// or an insufficient-data result can precede a directional disagreement.
+function plausibleDecision({decision,shield_veto},opinions) {
+  const status=name=>opinions[researchers.indexOf(name)].status
+  if (status('SHIELD')!=='OBSERVED') {
+    if (!shield_veto) return false
+    if (status('SHIELD')==='ERROR') return decision==='HALTED'
+    return decision==='INSUFFICIENT' || decision==='HALTED'
+  }
+  if (decision!=='WAIT' && decision!=='MORE_ANALYSIS') return true
+  if (status('EXECUTOR')!=='OBSERVED' ||
+      ['CHART','ATLAS','DEVIL'].some(name=>!['OBSERVED','PARTIAL'].includes(status(name)))) return false
+  return opinions.some(row=>row.direction!=='WAIT')===(decision==='MORE_ANALYSIS')
+}
+
 // Same cap as analysis_team_store, including the emergency reserve.
 const maxEvents=1017, maxBytes=2*1024*1024
 export function validLibrary(doc) {
@@ -72,7 +88,7 @@ export function validLibrary(doc) {
       doc.interval_ms!==300000 || doc.paper_only!==true || doc.orders_enabled!==false || doc.used_for_book!==false ||
       !validCommitteeRows(doc.archive,maxEvents) || !Array.isArray(doc.details) ||
       doc.details.length!==doc.archive.items.length) return false
-  const prices=new Map(), times=new Map()
+  const prices=new Map(), times=[]
   for (const [i,item] of doc.archive.items.entries()) {
     const d=doc.details[i], a=item.assessment
     if (!exact(d,['seq','opening','closing','opinions']) || d.seq!==item.seq ||
@@ -82,10 +98,12 @@ export function validLibrary(doc) {
           !['OBSERVED','PARTIAL','INSUFFICIENT','ERROR'].includes(row.status) ||
           !['LONG','SHORT','WAIT'].includes(row.direction) ||
           (row.status!=='OBSERVED' && row.direction!=='WAIT')) return false
-      if (row.agent==='SHIELD' && row.status!=='OBSERVED' && !item.shield_veto) return false
     }
-    times.set(item.seq,item.created_ms)
-    times.set(item.finish_seq,item.finished_ms)
+    if (!plausibleDecision(item,d.opinions)) return false
+    // The RESEARCH/REVISE timestamp is not exported. It may be anywhere
+    // between the candle close and REVIEW, even after another same-bar vote.
+    times.push([item.initial_seq,item.close_ms,item.created_ms],
+      [item.seq,item.created_ms],[item.finish_seq,item.finished_ms])
     if (!a) {
       if (d.opening!==null || d.closing!==null) return false
       continue
@@ -95,10 +113,16 @@ export function validLibrary(doc) {
     const pair=prices.get(a.start_ms)
     if (pair && (pair.opening!==d.opening || pair.closing!==d.closing)) return false
     prices.set(a.start_ms,d)
-    times.set(a.audit_seq,a.recorded_ms)
+    times.push([a.audit_seq,a.recorded_ms])
   }
-  const order=[...times.keys()].sort((a,b)=>a-b)
-  return order.every((n,i)=>!i || times.get(n)>=times.get(order[i-1]))
+  // A nondecreasing journal is feasible iff its earliest possible time at
+  // each sequence fits that event's bounds. Single timestamps are exact.
+  let earliest=0
+  for (const [,start,end=start] of times.sort((a,b)=>a[0]-b[0])) {
+    earliest=Math.max(earliest,start)
+    if (earliest>end) return false
+  }
+  return true
 }
 
 // A checksum catches copy errors. It is not proof of origin. Files are never

@@ -8,7 +8,7 @@ from threading import Event, Lock, Thread
 
 from agents import analysis_audit as audit
 from agents import analysis_schedule_timing as timing
-from agents.analysis_accounts import ACCOUNT_TTL
+from agents.analysis_accounts import SESSION_TTL
 from agents.analysis_sources import EARLY_START_MS, EARLY_END_MS
 from agents.analysis_desk_store import EXPORTS, _market
 from agents.analysis_schedule_reports import prepare
@@ -21,7 +21,7 @@ RETRY_MS = 40_000
 LEASE_MS = 90_000
 POLL_SECONDS = 5
 _FIELDS = {"action", "owner", "expected", "enabled", "config"}
-_READY = """FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
+_READY = """FROM schedules s JOIN account_access a ON a.id=s.owner AND a.session=s.session
             WHERE s.enabled=1 AND s.ready_ms<=? AND a.expires*1000>?"""
 _MESSAGES = {
     "TEAM_CAPACITY": "저장 여유가 부족해 예약을 중지했습니다. 개인 기록 한도를 확인하세요.",
@@ -205,12 +205,12 @@ class Scheduler:
     def _claim(self, owner):
         with self.accounts._writer() as (db, _):
             now = self._now()
-            row = db.execute("SELECT s.revision,s.config,s.due_ms,a.expires,a.created " + _READY +
+            row = db.execute("SELECT s.revision,s.config,s.due_ms,a.expires,a.created,a.retention_days " + _READY +
                              " AND s.owner=?", (now, now, owner)).fetchone()
             if not row:
                 return
-            revision, raw, close, expires, created = row
-            self.accounts.session_window(expires, created)
+            revision, raw, close, *window = row
+            self.accounts.session_window(*window)
             config = timing.validate(json.loads(raw))
             topics = timing.due(config, close)
             if not topics or now < close + timing.LAG_MS:
@@ -239,17 +239,20 @@ class Scheduler:
             return _Claim(owner, revision, close, attempts+1, now, config, topics)
 
     def _authority(self, db, job):
-        row = db.execute("""SELECT a.expires,a.created,a.session,s.ready_ms,s.config
-                            FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
+        row = db.execute("""SELECT a.expires,a.created,a.retention_days,a.session,s.ready_ms,s.config
+                            FROM schedules s JOIN account_access a ON a.id=s.owner AND a.session=s.session
                             JOIN schedule_runs r ON r.owner=s.owner AND r.close_ms=s.due_ms
                             WHERE s.owner=? AND s.enabled=1 AND s.revision=? AND s.due_ms=?
                               AND r.attempts=? AND r.state='RUNNING'""",
                          (job.owner, job.revision, job.close, job.attempt)).fetchone()
-        if (not row or self._stop.is_set() or not job.start <= self._now() < row[3]
-                or timing.validate(json.loads(row[4])) != job.config):
+        if not row:
             raise PermissionError()
-        self.accounts.session_window(*row[:2])
-        return row[:2], row[2]
+        *window, session, ready, config = row
+        if (self._stop.is_set() or not job.start <= self._now() < ready
+                or timing.validate(json.loads(config)) != job.config):
+            raise PermissionError()
+        self.accounts.session_window(*window)
+        return window, session
 
     def _save(self, job, topics, message, *, batch=None, expected=None, failure=None, checked=None):
         with self.accounts._writer() as (db, _):
@@ -386,10 +389,11 @@ class Scheduler:
             return None
         close = now - age
         ready = close + timing.LAG_MS
-        rows = db.execute("""SELECT DISTINCT s.config FROM schedules s JOIN accounts a ON a.id=s.owner AND a.session=s.session
+        rows = db.execute("""SELECT DISTINCT s.config FROM schedules s JOIN account_access a ON a.id=s.owner AND a.session=s.session
                             WHERE s.enabled=1 AND s.due_ms=? AND s.ready_ms=?
-                            AND a.expires*1000>? AND (a.created+?)*1000>?""",
-                          (close, ready, ready, ACCOUNT_TTL, ready))
+                            AND a.expires*1000>? AND (a.created+a.retention_days*86400)*1000>?
+                            AND (a.expires-?)*1000<=?""",
+                          (close, ready, ready, ready, SESSION_TTL, now))
         for raw, in rows:
             try:
                 if any(k != "audit" for k in timing.due(json.loads(raw), close)):
