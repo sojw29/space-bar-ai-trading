@@ -14,6 +14,13 @@ const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff
 const TWO_PI=2*Math.PI
 const replyRadius=.15
 
+function pointerRay(camera,rect,pointer) {
+  const cast=new THREE.Raycaster()
+  cast.setFromCamera({x:2*(pointer.clientX-rect.left)/rect.width-1,
+    y:1-2*(pointer.clientY-rect.top)/rect.height},camera)
+  return cast
+}
+
 // The reply dot sits above its owner. On a phone it can project closer to
 // the next person's chest, so test the rendered dots before the body targets.
 export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights) {
@@ -24,6 +31,17 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights
     point.project(camera)
     const x=rect.left+(point.x+1)*rect.width/2, y=rect.top+(1-point.y)*rect.height/2
     return Math.hypot(pointer.clientX-x,pointer.clientY-y)
+  }
+  function visibleSeat() {
+    if (!markers?.parent) return
+    const ray=pointerRay(camera,rect,pointer)
+    const objects=markers.parent.children.filter(o=>o.visible)
+    // InstancedMesh.raycast otherwise reuses bounds from an earlier roster.
+    if (markers.visible) markers.computeBoundingSphere()
+    const hit=ray.intersectObjects(objects,true)[0]
+    if (!hit) return
+    if (hit.object===markers) return drawn?.[hit.instanceId]
+    for (const [name,{person}] of people) if (hit.object.parent===person.group) return name
   }
   let best=Infinity, picked
   if (markers?.visible && drawn?.length===markers.count) {
@@ -38,7 +56,13 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights
         picked=drawn[i]
       }
     }
-    if (picked) return picked
+    if (picked) {
+      // At the rim a neighbouring avatar can be visible inside the one-pixel
+      // touch allowance. Keep the allowance on empty space, but honour the
+      // frontmost visible actor. Central taps need no triangle intersection.
+      if (best>replyRadius*scale*.9) return visibleSeat() || picked
+      return picked
+    }
   }
   const desk=lights?.pick(camera,rect,pointer)
   if (desk) return desk
@@ -46,12 +70,15 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights
     point.copy(person.group.position)
     point.y+=.82
     const dist=distance()
-    if (dist<best && dist<Math.max(15,.62*scale)) {
+    if (dist<best) {
       picked=name
       best=dist
     }
   }
-  return picked
+  if (best<Math.max(15,.62*scale)) return picked
+  // A visible foot can extend beyond the chest target on a large screen.
+  // Stay inside the avatar's .88 m bounding sphere centred at y=.8.
+  if (best<=.90*scale) return visibleSeat()
 }
 
 // Only a click commits a selection. A watch update can remove a dot between
@@ -86,7 +113,7 @@ export function bindSeatSelection(canvas,pick,onSelect) {
   return ()=>{cancel();controls.abort()}
 }
 
-function structure(scene) {
+export function buildResearchRoom(scene) {
   const box=new THREE.BoxGeometry(), disk=new THREE.CylinderGeometry(1,1,1,96)
   const part=new THREE.Object3D(), items=[]
   const piece=(geometry,color,x,y,z,w,h,d,yaw=0,lit=false)=>{
@@ -177,9 +204,7 @@ export function deskLights(scene) {
   // the desks. Hit the rendered bars along their local axes, even at an angle.
   function pick(camera,rect,pointer) {
     if (!strip.visible || !workers) return
-    const cast=new THREE.Raycaster()
-    cast.setFromCamera({x:2*(pointer.clientX-rect.left)/rect.width-1,
-      y:1-2*(pointer.clientY-rect.top)/rect.height},camera)
+    const cast=pointerRay(camera,rect,pointer)
     const {width,height,depth}=strip.geometry.parameters
     const scale=rect.width/(2*camera.right)
     const a=new THREE.Vector3(), b=new THREE.Vector3(), matrix=new THREE.Matrix4()
@@ -428,7 +453,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     } catch {fail()}
   }
   try {
-    structure(scene)
+    buildResearchRoom(scene)
     lights=deskLights(scene)
     paint=monitor(scene,workOnly)
     if (!workOnly) {

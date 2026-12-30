@@ -110,7 +110,8 @@ assert.deepEqual([...disposals.values()], [1,1,1,1,1]);
 const office=readFileSync(new URL("../web/analysis/research-office.js",import.meta.url),"utf8")
   .replace("/three/three.module.min.js", threeURL.href)
   .replace("./research-layout.js",layoutURL).replace("./research-avatar.js",avatarURL);
-const {pickResearchSeat,bindSeatSelection,deskLights}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
+const {pickResearchSeat,bindSeatSelection,deskLights,buildResearchRoom}=await import(
+  "data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
 const {assignmentSummary,answerPlan,workState}=await import(moduleURL("research-floor.js"));
 const roster=stations.map(s=>s.name);
 const dots=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),new THREE.MeshBasicMaterial(),roster.length);
@@ -216,6 +217,60 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
     assert.deepEqual(selected,["CHART","WHALE","WHALE"]);
     console.log("WHALE → CHART held pointer, cancellation, touch click and cleanup checked");
   }
+}
+
+// At the turn into the meeting chairs a reply dot can project over a
+// neighbour's lower leg. Check the actual surface (including furniture)
+// rather than assuming that every pixel near a dot is part of that dot.
+{
+  buildResearchRoom(scene);
+  scene.add(dots);
+  dots.visible=true;
+  lamps.update(review.workers);
+  const people=new Map(roster.map(name=>{
+    const person=createAvatar(THREE,0x35c6bd);
+    scene.add(person.group);
+    return [name,{person}];
+  }));
+  const camera=new THREE.OrthographicCamera(-10.704,10.704,8.92,-8.92,.1,100);
+  camera.position.set(0,23,16);
+  camera.lookAt(0,.55,0);
+  camera.updateMatrixWorld();
+  const cast=new THREE.Raycaster();
+  let bodies=0, replies=0;
+  for (const step of [42,48,52,54]) {
+    for (const [i,name] of roster.entries()) {
+      const {person}=people.get(name), p=pose(name,step/64);
+      person.update(p);
+      person.group.position.set(p.x,0,p.z);
+      person.group.rotation.y=p.yaw;
+      dots.setMatrixAt(i,mat.makeTranslation(p.x,2.32-.16*p.seated,p.z));
+    }
+    scene.updateMatrixWorld();
+    dots.computeBoundingSphere();
+    for (const width of [240,360,720]) {
+      const height=width/1.2, rect={left:0,top:0,width,height};
+      for (const name of ["AUDITOR","WHALE","NOVA"]) {
+        const [shell]=people.get(name).person.group.children;
+        for (const part of [12,13,21,22]) {
+          const p=point(shell,part).applyMatrix4(shell.matrixWorld).project(camera);
+          const clientX=Math.round((1+p.x)*width/2), clientY=Math.round((1-p.y)*height/2);
+          cast.setFromCamera({x:2*clientX/width-1,y:1-2*clientY/height},camera);
+          const front=cast.intersectObjects(scene.children,true)[0];
+          if (front?.object!==shell && front?.object!==dots) continue;
+          const expected=front.object===shell ? name : roster[front.instanceId];
+          if (front.object===shell) bodies++;
+          else replies++;
+          assert.equal(pickResearchSeat(people,dots,roster,camera,rect,{clientX,clientY},lamps),
+            expected,`${width}px, step ${step}/64, ${name} part ${part}`);
+        }
+      }
+    }
+  }
+  assert.ok(bodies>0 && replies>0);
+  console.log("Concurrent foreground targets checked:",{bodies,replies});
+  for (const {person} of people.values()) person.dispose();
+  scene.clear();
 }
 dots.dispose();
 dots.geometry.dispose();
