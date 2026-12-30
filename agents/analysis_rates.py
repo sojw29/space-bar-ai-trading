@@ -188,19 +188,30 @@ def annotate_gap(obs, base):
 
 
 def check_saved(frame, nova):
-    """A saved gap can explain a missing result but never substantiate a rate."""
+    """Verify the entire new NOVA projection when a gap or curve is attached."""
     from agents.analysis_team import canonical, identity
     try:
         inputs = frame["inputs"]
-        if "macro" not in inputs and "macro" not in nova["input_ids"]:
-            return
-        item = inputs["macro"]
-        if identity(item) != nova["input_ids"]["macro"]:
+        for key in ("macro", "treasury"):
+            if key in inputs or key in nova["input_ids"]:
+                if identity(inputs[key]) != nova["input_ids"][key]:
+                    raise ValueError()
+        if "treasury" in inputs:
+            from agents import analysis_treasury
+            if not analysis_treasury.valid(inputs["treasury"], frame["close_ms"], frame["asof_ms"]):
+                raise ValueError()
+        elif "treasury" in nova["metrics"]:
             raise ValueError()
-        if type(item) is dict and item.keys() == _FIELDS:
-            return  # Preserve the original numeric receipt's replay path.
-        if (not valid_gap(item, frame["close_ms"], frame["asof_ms"]) or frame["status"] != "CURRENT"
-                or frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT"):
+        if "macro" in inputs:
+            item = inputs["macro"]
+            if type(item) is dict and item.keys() == _FIELDS:
+                if "treasury" not in inputs:
+                    return  # Preserve the original numeric receipt's replay path.
+                if not valid(item, frame["close_ms"], frame["asof_ms"]):
+                    raise ValueError()
+            elif not valid_gap(item, frame["close_ms"], frame["asof_ms"]):
+                raise ValueError()
+        if frame["status"] != "CURRENT" or frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT":
             raise ValueError()
         if nova["status"] == "ERROR":
             if nova["verifiable"] or nova["metrics"]:

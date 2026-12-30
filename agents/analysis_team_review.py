@@ -80,6 +80,9 @@ def _validated_round(opinions):
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
         metrics = row["metrics"]
+        if "treasury" in ids or "treasury" in metrics:
+            from agents.analysis_yield_curve import check
+            check(row)
         if "correlations" in metrics or "paired" in ids:
             from agents.analysis_correlations import valid_opinion
             if not valid_opinion(row):
@@ -297,6 +300,9 @@ def review(opinions):
     if "spread_bps" in rows["NOVA"]["metrics"]:
         exchanges.extend(_exchange(rows, "ATLAS", "NOVA",
                                    "두 금리의 적용일과 수신 시각, 차이를 해석할 때의 한계는 무엇입니까?"))
+    if "treasury" in rows["NOVA"]["metrics"]:
+        from agents.analysis_yield_curve import exchange
+        exchanges.extend(exchange(rows))
     if "prints" in rows["WHALE"]["metrics"]:
         exchanges.extend(_exchange(rows, "FLOW", "WHALE",
                                    "이 표본의 큰 체결을 특정 투자자의 매매나 자금 이동으로 볼 수 있습니까?"))

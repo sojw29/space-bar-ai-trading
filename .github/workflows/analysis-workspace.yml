@@ -58,7 +58,8 @@ jobs:
             test_paper_room_audit_queue test_paper_room_audit_submission test_paper_room_audit_reuse test_paper_room_audit_history test_paper_room_catchup test_paper_room_catchup_races \
             test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
             test_paper_room_correlations test_paper_room_pair_answers \
-            test_paper_room_rates test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
+            test_paper_room_rates test_paper_room_treasury test_paper_room_yield_curve \
+            test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
             test_paper_room_depth_integration test_paper_room_perp test_paper_room_perp_integration \
             test_paper_room_sources test_paper_room_source_frame \
             test_paper_room_review_memory test_paper_room_committee_archive test_paper_room_committee_direction \

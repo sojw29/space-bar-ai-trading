@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_depth, analysis_perp, analysis_prints, analysis_rates
+from agents import analysis_depth, analysis_perp, analysis_prints, analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -20,7 +20,8 @@ from agents.paper_room_observer import POLL_OFFSET, check_market_status
 from agents.paper_room_timing import slot_ms
 
 
-_FEEDS = {"macro": (analysis_rates, 65536), "trades": (analysis_prints, 1048576),
+_FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
+          "trades": (analysis_prints, 1048576),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
 _BYBIT = frozenset(("trades", "depth", "perp"))
 _TIMEOUT = 6
@@ -47,15 +48,19 @@ def _number(s):
     return n
 
 
-def _fetch(key):
+def _fetch(key, *, at_ms=None):
     module, limit = _FEEDS[key]
-    request = Request(module.URL, headers={"Accept": "application/json"})
+    xml = key == "treasury"
+    url = module.url(at_ms) if xml else module.URL
+    request = Request(url, headers={"Accept": "application/atom+xml,application/xml" if xml else "application/json"})
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
-        if response.status != 200 or response.url != module.URL:
+        if response.status != 200 or response.url != url:
             raise ValueError("SOURCE_RESPONSE_INVALID")
         body = response.read(limit+1)
     if len(body) > limit:
         raise ValueError("SOURCE_TOO_LARGE")
+    if xml:
+        return body
     return json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_number, parse_float=_number)
 
 
@@ -81,8 +86,10 @@ def chart_conflict(observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False, perp=False):
+    def __init__(self, clock, *, depth=False, perp=False, treasury=False):
         self._keys = ("macro", "trades")
+        if treasury:
+            self._keys += ("treasury",)
         if depth:
             self._keys += ("depth",)
         if perp:
@@ -114,6 +121,8 @@ class Sources:
             # the prior pair. A failed refresh must not resurrect old rates.
             self._latest.pop(key, None)
             self._rate_gap = None
+        elif key == "treasury":
+            self._latest.pop(key, None)
         self._attempted[key] = close
         self._busy.add(key)
         try:
@@ -155,7 +164,7 @@ class Sources:
                     status = "RATE_LIMIT"
                     return
                 prior = self._next_trades if key == "trades" else None
-            raw = _fetch(key)
+            raw = _fetch(key, at_ms=before) if key == "treasury" else _fetch(key)
             received = _ms(self.clock())
             if key in _BYBIT:
                 check_market_status(raw, "bybit")
@@ -233,6 +242,8 @@ class Sources:
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
                 due = key in _BYBIT or not old or cutoff-old["received_ms"] >= 3600000
+                if key == "treasury" and old and not analysis_treasury.valid(old, close, cutoff):
+                    due = True  # Refetch the new month's file after New York midnight.
                 if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
                     # Preserve the short-lived trade sample first. A later
                     # poll can read the next feed once the venue is free.

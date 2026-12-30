@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
-from agents import analysis_prints, analysis_rates
+from agents import analysis_prints, analysis_rates, analysis_treasury
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_schedule import Scheduler
@@ -20,6 +20,7 @@ from analysis_peers_browser import supplements
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
+from test_paper_room_treasury import sample as treasury_feed
 
 
 def depth(close):
@@ -823,6 +824,105 @@ def exercise(browser, mobile, folder):
                 assert phrase not in direct["answer"]
                 expect(latest).not_to_contain_text(phrase)
             assert previous["paper"] == early["paper"] and not errors, errors
+            # Synthetic daily rates for the existing test clock. The US
+            # Treasury comparison remains usable during a NY Fed date gap.
+            raw = treasury_feed("2025-01-01", "2025-01-01T12:09:57Z")
+            receipt = analysis_treasury.parse(raw.replace(b"4.85", b"4.32").replace(b"5.07", b"4.20"),
+                                              close2+7620)
+            report.update(sources={"treasury": receipt})
+            report["source_coverage"]["treasury"] = "READY"
+            feed = q("#team-sources [data-feed=treasury]")
+            curve = nova.locator(".source-treasury")
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            expect(feed).to_have_text("미국 국채 2년·10년 · 수신 완료")
+            expect(macro).to_contain_text("적용일 불일치")
+            expect(curve).to_have_count(0)
+            active = command("#desk-research", "research")
+            proof = evidence(active)
+            assert proof["treasury"]["count"] == 2 and proof["treasury"]["status"] == "READY"
+            assert proof["macro"]["status"] == "UNAVAILABLE"
+            expect(q("#evidence-rows [data-input=treasury]")).to_have_count(1)
+            expected = dict(receipt, slope_bps=-12.)
+            for item in active["team"]["opinions"]:
+                assert ("treasury" in item["input_ids"]) == ("treasury" in item["metrics"]) == (item["agent"] == "NOVA")
+            row = next(item for item in active["team"]["opinions"] if item["agent"] == "NOVA")
+            assert row["family"] == "MACRO" and row["status"] == "PARTIAL" and row["direction"] == "WAIT"
+            assert row["input_ids"]["treasury"] == proof["treasury"]["id"] and row["metrics"]["treasury"] == expected
+            assert "spread_bps" not in row["metrics"]
+            line = q("#evidence-rows [data-agent=NOVA] [data-input=treasury]")
+            expect(line).to_contain_text(proof["treasury"]["label"])
+            expect(line).to_contain_text(row["input_ids"]["treasury"][:12])
+            panel.locator("summary").tap()
+            nova.locator("summary").tap()
+            expect(curve).to_be_visible()
+            expect(nova.locator(".source-rates")).to_have_count(0)
+            for value in ("미국 재무부", "2025-01-01 뉴욕 기준", "4.32%", "4.20%", "10년물 − 2년물",
+                          "-12 bp", "장단기 역전", "21:09:57.000 KST", "21:10:07.620 KST", "실제 발표 시각"):
+                expect(curve).to_contain_text(value)
+            measured(curve, "treasury", dict(two_pct=4.32, ten_pct=4.2, slope_bps=-12),
+                     two_pct="%", ten_pct="%", slope_bps="bp")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            reviewed = command("#desk-review", "review")
+            assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and
+                       t["reference"] == row["opinion_id"] and "-12bp" in t["text"]
+                       for t in reviewed["team"]["review"]["exchanges"])
+            report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False, treasury="EMPTY"))
+            page.reload()
+            assert command(opener, "view")["team"] == reviewed["team"]
+            team.tap()
+            expect(feed).to_contain_text("이번 달 자료 없음")
+            expect(curve).to_have_count(1)
+            q("#team-agent").select_option("NOVA")
+            q("#team-question").fill("미국 국채 2년물과 10년물 차이 알려줘")
+            answered = command("#team-ask button", "consult")
+            direct = answered["team"]["questions"][-1]
+            assert direct["reference"] == row["opinion_id"]
+            for fact in row["evidence"][-2:]:
+                assert fact in direct["answer"]
+                expect(q("#team-questions")).to_contain_text(fact)
+
+            def export_nova():
+                with page.expect_download() as download:
+                    q("#team-export").tap()
+                doc = json.loads(download.value.path().read_bytes())
+                return next(o["metrics"] for o in doc["opinions"] if o["agent"] == "NOVA")
+
+            exported = export_nova()
+            assert exported["treasury"] == expected and "spread_bps" not in exported
+
+            def damaged_curve(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    proof = data["team"]["evidence"]["inputs"]["treasury"]
+                    nova = next(o for o in data["team"]["opinions"] if o["agent"] == "NOVA")
+                    item = nova["metrics"]["treasury"]
+                    if damage == "id":
+                        proof["id"] = "0"*64
+                    elif damage == "month":
+                        # Within five calendar days but outside the NY query month.
+                        item["date"] = "2024-12-31"
+                        proof["label"] = proof["label"].replace("2025-01-01", item["date"])
+                    elif damage == "future":
+                        item["received_ms"] = nova["asof_ms"]+1
+                    elif damage == "stale":
+                        item["received_ms"] = item["updated_ms"] = close2-7200000
+                    else:
+                        item["slope_bps"] *= -1
+                return data
+
+            with patch.object(Scheduler, "handle", new=damaged_curve):
+                for damage in ("slope", "id", "month", "future", "stale"):
+                    q("#desk-close").tap()
+                    command(opener, "view")
+                    team.tap()
+                    expect(curve).to_have_count(0)
+                    expect(nova).to_contain_text("저장된 근거를 대조할 수 없습니다")
+                    expect(q("#risk-stop")).to_be_visible()
+                    assert "treasury" not in export_nova(), damage
+            assert answered["paper"] == previous["paper"] and not errors, errors
+            print("NOVA Treasury curve during NY Fed date mismatch, saved question, export and tamper guards OK")
             print("NOVA separate NY Fed dates, malformed receipt, frozen direct and older questions OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")

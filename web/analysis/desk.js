@@ -103,7 +103,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 // for one specialist cannot be attached to a different role in this view.
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
-  news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],
+  news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],treasury:['NOVA'],
   trades:['WHALE','FLOW'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
@@ -893,6 +893,7 @@ const feedLabels={READY:'수신 완료',WAITING:'수신 대기',COLLECTING:'수�
 const revisions={EMPTY:'표시 없음',FLAGGED:'수정 표시',UNKNOWN:'확인 불가'}
 const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','target_low_pct','target_high_pct',
   'effr_revision','sofr_revision','spread_bps']
+const treasuryKeys=['source','date','updated_ms','received_ms','two_pct','ten_pct','slope_bps']
 const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
 const confirmationKeys=['confirm_provider_ms','confirm_received_ms']
 const printRoles={WHALE:['median_btc','p99_btc','max_btc'],FLOW:['buy_count','buy_btc','sell_count','sell_btc']}
@@ -905,6 +906,19 @@ const oiChangeKeys=['previous_seq','close_ms','asof_ms','created_ms','provider_m
 const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
   FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
 
+// Use civil dates for release calendars, including across daylight saving.
+function newYorkDays(...times) {
+  const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})
+  return times.map(ms=>{
+    const fields=Object.fromEntries(ny.formatToParts(ms).map(p=>[p.type,p.value]))
+    return Date.UTC(+fields.year,+fields.month-1,+fields.day)
+  })
+}
+function civilDay(day) {
+  if (typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return NaN
+  const stamp=Date.parse(day)
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0,10)===day?stamp:NaN
+}
 // Current feed diagnostic only. A saved NOVA result and its answers must
 // always come from the selected round, never from this dashboard receipt.
 function rateDateGap({macro,close_ms:close,rate_gap:gap},asof) {
@@ -915,17 +929,10 @@ function rateDateGap({macro,close_ms:close,rate_gap:gap},asof) {
   if (![close,received,cutoff].every(flowTime) || close%300000 || received<close ||
       received>cutoff || cutoff>=close+300000) return null
   try {
-    const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})
-    // Compare civil days, not elapsed hours across a daylight saving change.
-    const dates=[received,cutoff].map(ms=>{
-      const fields=Object.fromEntries(ny.formatToParts(ms).map(p=>[p.type,p.value]))
-      return Date.UTC(+fields.year,+fields.month-1,+fields.day)
-    })
+    const dates=newYorkDays(received,cutoff)
     for (const day of [gap.effr_date,gap.sofr_date]) {
-      if (typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
-      const stamp=Date.parse(day)
-      if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0,10)!==day ||
-          !dates.every(date=>date-stamp>=86400000 && date-stamp<=5*86400000)) return null
+      const stamp=civilDay(day)
+      if (!dates.every(date=>date-stamp>=86400000 && date-stamp<=5*86400000)) return null
     }
     return gap
   } catch {return null} // A missing time-zone database cannot establish either date.
@@ -979,12 +986,37 @@ function printVolume(count,volume) {
   return Number.isSafeInteger(count) && count>=0 && Number.isFinite(volume) &&
     volume>=count/1e12 && volume<=count*1e12
 }
-// Each FLOW snapshot belongs to a saved round, independently of current coverage.
+// Each snapshot belongs to a saved round, independently of current coverage.
 const flowTime=t=>Number.isSafeInteger(t) && t>=1e12 && t<1e13
-function flowInput(doc,opinion,key,count) {
+function readyInput(doc,opinion,key,count) {
   const receipt=doc?.inputs?.[key]
   return receipt?.status==='READY' && receipt.count===count && typeof receipt.id==='string' &&
     /^[a-f0-9]{64}$/.test(receipt.id) && receipt.id===opinion.input_ids?.[key]
+}
+function treasuryMetrics(team,opinion) {
+  const d=opinion.metrics.treasury, {close_ms,asof_ms}=opinion
+  if (opinion.agent!=='NOVA' || !exact(d,treasuryKeys) || d.source!=='UST' ||
+      opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' || opinion.market_status!=='CURRENT' ||
+      opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='MACRO' ||
+      ![close_ms,asof_ms,d.updated_ms,d.received_ms].every(flowTime) || close_ms%300000 ||
+      asof_ms<close_ms || asof_ms>=close_ms+300000 || d.updated_ms>d.received_ms ||
+      d.received_ms>asof_ms || asof_ms-d.received_ms>7200000) return {}
+  const day=civilDay(d.date)
+  if (!Number.isFinite(day)) return {}
+  const doc=evidenceFor(team)
+  if (!readyInput(doc,opinion,'treasury',2) ||
+      doc.inputs.treasury.label!=='미국 재무부 · 2년물·10년물 · 기준일 '+d.date) return {}
+  try {
+    const [updated,...dates]=newYorkDays(d.updated_ms,d.received_ms,asof_ms)
+    if (day>updated || !dates.every(t=>t>=day && t-day<=5*86400000 &&
+        new Date(t).toISOString().slice(0,7)===d.date.slice(0,7))) return {}
+  } catch {return {}}
+  // The Treasury feed quotes at most six decimals in percent. Subtract
+  // those integers first to avoid rounding a small inversion to zero.
+  const units=n=>Math.round(n*1e6)
+  if (![d.two_pct,d.ten_pct].every(n=>Number.isFinite(n) && n>-100 && n<=100 && units(n)/1e6===n) ||
+      d.slope_bps!==(units(d.ten_pct)-units(d.two_pct))/1e4) return {}
+  return {treasury:pick(d,treasuryKeys)}
 }
 function flowSnapshot(team,opinion,key,keys,count) {
   const d=opinion.metrics[key]
@@ -994,7 +1026,7 @@ function flowSnapshot(team,opinion,key,keys,count) {
   if (!exact(d,keys) || opinion.verifiable!==true || opinion.market_status!=='CURRENT' ||
       opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='VOLUME' ||
       opinion.source!=='BYBIT' || d.source!==opinion.source || d.symbol!=='BTCUSDT' ||
-      !flowInput(doc,opinion,key,count) ||
+      !readyInput(doc,opinion,key,count) ||
       doc.frame_id!==opinion.frame_id || doc.round_seq!==team.seq || doc.asof_ms!==asof_ms ||
       ![close_ms,d.provider_ms,d.received_ms,asof_ms].every(flowTime) ||
       close_ms%300000 || d.provider_ms<close_ms || d.provider_ms>d.received_ms ||
@@ -1045,7 +1077,7 @@ function perpMetrics(team,opinion) {
 // preceding candle. The two exchange observations can be less or more than 5m apart.
 function oiChangeMetrics(team,opinion,current) {
   const p=opinion.metrics.oi_change
-  if (!exact(p,oiChangeKeys) || !flowInput(team.evidence,opinion,'oi_change',1) ||
+  if (!exact(p,oiChangeKeys) || !readyInput(team.evidence,opinion,'oi_change',1) ||
       opinion.input_ids.oi_change===opinion.input_ids.perp ||
       !Number.isSafeInteger(p.previous_seq) || p.previous_seq<1 || p.previous_seq>=team.seq ||
       ![p.close_ms,p.provider_ms,p.received_ms,p.asof_ms,p.created_ms].every(flowTime) ||
@@ -1138,7 +1170,7 @@ function minutes(team) {
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
-        ...sourceMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
+        ...sourceMetrics(team,o),...treasuryMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -2607,7 +2639,7 @@ export function createDesk({time,decision,refresh}) {
     }
     const values=Object.hasOwn(baseKeys,agent) || inputRoles.rss.includes(agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
-      if (['universe','peer','correlations','depth','perp','oi_change','entry_last','entry_count'].includes(key)) continue
+      if (['universe','peer','correlations','treasury','depth','perp','oi_change','entry_last','entry_count'].includes(key)) continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
@@ -2657,7 +2689,8 @@ export function createDesk({time,decision,refresh}) {
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
-    const names={macro:'뉴욕 연은 금리',trades:'Bybit 체결',depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정'}
+    const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',trades:'Bybit 체결',
+      depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
     if (!feeds.length) return
@@ -2667,14 +2700,15 @@ export function createDesk({time,decision,refresh}) {
     const gap=rateDateGap(coverage,data.asof)
     for (const key of feeds) {
       const status=coverage[key]
-      const text=key==='macro' && gap?'적용일 불일치':key==='trades' && status==='READY'?'일부 수신':feedLabels[status]
+      const text=key==='macro' && gap?'적용일 불일치':key==='trades' && status==='READY'?'일부 수신':
+        key==='treasury' && status==='EMPTY'?'이번 달 자료 없음':feedLabels[status]
       const label=add(box,'span',names[key]+' · '+text)
       label.dataset.feed=key
       label.dataset.status=status
     }
     if (gap) {
       const note=add(box,'small','뉴욕 기준 적용일 · EFFR '+gap.effr_date+' / SOFR '+gap.sofr_date+
-        '. 두 적용일이 달라 금리 비교를 보류합니다.')
+        '. 두 적용일이 달라 EFFR와 SOFR 비교를 보류합니다.')
       note.id='team-rate-gap'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
     }
@@ -2691,15 +2725,16 @@ export function createDesk({time,decision,refresh}) {
     else if (feeds.some(k=>!(k==='macro' && gap) && !['READY','EMPTY'].includes(coverage[k])))
       add(box,'small','새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
   }
+  function sourceTime(panel,label,ms) {
+    const line=add(panel,'small',label+' · ')
+    add(line,'time',reportClock(ms+kstOffset)+' KST').dateTime=new Date(ms).toISOString()
+  }
   function snapshotPanel(parent,feed,d,title,timeLabel,ms) {
     const change=feed==='change'
     const panel=add(parent,'div',null,'source-report source-'+(change?'oi-change':feed))
     add(panel,'b','FLOW · Bybit BTCUSDT · '+title)
     add(panel,'small',change?'USDT 무기한 · 직전 분석 #'+d.previous_seq+'와 비교':'USDT 무기한 · 봉 마감 후 단일 시점')
-    function timestamp(label,ms) {
-      const line=add(panel,'small',label+' · ')
-      add(line,'time',reportClock(ms+kstOffset)+' KST').dateTime=new Date(ms).toISOString()
-    }
+    const timestamp=(label,ms)=>sourceTime(panel,label,ms)
     timestamp(timeLabel,ms)
     const stats=add(panel,'dl')
     function row(key,label,unit) {
@@ -2756,6 +2791,29 @@ export function createDesk({time,decision,refresh}) {
     comparison.timestamp('이번 거래소 시각',d.provider_ms)
     add(comparison.panel,'small','연속된 두 5분봉 마감 후의 관측값입니다. '+
       '미결제약정 변화만으로 자금 유입이나 매수·매도 방향을 알 수 없습니다.')
+  }
+  function teamTreasury(parent,team,opinion) {
+    if (opinion.agent!=='NOVA' || opinion.status==='ERROR' || !Object.hasOwn(opinion.metrics,'treasury')) return
+    const {treasury:d}=treasuryMetrics(team,opinion)
+    if (!d) return add(parent,'p','미국 국채 수익률과 저장된 근거를 대조할 수 없습니다.','desk-limit')
+    const panel=add(parent,'div',null,'source-report source-treasury')
+    add(panel,'b','NOVA · 미국 재무부 일별 국채 수익률')
+    add(panel,'small','기준일 · '+d.date+' 뉴욕 기준')
+    const stats=add(panel,'dl')
+    function row(key,label,value) {
+      const cell=add(stats,'div')
+      add(cell,'dt',label)
+      add(cell,'dd',value).dataset.treasury=key
+    }
+    const pct=n=>n.toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:6})+'%'
+    row('two_pct','2년물',pct(d.two_pct))
+    row('ten_pct','10년물',pct(d.ten_pct))
+    row('slope_bps','10년물 − 2년물',(d.slope_bps>0?'+':'')+display(d.slope_bps)+' bp')
+    add(panel,'small',d.slope_bps<0?'장단기 역전 · 2년물 금리가 더 높습니다.':
+      d.slope_bps>0?'10년물 금리가 더 높습니다.':'두 만기의 금리가 같습니다.')
+    sourceTime(panel,'재무부 자료 갱신',d.updated_ms)
+    sourceTime(panel,'서버 수신',d.received_ms)
+    add(panel,'small','장중 실시간 금리와 실제 발표 시각은 확인할 수 없습니다.')
   }
   function teamSources(parent,team,opinion) {
     const {metrics,agent}=opinion
@@ -3334,6 +3392,7 @@ export function createDesk({time,decision,refresh}) {
       teamDepth(item,saved,r)
       teamPerp(item,saved,r)
       teamSources(item,saved,r)
+      teamTreasury(item,saved,r)
       teamPeers(item,r)
       teamCorrelations(item,saved,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],

@@ -46,6 +46,10 @@ def _describe(key, frame):
         return _item(len(value), f"{label} BTCUSDT · 5분 확정봉 {len(value)}개")
     if key in ("news", "rss"):
         return _headlines(key, frame)
+    if key == "treasury":
+        if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
+            return _item(0, "미국 국채 수익률 검증 실패", "UNAVAILABLE")
+        return _item(2, f"미국 재무부 · 2년물·10년물 · 기준일 {value['date']}")
     if key == "oi_change":
         return _item(1, f"Bybit BTCUSDT · 직전 봉 분석 #{value['previous_seq']}의 미결제약정")
     if key == "perp":

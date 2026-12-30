@@ -425,7 +425,7 @@ def _opinions(data, review):
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
-            if "macro" in frame["inputs"] or "macro" in rows["NOVA"]["input_ids"]:
+            if {"macro", "treasury"}.intersection(frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()):
                 from agents.analysis_rates import check_saved
                 check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
@@ -516,6 +516,10 @@ def _question_scope(agent, text):
         yield agent.role.assignment
 
 
+def _fed_question(text):
+    return any(k in text for k in ("금리", "연방기금", "뉴욕연은", "effr", "sofr"))
+
+
 def _ask(data, agent, row, text, review, request):
     """Match topics only. No question, article or generated text becomes a command."""
     def has(*words):
@@ -599,6 +603,12 @@ def _ask(data, agent, row, text, review, request):
             return
     if request and name == request[0]:
         remaining = "·".join(topics) if name == "FLOW" else request[1]
+        if name == "NOVA" and "국채 수익률" in remaining and "treasury" in row["metrics"]:
+            from agents.analysis_yield_curve import explain
+            yield from explain(row, text)
+            remaining = "·".join(k for k in remaining.split("·") if k != "국채 수익률")
+            if not remaining:
+                return
         yield f"이 회차에는 {remaining} 자료가 없어 수치와 방향을 판단할 수 없습니다."
         if name == "FLOW":
             yield "거래소 간 종가 차이와 체결 표본으로 대신 계산할 수 없습니다. 같은 시각의 거래소 원자료가 필요합니다."
@@ -607,11 +617,13 @@ def _ask(data, agent, row, text, review, request):
         else:
             yield "거래소의 공개 체결에는 지갑 정보가 없습니다. 시각과 출처를 검증한 온체인 기록이 필요합니다."
         return
-    if name == "NOVA" and has("금리", "연방기금", "뉴욕연은", "effr", "sofr"):
+    if name == "NOVA" and _fed_question(text):
         if row["verifiable"] and "spread_bps" in row["metrics"]:
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
         elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
+            if "treasury" in row["metrics"]:
+                yield "EFFR와 SOFR의 적용일이 달라 차이를 계산하지 않았습니다."
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
@@ -747,7 +759,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired"} else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "ASK" and name == "MEMORY" and entries.query(text):
@@ -808,7 +820,10 @@ def _reply(data, row, task, text, review, parent, request, history):
         if not request or name != request[0]:
             if parent is not None:
                 parts.extend(_context(row, parent))
-            parts.append(explanation["summary"])
+            # A Treasury curve must never stand in for a missing NY Fed pair.
+            if not (name == "NOVA" and _fed_question(text) and "treasury" in row["metrics"]
+                    and "spread_bps" not in row["metrics"]):
+                parts.append(explanation["summary"])
         before = len(parts)
         parts.extend(_ask(data, agent, row, text, review, request))
         if len(parts) == before and row["verifiable"]:

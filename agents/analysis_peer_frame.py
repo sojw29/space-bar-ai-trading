@@ -220,9 +220,12 @@ def frame(report, *, events=(), policy=None):
             saved = _saved_trades(report, frozen, events)
             if saved is not None:
                 frozen["inputs"]["trades"] = saved
-        for key in ("macro", "trades", "depth", "perp"):
+        for key in ("macro", "treasury", "trades", "depth", "perp"):
             if key == "macro" and type(coverage) is dict and (
                     "rate_gap" in coverage or coverage.get("macro", "READY") != "READY"):
+                continue
+            if key == "treasury" and (type(coverage) is not dict or coverage.get("treasury") != "READY"
+                                      or type(coverage.get("close_ms")) is not int or coverage["close_ms"] != close):
                 continue
             # Never splice two overlapping Bybit pages into a larger sample.
             # Use the first saved sample again for a same-close reconvening.
@@ -259,7 +262,10 @@ def calculate(obs):
         from agents.analysis_research_news import calculate as news
         base = news(obs, base)
     if "macro" in obs["inputs"]:
-        return analysis_rates.annotate_gap(obs, base)
+        base = analysis_rates.annotate_gap(obs, base)
+    if "treasury" in obs["inputs"]:
+        from agents.analysis_yield_curve import calculate as yield_curve
+        return yield_curve(obs, base)
     if "trades" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         base = prints(obs, base)
@@ -273,7 +279,7 @@ def calculate(obs):
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss", "paired"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss", "paired", "treasury"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -292,7 +298,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss", "paired"}:
+    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.
