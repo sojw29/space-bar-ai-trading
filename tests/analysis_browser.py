@@ -1832,11 +1832,21 @@ def check_resolved_forecast(page, app, paths):
         expect(leg).to_contain_text("가격 봉 수집")
     expect(page.locator("#closed-summary")).to_contain_text("이전 검산 기록 · 전체 청산 1건")
     assert f'{trade["net_pnl"]:+,.4f} USDT' in detail.inner_text()
+    groups = page.locator("#closed-summary .exit-groups")
+    page.locator("#closed-summary summary").tap()
+    expect(groups).to_be_visible()
+    expect(groups.locator("li")).to_have_count(1)
+    expect(groups).to_contain_text("보유 기한 도달")
+    expect(groups).to_contain_text("직접 관측")
+    expect(groups).to_contain_text(f'{trade["net_pnl"]:+,.4f} USDT')
+    grouped_text = groups.text_content()
     assert not page.locator("#closed-select").is_visible()
     assert page.locator("#paper-closed").evaluate("e=>e.scrollWidth<=e.clientWidth")
     page.locator('#paper-venue button[data-venue="bybit"]').click()
     expect(detail).to_be_empty()
+    expect(groups).to_have_count(0)
     page.locator('#paper-venue button[data-venue="okx"]').click()
+    expect(groups).to_be_hidden()
     expect(detail).to_contain_text("60분 보유")
     expect(page.locator("#forward-classes .class-result")).to_have_count(3)
     for name,agent in verified["agents"].items():
@@ -1853,6 +1863,8 @@ def check_resolved_forecast(page, app, paths):
     assert page.locator("#report-closed .entry-review").text_content()==entry_review.text_content()
     assert page.locator("#report-closed .exit-review").text_content()==bridge.text_content()
     assert "Bybit" not in page.locator("#report-closed").inner_text()
+    assert page.locator("#report-closed .exit-groups").text_content()==grouped_text
+    print("Full exit attribution on paper and frozen report, cleared on venue change OK")
     expect(page.locator("#report-forward")).to_contain_text("OKX")
     # The paper page is hidden while the report is open. Compare visible
     # cells on each page without relying on hidden-table whitespace.

@@ -1906,6 +1906,24 @@ class ObservationLogTests(unittest.TestCase):
             self.assertGreater(result["totals"]["closed_trades"],8)
             self.assertEqual(result["totals"],attribute(run,signal_regimes(bars))["closed"])
             self.assertEqual(result["with_recovery"],0)
+            # The breakdown covers older positions as well as the eight displayed.
+            clean, = result["by_exit"]
+            self.assertEqual((clean["reason"],clean["recovered"]),("TIME_LIMIT",False))
+            self.assertEqual({k:clean[k] for k in result["totals"]},result["totals"])
+            self.assertEqual(clean["net_losses"],0)
+            # Recover an interior bar of the oldest position only. It must
+            # move its entire round trip to a second, non-overlapping group.
+            saved = receipts.pop(57)
+            partition = _closed_trades(report)
+            self.assertEqual(partition["recent"],result["recent"])
+            self.assertEqual(partition["totals"],result["totals"])
+            direct, recovered = partition["by_exit"]
+            self.assertEqual((direct["recovered"],recovered["recovered"]),(False,True))
+            self.assertEqual(recovered["closed_trades"],1)
+            self.assertEqual(recovered["net_pnl"],run["executions"][1]["realized_pnl"])
+            for k,value in result["totals"].items():
+                self.assertAlmostEqual(direct[k]+recovered[k],value)
+            receipts[57] = saved
             exits = [e["timestamp_ms"] for e in run["executions"]
                      if e["status"]=="FILLED" and e["fill"]["side"]=="SELL"]
             self.assertEqual([r["exit_ms"] for r in result["recent"]],exits[::-1][:8])
@@ -1927,11 +1945,15 @@ class ObservationLogTests(unittest.TestCase):
     def test_recovered_round_trip_marks_gaps_even_if_both_fills_were_direct(self):
         first = self.step(1)
         self.assertEqual(first["closed"]["recent"],[])
+        self.assertEqual(first["closed"]["by_exit"],[])
         self.assertGreater(first["costs"]["total"],0)
         self.assertEqual(first["closed"]["totals"]["fees"],0)
         book = self.step(13)
         trade, = book["closed"]["recent"]
         self.assertEqual(book["closed"]["with_recovery"],1)
+        group, = book["closed"]["by_exit"]
+        self.assertEqual((group["reason"],group["recovered"],group["closed_trades"]),("TIME_LIMIT",True,1))
+        self.assertEqual(group["net_losses"],int(trade["net_pnl"]<0))
         self.assertEqual((trade["recovered_bars"],trade["held_bars"],trade["rejected_exits"]),(11,12,0))
         self.assertEqual(trade["entry_ms"],first["entry"]["open_ms"])
         self.assertEqual(trade["exit_ms"],book["recent"][0]["open_ms"])
@@ -2023,6 +2045,12 @@ class ObservationLogTests(unittest.TestCase):
         self.assertGreater(trade["gross_pnl"],0)
         self.assertGreater(trade["net_pnl"],0)
         self.assertEqual(last["closed"]["totals"]["wins_erased_by_costs"],0)
+        self.assertEqual(second["closed"]["by_exit"],[])
+        group, = last["closed"]["by_exit"]
+        self.assertEqual((group["reason"],group["recovered"]),("DAILY_STOP",False))
+        self.assertEqual((group["closed_trades"],group["net_wins"],group["net_losses"]),(1,1,0))
+        self.assertEqual(group["net_pnl"],trade["net_pnl"])
+        self.assertAlmostEqual(group["net_pnl"],last["costs"]["realized"])
 
     def test_pending_exit_requires_matching_mark_and_original_intent(self):
         from agents.analysis_observers import _exit_review

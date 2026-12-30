@@ -1865,9 +1865,27 @@ const money=v=>(v>0?'+':'')+number(v,4)
 const tradeCosts=t=>t.fees+t.spread_cost+t.slippage_cost
 const selectedExit=new Map()
 
+function exitBreakdown(closed) {
+  const groups=closed.by_exit
+  if (!groups?.length) return ''
+  const rows=groups.map(row=>{
+    const flat=row.closed_trades-row.net_wins-row.net_losses
+    const label=row.recovered?'복구 봉 포함':'직접 관측'
+    const costHits=row.wins_erased_by_costs?' · 비용 반영 후 이익 소멸 '+count(row.wins_erased_by_costs)+'건':''
+    return '<li><div><b>'+paperReason[row.reason]+'</b><span>'+label+'</span></div>'+
+      '<div><span>'+count(row.closed_trades)+'건 · 이익 '+count(row.net_wins)+' · 손실 '+count(row.net_losses)+
+      (flat?' · 보합 '+count(flat):'')+'</span><strong class="'+tone(row.net_pnl)+'">'+money(row.net_pnl)+' USDT</strong></div>'+
+      '<small>비용 전 '+money(row.gross_pnl)+' · 왕복 비용 '+number(tradeCosts(row),4)+costHits+'</small></li>'
+  })
+  return '<ul class="exit-groups">'+rows.join('')+'</ul>'+
+    '<p class="exit-guide">진입 판단부터 청산까지 보충한 봉이 하나라도 있으면 따로 묶습니다. '+
+    '손익은 수수료·스프레드·슬리피지를 뺀 값입니다. 청산 사유만으로 손익의 원인을 단정할 수 없습니다.</p>'
+}
+
 function closedTrades(closed,current,forecasts) {
   const select=$('closed-select'), summary=$('closed-summary'), detail=$('closed-detail')
   const rows=closed?.recent||[], total=closed?.totals
+  const expanded=summary.querySelector('details[open]')?.dataset.venue===selectedBook
   const tz=$('zone').textContent
   select.onchange=null
   select.replaceChildren()
@@ -1883,6 +1901,13 @@ function closedTrades(closed,current,forecasts) {
   summary.innerHTML='<p>'+prefix+'전체 청산 '+count(total.closed_trades)+'건 · 복구 봉 포함 '+count(closed.with_recovery)+'건 · USDT</p>'+
     stats([['비용 전 손익',money(total.gross_pnl)],['왕복 비용',number(tradeCosts(total),4)],
       ['실현 손익',money(total.net_pnl)],['비용으로 이익 소멸',count(total.wins_erased_by_costs)+'건']])
+  if (closed.by_exit?.length) {
+    const breakdown=document.createElement('details')
+    breakdown.open=expanded
+    breakdown.dataset.venue=selectedBook
+    breakdown.innerHTML='<summary>전체 기간 · 청산 사유별 손익</summary>'+exitBreakdown(closed)
+    summary.append(breakdown)
+  }
   select.add(new Option('가장 최근 청산',''))
   for (const item of rows) select.add(new Option(time(item.exit_ms)+' '+tz,String(item.exit_ms)))
   function show(stamp) {
@@ -1919,7 +1944,7 @@ function reportClosedTrades(observations) {
     lines.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(view.close_ms)+' '+$('zone').textContent+' 마감</b><br>'+
       '청산 '+count(t.closed_trades)+'건 · 복구 봉 포함 '+count(trades.with_recovery)+'건 · 비용 전 손익 '+money(t.gross_pnl)+
       ' · 왕복 비용 '+number(tradeCosts(t),4)+' · 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
-      '<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest,view.forecasts)+'</article>')
+      exitBreakdown(trades)+'<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest,view.forecasts)+'</article>')
   }
   return lines.length?'<div id="report-closed"><h3>모의 원장 · 청산 손익</h3>'+lines.join('')+
     '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다. 수집 시각은 해당 봉의 마감 후이며 실제 체결 가능성을 입증하지 않습니다.</p></div>':''

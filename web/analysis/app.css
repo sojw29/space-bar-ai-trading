@@ -298,6 +298,15 @@ summary.story-heading>small:after{content:"";display:inline-block;width:6px;heig
 #paper-ledger p:not(.paper-decision){margin-top:10px}
 #paper-closed,#paper-trades,#paper-levels,#delayed,#forward,#proposal-review{grid-column:1/-1}
 #paper-closed .row{flex-wrap:wrap;gap:10px}
+#closed-summary details{margin-top:12px}
+#closed-summary summary{padding:12px 0;color:#274ba3;font-size:14px;cursor:pointer}
+.exit-groups{list-style:none;margin:0;padding:0;font-size:14px;font-variant-numeric:tabular-nums}
+.exit-groups li{border-top:1px solid var(--border);padding:10px 0;break-inside:avoid}
+.exit-groups li>div{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 10px}
+.exit-groups li>div+div{margin:4px 0;font-size:13px}
+.exit-groups li>div:first-child span,.exit-groups small,.exit-guide,#sheet .exit-guide{font-size:12px;color:#465670}
+.exit-groups strong{margin-left:auto}
+.exit-guide{line-height:1.6;word-break:keep-all}
 #closed-detail article{margin-top:14px;padding:16px;border:1px solid var(--border);border-radius:12px;background:#f9fbff}
 #closed-detail strong{font-variant-numeric:tabular-nums}
 .trade-legs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:14px 0}
