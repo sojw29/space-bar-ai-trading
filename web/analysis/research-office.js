@@ -130,19 +130,22 @@ function monitor(scene,workOnly) {
     if (reviewing) text('검산 제외 '+count('EXCLUDED')+'명','#cf9ff3',48,478)
     map.needsUpdate=true
   }
-  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt})=>{
+  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering})=>{
+    const assigned=answering?.includes(speaker)
+    const compact=assigned && (work || receipt)
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
     text('기록 · '+phaseLabel[phase]+'   /   '+recordRole+' · '+speakerState,'#9bbde2',42,46)
-    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',72,122)
-    text(citation,'#ffdcad',43,180)
-    if (work) text(work,'#ffe394',37,225)
-    else if (receipt) text('저장된 개인 답변 #'+receipt,'#b7d5ff',37,225)
+    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',compact?58:72,compact?111:122)
+    text(citation,'#ffdcad',compact?38:43,compact?157:180)
+    if (work) text(work,'#ffe394',37,compact?201:225)
+    else if (receipt) text('저장된 개인 답변 #'+receipt,'#b7d5ff',37,compact?201:225)
+    if (assigned) text(speaker+' · 답변 담당','#ffb7e0',36,compact?244:225)
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
       for(const [i,v] of closes.entries()) {
-        const y=lo===hi?265:325-(work || receipt?80:118)*(v-lo)/(hi-lo)
+        const y=lo===hi?265:325-(compact?60:work || receipt || assigned?80:118)*(v-lo)/(hi-lo)
         line.lineTo(24+i*720/44,y)
       }
       ctx.strokeStyle='#7bbcff'
@@ -174,8 +177,9 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   root.append(canvas)
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
+  const markerPosition=new THREE.Matrix4()
   let fence=null
-  let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights
+  let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
   let visible=!window.IntersectionObserver
@@ -285,6 +289,17 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       last=now
       const poses=new Map()
       for (const name of people.keys()) poses.set(name,pose(name,progress,{reverse:delta<0}))
+      // Follow the role, not the selected speaker or a fixed desk. A dot
+      // denotes assignment only and never changes gaze, travel or activity.
+      if (markers) {
+        markers.count=current.answering?.length || 0
+        markers.visible=markers.count>0
+        for (let i=0;i<markers.count;i++) {
+          const p=poses.get(current.answering[i])
+          markers.setMatrixAt(i,markerPosition.makeTranslation(p.x,2.32-.16*p.seated,p.z))
+        }
+        if (markers.visible) markers.instanceMatrix.needsUpdate=true
+      }
       for (const [name,{person,ring,yaw}] of people) {
         const p=poses.get(name), selected=speaker===name
         // A selected document is not evidence of anyone addressing the room.
@@ -314,6 +329,13 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     structure(scene)
     lights=deskLights(scene)
     paint=monitor(scene,workOnly)
+    if (!workOnly) {
+      markers=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),
+        new THREE.MeshBasicMaterial({color:0xff91d1}),stations.length)
+      markers.frustumCulled=false
+      markers.visible=false
+      scene.add(markers)
+    }
     const shape=new THREE.RingGeometry(.51,.59,36)
     for(const [i,{name}] of stations.entries()) {
       const person=createAvatar(THREE,palette[i])
@@ -354,11 +376,14 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         }
         validateRoster(frame.agents.map(a=>a.agent))
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
+        if (frame.answering!==undefined && (!Array.isArray(frame.answering) ||
+            frame.answering.length>people.size || frame.answering.some(name=>!people.has(name)) ||
+            new Set(frame.answering).size!==frame.answering.length)) throw Error()
         // A receipt is only a saved sequence after this publication.
         if (frame.receipt!=null && (!Number.isSafeInteger(frame.receipt) || frame.receipt<=frame.seq)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt']
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt','answering']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
         if (!repaint && !relight) return

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from agents import analysis_team_store as journal
+from agents import analysis_team_dialogue as dialogue, analysis_team_session as session, analysis_team_store as journal
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
 from agents.analysis_app import handler
 from agents.analysis_peer_frame import calculate, first_round, frame
@@ -331,6 +331,167 @@ class TeamWatchTests(TestCase):
         self.assertNotIn("activity", self.request(200))
         self.assertEqual(self.store.read(self.cookie, self.owner), original)
         self.assertEqual(desk.handle(self.cookie, review, lambda: data)["version"], 2)
+
+    def answer_round(self):
+        data = report(candles())
+        self.now = datetime.fromisoformat(data["asof"]).timestamp()
+        desk = self.scheduler.desk
+        body = dict(action="research", owner=self.owner, expected=0, request_id="a"*32,
+                    source="BYBIT", close_ms=data["market"]["close_ms"], agent="ALL")
+        with patch("agents.analysis_peer_frame.team.isolated", calculate):
+            desk.handle(self.cookie, body, lambda: data)
+        consult = dict(body, action="consult", agent="MEMORY", expected=1, request_id="b"*32,
+                       question="회의 결과는?")
+        ask = dict(action="brief", owner=self.owner, expected=1, request_id="c"*32, task="ASK",
+                   round_seq=1, reply_seq=0, agent="MEMORY", question="저장된 근거를 알려줘")
+        return desk, consult, ask
+
+    def test_overlapping_replies_and_verify_do_not_compete_with_an_emergency_stop(self):
+        desk, consult, ask = self.answer_round()
+        verify = dict(ask, request_id="d"*32, task="VERIFY", agent="CHART")
+        counter = dict(ask, request_id="e"*32, task="COUNTER", agent="CONTROL")
+        original = self.store.read(self.cookie, self.owner)
+        prior = self.request(200)
+        offline = Mock(side_effect=AssertionError("no price request"))
+        gates = {k: (Event(), Event()) for k in ("VERIFY", "CONSULT", "ASK", "COUNTER")}
+        answer, replies = session._answer, dialogue.replies
+
+        def wait(task):
+            entered, release = gates[task]
+            entered.set()
+            if not release.wait(15):
+                raise TimeoutError
+
+        def verify_chart(obs):
+            wait("VERIFY")
+            return calculate(obs)
+
+        def consult_memory(*args, **kwargs):
+            wait("CONSULT")
+            return answer(*args, **kwargs)
+
+        def respond(original, agent, task, *args, **kwargs):
+            if task != "VERIFY":
+                wait(task)
+            if task == "ASK":
+                raise RuntimeError("private failure")
+            return replies(original, agent, task, *args, **kwargs)
+
+        with patch("agents.analysis_peer_frame.team.isolated", verify_chart), \
+                patch.object(dialogue, "replies", respond), patch.object(session, "_answer", consult_memory), \
+                ThreadPoolExecutor(4) as pool:
+            verification = pool.submit(desk.handle, self.cookie, verify, offline)
+            try:
+                self.assertTrue(gates["VERIFY"][0].wait(5))
+                first = self.request(200)
+                self.assertNotIn("answering", first)
+                self.assertEqual(first["activity"]["roles"]["CHART"], "RUNNING")
+                self.assertEqual(first["activity"]["roles"]["MEMORY"], "UNASSIGNED")
+                direct, failed, group = [pool.submit(desk.handle, self.cookie, job, offline)
+                                         for job in (consult, ask, counter)]
+                for started, _ in gates.values():
+                    self.assertTrue(started.wait(5))
+                expected = ["SHIELD", "DEVIL", "EXECUTOR", "AUDITOR", "MEMORY"]
+                self.assertEqual(self.request(200), dict(first, answering=expected))
+                gates["ASK"][1].set()
+                with self.assertRaisesRegex(RuntimeError, "private failure"):
+                    failed.result(timeout=5)
+                # The other MEMORY job still owns its own count.
+                self.assertEqual(self.request(200), dict(first, answering=expected))
+                self.assertEqual(self.store.read(self.cookie, self.owner), original)
+                stop = dict(action="risk_stop", owner=self.owner, expected=1, request_id="f"*32)
+                self.assertTrue(desk.handle(self.cookie, stop, offline)["risk"]["halted"])
+                self.assertEqual(self.request(200), dict(prior, version=2))
+            finally:
+                for _, release in gates.values():
+                    release.set()
+            for job in (verification, direct, group):
+                with self.assertRaisesRegex(OverflowError, "TEAM_VERSION_CONFLICT"):
+                    job.result(timeout=10)
+        offline.assert_not_called()
+        self.assertFalse(desk.activity._answers)
+        saved = self.store.read(self.cookie, self.owner)
+        self.assertEqual(saved[:-1], original)
+        self.assertEqual(saved[-1]["kind"], "RISK_STOP")
+
+    def test_answering_is_scoped_to_one_authenticated_session_and_owner(self):
+        desk, consult, _ = self.answer_round()
+        # Align both trial sessions after answer_round advanced the clock.
+        _, active = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.cookie = active.split(";")[0]
+        other, header = self.accounts.handle({"action": "create"}, "", None)
+        cookie = header.split(";")[0]
+        self.store.append(cookie, other["id"], expected=0, kind="MEETING_OPEN", request_id="1"*32, data={})
+        first = self.request(200)
+        entered, release = Event(), Event()
+        answer = session._answer
+
+        def held(*args, **kwargs):
+            entered.set()
+            if not release.wait(15):
+                raise TimeoutError
+            return answer(*args, **kwargs)
+
+        with patch.object(session, "_answer", held), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(desk.handle, self.cookie, consult, None)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.request(200), dict(first, answering=["MEMORY"]))
+                self.request(403, cookie=cookie)
+                other_watch = dict(self.body, owner=other["id"])
+                self.assertEqual(self.request(200, cookie=cookie, body=other_watch), dict(first, owner=other["id"]))
+                # Same owner, version, issue time and expiration, different login.
+                _, renewed = self.accounts.handle(dict(action="login", code=self.code), "", None)
+                self.request(403)
+                self.cookie = renewed.split(";")[0]
+                self.assertEqual(self.request(200), first)
+            finally:
+                release.set()
+            with self.assertRaises(PermissionError):
+                pending.result(timeout=10)
+        self.assertFalse(desk.activity._answers)
+        self.assertEqual(len(self.store.read(self.cookie, self.owner)), 1)
+
+    def test_answering_starts_after_validation_and_ends_before_commit_and_retry(self):
+        desk, consult, ask = self.answer_round()
+        before = self.request(200)
+        first = dict(ask, agent="ORG", task="GAPS")
+        second = dict(ask, expected=2, request_id="d"*32, agent="CONTROL", task="CONDITIONS")
+        replies, append = dialogue.replies, self.store.append
+
+        def respond(original, agent, *args, **kwargs):
+            names = list(ROLES) if agent == "ORG" else ["SHIELD", "DEVIL", "EXECUTOR", "AUDITOR"]
+            head = self.request(200)
+            self.assertEqual(head, dict(before, version=1 if agent == "ORG" else 2, answering=names))
+            head["answering"].clear()
+            self.assertEqual(self.request(200)["answering"], names)
+            return replies(original, agent, *args, **kwargs)
+
+        def commit(*args, **kwargs):
+            self.assertNotIn("answering", self.request(200))
+            return append(*args, **kwargs)
+
+        with patch.object(dialogue, "replies", respond), patch.object(self.store, "append", commit):
+            for body in (first, second):
+                result = desk.handle(self.cookie, body, None)
+                self.assertNotIn("answering", result)
+                self.assertNotIn("answering", self.request(200))
+        with patch.object(desk.activity, "answering", side_effect=AssertionError("not a new answer job")):
+            self.assertEqual(desk.handle(self.cookie, first, None)["version"], 3)
+            with self.assertRaises(OverflowError):
+                desk.handle(self.cookie, consult, None)
+            for invalid in (dict(ask, round_seq=2), dict(ask, reply_seq=2), dict(ask, agent="UNKNOWN"),
+                            dict(ask, question=self.owner), dict(consult, close_ms=consult["close_ms"]+1)):
+                with self.assertRaises(ValueError):
+                    desk.handle(self.cookie, dict(invalid, expected=3, request_id="e"*32), None)
+            pause = dict(consult, expected=3, request_id="f"*32, agent="ALL", action="pause")
+            del pause["question"]
+            desk.handle(self.cookie, pause, None)
+            for request in (consult, ask):
+                with self.assertRaisesRegex(ValueError, "RESEARCH_PAUSED"):
+                    desk.handle(self.cookie, dict(request, expected=4, request_id="0"*32), None)
+        self.assertNotIn("answering", self.request(200))
+        self.assertTrue(all("answering" not in e["data"] for e in self.store.read(self.cookie, self.owner)))
 
     def test_live_watch_does_not_hold_a_writer_or_outlive_an_emergency_stop(self):
         desk = self.scheduler.desk

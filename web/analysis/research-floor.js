@@ -26,6 +26,19 @@ const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
 export const workLabels=Object.freeze({WAITING:'대기',RUNNING:'분석 중',RETURNED:'계산 종료',ERROR:'계산 오류'})
 const reviewLabels=Object.freeze({...workLabels,RUNNING:'검산 중',EXCLUDED:'검산 제외'})
 const verifyLabels=Object.freeze({...workLabels,RUNNING:'재계산 중',UNAVAILABLE:'비교 불가',UNASSIGNED:'대상 아님'})
+const noAnswers=Object.freeze([])
+// Only a canonical subset is needed for the assignment overlay. It has no
+// relationship to the recording's turn order, round, votes or saved replies.
+export function answerRoles(names) {
+  if (!Array.isArray(names) || !names.length || names.length>roles.length) return noAnswers
+  let previous=-1
+  for (const name of names) {
+    const index=roles.indexOf(name)
+    if (index<=previous) return noAnswers
+    previous=index
+  }
+  return Object.freeze([...names])
+}
 export function workState(info) {
   if (!info || !['research','revise','review','verify'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
       !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles || Array.isArray(info.roles) ||
@@ -273,7 +286,12 @@ function graphics(parent,listen,live,move) {
       if (frame.verifying) add(work,'span',null,frame.workClose+' 마감 · 열어 둔 기록은 분석 #'+frame.seq)
       add(work,'span',null,'책상 표시')
       for (const [code,label] of Object.entries(frame.verifying?verifyLabels:frame.reviewing?reviewLabels:workLabels))
-        add(work,'span',null,label).dataset.work=code
+        add(work,'span',null,code==='UNASSIGNED' && frame.answering?.length?'재계산 대상 아님':label).dataset.work=code
+    }
+    if (frame.answering?.length) {
+      const selected=frame.answering.includes(frame.speaker)
+      add(caption,'small','research-answering',(selected?frame.speaker+' · 답변 담당 · ':'')+
+        '분홍 점은 현재 답변을 맡은 '+frame.answering.length+'명을 나타냅니다.')
     }
     try {viewer.update(frame)} catch {close(true)}
   }
@@ -460,12 +478,18 @@ export function createResearchFloor(root,options={}) {
     const phaseLabel=add(summary,'span','floor-phase',phases[scene.phase])
     const body=add(panel,'div','floor-body')
     const controller=new AbortController()
-    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork,setReceipts,
+    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork,setReceipts,setAnswering,
       follow(){return live() && follow?.checked?{graphics:office?.enabled===true}:null}}
     current=active
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
     let work=null, syncWork=null, follow=null
     let receipts=Object.freeze({}), syncReceipts=null
+    let answering=noAnswers, syncAnswering=null
+    function setAnswering(next) {
+      if (answering.length===next.length && answering.every((name,i)=>name===next[i])) return
+      answering=next
+      if (live()) syncAnswering?.()
+    }
     function setReceipts(next) {
       if (roles.every(name=>receipts[name]===next[name])) return
       receipts=next
@@ -478,6 +502,7 @@ export function createResearchFloor(root,options={}) {
     }
     const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
     function replace(next,records,revision,links) {
+      if (revision!==version) setAnswering(noAnswers)
       // A journal append (e.g. a separate briefing) may leave the entire
       // verified scene untouched. Keep the selected turn, timer and camera.
       if (JSON.stringify(scene)===JSON.stringify(next) && JSON.stringify(team)===JSON.stringify(records)) {
@@ -511,7 +536,8 @@ export function createResearchFloor(root,options={}) {
       controls?.abort()
       controls=null
       refresh=null
-      syncWork=syncReceipts=null
+      syncWork=syncReceipts=syncAnswering=null
+      answering=noAnswers
       body.replaceChildren()
       if (visible) {
         visible=false
@@ -557,6 +583,9 @@ export function createResearchFloor(root,options={}) {
       const workLabel=add(body,'small','floor-work')
       workLabel.setAttribute('role','status')
       workLabel.setAttribute('aria-atomic','true')
+      const answerLabel=add(body,'small','floor-answering')
+      answerLabel.setAttribute('role','status')
+      answerLabel.setAttribute('aria-atomic','true')
       if (canRender) office=graphics(body,listen,live,move)
       else add(body,'small','floor-text-only','이 서버에서는 3D 없이 발언을 선택하고 기록을 재생할 수 있습니다.')
       const position=add(body,'label','floor-position')
@@ -591,6 +620,7 @@ export function createResearchFloor(root,options={}) {
       const seatVotes=buttons.map(button=>add(button,'small'))
       const seatRoles=buttons.map(button=>add(button,'em'))
       const seatWork=buttons.map(button=>add(button,'span'))
+      const assignments=buttons.map(button=>add(button,'strong'))
       const labels=buttons.map(button=>add(button,'b'))
       let selectedFrame, receiptButton
       function showReceipt(name) {
@@ -609,16 +639,20 @@ export function createResearchFloor(root,options={}) {
           if (event.isTrusted && selected()) options.onReceipt?.(name,seq,selected)
         }
       }
-      function publish(receiptOnly=false) {
+      function workerLabel(i) {
+        const code=work.codes[i]
+        return code==='UNASSIGNED' && answering.includes(roles[i])?'재계산 대상 아님':work.labels[code]
+      }
+      function publish(overlayOnly=false) {
         if (!selectedFrame) return
         const name=selectedFrame.speaker
         showReceipt(name)
-        const label=work?'저장 전 · '+work.title+' · '+name+' '+work.labels[work.codes[roles.indexOf(name)]]:''
+        const label=work?'저장 전 · '+work.title+' · '+name+' '+workerLabel(roles.indexOf(name)):''
         const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing,
           verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
-        // Graphics need only the sequence. A saved answer is never a floor turn.
-        office?.update(Object.freeze({...frame,receipt:work?null:receipts[name] || null}))
-        if (!receiptOnly && live()) notify(frame)
+        // Neither a saved answer nor a pending assignment is a floor turn.
+        office?.update(Object.freeze({...frame,answering,receipt:work?null:receipts[name] || null}))
+        if (!overlayOnly && live()) notify(frame)
       }
       syncReceipts=()=>{
         receiptHint.hidden=!Object.keys(receipts).length
@@ -633,16 +667,34 @@ export function createResearchFloor(root,options={}) {
       }
       syncReceipts()
       // Never reselect a turn, change focus or restart playback on a status poll.
-      syncWork=()=>{
-        workLabel.hidden=!work
-        workLabel.textContent=work?.text || ''
-        if (work?.verifying) workLabel.textContent+='\n열어 둔 기록 · 분석 #'+scene.seq
+      function showWorkers() {
         for (const [i,button] of buttons.entries()) {
           if (work) button.dataset.work=work.codes[i]
           else delete button.dataset.work
           seatWork[i].hidden=!work
-          seatWork[i].textContent=work?(work.verifying?'업무 · ':'저장 전 · ')+work.labels[work.codes[i]]:''
+          seatWork[i].textContent=work?(work.verifying?'업무 · ':'저장 전 · ')+workerLabel(i):''
         }
+      }
+      syncAnswering=()=>{
+        answerLabel.hidden=!answering.length
+        answerLabel.textContent=answering.length?'답변 담당 · '+answering.join(' · ')+
+          '\n다른 회차의 요청도 포함합니다. 담당자별 처리 순서는 표시하지 않습니다.':''
+        for (const [i,button] of buttons.entries()) {
+          const assigned=answering.includes(roles[i])
+          if (assigned) button.dataset.answering='true'
+          else delete button.dataset.answering
+          assignments[i].hidden=!assigned
+          assignments[i].textContent=assigned?'답변 담당':''
+        }
+        if (work?.verifying) showWorkers()
+        publish(true)
+      }
+      syncAnswering()
+      syncWork=()=>{
+        workLabel.hidden=!work
+        workLabel.textContent=work?.text || ''
+        if (work?.verifying) workLabel.textContent+='\n열어 둔 기록 · 분석 #'+scene.seq
+        showWorkers()
         publish()
       }
       syncWork()
@@ -834,6 +886,8 @@ export function createResearchFloor(root,options={}) {
   }
   return {show,showWork,clear,receipts(team,version,numbers){
     if (current?.scene && current.team===team && current.version===version) current.setReceipts(numbers)
+  },answering(names){
+    if (current?.scene) current.setAnswering(answerRoles(names))
   },activity(info){
     if (current?.scene) current.setWork(workState(info))
     else if (current) showWork(info,current.canRender)

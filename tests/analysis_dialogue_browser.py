@@ -4,18 +4,103 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_team_answers import replies
 from agents.paper_room_advisors import TRAIN_BARS
 from analysis_research_browser import hold_workers
 from test_paper_room_advisors import history
 
 
+def concurrent_stop(browser, base, mobile):
+    """One authenticated session, two concurrent requests, one successful stop."""
+    width = 320 if mobile else 1320
+    page = browser.new_page(viewport=dict(width=width, height=688 if mobile else 880),
+                            has_touch=True, is_mobile=mobile)
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    q = page.locator
+    gate = Event()
+
+    def hold(*args, **kwargs):
+        if args[1] == "MEMORY" and not gate.wait(18):
+            raise TimeoutError()
+        return replies(*args, **kwargs)
+
+    def response(action, task=None):
+        return page.expect_response(lambda r: r.url == base+"/api/desk" and
+                                    r.request.post_data_json["action"] == action and
+                                    (not task or r.request.post_data_json.get("task") == task), timeout=32000)
+
+    try:
+        page.goto(base+"/dashboard")
+        q("#profile").tap()
+        page.get_by_text("체험 계정 생성", exact=True).tap()
+        expect(q("#new-code")).to_be_visible()
+        q("#close-account").tap()
+        opener = q("#ballots [data-inspect=COMMANDER]")
+        opener.tap()
+        q("#desk-tabs [value=team]").tap()
+        with response("research") as start:
+            q("#desk-research").tap()
+        view = start.value.json()
+        assert view["version"] == 1 and not view["risk"]["halted"]
+        q("#research-floor > summary").tap()
+        turn = q("#floor-turn").text_content()
+        q("#brief-open").tap()
+        q("#brief-agent").select_option("MEMORY")
+        q("#brief-task").select_option("ASK")
+        q("#brief-question").fill("과거 유사 사례를 확인해줘.")
+        # Use the same authenticated API for the second client. The server
+        # runs both implementations, delaying only the compute boundaries.
+        other = dict(action="brief", agent="CHART", expected=1, owner=view["owner"],
+                     request_id="a"*32, task="VERIFY", question="원래 근거를 재계산해줘.",
+                     round_seq=view["team"]["seq"], reply_seq=0)
+        with response("brief","ASK") as reply, response("brief","VERIFY") as check:
+            with patch("agents.analysis_team_dialogue.replies", new=hold), hold_workers():
+                try:
+                    page.evaluate("""body => { fetch('/api/desk',{method:'POST',
+                        headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}) }""", other)
+                    q("#brief-send").tap()
+                    expect(q("#team-answering")).to_contain_text("MEMORY", timeout=8000)
+                    expect(q("#work-roles [data-agent=CHART]")).to_contain_text("재계산 중", timeout=8000)
+                    expect(q("#floor-agents [data-answering]")).to_have_count(1)
+                    seat = q("#floor-agents [data-agent=MEMORY]")
+                    expect(seat).to_have_attribute("data-answering","true")
+                    expect(seat).to_contain_text("재계산 대상 아님")
+                    expect(q("#floor-turn")).to_have_text(turn)
+                    expect(q("#risk-stop")).to_be_enabled()
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    with response("risk_stop") as stop:
+                        q("#risk-stop").tap()
+                    saved = stop.value.json()
+                    assert saved["risk"]["halted"] and saved["version"] == 2
+                    assert saved["dialogue"] == view["dialogue"] and saved["paper"] == view["paper"]
+                    expect(q("#team-work")).to_be_hidden()
+                    expect(q("#team-answering")).to_be_empty()
+                    expect(q("#floor-agents [data-answering]")).to_have_count(0)
+                finally:
+                    gate.set()
+        assert check.value.status == reply.value.status == 409
+        expect(q("#desk-notice")).to_contain_text("긴급 정지")
+        page.reload()
+        opener.tap()
+        q("#desk-tabs [value=team]").tap()
+        expect(q("#risk-resume")).to_be_visible()
+        expect(q("#team-answering")).to_be_empty()
+        assert not errors, errors
+        print(width,"VERIFY + independent MEMORY answer, emergency stop, two conflicts and reload OK",flush=True)
+    finally:
+        page.close()
+
+
 def exercise(browser, base, mobile):
+    concurrent_stop(browser, base, mobile)
     page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
                             has_touch=True, is_mobile=mobile)
     errors = []

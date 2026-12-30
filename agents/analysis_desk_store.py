@@ -3,6 +3,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 from http.cookies import CookieError
+import json
 import re
 import sqlite3
 from threading import Lock
@@ -16,6 +17,7 @@ from agents import analysis_risk_policy as risk
 from agents import analysis_team_dialogue as dialogue
 from agents import analysis_team_instructions as instructions
 from agents import analysis_trade_review as trades
+from agents.analysis_accounts import digest
 from agents.analysis_desk_evidence import NAMES, discussion, run
 from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
@@ -257,13 +259,15 @@ class DeskStore:
         owner, *window = self._session(cookie)
         if body.get("owner", owner) != owner:
             raise PermissionError()
+        # An old job cannot follow an owner across a logout or login change,
+        # even if the account, version and expiry second are unchanged.
+        scope = None
+        if body["action"] in ("watch", "brief", "consult"):
+            session = self.accounts.session(cookie)
+            scope = digest("answering-v1:" + session)
         if body["action"] == "watch":
             head = self.journal.watch(cookie, owner)
-            # Only a matching authenticated journal can observe a running
-            # calculation. No opinions or journal writes are part of this hint.
-            activity = self.activity.snapshot(owner, head["version"])
-            if activity is not None:
-                head["activity"] = activity
+            head.update(self.activity.hints(owner, head["version"], scope))
             return dict(owner=owner, paper_only=True, orders_enabled=False, **head)
         if body["action"] in EXPORTS:
             # Limit full-journal scans without occupying the research worker,
@@ -306,6 +310,9 @@ class DeskStore:
                         owner=owner, version=len(events), paper_only=True, orders_enabled=False)
         diagnostics = {}
         if body["action"] != "view" and not _retry(body, events):
+            if body["action"] == "consult" or body["action"] == "brief" and body["task"] != "VERIFY":
+                # Reject a copied private identifier before any temporary hint.
+                self.journal._check_private(owner, cookie, session, json.dumps(body["question"], ensure_ascii=False))
             # A pause, question about a saved opinion, or closure must work
             # during an upstream outage. No new evidence is accepted here.
             check = None
@@ -327,7 +334,7 @@ class DeskStore:
                     diagnostics["audit_queue"] = plan.counts()
                 check = audit.validate_commit
             elif body["action"] == "brief":
-                data = dialogue.prepare(body, events, activity=self.activity)
+                data = dialogue.prepare(body, events, activity=self.activity, scope=scope)
             elif body["action"] in personal.ACTIONS:
                 book = personal.Personal(events)
                 data = book.prepare(body, events, snapshot, int(self.accounts.clock()*1000), self.history)
@@ -340,7 +347,7 @@ class DeskStore:
                 with self.activity.track(owner, body):
                     data = research(body, snapshot, events)
             elif body["action"] in RECORDED:
-                data = research(body, snapshot, events)
+                data = research(body, snapshot, events, activity=self.activity, scope=scope)
             else:
                 data = _analyze(body, snapshot, _active(events))
                 if body["action"] == "submit":

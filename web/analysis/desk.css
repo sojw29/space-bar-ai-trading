@@ -41,6 +41,7 @@
 #team-sync-status{flex:1;min-width:0;font-variant-numeric:tabular-nums}
 #research-desk #team-sync[data-pending] small{color:#ffce87}
 #research-desk #team-sync-check{font-size:13px;flex:none}
+#research-desk #team-answering:not([hidden]){margin:8px 0;padding:9px 12px;border-left:3px solid #52d4c7;background:#102d37;color:#a7f3e8;line-height:1.65;font-size:13px;word-break:keep-all;overflow-wrap:anywhere}
 #team-work{margin:10px 0;padding:12px;background:#14253b;border:1px solid #365576;border-radius:12px;font-size:13px;word-break:keep-all}
 #work-title{display:block;text-wrap:balance}
 #team-work small{display:block}

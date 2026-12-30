@@ -1,8 +1,10 @@
 """Transient worker states for an authenticated, same-version desk watch.
 
 First rounds, committee reviews and assigned recalculations publish activity.
+Reply recipients are counted separately from the calculation worker slot.
 No worker observations, answers, request IDs or credentials are retained.
 """
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock, get_ident
@@ -17,6 +19,28 @@ class Activity:
     def __init__(self):
         self._lock = Lock()
         self._active = {}
+        self._answers = {}
+
+    @contextmanager
+    def answering(self, body, names, scope=None):
+        """Recipients of validated answer jobs, not individual worker states."""
+        version = body["expected"]
+        assigned = frozenset(names)
+        if (type(version) is not int or version < 1 or not assigned or not assigned <= ROLES.keys()
+                or not (body["action"] == "consult" or body["action"] == "brief"
+                        and body["task"] in ("ASK", "COUNTER", "GAPS", "CONDITIONS"))):
+            raise ValueError("DESK_REQUEST_INVALID")
+        key = body["owner"], version, scope
+        with self._lock:
+            counts = self._answers.setdefault(key, Counter())
+            counts.update(assigned)
+        try:
+            yield
+        finally:
+            with self._lock:
+                counts.subtract(assigned)
+                if not any(counts.values()):
+                    del self._answers[key]
 
     def track(self, owner, body, *, scheduled=False):
         """Bind the request locally. Admission and data checks may still fail."""
@@ -54,14 +78,22 @@ class Activity:
                 # A context copied during the request cannot revive its hint.
                 item.clear()
 
-    def snapshot(self, owner, version):
+    def hints(self, owner, version, scope=None):
+        """Copy both signals at one instant without retaining a question or reply."""
         if type(version) is not int:
-            return None
+            return {}
         with self._lock:
+            result = {}
             item = self._active.get((owner, version))
             if item is not None:
-                return dict(item, roles=item["roles"].copy())
-        return None
+                result["activity"] = dict(item, roles=item["roles"].copy())
+            counts = self._answers.get((owner, version, scope))
+            if counts:
+                result["answering"] = [name for name in ROLES if counts[name]]
+            return result
+
+    def snapshot(self, owner, version):
+        return self.hints(owner, version).get("activity")
 
 
 def record_work(frozen, compute, names, dispatch, *, review=False):

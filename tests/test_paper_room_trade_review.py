@@ -492,6 +492,71 @@ class SubmissionAnswerTests(TestCase):
                 else:
                     self.assertNotIn("실현 순손익", reply)
 
+    def test_partial_buy_remainder_is_not_the_held_position(self):
+        cases = (("PARTIAL", "부분 체결", 1),
+                 ("CANCELLED", "부분 체결 후 잔량 취소 · 사용자 취소", 1),
+                 ("EXPIRED", "부분 체결 후 잔량 기한 만료", 3),
+                 ("SETTLE_FIRST", "변경 전 마감 봉 정산 필요", 1))
+        for status, label, filled in cases:
+            with self.subTest(status=status):
+                t = self.t = _Tape()
+                for bar in t.bars[56:59]:
+                    bar["volume"] = 100.  # One BTC per eligible candle.
+                t.buy()
+                t.at(59 if status == "EXPIRED" else 57)
+                t.command("paper_sync")
+                if status == "CANCELLED":
+                    t.command("paper_cancel")
+                elif status == "SETTLE_FIRST":
+                    t.at(58)
+                    t.append("RISK_STOP", {})
+                order, = order_review(t.events, t.now)["items"]
+                self.assertEqual(order["status"], status)
+                self.assertAlmostEqual(order["remaining"], order["quantity"] - filled)
+                t.at(60)
+                _append(t.events, t.market, "research")
+                question = "7인 제출 #1 매수 잔량"
+                original = canonical(t.events)
+                reply = self.ask(question)
+                for text in (label, "매수 #2", f"체결량 {filled} BTC",
+                             f'잔량 {order["remaining"]:.10g} BTC', f"보유량 {filled} BTC",
+                             "최종 손익은 미확정"):
+                    self.assertIn(text, reply)
+                self.assertNotRegex(reply, "전량 청산 기록|실현 순손익|잔여 ")
+                result = brief(dict(agent="MEMORY", task="ASK", question=question,
+                                    round_seq=len(t.events), reply_seq=0), t.events)
+                self.assertEqual(result["replies"][0]["answer"], reply)
+                self.assertEqual(canonical(t.events), original)
+
+    def test_cancelled_buy_remainder_survives_partial_and_final_exit_at_each_cutoff(self):
+        t = self.t
+        t.bars[56]["volume"] = 100.
+        t.bars[58]["volume"] = 25.
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_cancel")
+        remainder = order_review(t.events, t.now)["items"][0]["remaining"]
+        t.command("paper_sell")
+        t.at(59)
+        t.command("paper_sync")
+        t.at(60)
+        _append(t.events, t.market, "research")
+        question = "7인 제출 #1 매수 잔량"
+        partial = self.ask(question)
+        for text in (f"잔량 {remainder:.10g} BTC", "사용자 취소", "체결량 1 BTC",
+                     "보유량 0.75 BTC", "부분 매도 0.25 BTC"):
+            self.assertIn(text, partial)
+        t.command("paper_sync")
+        t.at(61)
+        _append(t.events, t.market, "research")
+        closed = self.ask(question)
+        self.assertIn(f"잔량 {remainder:.10g} BTC", closed)
+        self.assertIn("전량 청산 기록 #8", closed)
+        self.assertNotIn("보유량", closed)
+        earlier = brief(dict(agent="MEMORY", task="ASK", question=question, round_seq=7, reply_seq=0), t.events)
+        self.assertEqual(earlier["replies"][0]["answer"], partial)
+
     def test_no_fallback_for_ambiguous_other_scope_and_tampered_cycle(self):
         t = self.t
         t.buy()

@@ -3,6 +3,7 @@
 The authenticated journal owns concurrency and request idempotency. These
 functions only project existing events or prepare one new event payload.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
@@ -244,7 +245,7 @@ def _review(initial, report):
     return review(originals)
 
 
-def research(body, report, events):
+def research(body, report, events, *, activity=None, scope=None):
     """DeskStore authorizes and serializes writes. Controls use the stored round."""
     action = body["action"]
     if "purpose" in body:
@@ -270,8 +271,9 @@ def research(body, report, events):
     if action in _CONTROLS:
         base.update(initial_seq=state.item["seq"], asof=state.data["asof"])
         if action == "consult":
-            base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"],
-                        review=state.result, history=direction.History(events, state.item["seq"])))
+            with activity.answering(body, [body["agent"]], scope) if activity else nullcontext():
+                base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"],
+                            review=state.result, history=direction.History(events, state.item["seq"])))
         return base
     if report is None:
         raise ValueError("DESK_MARKET_CHANGED")

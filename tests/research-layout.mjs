@@ -16,7 +16,20 @@ assert.equal(validateRoster([...roles].reverse()), true);
 // exchange changes the accompanying role, never the vote or turn index.
 {
   const floor=readFileSync(new URL("../web/analysis/research-floor.js", import.meta.url),"utf8");
-  const {participation,workState}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  const {participation,workState,answerRoles}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  // An assignment is a set of role names, never a pending question, work
+  // result, saved receipt or an extra speech. Discard malformed sets whole.
+  const pendingAnswers=["CHART","MEMORY"];
+  const assigned=answerRoles(pendingAnswers);
+  pendingAnswers.pop();
+  assert.ok(Object.isFrozen(assigned));
+  assert.deepEqual(assigned,["CHART","MEMORY"]);
+  assert.deepEqual(answerRoles(roles),roles);
+  assert.deepEqual(answerRoles(["SECRETARY"]),["SECRETARY"]);
+  for (const invalid of [[],undefined,null,"CHART",["ATLAS","OWNER"],["CHART","CHART"],
+                         ["MEMORY","CHART"],[...roles,"FLOW"],["ATLAS",,"MEMORY"],[{agent:"ATLAS"}]]) {
+    assert.deepEqual(answerRoles(invalid),[]);
+  }
   // A scheduled first round can enter review without an intervening journal
   // change. Identical worker codes still describe different calculations.
   const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>

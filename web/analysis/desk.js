@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {analysisErrors,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
+import {analysisErrors,answerRoles,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
@@ -1180,7 +1180,7 @@ function answerText(parent,reply) {
     }
   }
   if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
-    groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|잔여 [\d.])/,
+    groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|(?:잔여|보유량) [\d.])/,
       /(?:7인 제출|매수|전량 청산 기록) #\d+|\d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
   } else if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
     groupAnswer(/ (?=(?:ETH|SOL)USDT (?:r =|·)|한 구간의|추가 확인 필요)/,
@@ -1271,6 +1271,7 @@ export function createDesk({time,decision,refresh}) {
     if (data.desk.status!=='READY' || !row() || access==='error')
       return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
     if (op?.scheduling) return ['예약 저장 중','']
+    if (op?.reply) return ['답변 요청 중','저장한 근거에 대한 답변을 기다립니다.']
     if (heading && tab==='team' && workHeading) return [workHeading,'']
     if (op?.observing?.action==='review') return ['검토 요청 중','저장된 의견의 검산과 검토 결과를 기다립니다.']
     if (op?.observing?.action==='verify') return ['재계산 요청 중','지정한 회차의 원본과 비교할 수 있는 의견을 확인합니다.']
@@ -1318,7 +1319,7 @@ export function createDesk({time,decision,refresh}) {
   function riskAllowed(action) {
     if (tab!=='team' || !journal || access || document.hidden) return false
     const risk=journal.risk
-    if (action==='risk_stop') return !risk.halted && (!op || !!op.observing)
+    if (action==='risk_stop') return !risk.halted && watchable()
     if (op) return false
     if (action==='risk_set') {
       const next=requestedLimits()
@@ -3776,7 +3777,7 @@ export function createDesk({time,decision,refresh}) {
       }
     }
     for (const item of workRoles.children) {
-      const code=state.workers[item.dataset.agent], label=state.labels[code]
+      const code=state.workers[item.dataset.agent], label=code==='UNASSIGNED'?'재계산 대상 아님':state.labels[code]
       // A scheduled first round and its review can report the same RUNNING
       // code for a different calculation, before either has been saved.
       if (item.dataset.state===code && item.lastElementChild.textContent===label) continue
@@ -3798,11 +3799,37 @@ export function createDesk({time,decision,refresh}) {
     if (first && op?.observing && !study()) work.scrollIntoView({block:'nearest'})
   }
   const sync=$('team-sync'), syncStatus=$('team-sync-status'), syncCheck=$('team-sync-check')
+  const answering=$('team-answering')
+  let answerExpiry=null
+  // Replies can overlap a calculation or target a different saved round.
+  // Don't label a question as a vote, a new opinion or a recorded speech.
+  function showAnswering(names,remaining) {
+    clearTimeout(answerExpiry)
+    if (names===undefined) {
+      if (!answering.hidden) {
+        answering.hidden=true
+        answering.textContent=''
+        room.answering([])
+      }
+      return
+    }
+    names=answerRoles(names)
+    if (!journal?.team || !names.length) throw Error('503')
+    const label='답변 처리 중 · 담당 '+names.join(', ')+' · 다른 회차나 화면의 질문도 포함합니다.'
+    if (answering.textContent!==label) answering.textContent=label
+    answering.hidden=false
+    room.answering(names)
+    answerExpiry=setTimeout(()=>showAnswering(),remaining)
+  }
+  function watchable() {
+    return !op || !!op.observing || !!op.reply
+  }
   let syncTask=null, syncTimer=null, syncJournal=null, syncOperation=null, syncDelay=5000
   function following() {
     return dialog.open && !document.hidden && tab==='team' && journal && data?.sandbox && !access
   }
   function cancelSync() {
+    showAnswering()
     clearTimeout(syncTimer)
     syncTimer=null
     syncTask?.abort()
@@ -3829,11 +3856,11 @@ export function createDesk({time,decision,refresh}) {
       showWork(null)
       syncJournal=journal
       syncOperation=op
-      syncDelay=op?.observing?180:5000
+      syncDelay=op && watchable()?180:5000
       syncLabel('저장 기록 '+journal.version+'건 · 변경 사항 자동 확인')
     }
     syncCheck.disabled=!!op || !!syncTask
-    if ((!op || op.observing) && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
+    if (watchable() && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
   }
   function editing() {
     const values=requestedLimits()
@@ -3842,8 +3869,9 @@ export function createDesk({time,decision,refresh}) {
       !values || Object.keys(riskCaps).some(k=>values[k]!==journal.risk.limits[k])
   }
   async function checkChanges() {
-    if (syncTask || !following() || (op && !op.observing)) return
-    cancelSync()
+    if (syncTask || !following() || !watchable()) return
+    clearTimeout(syncTimer)
+    syncTimer=null
     const current=journal, operation=op, task=new AbortController()
     syncTask=task
     syncCheck.disabled=true
@@ -3875,9 +3903,12 @@ export function createDesk({time,decision,refresh}) {
       const matchesRequest=!requested || (head.activity?.action===requested.action &&
         (requested.action!=='verify' || head.activity.round_seq===requested.round_seq) &&
         head.activity.source===requested.source && head.activity.close_ms===requested.close_ms)
-      const info=matchesRequest && head.version===current.version && performance.now()-started<2500?head.activity:null
+      const remaining=2500-(performance.now()-started)
+      const fresh=head.version===current.version && remaining>0
+      const info=matchesRequest && fresh?head.activity:null
       showWork(info)
-      syncDelay=operation || info?500:5000
+      showAnswering(fresh?head.answering:undefined,remaining)
+      syncDelay=operation || info || !answering.hidden?500:5000
       // A simultaneous watch cannot supersede, retry or complete a write.
       if (operation) return
       if (head.version===current.version) {
@@ -3897,6 +3928,7 @@ export function createDesk({time,decision,refresh}) {
       if (!active()) return
       if (error.message==='403') return close()
       showWork(null)
+      showAnswering()
       syncDelay=Math.min(30000,Math.max(1000,syncDelay*2))
       syncLabel('기록 확인 실패 · 이전 기록 표시 중 · '+syncDelay/1000+'초 후 재시도',true)
     } finally {
@@ -3912,7 +3944,7 @@ export function createDesk({time,decision,refresh}) {
     // A manual stop can supersede a calculation. Both requests keep their
     // expected version. Only the current controller may render a response.
     const stopping=action==='risk_stop'
-    if ((op && !(stopping && op.observing)) || !dialog.open || !data.sandbox || document.hidden) return
+    if ((op && !(stopping && watchable())) || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
     const auditing=action==='audit', scheduling=action==='schedule'
@@ -3949,7 +3981,7 @@ export function createDesk({time,decision,refresh}) {
     const prior=brief && payload.task==='VERIFY'?briefRound():null
     const observing=prior?{action:'verify',agent,round_seq:prior.seq,source:prior.source,close_ms:prior.close_ms}:
       newRound || action==='review'?{action,source:payload.source,close_ms:payload.close_ms}:null
-    op={controller,writing,scheduling,observing}
+    op={controller,writing,scheduling,observing,reply:action==='consult' || (brief && !prior)}
     access=message=''
     draw()
     const started=performance.now()

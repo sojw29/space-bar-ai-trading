@@ -17,6 +17,7 @@ from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_schedule import Scheduler
 from agents.analysis_team import isolated
 from agents.analysis_team_session import calculate
+from agents.analysis_team_answers import answer
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_team_scene import scene
@@ -165,6 +166,22 @@ def hold_workers(*, review=False):
             release.set()
 
 
+@contextmanager
+def hold_consult():
+    release=Event()
+
+    def gated(*args, **kwargs):
+        if not release.wait(22):
+            raise TimeoutError
+        return answer(*args, **kwargs)
+
+    with patch("agents.analysis_team_session._answer", new=gated):
+        try:
+            yield
+        finally:
+            release.set()
+
+
 def exercise(browser, base, samples, mobile, capture):
     width, height = (390,844) if mobile else (1320,960)
     page = browser.new_page(viewport=dict(width=width,height=height),has_touch=True,
@@ -190,7 +207,7 @@ def exercise(browser, base, samples, mobile, capture):
         with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                   r.request.post_data_json["action"]==action,timeout=32000) as response:
             if while_running:
-                with hold_workers(review=action=="review"):
+                with hold_consult() if action=="consult" else hold_workers(review=action=="review"):
                     q(button).tap()
                     while_running()
             else:
@@ -528,7 +545,24 @@ def exercise(browser, base, samples, mobile, capture):
     q("#team-agent").select_option("CHART")
     question="추세 판단의 반대 근거는?"
     q("#team-question").fill(question)
-    asked=command("#team-ask button","consult","REVIEWED")
+    def during_consult():
+        expect(q("#desk-state")).to_have_text("답변 요청 중")
+        expect(q("#risk-stop")).to_be_enabled()
+        expect(q("#team-answering")).to_contain_text("담당 CHART")
+        expect(q("#floor-answering")).to_contain_text("CHART")
+        expect(q("#floor-agents [data-answering]")).to_have_count(1)
+        expect(q("#floor-agents [data-agent=CHART]")).to_have_attribute("data-answering","true")
+        expect(q("#floor-index")).to_have_value(selected)
+        assert q("#floor-turn").inner_text()==prior and question not in q("#team-answering").inner_text()
+        if not mobile:
+            expect(q("#research-answering")).to_contain_text("1명")
+            expect(q("#research-table")).to_have_attribute("aria-pressed","true")
+        screenshot("answering","#research-floor" if mobile else "#research-graphics")
+
+    asked=command("#team-ask button","consult","REVIEWED",during_consult)
+    expect(q("#team-answering")).to_be_empty()
+    expect(q("#floor-agents [data-answering], #research-answering")).to_have_count(0)
+    print(width,"consultation recipients, live desk, unchanged floor and stop available OK",flush=True)
     participation(asked)
     entry=asked["scene"]["entries"][-1]
     stamp=datetime.fromtimestamp(entry["created_ms"]/1000,timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")

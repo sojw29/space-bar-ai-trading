@@ -174,16 +174,22 @@ def _cycle_answer(data, agent, question, history):
     intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
     if buy is None:
         return intro + f'7인 제출 #{number}에는 연결된 주문이 없어 손익을 계산하지 않습니다.'
-    if item["state"] in ("PENDING", "UNFILLED"):
-        return intro + entries.describe(dict(buy, submission=number)) + " 미체결분에는 손익을 매기지 않습니다."
-    intro += f'7인 제출 #{number} · 매수 #{buy["seq"]} · 체결량 {item["bought"]:.10g} BTC. '
+    # A partial buy can already be held, sold or closed. Its unfilled
+    # remainder belongs to the order and cannot be inferred from holdings.
+    if buy["remaining"]:
+        intro += entries.describe(dict(buy, submission=number)) + " 미체결분에는 손익을 매기지 않습니다."
+        if not item["bought"]:
+            return intro
+        intro += " "
+    else:
+        intro += f'7인 제출 #{number} · 매수 #{buy["seq"]} · 체결량 {item["bought"]:.10g} BTC. '
     closed = result["settlement"]
     if closed:
         return (intro + f'전량 청산 기록 #{closed["sync_seq"]} · 비용 전 {closed["gross"]:+.9g} USDT · '
                 f'비용 후 실현 순손익 {closed["net"]:+.9g} USDT. 수수료 {closed["fees"]:.9g} · '
                 f'스프레드 {closed["spread"]:.9g} · 슬리피지 {closed["slippage"]:.9g} USDT가 반영됐습니다.')
     status = "매도 진행 중" if item["state"] == "EXITING" else "보유 중"
-    return (intro + f'{status} · 잔여 {item["held"]:.10g} BTC · 누적 수수료 {item["fees"]:.9g} USDT. '
+    return (intro + f'{status} · 보유량 {item["held"]:.10g} BTC · 누적 수수료 {item["fees"]:.9g} USDT. '
             + (result["partial"] or "전량 청산 전이라 최종 손익은 미확정입니다."))
 
 
