@@ -453,7 +453,7 @@ function checkPaperCycle(r,asof,previous,record) {
   const {orders,signal,settlement:t}=r
   const [buy,...sales]=orders, last=orders.at(-1)
   if (buy && (signal.decision!=='LONG' || signal.source!=='BYBIT' || signal.status==='LATE' ||
-      previous.active || r.seq<=previous.seq || signal.close_ms<=previous.close)) throw Error()
+      previous.active || buy.created_ms<previous.at || r.seq<=previous.seq || signal.close_ms<=previous.close)) throw Error()
   let seq=r.seq, at=signal.published_ms, bought=0, sold=0, fees=0, proceeds=0
   for (const [i,o] of orders.entries()) {
     if (!exact(o,[...paperOrder,'history']) || o.side!==(i?'SELL':'BUY') || !code(paperStatuses,o.status) ||
@@ -494,7 +494,7 @@ function checkPaperCycle(r,asof,previous,record) {
         !Number.isFinite(t.gross)) throw Error()
     record(t.sync_seq,t.created_ms)
   } else if (sales.length && last.status==='FILLED') throw Error()
-  if (buy) return {active:!!held || activeOrder(last),seq:t?.sync_seq??seq,close:signal.close_ms}
+  if (buy) return {active:!!held || activeOrder(last),seq:t?.sync_seq??seq,close:signal.close_ms,at:t?.created_ms??at}
   return previous
 }
 
@@ -511,10 +511,12 @@ function paperFile(doc) {
       throw Error()
     events.set(seq,{time,audit,count:(prior?.count??0)+1})
   }
-  let previous={seq:0,close:0}, seq=0
+  let previous={seq:0,close:0,at:0}, seq=0
   for (let i=doc.items.length-1;i>=0;i--) {
     const r=doc.items[i]
-    if (!exact(r,[...paperRow,'signal','orders','settlement']) || r.seq<=seq ||
+    const keys=[...paperRow,'signal','orders','settlement']
+    if (Object.hasOwn(r,'screening')) keys.push('screening')
+    if (!exact(r,keys) || !validScreening(r,r.signal) || r.seq<=seq ||
         !Array.isArray(r.orders) || r.orders.length>doc.version) throw Error()
     checkPaperWindow(r,doc.asof_ms,windows,record)
     previous=checkPaperCycle(r,doc.asof_ms,previous,record)
@@ -529,7 +531,8 @@ function paperFile(doc) {
 // the journal, prompts, account identifiers or raw data feeds.
 export async function encodePaperLibrary(rows,asof_ms,version) {
   const items=rows.map(r=>({
-    ...fields(r,paperRow),signal:fields(r.signal,[...paperSignal,...paperScore]),
+    ...fields(r,paperRow),...(Object.hasOwn(r,'screening')?{screening:r.screening}:{}),
+    signal:fields(r.signal,[...paperSignal,...paperScore]),
     orders:r.orders.map(o=>({...fields(o,paperOrder),history:o.history.map(h=>fields(h,historyFields))})),
     settlement:r.settlement===null?null:fields(r.settlement,paperClose)
   }))
@@ -538,4 +541,39 @@ export async function encodePaperLibrary(rows,asof_ms,version) {
 
 export async function readPaperLibrary(file) {
   return readEnvelope(file,maxBytes,paperFormat,paperFile)
+}
+
+// Optional submission-time evidence. A successful screen is not an order,
+// and an absent order does not tell us why the user did not request one.
+const screenReasons={
+  READY:'진입 검토 가능',PAPER_STALE:'시세 확인 불가',SHIELD_VETO:'SHIELD 거부',
+  ADMIN_STOP:'관리자 긴급 정지',CALCULATION_FAILED:'계산 오류',CAPACITY_REJECTED:'거래량 한도 초과',
+  DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'낙폭 정지',EXPOSURE_REJECTED:'노출 한도 초과',
+  INVALID_BARS:'시세 검증 실패',INVALID_LEDGER:'원장 검증 실패',INVALID_POLICY:'위험 정책 검증 실패',
+  MISSING_LEDGER:'원장 자료 부족',ORDER_PENDING:'미체결 주문 있음',POSITION_OPEN:'기존 포지션 보유',
+  MISSING_BARS:'시세 자료 부족',MISSING_RISK:'위험 자료 부족',INVALID_RISK:'위험 자료 검증 실패',
+  STALE_MARKET:'시세 만료',VOLATILITY_VETO:'변동성 한도 초과'
+}
+const shieldChecks=['ADMIN_STOP','DAILY_STOP','DRAWDOWN_HALT','POSITION_OPEN','VOLATILITY_VETO',
+  'CAPACITY_REJECTED','EXPOSURE_REJECTED','CALCULATION_FAILED','STALE_MARKET','MISSING_BARS',
+  'INVALID_BARS','MISSING_LEDGER','INVALID_LEDGER','MISSING_RISK','INVALID_POLICY','INVALID_RISK']
+export function validScreening(row,signal) {
+  if (!Object.hasOwn(row,'screening')) return true
+  if (row.state!=='NO_ORDER' || signal.source!=='BYBIT' || signal.decision!=='LONG' ||
+      !['PENDING','READY','SCORED'].includes(signal.status) ||
+      signal.published_ms>=signal.close_ms+300000 ||
+      !exact(row.screening,['reason','reasons'])) return false
+  const {reason,reasons}=row.screening
+  if (!code(screenReasons,reason) || !Array.isArray(reasons)) return false
+  if (reason==='READY' || reason==='PAPER_STALE') return !reasons.length
+  if (reason==='SHIELD_VETO') return reasons.length>0 && reasons.length<=shieldChecks.length &&
+    new Set(reasons).size===reasons.length && reasons.every(s=>shieldChecks.includes(s))
+  return !['VOLATILITY_VETO','MISSING_BARS','MISSING_RISK','INVALID_RISK'].includes(reason) &&
+    reasons.length===1 && reasons[0]===reason
+}
+export function screeningText(row) {
+  if (!row.screening) return '확인할 수 있는 기록 없음'
+  const {reason,reasons}=row.screening
+  const detail=reason==='SHIELD_VETO'?' · '+reasons.map(s=>screenReasons[s]).join(' · '):''
+  return screenReasons[reason]+detail
 }

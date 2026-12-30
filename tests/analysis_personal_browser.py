@@ -74,6 +74,10 @@ def paper_reader(browser, mobile, base, files, capture):
                 expect(card).to_have_attribute("data-state",row["state"])
                 expect(card.locator(".paper-order")).to_have_count(len(row["orders"]))
                 signal = row["signal"]
+                if row.get("screening"):
+                    expect(card).to_contain_text("제출 당시 사전 심사")
+                    if row["screening"]["reason"] == "READY":
+                        expect(card).to_contain_text("진입 검토 가능")
                 direction = card.locator(".paper-direction")
                 expect(direction).to_have_attribute("data-grade",signal["status"])
                 if signal["status"]=="SCORED":
@@ -214,6 +218,7 @@ def exercise(browser, mobile, folder, capture=None):
                     for row,actual in zip(doc["items"],source["items"],strict=True):
                         for key in ("seq","state","bought","sold","held","fees"):
                             assert row[key]==actual[key]
+                        assert row.get("screening")==actual.get("screening")
                         signal = signals[row["seq"]]
                         for key in ("status","decision","close_ms","published_ms","start_ms","end_ms",
                                     "change_pct","open","close","audit_seq","recorded_ms"):
@@ -278,6 +283,12 @@ def exercise(browser, mobile, folder, capture=None):
                         if not card.evaluate("n=>n.open"):
                             card.locator("summary").tap()
                         assert ("순손익" in card.inner_text())==(row["state"]=="CLOSED")
+                        if state=="NO_ORDER":
+                            assert row["screening"]=={"reason":"READY","reasons":[]}
+                            expect(card).to_contain_text("제출 당시 사전 심사")
+                            expect(card).to_contain_text("진입 검토 가능")
+                        elif row["state"]!="NO_ORDER":
+                            assert "screening" not in row
                         signal=submissions[i]
                         ballots=card.locator(".line[data-agent]")
                         if signal["status"]!="SCORED":

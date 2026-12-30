@@ -427,6 +427,10 @@
       entry(box,'보유량',btc(row.held))
       entry(box,'체결 수수료 합계',usdt(row.fees))
     }
+    if (row.state==='NO_ORDER' && signal.source==='BYBIT' && signal.decision==='LONG') {
+      entry(card,'제출 당시 사전 심사',screeningText(row))
+      add(card,'p','현재 진입 가능 여부와 주문하지 않은 이유는 이 기록으로 판단할 수 없습니다.','meta')
+    }
     paperDirection(card,signal,row.duplicate)
     if (row.orders.length) {
       entry(card,'매수 체결',btc(row.bought))

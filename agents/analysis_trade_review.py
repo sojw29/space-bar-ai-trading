@@ -4,7 +4,8 @@ The caller authenticates the journal. A six-bar price observation and the
 owner's actual close-to-close fills have different clocks and units.
 """
 from copy import deepcopy
-from math import fsum, isclose
+from math import fsum, isclose, isfinite
+from re import fullmatch
 
 from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
 from agents.analysis_audit_score import parse
@@ -330,10 +331,66 @@ def _outcomes(events, now):
         raise ValueError("OUTCOME_INVALID") from None
 
 
+_SHARED = {"ADMIN_STOP", "CALCULATION_FAILED", "CAPACITY_REJECTED", "DAILY_STOP",
+           "DRAWDOWN_HALT", "EXPOSURE_REJECTED", "INVALID_BARS", "INVALID_LEDGER",
+           "INVALID_POLICY", "MISSING_LEDGER", "POSITION_OPEN", "STALE_MARKET"}
+_VETO_REASONS = _SHARED | {"INVALID_RISK", "MISSING_BARS", "MISSING_RISK", "VOLATILITY_VETO"}
+_DIRECT_REASONS = _SHARED | {"ORDER_PENDING"}
+
+
+def _screening(events, seq):
+    """Only the original preflight, never today's proposal or a reason for inaction.
+
+    The authenticated SUBMIT owns this optional record. Its observer inputs
+    cannot be reconstructed from the price audit. Ignore unsupported versions
+    or contradictory fields without discarding the verified price outcome.
+    """
+    data = events[seq-1]["data"]
+    quote = data.get("paper_check")
+    if type(quote) is not dict:
+        return None
+    try:
+        policy = state(events[:seq-1])
+        reason = quote["reason"]
+        _require(type(quote["policy_version"]) is int and quote["policy_version"] == policy["version"]
+                 and type(reason) is str and quote["eligible"] is (reason == "READY"))
+        if reason == "PAPER_STALE":
+            _require(quote.keys() == {"reason", "eligible", "policy_version"})
+            return dict(reason=reason, reasons=[])
+        _require(quote.keys() == {"reason", "eligible", "policy_version", "reasons", "evidence_id",
+                                  "quantity", "price", "estimate"}
+                 and fullmatch("[0-9a-f]{64}", quote["evidence_id"])
+                 and policy["halted"] == (reason == "ADMIN_STOP")
+                 and all(type(v) in (int, float) and isfinite(v) and v >= 0
+                         for v in (quote["price"], quote["quantity"], quote["estimate"])))
+        price, details = quote["price"], quote["reasons"]
+        _require(type(details) is list and (not price or price == data["audit_bars"][-1]["close"]))
+        if reason == "READY":
+            _require(not details and price and quote["quantity"] > 0 and quote["estimate"] > 0)
+        else:
+            _require(quote["quantity"] == quote["estimate"] == 0)
+            if reason == "SHIELD_VETO":
+                _require(price and 0 < len(details) <= len(_VETO_REASONS)
+                         and all(type(r) is str and r in _VETO_REASONS for r in details)
+                         and len(details) == len(set(details)))
+            else:
+                _require(reason in _DIRECT_REASONS and details == [reason])
+        return dict(reason=reason, reasons=list(details))
+    except _ERRORS:
+        return None
+
+
 def outcomes(events, now):
-    """Public projection excludes the internal order transition timestamps."""
+    """Owner projection excludes internal order transitions and raw estimates."""
     report, _ = _outcomes(events, now)
     _public_orders(report["orders"])
+    signals = (s for s in report["audit"]["items"] if s["kind"] == "SUBMIT")
+    for item, signal in zip(report["items"], signals, strict=True):
+        if (item["state"] == "NO_ORDER" and signal["source"] == "BYBIT" and signal["decision"] == "LONG"
+                and signal["status"] in ("PENDING", "READY", "SCORED")):
+            screening = _screening(events, item["seq"])
+            if screening:
+                item["screening"] = screening
     return report
 
 

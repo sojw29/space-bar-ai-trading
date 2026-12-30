@@ -1,3 +1,5 @@
+import {validScreening,screeningText} from './library.js'
+
 // Private BTC submission history. Only the seven-person final ballot can own a
 // personal order. Fifteen-person reviews may share a window but never a fill.
 const stateLabels={NO_ORDER:'주문 없음',PENDING:'체결 대기',UNFILLED:'미체결 종료',
@@ -58,7 +60,8 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
   for (const [i,signal] of signals.entries()) {
     const r=doc.items[i], {orders,settlement}=ballots.get(signal.seq)
     const [buy,...sales]=orders, last=orders.at(-1)
-    if (!exact(r,keys) || r.seq!==signal.seq || !Object.hasOwn(stateLabels,r.state) ||
+    const expected=Object.hasOwn(r,'screening')?[...keys,'screening']:keys
+    if (!exact(r,expected) || !validScreening(r,signal) || r.seq!==signal.seq || !Object.hasOwn(stateLabels,r.state) ||
         r.buy_seq!==(buy?.seq??null) || !Array.isArray(r.sell_seqs) || r.sell_seqs.length!==sales.length ||
         sales.some((o,j)=>o.seq!==r.sell_seqs[j]) || r.settlement_seq!==(settlement?.sync_seq??null) ||
         orders.some(o=>o.settled_seq!==r.settlement_seq) ||
@@ -139,7 +142,10 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       const reason=e.source==='CSV'?'과거 CSV 자료로는 모의 매수를 요청할 수 없습니다.':
         e.decision!=='LONG'?'7인 최종 의견이 상승일 때만 모의 매수를 검토합니다.':
         '이 제출에 연결된 매수 요청이 없습니다.'
-      parts.push(['개인 모의 원장','주문 없음',reason])
+      const none=['개인 모의 원장','주문 없음',reason]
+      if (e.source==='BYBIT' && e.decision==='LONG')
+        none.push(['제출 당시 사전 심사',screeningText(r)],'당시의 심사 결과만 표시합니다. 현재 진입 가능 여부와 주문하지 않은 이유는 확인할 수 없습니다.')
+      parts.push(none)
     } else {
       const fills=['개인 모의 원장','보유 '+btc(r.held),['매수 체결',btc(r.bought)],['매도 체결',btc(r.sold)]]
       if (!t) fills.push(['기록된 수수료',usdt(r.fees)])

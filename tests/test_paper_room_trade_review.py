@@ -8,7 +8,7 @@ from unittest.mock import patch
 from agents.analysis_audit import audit_history, plan, prepare, verify_pending
 from agents.analysis_desk_evidence import run
 from agents.analysis_paper_session import Personal, _check
-from agents.analysis_risk_policy import state
+from agents.analysis_risk_policy import change, state
 from agents.analysis_team import canonical
 from agents.analysis_team_answers import answer
 from agents.analysis_team_dialogue import prepare as brief, summary
@@ -242,6 +242,68 @@ class OutcomeTests(TestCase):
         self.assertAlmostEqual(sum(i["held"] for i in doc["items"]), book["quantity"])
         return doc
 
+    def test_no_order_screening_uses_submission_not_later_risk_or_price_result(self):
+        screens = []
+        for bps in (1900, 1):
+            t = _Tape()
+            limits = dict(state([])["limits"], exposure_bps=bps)
+            t.append("RISK_SET", change(dict(action="risk_set", limits=limits), t.events, None, None))
+            seq = t.submit()
+            first = outcomes(t.events, t.now)["items"][0]
+            self.assertEqual((first["seq"], first["state"]), (seq, "NO_ORDER"))
+            screens.append(first["screening"])
+            # A later emergency stop in this very slot cannot rewrite a quote.
+            t.append("RISK_STOP", {})
+            t.submit()
+            t.audit()
+            doc = self.document(t)
+            later, original = doc["items"]
+            self.assertEqual(original, first)
+            self.assertEqual(later["screening"], dict(reason="ADMIN_STOP", reasons=["ADMIN_STOP"]))
+            self.assertTrue(all(r["status"] == "SCORED" for r in doc["audit"]["items"]))
+            self.assertFalse(doc["orders"] or doc["settlements"])
+        self.assertEqual(screens, [dict(reason="READY", reasons=[]),
+                                   dict(reason="SHIELD_VETO", reasons=["EXPOSURE_REJECTED"])])
+
+    def test_optional_screening_is_redacted_and_never_assumed(self):
+        t = _Tape()
+        t.submit()
+        data = t.events[0]["data"]
+        quote = data["paper_check"]
+        def screen():
+            return outcomes(t.events, t.now)["items"][0].get("screening")
+
+        self.assertEqual(screen(), dict(reason="READY", reasons=[]))
+        for key in ("paper_check", "audit_bars"):
+            saved = data.pop(key)
+            self.assertIsNone(screen())
+            data[key] = saved
+        t.events[0]["created_ms"] += I
+        self.assertNotIn("screening", outcomes(t.events, t.now+I)["items"][0])
+        t.events[0]["created_ms"] -= I
+        for patch in (dict(eligible=1), dict(eligible=False), dict(reason="PRIVATE_"),
+                      dict(reasons=["PRIVATE_"]), dict(policy_version=1), dict(policy_version=False),
+                      dict(quantity=True), dict(price=quote["price"]+1), dict(estimate=-1),
+                      dict(evidence_id="PRIVATE_"), dict(extra="PRIVATE_")):
+            data["paper_check"] = dict(quote, **patch)
+            self.assertIsNone(screen(), patch)
+        data["paper_check"] = dict(eligible=False, reason="PAPER_STALE", policy_version=0)
+        self.assertEqual(screen(), dict(reason="PAPER_STALE", reasons=[]))
+        veto = dict(quote, eligible=False, quantity=0., estimate=0., reason="SHIELD_VETO")
+        for reasons in ([], ["PRIVATE_"], ["DAILY_STOP"]*2, ["READY"], "DAILY_STOP", [False]):
+            data["paper_check"] = dict(veto, reasons=reasons)
+            self.assertIsNone(screen(), reasons)
+
+    def test_same_close_prior_buy_distinct_from_later_no_order(self):
+        t = _Tape()
+        t.buy()
+        t.submit()
+        t.command("paper_cancel")
+        later, prior = self.document(t)["items"]
+        self.assertEqual((later["state"], prior["state"]), ("NO_ORDER", "UNFILLED"))
+        self.assertNotIn("screening", prior)
+        self.assertEqual(later["screening"], dict(reason="ORDER_PENDING", reasons=["ORDER_PENDING"]))
+
     def test_identical_forecasts_can_have_six_different_execution_histories(self):
         changes = set()
         for case, expected in (("none", "NO_ORDER"), ("cancel", "UNFILLED"), ("expiry", "UNFILLED"),
@@ -283,11 +345,15 @@ class OutcomeTests(TestCase):
                 self.assertEqual((cmd["hits"], cmd["duplicates"]), (1, 1))
                 row, unused = doc["items"]
                 self.assertEqual(unused, dict(seq=other, state="NO_ORDER", buy_seq=None, sell_seqs=[],
-                                              settlement_seq=None, bought=0., sold=0., held=0., fees=0.))
+                                              settlement_seq=None, bought=0., sold=0., held=0., fees=0.,
+                                              screening=dict(reason="READY", reasons=[])))
                 qty = 1000/t.bars[54]["close"] if case == "full_exit" else .25 if case.startswith("partial") else 0.
-                self.assertEqual(row, dict(seq=signal, state=expected, buy_seq=buy, sell_seqs=sales,
-                                           settlement_seq=settled, bought=qty, sold=qty if settled else 0.,
-                                           held=qty if not settled else 0., fees=row["fees"]))
+                expected_row = dict(seq=signal, state=expected, buy_seq=buy, sell_seqs=sales,
+                                    settlement_seq=settled, bought=qty, sold=qty if settled else 0.,
+                                    held=qty if not settled else 0., fees=row["fees"])
+                if case == "none":
+                    expected_row["screening"] = dict(reason="READY", reasons=[])
+                self.assertEqual(row, expected_row)
                 self.assertEqual(len(doc["settlements"]), int(bool(settled)))
                 if settled:
                     self.assertEqual(doc["settlements"][0]["net"] < 0, case == "partial_exit")
@@ -388,6 +454,7 @@ class OutcomeTests(TestCase):
         t.append("SUBMIT", archived)
         doc = self.document(t)
         self.assertEqual([r["state"] for r in doc["items"]], ["NO_ORDER", "NO_ORDER"])
+        self.assertFalse(any("screening" in r for r in doc["items"]))
         self.assertEqual([(r["status"], r["decision"]) for r in doc["audit"]["items"]],
                          [("ARCHIVE", "WAIT"), ("PENDING", "WAIT")])
         self.assertFalse(doc["orders"] or doc["settlements"])

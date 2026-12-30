@@ -65,3 +65,37 @@ const max=Array.from({length:1017},(_,i)=>({...ungraded,seq:1017-i}))
 assert.equal((await read(new Blob([await encode(max,t+step,1017)]))).items.length,1017)
 await assert.rejects(encode(max,t+step,1018))
 console.log('Paper library: independent clocks, all six grades, 1017 rows and',changes.length,'rechecksummed mutations OK')
+
+// A later balance of zero does not prove that two cancelled orders were
+// possible on the same account. A ballot without orders may be between them.
+function cancelled(seq,time,when) {
+  const signal={...ungraded.signal,status:'READY',close_ms:time,published_ms:time+1,
+    start_ms:time+step,end_ms:time+7*step}
+  const order={seq:seq+1,side:'BUY',quantity:1,remaining:1,created_ms:time+2,status:'CANCELLED',
+    limit:null,exit_reason:null,first_close_ms:time+2*step,expires_ms:time+4*step,
+    history:[{seq:seq+1,side:'BUY',status:'CANCELLED',at_ms:when,price:0,quantity:0,fee:0,reason:'USER_CANCEL'}]}
+  return {...ungraded,seq,signal,state:'UNFILLED',orders:[order]}
+}
+const collision=when=>encode([cancelled(5,t+step,t+step+3),{...ungraded,seq:4,
+  signal:{...ungraded.signal,status:'READY',published_ms:t+3}},cancelled(1,t,when)],asof,7)
+await read(new Blob([await collision(t+step+2)]))
+await assert.rejects(collision(t+step+3))
+await assert.rejects(collision(t+2*step-1))
+console.log('Paper library: order cancellation before the next buy, including ties and intervening submissions OK')
+
+const screened=screening=>encode([{...ungraded,screening}],t+1,1)
+for (const [reason,reasons] of [['READY',[]],['PAPER_STALE',[]],['ADMIN_STOP',['ADMIN_STOP']],
+  ['SHIELD_VETO',['EXPOSURE_REJECTED','CAPACITY_REJECTED']]]) {
+  const saved=await read(new Blob([await screened({reason,reasons})]))
+  assert.deepEqual(saved.items[0].screening,{reason,reasons})
+}
+for (const invalid of [null,{}, {reason:'SHIELD_VETO',reasons:[]},
+  {reason:'SHIELD_VETO',reasons:['ADMIN_STOP','ADMIN_STOP']},
+  {reason:'SHIELD_VETO',reasons:['READY']},{reason:'SHIELD_VETO',reasons:['<script>']},
+  {reason:'READY',reasons:['ADMIN_STOP']},{reason:'READY',reasons:[],secret:'private'},
+  {reason:'ADMIN_STOP',reasons:['CALCULATION_FAILED']},{reason:'USER_CANCEL',reasons:['USER_CANCEL']}])
+  await assert.rejects(screened(invalid))
+const ready={reason:'READY',reasons:[]}
+await assert.rejects(encode([{...closed,screening:ready},noOrder],asof,9))
+await assert.rejects(encode([{...ungraded,signal:{...ungraded.signal,decision:'WAIT'},screening:ready}],t+1,1))
+console.log('Paper library: optional submission-time checks, veto reasons, no retroactive attribution OK')
