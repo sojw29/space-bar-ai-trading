@@ -513,3 +513,11 @@ PHASE 3~6·10~14 · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai
 - 이전 커밋의 GitHub 워크플로 137개가 성공했다. 실행 작업 143개, PR 대상 외 작업 2개다. 분석 898건과 회귀 1,561건은 일부 중복된다. 이번 커밋은 [별도 시험](PERFORMANCE_REPORT.md)으로 구분했다.
 - 추가 비용 0원. 실거래·외부 배포·main 병합 없이 검증했다. [출시 기준](RELEASE_CHECKLIST.md) 15/20을 유지한다. 다음 대상은 같은 적용일의 금리 수신과 동시 작업의 공간별 표시다.
 - `336fd56`에서 ‘미국 재무부 2년물과 10년물 금리 차이는?’ 같은 표현을 별도로 분류했다. `88828b0`에서 같은 서버 응답의 답변과 검산 표시가 서로 다른 시각에 사라지던 문제를 수정했다.
+
+### 2026-12-30 · 평가 시세 검증과 회차별 답변 · `995be0d` ~ `a07269e`
+
+PHASE 7~11·13~14 · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) · `work/research-organization` · 기준 `work/refresh-start-recovery` · 직전 `4f8c748`
+
+- 직전 개인 프리뷰에서 14개 파일과 공개 Bybit BTC 시세 200봉을 대조했다. 기존 7명과 전문 역할의 이름·투표 및 주문 권한은 유지했다. 직전 GitHub 워크플로 137개 성공, 작업 143개 성공과 조건부 생략 2개를 확인했다. 분석 시험 913건과 회귀 시험 1,576건에는 중복이 있다.
+- `995be0d` 후속 연구를 가격 근거로 쓰기 전 전체 봉을 대조한다. `3afba32` [MEMORY](AGENT_CAPABILITIES.md)가 개별 매도 수수료와 잔량을 답한다. `4944009` 과거의 [평가 대기와 미저장](DECISION_ENGINE.md)을 구별한다. `a07269e` [회의실](MEETING_ENGINE.md)의 답변 표시가 어느 분석을 대상으로 하는지 밝힌다.
+- [검증 자료와 실패 기록](PERFORMANCE_REPORT.md) · [모바일·PC 경로](MOBILE_QA.md) · [남은 조건](RELEASE_CHECKLIST.md). 장기 거래 귀속과 동시 업무 표시의 검증 범위를 계속 넓힌다. 신규 API 지출 0원. 실거래·외부 배포·main 병합은 하지 않았다.
