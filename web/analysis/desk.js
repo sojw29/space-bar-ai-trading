@@ -1,6 +1,8 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
 import {citedAnswer,createResearchFloor,speechText,workLabels,workState} from './research-floor.js'
+import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
+  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
 
@@ -34,7 +36,6 @@ const auditKinds={SUBMIT:'7인 최종 의견',RESEARCH:'15인 독립 분석',REV
 const auditStatuses={PENDING:'마감 대기',READY:'구간 마감 · 평가 가능 여부 확인 필요',ARCHIVE:'과거 자료',LATE:'발표 지연',
   UNPINNED:'기준 미확정',INVALID:'검증 실패',SCORED:'평가 완료'}
 const auditGroups={V26:'7인',TEAM:'15인'}
-const regimes={UP:'상승장',DOWN:'하락장',RANGE:'횡보장'}
 const reasons={
   AUDIT_NOT_DUE:'지금 평가할 회의가 없습니다. 평가 종료 시각과 기존 결과를 확인하세요.',
   AUDIT_GAP:'평가 구간의 확정봉이 부족합니다. 누락 구간 복구 후 다시 평가하세요.',
@@ -80,15 +81,6 @@ const reasons={
   413:'요청이 깁니다. 질문을 줄여주세요.',
   503:'기록 검증 또는 저장 실패 · 보관함 상태를 확인하고 다시 시도하세요.'
 }
-const researchers=['ATLAS','NOVA','CHART','WHALE','PULSE','QUANT','FLOW','HUNTER','STRATEGY',
-  'SHIELD','DEVIL','EXECUTOR','AUDITOR','MEMORY','SECRETARY']
-const purposes={
-  MARKET:['정기 시장 브리핑','ATLAS'],CANDIDATE:['신규 투자 후보','HUNTER'],
-  ASSET:['특정 종목 분석','CHART'],EMERGENCY:['긴급 시장 대응','SHIELD'],
-  POSITION:['보유 포지션 검토','EXECUTOR'],LOSS:['손실 원인 분석','MEMORY'],
-  STRATEGY:['전략 개발','STRATEGY'],WEEKLY:['주간 성과 평가','AUDITOR'],
-  MONTHLY:['월간 투자위원회','AUDITOR'],DIRECT:['사용자 직접 소집','ATLAS']
-}
 const purposeOrder=Object.keys(purposes)
 const agendaStates={READY:'요약 준비됨',PARTIAL:'일부 자료만 확인',INSUFFICIENT:'자료 부족'}
 const channels=['ORG','MARKET','STRATEGY_DESK','CONTROL','OFFICE']
@@ -107,8 +99,6 @@ const inputRoles={
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
 }
 const rssStates={OK:'수신 완료',PARTIAL:'일부 수신',EMPTY:'유효 기사 없음',PENDING:'수신 대기',DELAYED:'수신 지연',UNAVAILABLE:'수신 실패'}
-const conclusions={HALTED:'거래 중지',RISK_LIMIT:'위험 한도 초과',INSUFFICIENT:'자료 부족',
-  WAIT:'관망',MORE_ANALYSIS:'추가 분석 필요'}
 const issues={
   TIMEOUT:'분석 시간 초과',ANALYSIS_FAILED:'계산 실패',WORKER_START:'분석 시작 실패',
   STALE_MARKET:'최근 봉과 불일치',MISSING_BARS:'확정봉 누락',INVALID_BARS:'봉 검증 실패',
@@ -198,8 +188,6 @@ function validPaper(book,version) {
 const exact=(obj,keys)=>obj && typeof obj==='object' && !Array.isArray(obj) &&
   Object.keys(obj).length===keys.length && keys.every(k=>Object.hasOwn(obj,k))
 const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
-const validPurposes=values=>Array.isArray(values) && values.length>0 && values.length<=purposeOrder.length &&
-  values.every((key,i)=>code(purposes,key) && (!i || purposeOrder.indexOf(key)>purposeOrder.indexOf(values[i-1])))
 const purposeLabel=row=>'회의 목적 · '+(row.purposes?.map(key=>purposes[key][0]).join(' / ') || '미지정')
 // A broken optional briefing must not invalidate the verified meeting or
 // prevent a protective stop. Never display or export an unlinked section.
@@ -377,41 +365,13 @@ function validArchive(result,journal) {
   return validReport(result,journal,'archive') && validCommittees(result.archive,journal)
 }
 function validCommittees(doc,journal,before=null) {
-  const {version,audit}=journal, interval=300000
-  const seq=n=>Number.isSafeInteger(n) && n>0 && n<=version && (before===null || n<before)
-  const stamp=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
-  if (!exact(doc,['format','asof_ms','total','items']) || doc.format!=='SPACE_BAR_COMMITTEE_V1' ||
-      !stamp(doc.asof_ms) || doc.asof_ms>=journal.session_expires*1000 || !Number.isSafeInteger(doc.total) ||
+  const {version,audit}=journal
+  if (!validCommitteeRows(doc,version,before) || doc.asof_ms>=journal.session_expires*1000 ||
       doc.total<audit.items.filter(e=>e.kind==='RESEARCH' && (before===null || e.published_ms<=doc.asof_ms)).length ||
-      doc.total>audit.total || (before!==null && doc.total>=before) ||
-      !Array.isArray(doc.items) || doc.items.length>doc.total) return false
-  const fields=['seq','initial_seq','finish_seq','created_ms','finished_ms','close_ms','regime',
-    'decision','shield_veto','assessment']
+      doc.total>audit.total) return false
   const score=['audit_seq','recorded_ms','start_ms','end_ms','change_pct']
-  const meetings=new Set(), assessments=new Map()
-  for (const [i,r] of doc.items.entries()) {
-    if (!(exact(r,fields) || (exact(r,[...fields,'purposes']) && validPurposes(r.purposes))) ||
-        ![r.initial_seq,r.seq,r.finish_seq].every(seq) ||
-        !(r.initial_seq<r.seq && r.seq<r.finish_seq) ||
-        ![r.close_ms,r.created_ms,r.finished_ms].every(stamp) || r.close_ms%interval!==0 ||
-        r.created_ms<r.close_ms || r.created_ms>=r.close_ms+interval ||
-        r.finished_ms<r.created_ms || r.finished_ms>doc.asof_ms ||
-        (i && (r.finish_seq>=doc.items[i-1].initial_seq || r.finished_ms>doc.items[i-1].created_ms)) ||
-        !code(regimes,r.regime) || !code(conclusions,r.decision) || typeof r.shield_veto!=='boolean' ||
-        (r.decision==='RISK_LIMIT' && !r.shield_veto) ||
-        (r.shield_veto && ['WAIT','MORE_ANALYSIS'].includes(r.decision))) return false
-    for (const n of [r.initial_seq,r.seq,r.finish_seq]) meetings.add(n)
+  for (const r of doc.items) {
     const a=r.assessment
-    if (a!==null) {
-      if (!exact(a,score) || !seq(a.audit_seq) || a.audit_seq<=r.seq ||
-          ![a.start_ms,a.end_ms,a.recorded_ms].every(stamp) ||
-          a.start_ms!==r.close_ms+interval || a.end_ms!==a.start_ms+6*interval ||
-          a.recorded_ms<a.end_ms || a.recorded_ms>doc.asof_ms ||
-          (a.audit_seq<r.finish_seq?a.recorded_ms>r.finished_ms:a.recorded_ms<r.finished_ms) ||
-          !Number.isFinite(a.change_pct) || a.change_pct<=-100 ||
-          (assessments.has(a.audit_seq) && assessments.get(a.audit_seq)!==a.recorded_ms)) return false
-      assessments.set(a.audit_seq,a.recorded_ms)
-    }
     // Older reviews need not be in the desk's last 30 entries.
     const seen=audit.items.find(e=>e.seq===r.seq)
     // A score in today's journal may not have been published at this cutoff.
@@ -420,7 +380,23 @@ function validCommittees(doc,journal,before=null) {
         seen.published_ms!==r.created_ms || seen.decision!==r.decision || scored!==(a!==null) ||
         (a && (seen.prior_seq!==r.initial_seq || seen.regime!==r.regime || score.some(k=>seen[k]!==a[k]))))) return false
   }
-  return !Array.from(assessments.keys()).some(n=>meetings.has(n))
+  return true
+}
+
+function validLibraryReport(result,journal) {
+  if (!validReport(result,journal,'library') || !validCommittees(result.library?.archive,journal)) return false
+  // A REVIEW has prices but deliberately no votes. Cross-check its ballot
+  // against the corresponding RESEARCH or REVISE when that receipt is visible.
+  return result.library.details.every((detail,i)=>{
+    const item=result.library.archive.items[i]
+    const entry=journal.audit.items.find(item=>item.seq===detail.seq)
+    if (entry?.status==='SCORED' && (entry.open!==detail.opening || entry.close!==detail.closing)) return false
+    const source=journal.audit.items.find(row=>row.seq===item.initial_seq)
+    if (!source) return true
+    if (!canRecall(source) || source.close_ms!==item.close_ms || source.published_ms>item.created_ms) return false
+    return source.status!=='SCORED' || source.rows.every(({agent,status,direction})=>
+      detail.opinions.some(row=>row.agent===agent && row.status===status && row.direction===direction))
+  })
 }
 
 const canRecall=e=>['RESEARCH','REVISE'].includes(e.kind) && e.source==='BYBIT' &&
@@ -647,7 +623,6 @@ const archiveStates={scored:'평가 완료',due:'평가 확인 필요',pending:'
 // Eligible reviews are published within their close slot. Skip that slot and
 // wait for six full bars. Reaching the boundary does not prove price coverage.
 const archiveEnd=row=>row.close_ms+7*300000
-const archiveState=(row,asof)=>row.assessment?'scored':archiveEnd(row)<=asof?'due':'pending'
 function archiveCoverage(doc) {
   const counts={scored:0,due:0,pending:0}
   for (const row of doc.items) counts[archiveState(row,doc.asof_ms)]++
@@ -1300,6 +1275,7 @@ export function createDesk({time,decision,refresh}) {
   }
   let auditData=null, auditZone='', archiveTask=null
   const archiveButton=$('archive-save'), archiveStatus=$('archive-status'), archiveRefresh=$('archive-refresh')
+  const libraryButton=$('library-save')
   const archiveRead=$('archive-read'), archiveFiltered=$('archive-filtered-save'), archiveClose=$('archive-close')
   const archiveFilter=$('archive-filter'), archivePurpose=$('archive-purpose'), archiveItems=$('archive-items')
   const archivePrev=$('archive-prev'), archiveNext=$('archive-next'), archiveSize=10
@@ -1695,7 +1671,7 @@ export function createDesk({time,decision,refresh}) {
   }
   function archiveControls(disabled=!!archiveTask || !archiveAllowed()) {
     outcomes.controls(disabled)
-    archiveRead.disabled=disabled
+    libraryButton.disabled=archiveRead.disabled=disabled
     archiveFilter.disabled=archivePurpose.disabled=archiveClose.disabled=archiveFiltered.disabled=disabled || !archiveView
     historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
     recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
@@ -2585,7 +2561,7 @@ export function createDesk({time,decision,refresh}) {
     follow()
     if (team && journal && !document.hidden) schedule.show(journal,!!op,paperCurrent())
     else schedule.clear()
-    $('desk-login').hidden=access!=='login'
+    $('library-public').hidden=$('desk-login').hidden=access!=='login'
     $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
     $('desk-retry').disabled=!!op
     $('desk-controls').hidden=!data.sandbox && !why
@@ -3176,7 +3152,7 @@ export function createDesk({time,decision,refresh}) {
   }
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
-  for (const button of [archiveButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,
+  for (const button of [archiveButton,libraryButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,
     recallRead,recallSave,outcomes.review,outcomes.download]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
@@ -3186,15 +3162,16 @@ export function createDesk({time,decision,refresh}) {
     const trades=button===tradeButton || button===tradeExport
     const history=button===historyButton || button===historyExport
     const recall=button===recallRead || button===recallSave
+    const library=button===libraryButton
     const comparison=button===outcomes.review || button===outcomes.download
     const prior=comparison && outcomes.selection()
     const previousArchive=(button===archiveButton || button===archiveFiltered)?archiveView:null
     if (button===archiveFiltered && (!previousArchive || !previousArchive.rows.length ||
         previousArchive.state!==archiveFilter.value || previousArchive.purpose!==archivePurpose.value ||
         (previousArchive.state==='all' && previousArchive.purpose==='all'))) return
-    const download=[tradeExport,orderExport,historyExport,recallSave,outcomes.download,archiveFiltered].includes(button)
+    const download=[libraryButton,tradeExport,orderExport,historyExport,recallSave,outcomes.download,archiveFiltered].includes(button)
     const index=download?(history?page:recall?recallPage:0):0
-    const action=comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
+    const action=library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
     const notice=orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
       trades?tradeNotice:history?historyNotice:recall?recallNotice:comparison?outcomes.notice:archiveNotice
     const verb=button===archiveButton || download?'저장':'조회'
@@ -3246,12 +3223,19 @@ export function createDesk({time,decision,refresh}) {
       if (!response.ok) throw Error()
       const result=await response.json()
       if (!active()) return
-      const validate=comparison?verifiedOutcomes:history?validHistory:orders?validOrders:trades?validTrades:
+      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validHistory:orders?validOrders:trades?validTrades:
         recall?validRecall:validArchive
       const verified=validate(result,current,request.round_seq)
       if (!verified) throw Error()
+      const file=library?await encodeLibrary(result.library):null
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
+      if (library) {
+        const count=result.library.archive.items.length
+        if (!count) return notice('저장할 종료 회의가 없습니다. Bybit 회의에서 의견 검토와 종료를 완료하세요.')
+        saveFile(file,'application/json','space-bar-library-v'+current.version+'.json')
+        return notice('저장 요청 완료 · 종료 회의 '+count+'건. 다운로드한 JSON 파일을 회의 열람기에서 여세요.')
+      }
       if (comparison) return outcomes.show(verified,result.outcomes.asof_ms,current.version,download,requested,prior)
       if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
       if (history) return showHistory(result.audit_history,download,current.version,index)

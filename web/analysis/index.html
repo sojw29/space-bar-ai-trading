@@ -485,6 +485,14 @@
         <button id="archive-read" type="button" aria-controls="archive-result" aria-describedby="archive-guide" disabled>종료 회의 조회</button>
         <button id="archive-save" type="button" aria-describedby="archive-guide" disabled>종료 회의 TXT 저장</button>
         <small>발언 원문과 계정 정보가 없는 개인 보관용 평문입니다. 접근 권한이나 기록은 복원할 수 없습니다.</small>
+        <div id="library-tools">
+          <b>기기에 보관하고 나중에 검색</b>
+          <small id="library-guide">계정 만료 전에 전체 회의 결과를 저장하세요. 15명 표결과 평가 가격이 담긴 평문 파일입니다. 개인 기기에만 보관하세요.</small>
+          <button id="library-save" type="button" aria-describedby="library-guide" disabled>회의 결과 JSON 저장</button>
+          <a id="library-open" href="/reader" target="_blank" rel="noopener noreferrer">회의 열람기 열기 ↗</a>
+          <a id="library-download" href="/reader" download="space-bar-reader.html">PC용 오프라인 열람기 저장</a>
+          <small>아이폰에서는 열람기를 열고 파일 앱에 저장한 JSON을 선택하세요. 기기에서만 읽으며 계정이나 원장에 반영되지 않습니다.</small>
+        </div>
         <p id="archive-status" role="status"></p>
         <button id="archive-refresh" type="button" hidden>개인 기록 새로고침</button>
         <div id="archive-result" hidden>
@@ -582,6 +590,7 @@
     </label>
     <div id="desk-controls">
       <button id="desk-login">내 보관함 열기</button>
+      <a id="library-public" href="/reader" target="_blank" rel="noopener noreferrer" hidden>저장한 회의 열기 ↗</a>
       <button id="desk-retry">다시 확인</button>
       <button id="desk-research" hidden disabled>15명 독립 분석</button>
       <button id="desk-review" hidden disabled>의견 검토</button>

@@ -8,6 +8,7 @@ from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
+from agents import analysis_committee_archive as committees
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents.analysis_app import SAFETY, market_view
 from agents.analysis_desk_evidence import NAMES
@@ -137,6 +138,63 @@ class DeskTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
                 self.store.handle(self.cookie, dict(body, round_seq=seq), None)
         self.assertEqual(self.view(), before)
+
+    def test_library_survives_restart_and_discards_snapshots_on_stop_or_expiry(self):
+        def current():
+            return self.report(status="CURRENT", source="BYBIT")
+
+        def local(frozen, compute=calculate, names=None):
+            return first_round(frozen, compute, names)
+
+        self.market = market_view(candles(200))
+        with patch("agents.analysis_team_session.first_round", local):
+            for i, action in enumerate(("research", "review", "finish")):
+                self.store.handle(self.cookie, self.command(action, i, source="BYBIT"), current)
+        self.market = market_view(candles(207))
+        self.now = self.market["close_ms"]/1000 + 10
+        self.store.handle(self.cookie, dict(action="audit", owner=self.owner, expected=3, request_id="e"*32), current)
+        self.store = DeskStore(self.accounts)
+        before = self.view()
+        body = dict(action="library", owner=self.owner, expected=4)
+        result = self.store.handle(self.cookie, body, None)
+        self.assertEqual(set(result), {"owner", "version", "library", "paper_only", "orders_enabled"})
+        doc = result["library"]
+        self.assertEqual(doc["archive"], self.store.handle(self.cookie, dict(body, action="archive"), None)["archive"])
+        item, = doc["details"]
+        self.assertEqual((item["seq"], item["opening"], item["closing"]),
+                         (2, candles(207)[-6]["open"], candles(207)[-1]["close"]))
+        self.assertEqual({r["agent"]: r["direction"] for r in item["opinions"]}, before["team"]["review"]["votes"])
+        self.assertEqual(self.view(), before)
+        other, token = self.accounts.handle({"action": "create"}, "", None)
+        with self.assertRaises(PermissionError):
+            self.store.handle(token, body, None)
+        with self.assertRaises(PermissionError):
+            self.store.handle(self.cookie, dict(body, owner=other["id"]), None)
+        with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+            self.store.handle(self.cookie, dict(body, details=[]), None)
+        original = committees.library
+
+        def stop(events, now):
+            with self.assertRaisesRegex(OverflowError, "^RESEARCH_BUSY$"):
+                self.store.handle(self.cookie, dict(body, action="archive"), None)
+            response = self.store.handle(self.cookie, dict(body, action="risk_stop", request_id="d"*32), None)
+            self.assertTrue(response["risk"]["halted"])
+            return original(events, now)
+
+        with patch.object(committees, "library", side_effect=stop):
+            with self.assertRaisesRegex(OverflowError, "^TEAM_VERSION_CONFLICT$"):
+                self.store.handle(self.cookie, body, None)
+        with self.assertRaisesRegex(OverflowError, "^TEAM_VERSION_CONFLICT$"):
+            self.store.handle(self.cookie, body, None)
+        self.assertEqual(self.store.handle(self.cookie, dict(body, expected=5), None)["library"], doc)
+
+        def expire(events, now):
+            self.now += SESSION_TTL
+            return original(events, now)
+
+        with patch.object(committees, "library", side_effect=expire):
+            with self.assertRaises(PermissionError):
+                self.store.handle(self.cookie, dict(body, expected=5), None)
 
     def test_closed_candle_and_venue_scope_are_mandatory(self):
         # BYBIT may have been enabled but still be displaying the CSV archive.

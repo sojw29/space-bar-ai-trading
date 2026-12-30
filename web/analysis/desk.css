@@ -268,6 +268,10 @@
 #team-audit #archive-count{color:var(--signal);margin:8px 0 4px}
 #archive-selection{margin-top:4px}
 #audit-archive #archive-close{color:var(--soft);background:transparent}
+#library-tools{display:grid;gap:7px;border-top:1px solid #365576;margin-top:14px;padding-top:13px;grid-template-columns:minmax(0,1fr)}
+#library-tools a,#library-public:not([hidden]){display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box;color:var(--signal);font-size:13px;line-height:1.5;word-break:keep-all;text-align:center;border-radius:9px;border:1px solid #365576;padding:6px;text-underline-offset:3px}
+#library-public:not([hidden]){grid-column:1/-1;order:1}
+#library-tools button{min-height:44px}
 #audit-outcomes{word-break:keep-all;font-variant-numeric:tabular-nums}
 #audit-outcomes #outcome-review:enabled{background:var(--signal);border-color:transparent;color:#092736}
 #outcome-summary:not(:empty){padding:10px 12px;margin:8px 0 12px;border-radius:8px;background:#0c192b}

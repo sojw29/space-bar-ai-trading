@@ -5,8 +5,9 @@ import unittest
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
-from agents.analysis_committee_archive import archive, recall
+from agents.analysis_committee_archive import archive, library, recall
 from agents.analysis_team import frame as base_frame, identity
+from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 if __package__:
     from .test_paper_room import candles
@@ -60,6 +61,61 @@ class CommitteeArchiveTests(unittest.TestCase):
         result["items"][0]["assessment"]["change_pct"] = -1
         self.assertEqual(archive(original, self.now), expected)
 
+    def test_library_has_only_the_final_ballot_and_that_reviews_verified_prices(self):
+        events = deepcopy(self.closed[:2])
+        market = report(candles(66))
+        market["observations"] = {}  # Revised SHIELD lacks the first round's verified ledger.
+        _append(events, market, "revise", "consult", "review", "finish")
+        _append(events, report(candles(73)), "audit")
+        now, original = events[-1]["created_ms"], deepcopy(events)
+        saved = archive(events, now)
+        votes = events[4]["data"]["review"]["votes"]
+        statuses = {r["agent"]: r["status"] for r in events[2]["data"]["opinions"]}
+        self.assertEqual(statuses["SHIELD"], "INSUFFICIENT")
+        self.assertNotEqual(statuses, {r["agent"]: r["status"] for r in events[0]["data"]["opinions"]})
+        expected = [dict(agent=n, status=statuses[n], direction=votes[n]) for n in ROLES]
+        bars = candles(73)
+        doc = library(events, now)
+        self.assertEqual(doc, dict(format="SPACE_BAR_LIBRARY_V1", source="BYBIT", symbol="BTCUSDT",
+                                   interval_ms=I, paper_only=True, orders_enabled=False, used_for_book=False,
+                                   archive=saved, details=[dict(seq=5, opening=bars[-6]["open"],
+                                                                closing=bars[-1]["close"], opinions=expected)]))
+        self.assertEqual(len(expected), 15)
+        self.assertTrue(all(item["direction"] == "WAIT" for item in expected if item["status"] != "OBSERVED"))
+        self.assertEqual(doc, library(json.loads(json.dumps(events)), now))
+        self.assertIn("PRIVATE_QUESTION", json.dumps(events))
+        for secret in ("PRIVATE", "question", "opinion_id", "digest", "request_id", "owner", "summary",
+                       "bars", "reason", "session", "evidence", "metrics", "exchange", "agent_id"):
+            self.assertNotIn(secret, json.dumps(doc))
+        doc["details"][0]["opinions"][0]["direction"] = "PRIVATE"
+        self.assertEqual(events, original)
+        self.assertEqual(archive(events, now), saved)
+
+    def test_library_never_borrows_same_candle_prices_or_a_sibling_assessment(self):
+        events = deepcopy(self.closed)
+        repeat(events, self.closed)
+        _append(events, report(candles(72)), "audit")
+        # Keep the first review and both research assessments, not the second review.
+        receipts = events[-1]["data"]["records"]
+        self.assertEqual({r["seq"] for r in receipts}, {1, 2, 4, 5})
+        receipts[:] = [r for r in receipts if r["seq"] != 5]
+        doc = library(events, self.now)
+        self.assertEqual(doc["archive"], archive(events, self.now))
+        self.assertEqual([item["seq"] for item in doc["archive"]["items"]], [5, 2])
+        pending, scored = doc["details"]
+        self.assertEqual((pending["seq"], pending["opening"], pending["closing"]), (5, None, None))
+        self.assertEqual((scored["seq"], scored["opening"], scored["closing"]),
+                         (2, candles(72)[-6]["open"], candles(72)[-1]["close"]))
+        # Refuse the whole report when the older review's opinion or receipt is altered.
+        for field in ("status", "direction", "agent"):
+            broken = deepcopy(events)
+            broken[0]["data"]["opinions"][0][field] = "PRIVATE"
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                library(broken, self.now)
+        receipts[1]["bars"][1]["open"] += .01
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            library(events, self.now)
+
     def test_no_legacy_open_unreviewed_historical_or_late_reviews(self):
         self.assertEqual(archive([], self.now),
                          dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=self.now, total=0, items=[]))
@@ -80,6 +136,7 @@ class CommitteeArchiveTests(unittest.TestCase):
                                    created_ms=other["market"]["close_ms"]+10000))
         self.assertEqual(archive(events, self.now),
                          dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=self.now, total=3, items=[]))
+        self.assertEqual(library(events, self.now)["details"], [])
 
     def test_final_revision_only_and_no_untrusted_text_or_raw_votes(self):
         events = deepcopy(self.closed[:2])

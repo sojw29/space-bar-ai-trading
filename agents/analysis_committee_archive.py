@@ -7,8 +7,9 @@ from agents.analysis_audit import recorded
 from agents.analysis_audit_score import parse
 from agents.analysis_audit_stats import project
 from agents.analysis_review_memory import _ACTIONS, _LIMIT, _completed, _positive, _regime, matches
-from agents.analysis_team import _attach_outcome, canonical
-from agents.analysis_team_review import review
+from agents.analysis_team import Agent, _attach_outcome, canonical
+from agents.analysis_team_review import _validated_round, review
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
 _FIELDS = ("seq", "initial_seq", "finish_seq", "created_ms", "finished_ms",
@@ -93,6 +94,30 @@ def _archive(events, now):
 def archive(events, now):
     """Export all verified current Bybit reviews as of now (inclusive UTC ms)."""
     return _archive(events, now)[0]
+
+
+def library(events, now):
+    """One text-free snapshot for local reading. No raw journal or account identifiers."""
+    try:
+        doc, _, audits = _archive(events, now)
+        details = []
+        for item in doc["items"]:
+            # For revisions this is the round that actually produced the final
+            # ballot, not the first round of the meeting. Preserve roster order.
+            origin = events[item["initial_seq"]-1]["data"]
+            rows = _validated_round(origin["opinions"])
+            opinions = [dict(agent=name, status=row["status"], direction=Agent(name).vote(row))
+                        for name, row in rows.items()]
+            # _archive checked the review's own six-bar assessment. A score for
+            # the original research, even on the same bar, must not fill a gap.
+            audit = audits.get(item["seq"])
+            details.append(dict(seq=item["seq"], opening=audit["open"] if audit else None,
+                                closing=audit["close"] if audit else None, opinions=opinions))
+        return dict(format="SPACE_BAR_LIBRARY_V1", source="BYBIT", symbol="BTCUSDT",
+                    interval_ms=INTERVAL_MS, paper_only=True, orders_enabled=False,
+                    used_for_book=False, archive=doc, details=details)
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
 
 
 def _submission(row, prefix, cutoff, entries):

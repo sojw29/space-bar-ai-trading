@@ -169,6 +169,39 @@ class DeskHTTPTests(unittest.TestCase):
     def test_audit_history_is_a_read_only_owner_snapshot_without_raw_questions(self):
         self.check_report_access("audit_history", "audit_history", "AUDIT_MISMATCH", audit)
 
+    def test_library_requires_a_current_owner_and_rechecks_revocation(self):
+        self.check_report_access("library", "library", "AUDIT_MISMATCH", committees)
+
+    def test_library_uses_one_read_only_snapshot_and_no_live_report(self):
+        self._recall_target()
+        for i, action in enumerate(("review", "finish"), 1):
+            self.request(200, dict(action=action, owner=self.owner, expected=i, agent="ALL", source=self.source,
+                                   close_ms=self.market["close_ms"], request_id=f"{i:032x}"))
+        self._current(candles(207))
+        self.request(200, dict(action="audit", owner=self.owner, expected=3, request_id="c"*32))
+        before, _ = self.request(200, dict(action="view"))
+        body = dict(action="library", owner=self.owner, expected=4)
+        with patch.object(self, "report", side_effect=AssertionError), \
+                patch.object(self.scheduler, "view", side_effect=AssertionError):
+            for more in (dict(details=[]), dict(archive={}), dict(now=1), dict(round_seq=1), dict(asof_ms=1)):
+                self.request(400, dict(body, **more))
+            doc = self.request(200, body)[0]["library"]
+            self.assertEqual(doc["archive"], self.request(200, dict(body, action="archive"))[0]["archive"])
+            item, = doc["details"]
+            self.assertEqual((item["seq"], item["opening"], item["closing"]),
+                             (2, candles(207)[-6]["open"], candles(207)[-1]["close"]))
+            self.assertEqual({row["agent"]: row["direction"] for row in item["opinions"]},
+                             before["team"]["review"]["votes"])
+            self.assertEqual(self.request(200, body)[0]["library"], doc)
+        self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        public = self.request(200, method="GET", path="/api/analysis", headers={"Cookie": None})[0]
+        self.assertNotIn("library", public)
+        for secret in (self.owner, self.cookie, self.code, "request_id", "opinion_id", "frame_id", "digest"):
+            self.assertNotIn(secret, json.dumps(doc))
+        with closing(sqlite3.connect(self.accounts.path)) as db, db:
+            db.execute("UPDATE team_events SET data='{}' WHERE seq=1")
+        self.request(503, body)
+
     def test_outcomes_share_owner_authentication_and_never_export_private_questions(self):
         self.check_report_access("outcomes", "outcomes", "OUTCOME_INVALID")
 
@@ -285,6 +318,10 @@ class DeskHTTPTests(unittest.TestCase):
         now = int(self.now*1000)
         if module is audit:
             empty = dict(asof_ms=now, audit=audit.summary([], now))
+        elif action == "library":
+            empty = dict(format="SPACE_BAR_LIBRARY_V1", source="BYBIT", symbol="BTCUSDT", interval_ms=300000,
+                         paper_only=True, orders_enabled=False, used_for_book=False,
+                         archive=committees.archive([], now), details=[])
         elif action == "outcomes":
             empty = dict(format="SPACE_BAR_OUTCOMES_V1", asof_ms=now, audit=audit.summary([], now),
                          items=[], orders=[], settlements=[])
@@ -330,6 +367,9 @@ class DeskHTTPTests(unittest.TestCase):
     def test_archive_does_not_block_protective_stop_or_return_an_outdated_record(self):
         self.check_concurrent_stop("archive", committees)
 
+    def test_library_cannot_block_emergency_stop_or_keep_stale_results(self):
+        self.check_concurrent_stop("library", committees)
+
     def test_order_review_yields_to_protective_stop_and_discards_stale_snapshot(self):
         self.check_concurrent_stop("order_review", trades)
 
@@ -356,7 +396,7 @@ class DeskHTTPTests(unittest.TestCase):
             saving = pool.submit(self.request, 409, body)
             try:
                 self.assertTrue(started.wait(2))
-                for task in ("order_review", "trade_review", "archive", "audit_history", "outcomes"):
+                for task in ("order_review", "trade_review", "archive", "audit_history", "outcomes", "library"):
                     self.assertEqual(self.request(409, dict(fields, action=task))[0], {"reason": "RESEARCH_BUSY"})
                 recall = dict(fields, action="recall", round_seq=1)
                 self.assertEqual(self.request(409, recall)[0], {"reason": "RESEARCH_BUSY"})

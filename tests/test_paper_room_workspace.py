@@ -1,3 +1,4 @@
+from base64 import b64encode
 from copy import copy
 from contextlib import closing
 from gzip import decompress
@@ -1815,7 +1816,7 @@ class WorkspaceTests(unittest.TestCase):
                     return data,response.getheader("Content-Encoding"),length
 
             try:
-                for path in [*ASSETS,self.app.trial_path,"/api/analysis"]:
+                for path in [*ASSETS,"/reader",self.app.trial_path,"/api/analysis"]:
                     with self.subTest(path=path):
                         raw,encoding,size = request(path,[])
                         self.assertIsNone(encoding)
@@ -1865,18 +1866,30 @@ class WorkspaceTests(unittest.TestCase):
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:
-                for path in [*ASSETS,"/api/analysis",self.app.trial_path,"/.git/config","/../README.md",
+                for path in [*ASSETS,"/reader","/reader.js","/reader.html","/reader?file=x","/reader.css",
+                             "/api/analysis",self.app.trial_path,"/.git/config","/../README.md",
                              "/three/three.module.min.js","/three/../account.js","/api/v1/orders","/api/analysis?symbol=ETH","/api/trials/bad"]:
                     with self.subTest(path=path):
                         client=HTTPConnection(*server.server_address,timeout=3)
                         client.request("GET",path)
                         res=client.getresponse()
-                        expected=path in ASSETS or path in ("/api/analysis",self.app.trial_path)
+                        expected=path in ASSETS or path in ("/api/analysis","/reader",self.app.trial_path)
                         self.assertEqual(res.status,200 if expected else 404)
                         self.assertEqual(res.getheader("Cache-Control"),"no-store")
                         self.assertIn("frame-ancestors 'none'",res.getheader("Content-Security-Policy"))
                         self.assertFalse(res.getheader("Access-Control-Allow-Origin"))
-                        self.assertEqual(bool(res.read()),expected)
+                        data=res.read()
+                        self.assertEqual(bool(data),expected)
+                        if path=="/reader":
+                            self.assertIsNone(res.getheader("Set-Cookie"))
+                            policy=res.getheader("Content-Security-Policy")
+                            self.assertIn("default-src 'none'",policy)
+                            self.assertIn("connect-src 'none'",policy)
+                            self.assertNotIn("unsafe-inline",policy)
+                            self.assertIn(policy.split("; frame-ancestors")[0].encode(),data)
+                            for tag in (b'<script type="module">', b"<style>"):
+                                raw=data.split(tag)[1].split(b"</")[0]
+                                self.assertIn("sha256-"+b64encode(sha256(raw).digest()).decode(),policy)
                         client.close()
                 client=HTTPConnection(*server.server_address,timeout=3)
                 client.request("POST","/api/analysis")

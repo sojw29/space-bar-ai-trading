@@ -22,7 +22,7 @@ permissions:
 jobs:
   workspace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     # Playwright Python 1.62.0 on Ubuntu Noble. Keep the binding below in sync.
     container:
       image: mcr.microsoft.com/playwright/python@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
@@ -72,6 +72,7 @@ jobs:
         run: |
           node tests/research-layout.mjs
           node tests/research-avatar.mjs
+          node tests/research-library.mjs
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py
       - name: WebKit mobile viewport and touch input
@@ -92,3 +93,5 @@ jobs:
         run: python tests/analysis_audit_browser.py
       - name: Private paper fills, costs and submission reviews on desktop and mobile
         run: python tests/analysis_personal_browser.py
+      - name: Check private meeting export and offline reading after account expiry
+        run: python tests/analysis_library_browser.py

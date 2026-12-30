@@ -1,5 +1,6 @@
 """Private BTC research workspace. Bybit primary, optional read-only OKX comparison."""
 import argparse
+from base64 import b64encode
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
@@ -74,6 +75,7 @@ ASSETS = {
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
     "/desk.js": ("desk.js", "text/javascript"),
+    "/library.js": ("library.js", "text/javascript"),
     "/schedule.js": ("schedule.js", "text/javascript"),
     "/outcomes.js": ("outcomes.js", "text/javascript"),
     "/desk.css": ("desk.css", "text/css"),
@@ -1099,6 +1101,30 @@ def desk_summary(report, archive_checked):
     return dict(status="READY", rows=rows, checked=checked)
 
 
+def _reader():
+    """Build the same account-free document for private preview and offline use."""
+    def read(name):
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    def digest(source):
+        return b64encode(sha256(source.encode()).digest()).decode("ascii")
+
+    style = read("reader.css")
+    script = read("library.js") + "\n;\n" + read("reader.js")
+    policy = ("default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; "
+              f"script-src 'sha256-{digest(script)}'; style-src 'sha256-{digest(style)}'")
+    html = read("reader.html")
+    for marker, fragment in [
+        ("<!--POLICY-->", f'<meta http-equiv="Content-Security-Policy" content="{policy}">'),
+        ("<!--STYLE-->", f"<style>{style}</style>"),
+        ("<!--SCRIPT-->", f'<script type="module">{script}</script>'),
+    ]:
+        if html.count(marker) != 1:
+            raise ValueError("INVALID_READER_TEMPLATE")
+        html = html.replace(marker, fragment)
+    return html.encode(), policy + "; frame-ancestors 'none'"
+
+
 def handler(research, accounts=None, *, three_dir=None, classifier=None):
     three = three_assets(three_dir) if three_dir else {}
     private = DeskStore(accounts, history=getattr(research, "paper_history", None),
@@ -1107,6 +1133,8 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.
     files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
+    reader, reader_policy = _reader()
+    files["/reader"] = reader, "text/html"
     files.update(three)
     if getattr(research, "trial_path", None):
         files[research.trial_path] = research.trial_bytes, "application/json"
@@ -1182,8 +1210,9 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
-                             "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            self.send_header("Content-Security-Policy", reader_policy if code == 200 and self.path == "/reader" else
+                             "default-src 'self'; object-src 'none'; base-uri 'none'; "
+                             "frame-ancestors 'none'; form-action 'none'")
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(content)
