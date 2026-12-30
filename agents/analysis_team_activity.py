@@ -35,17 +35,20 @@ class Activity:
         self._answers = {}
 
     @contextmanager
-    def answering(self, body, names, scope=None):
-        """Recipients of validated answer jobs, not individual worker states."""
+    def answering(self, body, names, scope=None, *, round_seq):
+        """Bind recipients to a validated journal round, even on a shared close."""
         version = body["expected"]
         assigned = frozenset(names)
-        if (type(version) is not int or version < 1 or not assigned or not assigned <= ROLES.keys()
+        if (type(version) is not int or type(round_seq) is not int or not 0 < round_seq <= version < 2**53
+                or not assigned or not assigned <= ROLES.keys()
                 or not (body["action"] == "consult" or body["action"] == "brief"
+                        and body["round_seq"] == round_seq
                         and body["task"] in ("ASK", "COUNTER", "GAPS", "CONDITIONS"))):
             raise ValueError("DESK_REQUEST_INVALID")
         key = body["owner"], version, scope
         with self._lock:
-            counts = self._answers.setdefault(key, Counter())
+            rounds = self._answers.setdefault(key, {})
+            counts = rounds.setdefault(round_seq, Counter())
             counts.update(assigned)
         try:
             yield
@@ -53,7 +56,9 @@ class Activity:
             with self._lock:
                 counts.subtract(assigned)
                 if not any(counts.values()):
-                    del self._answers[key]
+                    del rounds[round_seq]
+                    if not rounds:
+                        del self._answers[key]
 
     def track(self, owner, body, *, scheduled=False, scope=None):
         """Bind the request locally. Admission and data checks may still fail."""
@@ -101,9 +106,15 @@ class Activity:
             work = self._active.get((owner, version))
             if work is not None and (work.scheduled or work.scope == scope):
                 result["activity"] = work.snapshot()
-            counts = self._answers.get((owner, version, scope))
-            if counts:
-                result["answering"] = [name for name in ROLES if counts[name]]
+            rounds = self._answers.get((owner, version, scope))
+            if rounds:
+                # Copy both views under the same lock. Never expose counts,
+                # request identifiers or the questions being answered.
+                groups = [dict(round_seq=seq, roles=[name for name in ROLES if counts[name]])
+                          for seq, counts in sorted(rounds.items())]
+                assigned = {name for group in groups for name in group["roles"]}
+                result["answering"] = [name for name in ROLES if name in assigned]
+                result["answering_rounds"] = groups
             return result
 
     def snapshot(self, owner, version):

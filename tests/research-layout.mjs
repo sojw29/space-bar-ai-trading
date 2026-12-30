@@ -16,7 +16,7 @@ assert.equal(validateRoster([...roles].reverse()), true);
 // exchange changes the accompanying role, never the vote or turn index.
 {
   const floor=readFileSync(new URL("../web/analysis/research-floor.js", import.meta.url),"utf8");
-  const {participation,workState,answerRoles}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  const {participation,workState,answerRoles,answerPlan}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
   // An assignment is a set of role names, never a pending question, work
   // result, saved receipt or an extra speech. Discard malformed sets whole.
   const pendingAnswers=["CHART","MEMORY"];
@@ -26,6 +26,20 @@ assert.equal(validateRoster([...roles].reverse()), true);
   assert.deepEqual(assigned,["CHART","MEMORY"]);
   assert.deepEqual(answerRoles(roles),roles);
   assert.deepEqual(answerRoles(["SECRETARY"]),["SECRETARY"]);
+  const rounds=[{seq:7,remaining:3},{seq:2,remaining:1},{seq:1,remaining:0}];
+  const old={round_seq:2,roles:["CHART"]}, active={round_seq:7,roles:["CHART","MEMORY"]};
+  const plan=answerPlan(assigned,[old,active],rounds);
+  assert.deepEqual(plan.names,assigned);
+  assert.equal(plan.labels.CHART,"현재 분석 #7, 이전 분석 #2");
+  assert.equal(plan.labels.MEMORY,"현재 분석 #7");
+  assert.equal(answerPlan(assigned,[active],[{seq:7,remaining:0}]).labels.CHART,"현재 분석 #7");
+  assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.labels));
+  assert.equal(answerPlan(assigned,undefined,rounds).labels.CHART,"회차 미확인");
+  for (const bad of [[],null,[old],[old,old,active],[active,old],[{...active,round_seq:1}],
+                     [{...active,round_seq:9}],[{...old,question:"private"},active],
+                     [old,{...active,roles:["MEMORY","CHART"]}],[{...old,roles:["ATLAS"]},active]]) {
+    assert.equal(answerPlan(assigned,bad,rounds),null);
+  }
   for (const invalid of [[],undefined,null,"CHART",["ATLAS","OWNER"],["CHART","CHART"],
                          ["MEMORY","CHART"],[...roles,"FLOW"],["ATLAS",,"MEMORY"],[{agent:"ATLAS"}]]) {
     assert.deepEqual(answerRoles(invalid),[]);

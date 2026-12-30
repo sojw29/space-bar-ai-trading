@@ -39,6 +39,35 @@ export function answerRoles(names) {
   }
   return Object.freeze([...names])
 }
+// The same analyst can answer several meetings at once. Keep one marker
+// per person and retain only validated journal numbers, never question text.
+export function answerPlan(names,groups,rounds) {
+  const list=answerRoles(names)
+  if (!list.length || !Array.isArray(rounds) || !rounds.length) return null
+  const labels={}, lines=[]
+  if (groups===undefined) {
+    for (const name of list) labels[name]='회차 미확인'
+    lines.push('회차 미확인 · 담당 '+list.join(', '))
+  } else {
+    if (!Array.isArray(groups) || !groups.length || groups.length>rounds.length) return null
+    let previous=0
+    for (const group of groups) {
+      const seq=group?.round_seq, members=answerRoles(group?.roles)
+      // Current-round CONSULT has a separate allowance from BRIEF.
+      if (!positive(seq) || seq<=previous || !members.length || Object.keys(group).length!==2 ||
+          !rounds.some((r,i)=>r.seq===seq && (!i || r.remaining>0))) return null
+      previous=seq
+      const title=(seq===rounds[0].seq?'현재':'이전')+' 분석 #'+seq
+      lines.unshift(title+' · 담당 '+members.join(', '))
+      for (const name of members) {
+        if (!list.includes(name)) return null
+        labels[name]=title+(labels[name]?', '+labels[name]:'')
+      }
+    }
+    if (list.some(name=>!labels[name])) return null
+  }
+  return Object.freeze({names:list,labels:Object.freeze(labels),text:lines.join(' / ')})
+}
 export function workState(info) {
   if (!info || !['research','revise','review','verify'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
       !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles || Array.isArray(info.roles) ||
@@ -290,7 +319,7 @@ function graphics(parent,listen,live,move) {
     }
     if (frame.answering?.length) {
       const selected=frame.answering.includes(frame.speaker)
-      add(caption,'small','research-answering',(selected?frame.speaker+' · 답변 담당 · ':'')+
+      add(caption,'small','research-answering',(selected?frame.speaker+' · 답변 담당 · '+frame.answerRound+' · ':'')+
         '분홍 점은 현재 답변을 맡은 '+frame.answering.length+'명을 나타냅니다.')
     }
     try {viewer.update(frame)} catch {close(true)}
@@ -484,10 +513,11 @@ export function createResearchFloor(root,options={}) {
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
     let work=null, syncWork=null, follow=null
     let receipts=Object.freeze({}), syncReceipts=null
-    let answering=noAnswers, syncAnswering=null
+    let plan=null, answering=noAnswers, syncAnswering=null
     function setAnswering(next) {
-      if (answering.length===next.length && answering.every((name,i)=>name===next[i])) return
-      answering=next
+      if (plan?.text===next?.text) return
+      plan=next
+      answering=next?.names || noAnswers
       if (live()) syncAnswering?.()
     }
     function setReceipts(next) {
@@ -502,7 +532,7 @@ export function createResearchFloor(root,options={}) {
     }
     const live=()=>current===active && panel.open && panel.isConnected && !document.hidden && !panel.closest('[hidden]')
     function replace(next,records,revision,links) {
-      if (revision!==version) setAnswering(noAnswers)
+      if (revision!==version) setAnswering(null)
       // A journal append (e.g. a separate briefing) may leave the entire
       // verified scene untouched. Keep the selected turn, timer and camera.
       if (JSON.stringify(scene)===JSON.stringify(next) && JSON.stringify(team)===JSON.stringify(records)) {
@@ -537,7 +567,8 @@ export function createResearchFloor(root,options={}) {
       controls=null
       refresh=null
       syncWork=syncReceipts=syncAnswering=null
-      answering=noAnswers
+      // Collapsing the panel only releases its view. The desk still owns
+      // the expiry timer and clears both hints even while it is collapsed.
       body.replaceChildren()
       if (visible) {
         visible=false
@@ -651,7 +682,8 @@ export function createResearchFloor(root,options={}) {
         const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing,
           verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
         // Neither a saved answer nor a pending assignment is a floor turn.
-        office?.update(Object.freeze({...frame,answering,receipt:work?null:receipts[name] || null}))
+        office?.update(Object.freeze({...frame,answering,answerRound:plan?.labels[name],
+          receipt:work?null:receipts[name] || null}))
         if (!overlayOnly && live()) notify(frame)
       }
       syncReceipts=()=>{
@@ -677,14 +709,13 @@ export function createResearchFloor(root,options={}) {
       }
       syncAnswering=()=>{
         answerLabel.hidden=!answering.length
-        answerLabel.textContent=answering.length?'답변 담당 · '+answering.join(' · ')+
-          '\n다른 회차의 요청도 포함합니다. 담당자별 처리 순서는 표시하지 않습니다.':''
+        answerLabel.textContent=plan?'답변 처리 중 · '+plan.text:''
         for (const [i,button] of buttons.entries()) {
           const assigned=answering.includes(roles[i])
           if (assigned) button.dataset.answering='true'
           else delete button.dataset.answering
           assignments[i].hidden=!assigned
-          assignments[i].textContent=assigned?'답변 담당':''
+          assignments[i].textContent=assigned?'답변 담당 · '+plan.labels[roles[i]]:''
         }
         if (work?.verifying) showWorkers()
         publish(true)
@@ -886,8 +917,8 @@ export function createResearchFloor(root,options={}) {
   }
   return {show,showWork,clear,receipts(team,version,numbers){
     if (current?.scene && current.team===team && current.version===version) current.setReceipts(numbers)
-  },answering(names){
-    if (current?.scene) current.setAnswering(answerRoles(names))
+  },answering(plan){
+    if (current?.scene) current.setAnswering(plan)
   },activity(info){
     if (current?.scene) current.setWork(workState(info))
     else if (current) showWork(info,current.canRender)

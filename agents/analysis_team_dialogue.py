@@ -53,6 +53,7 @@ def _require(condition):
 class _Round:
     data: dict
     number: int
+    seq: int
     review: dict | None = None
     remaining: int = _PER_ROUND
 
@@ -135,7 +136,7 @@ def _index(events):
             frozen = data["frame"]
             _require(frozen["source"] == data["source"] and frozen["close_ms"] == data["close_ms"]
                      and 0 < data["close_ms"] <= frozen["asof_ms"] <= stamp)
-            rounds[seq] = _Round(data, current.round)
+            rounds[seq] = _Round(data, current.round, seq)
         elif kind == "REVIEW" and data["initial_seq"] >= oldest:
             record = rounds[data["initial_seq"]]
             _require(data["review"]["frame_id"] == record.data["frame"]["id"])
@@ -163,7 +164,8 @@ def prepare(body, events, *, activity=None, scope=None):
     depth = _depth(body, items)
     original, agent, task = selected.data, body["agent"], body["task"]
     names = _members(agent)
-    with activity.answering(body, names, scope) if activity and task != "VERIFY" else nullcontext():
+    with (activity.answering(body, names, scope, round_seq=selected.seq)
+          if activity and task != "VERIFY" else nullcontext()):
         result = replies(original, agent, task, body["question"], review=selected.review,
                          parent=items.get(body["reply_seq"]), history=direction.History(events, body["round_seq"]))
     if task == "VERIFY":

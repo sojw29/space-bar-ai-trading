@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {analysisErrors,answerRoles,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
+import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
@@ -3903,29 +3903,29 @@ export function createDesk({time,decision,refresh}) {
   const answering=$('team-answering')
   // Replies can overlap a calculation or target a different saved round.
   // Don't label a question as a vote, a new opinion or a recorded speech.
-  function showAnswering(names) {
-    if (names===undefined) {
+  function showAnswering(names,groups) {
+    if (names===undefined && groups===undefined) {
       if (!answering.hidden) {
         answering.hidden=true
         answering.textContent=''
-        room.answering([])
+        room.answering(null)
       }
       return
     }
-    names=answerRoles(names)
-    if (!journal?.team || !names.length) throw Error('503')
-    const label='답변 처리 중 · 담당 '+names.join(', ')+' · 다른 회차나 화면의 질문도 포함합니다.'
+    const plan=answerPlan(names,groups,journal?.dialogue?.rounds)
+    if (!journal?.team || !plan) throw Error('503')
+    const label='답변 처리 중 · '+plan.text
     if (answering.textContent!==label) answering.textContent=label
     answering.hidden=false
-    room.answering(names)
+    room.answering(plan)
   }
-  function showHints(info,names,remaining) {
+  function showHints(info,names,remaining,groups) {
     // Both signals came from the same watch. Transit time counts against
     // their shared lifetime, even when the next poll never returns.
     clearTimeout(hintExpiry)
     hintExpiry=info || names?setTimeout(()=>showHints(),remaining):null
     showWork(info)
-    showAnswering(names)
+    showAnswering(names,groups)
   }
   function watchable() {
     return !op || !!op.observing || !!op.reply
@@ -4010,7 +4010,7 @@ export function createDesk({time,decision,refresh}) {
       const remaining=2500-(performance.now()-started)
       const fresh=head.version===current.version && remaining>0
       const info=matchesRequest && fresh?head.activity:null
-      showHints(info,fresh?head.answering:undefined,remaining)
+      showHints(info,fresh?head.answering:undefined,remaining,fresh?head.answering_rounds:undefined)
       syncDelay=operation || info || !answering.hidden?500:5000
       // A simultaneous watch cannot supersede, retry or complete a write.
       if (operation) return

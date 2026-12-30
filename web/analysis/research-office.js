@@ -130,7 +130,7 @@ function monitor(scene,workOnly) {
     if (reviewing) text('검산 제외 '+count('EXCLUDED')+'명','#cf9ff3',48,478)
     map.needsUpdate=true
   }
-  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering})=>{
+  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering,answerRound})=>{
     const assigned=answering?.includes(speaker)
     const compact=assigned && (work || receipt)
     ctx.fillStyle='#091827'
@@ -140,7 +140,7 @@ function monitor(scene,workOnly) {
     text(citation,'#ffdcad',compact?38:43,compact?157:180)
     if (work) text(work,'#ffe394',37,compact?201:225)
     else if (receipt) text('저장된 개인 답변 #'+receipt,'#b7d5ff',37,compact?201:225)
-    if (assigned) text(speaker+' · 답변 담당','#ffb7e0',36,compact?244:225)
+    if (assigned) text(speaker+' · 답변 담당 · '+(answerRound || '회차 미확인'),'#ffb7e0',36,compact?244:225)
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
@@ -383,7 +383,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         if (frame.receipt!=null && (!Number.isSafeInteger(frame.receipt) || frame.receipt<=frame.seq)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt','answering']
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt','answering','answerRound']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
         if (!repaint && !relight) return

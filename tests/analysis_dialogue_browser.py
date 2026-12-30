@@ -74,6 +74,21 @@ def concurrent_stop(browser, base, mobile):
                     expect(seat).to_have_attribute("data-answering","true")
                     expect(seat).to_contain_text("재계산 대상 아님")
                     expect(q("#floor-turn")).to_have_text(turn)
+                    expect(seat).to_contain_text("현재 분석 #1")
+                    # Reopen within the same watch, before a later poll can
+                    # hide the loss of the current answer assignment.
+                    restored = page.evaluate("""async () => {
+                        const panel=document.querySelector('#research-floor')
+                        for (const next of [false,true]) {
+                            const changed=new Promise(done=>panel.addEventListener('toggle',done,{once:true}))
+                            panel.open=next
+                            await changed
+                        }
+                        const seat=name=>document.querySelector('#floor-agents [data-agent='+name+']')
+                        return [seat('CHART').dataset.work,seat('MEMORY').dataset.answering,
+                                document.querySelector('#floor-answering').textContent]
+                    }""")
+                    assert restored==["RUNNING","true","답변 처리 중 · 현재 분석 #1 · 담당 MEMORY"],restored
                     expect(q("#risk-stop")).to_be_enabled()
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                     with response("risk_stop") as stop:
@@ -366,7 +381,31 @@ def exercise(browser, base, mobile):
         q("#brief-agent").select_option("QUANT")
         q("#brief-task").select_option("ASK")
         q("#brief-question").fill("이전 회의의 통계 근거를 확인해줘.")
-        data = command("#brief-send", "brief")
+        release = Event()
+        def delay_answer(*args, **kwargs):
+            if not release.wait(15):
+                raise TimeoutError()
+            return replies(*args, **kwargs)
+
+        def older_answer():
+            title = f'이전 분석 #{saved["seq"]}'
+            for selector in ("#team-answering","#floor-answering","#floor-agents [data-agent=QUANT]"):
+                expect(q(selector)).to_contain_text(title, timeout=8000)
+                expect(q(selector)).not_to_contain_text(f'현재 분석 #{next_team["seq"]}')
+            expect(q("#floor-agents [data-answering]")).to_have_count(1)
+            expect(q("#floor-phase")).to_have_text("회의 일시정지")
+            expect(q("#floor-turn")).to_have_text(turn)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            release.set()
+
+        try:
+            with patch("agents.analysis_team_dialogue.replies",new=delay_answer):
+                data = command("#brief-send", "brief", older_answer)
+        finally:
+            release.set()
+        expect(q("#floor-agents [data-answering]")).to_have_count(0)
+        print("WebKit 320" if mobile else "Chromium desktop",
+              "older answer scope, paused scene and simultaneous task remount OK",flush=True)
         assert data["dialogue"]["items"][-1]["round_seq"] == saved["seq"]
         assert data["team"]["paused"]
         expect(seats).to_have_count(0)

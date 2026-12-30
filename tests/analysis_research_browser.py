@@ -565,6 +565,7 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#risk-stop")).to_be_enabled()
         expect(q("#team-answering")).to_contain_text("담당 CHART")
         expect(q("#floor-answering")).to_contain_text("CHART")
+        expect(q("#floor-answering")).to_contain_text(f'현재 분석 #{reviewed["team"]["seq"]}')
         expect(q("#floor-agents [data-answering]")).to_have_count(1)
         expect(q("#floor-agents [data-agent=CHART]")).to_have_attribute("data-answering","true")
         expect(q("#floor-index")).to_have_value(selected)

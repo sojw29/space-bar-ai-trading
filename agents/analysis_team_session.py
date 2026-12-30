@@ -275,7 +275,8 @@ def research(body, report, events, *, activity=None, scope=None):
     if action in _CONTROLS:
         base.update(initial_seq=state.item["seq"], asof=state.data["asof"])
         if action == "consult":
-            with activity.answering(body, [body["agent"]], scope) if activity else nullcontext():
+            with (activity.answering(body, [body["agent"]], scope, round_seq=state.item["seq"])
+                  if activity else nullcontext()):
                 base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"],
                             review=state.result, history=direction.History(events, state.item["seq"])))
         return base
