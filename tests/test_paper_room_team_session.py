@@ -5,14 +5,19 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from agents import analysis_team_session as session
+from agents.analysis_research_evidence import project
 from agents.analysis_team import calculate, canonical, first_round
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 if __package__:
     from .test_paper_room import candles
+    from .test_paper_room_peer_frame import source
+    from .test_paper_room_source_frame import sample
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
+    from test_paper_room_peer_frame import source
+    from test_paper_room_source_frame import sample
     from test_paper_room_team_controls import report
 
 
@@ -207,3 +212,64 @@ class SessionTests(TestCase):
         self.history.pop()
         self.history[0]["data"]["opinions"][0]["summary"] = "변경"
         self.fails("RESEARCH_REPLAY_MISMATCH", "review", self.market)
+
+
+class SavedEvidenceTests(TestCase):
+    def setUp(self):
+        market = source()
+        market["sources"] = sample(market)
+        market["news"] = dict(articles=[])
+        market["news_health"] = dict(status="UNAVAILABLE", checked=market["asof"],
+                                     sources={"coindesk": "UNAVAILABLE", "cointelegraph": "UNAVAILABLE"},
+                                     accepted={"coindesk": 0, "cointelegraph": 0})
+        frozen = session.frame(market)
+        rows = session.first_round(frozen, session.calculate)
+        data = dict(frame=frozen, opinions=rows, source=frozen["source"], close_ms=frozen["close_ms"],
+                    asof=market["asof"])
+        self.events = [dict(seq=1, kind="RESEARCH", data=data, created_ms=frozen["asof_ms"])]
+        self.team = session.summary(self.events)
+
+    def test_only_saved_input_counts_and_references_survive_reload(self):
+        before = canonical(self.events)
+        with patch("socket.socket", side_effect=AssertionError("network")), patch.object(
+                session, "first_round", side_effect=AssertionError("recalculation")):
+            evidence = project(self.events, self.team)["evidence"]
+            restored = json.loads(before)
+            self.assertEqual(project(restored, session.summary(restored))["evidence"], evidence)
+        self.assertEqual(canonical(self.events), before)
+        self.assertEqual(set(evidence), {"frame_id", "asof_ms", "round_seq", "inputs"})
+        self.assertEqual(evidence["round_seq"], 1)
+        expected = {}
+        for row in self.team["opinions"]:
+            self.assertEqual(row["frame_id"], evidence["frame_id"])
+            expected.update(row["input_ids"])
+        items = evidence["inputs"]
+        self.assertEqual({k: item["id"] for k, item in items.items()}, expected)
+        for item in items.values():
+            self.assertEqual(set(item), {"id", "label", "count", "status"})
+            self.assertTrue(item["label"].isprintable())
+        self.assertEqual(items["flow"]["count"], 21)
+        self.assertEqual(items["universe"]["count"], 2)
+        self.assertEqual(items["macro"]["count"], 2)
+        self.assertEqual(items["trades"]["count"], 100)
+        self.assertEqual(items["trades"]["status"], "PARTIAL")
+        self.assertIn("체결가 미기록", items["trades"]["label"])
+        self.assertEqual(items["rss"]["status"], "UNAVAILABLE")
+        self.assertIn("수신 실패", items["news"]["label"])
+        self.assertNotIn("coindesk", canonical(items))
+        self.assertNotIn("equity", canonical(items))
+
+    def test_stale_different_or_corrupt_round_has_no_input_badges(self):
+        for key, value in (("seq", True), ("asof", "bad"), ("close_ms", 1), ("source", "CSV")):
+            self.assertEqual(project(self.events, dict(self.team, **{key:value})), {})
+        for key, value in (("summary", "changed"), ("input_ids", {}), ("opinion_id", "0"*64)):
+            altered = deepcopy(self.team)
+            altered["opinions"][0][key] = value
+            self.assertEqual(project(self.events, altered), {})
+        newer = dict(self.events[0], seq=2, kind="REVISE")
+        self.assertEqual(project([*self.events, newer], self.team), {})
+        copied = deepcopy(self.events)
+        copied[0]["created_ms"] -= 1
+        self.assertEqual(project(copied, self.team), {})
+        self.events[0]["data"]["frame"]["inputs"]["trades"]["rows"].pop()
+        self.assertEqual(project(self.events, self.team), {})

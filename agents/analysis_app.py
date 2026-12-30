@@ -31,7 +31,7 @@ from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
 from agents.analysis_peers import Peers
-from agents.analysis_sources import EARLY_END_MS, EARLY_START_MS, Sources
+from agents.analysis_sources import EARLY_END_MS, EARLY_START_MS, Sources, chart_conflict
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests, headline_lists
 from agents.analysis_observers import ObservationLog, ballot_version, observation_status
@@ -917,6 +917,11 @@ class Research:
                             not (active if venue=="bybit" else reference_current) and
                             observations[venue]["status"]=="CURRENT" and "_chart_blocker" in audit):
                         waits[venue]["local_blocker"] = audit["_chart_blocker"]
+            # Do not advertise a sample that the meeting will refuse because
+            # the independently observed candle history disagrees.
+            if "trades" in extra.get("sources", {}) and chart_conflict(observations):
+                extra["sources"].pop("trades")
+                extra["source_coverage"]["trades"] = "INVALID"
             news, news_health = self.news_view(now)
             if dashboard and self.sources is not None and "bybit" in paired:
                 hint = self._dashboard_sources_locked(now, slot, tick, observations["bybit"])

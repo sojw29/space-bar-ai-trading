@@ -20,6 +20,36 @@ CHANNELS = {
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
 
 
+def source_question(text):
+    """Name requested series separately from similarly worded available figures."""
+    # Expand stand-alone acronyms before removing spaces. BTC OI must not
+    # disappear, while COIN and VOICE are not open interest requests.
+    text = re.sub(r"(?<![a-z])oi(?![a-z])", "미결제약정", text.casefold())
+    text = re.sub(r"(?<![a-z])nfp(?![a-z])", "비농업", text)
+    text = "".join(text.split())
+    for agent, series in (
+        ("FLOW", (
+            ("호가 잔량과 매수·매도 호가 차이", r"(?<![신번선암기])호가|오더북|orderbook|bidask"),
+            ("펀딩비", r"펀딩|funding"),
+            ("미결제약정", r"미결제약정|openinterest"),
+            ("강제 청산 통계", r"강제청산|청산규모|청산맵|청산통계|liquidations?"),
+        )),
+        ("NOVA", (
+            ("국채 수익률", r"국채|미국채|treasury"),
+            ("달러 지수", r"달러지수|dxy"),
+            ("환율", r"환율|원달러|달러원"),
+            ("고용 지표", r"고용|실업률|비농업"),
+            ("물가 지표", r"물가지수|소비자물가|생산자물가|물가상승률|cpi|pce"),
+            ("공식 발표 일정", r"fomc|경제지표발표|발표일정|발표시각|경제캘린더"),
+        )),
+        ("WHALE", (("온체인 지갑 이동과 거래소 입출금", r"온체인|지갑이동|거래소(?:순)?(?:유입|유출)"),)),
+    ):
+        missing = [label for label, pattern in series if re.search(pattern, text)]
+        if missing:
+            return agent, "·".join(missing)
+    return None
+
+
 def personal_fill(text):
     return (any(k in text for k in ("체결", "주문내역", "거래내역"))
             and any(k in text for k in ("개인", "모의", "내주문", "내거래", "내체결", "내매수", "내매도", "내가")))
@@ -186,7 +216,17 @@ def _committee(data, row, text):
         yield (f'현재와 같은 국면의 종료 기록은 {metrics["similar_count"]}건입니다. '
                '같은 봉의 재소집은 독립된 표본이 아닙니다.')
     if target["audit_seq"] is None:
-        yield "이 검토에 연결된 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
+        from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as interval
+        published = reviews[target["seq"]]["created_ms"]
+        end_ms = (published // interval + 7) * interval
+        end = datetime.fromtimestamp(end_ms/1000, kst)
+        yield "이 회차의 기억에는 해당 검토의 사후 평가가 아직 없어 예측 적중 여부를 판단할 수 없습니다."
+        if cutoff < end_ms:
+            yield f"발표 다음 봉부터 6개 봉이 마감되는 {end:%Y-%m-%d %H:%M} KST 이후 평가할 수 있습니다."
+        elif cutoff == end_ms:
+            yield "평가 구간이 이 회차의 기준 봉에서 끝났습니다. 같은 시각 이후의 평가 기록은 다음 봉부터 확인할 수 있습니다."
+        else:
+            yield f"평가 구간은 {end:%Y-%m-%d %H:%M} KST에 끝났습니다. 사후 평가에서 해당 검토 번호의 기록을 확인하세요."
     else:
         start = datetime.fromtimestamp(target["start_ms"]/1000, kst)
         end = datetime.fromtimestamp(target["end_ms"]/1000, kst)
@@ -240,7 +280,7 @@ def _metrics(row):
             yield "비용 기준은 신규 모의 진입입니다." if value == "ENTRY" else "비용 기준은 보유분 청산입니다."
 
 
-def _ask(data, agent, row, text, review):
+def _ask(data, agent, row, text, review, request):
     """Match topics only. No question, article or generated text becomes a command."""
     def has(*words):
         return any(word in text for word in words)
@@ -270,6 +310,15 @@ def _ask(data, agent, row, text, review):
                 yield f"{symbol}은 이 회차의 순위에서 제외했습니다. 비교 자료 수신 후 새 회의를 시작하세요."
     elif wanted or has("다른종목"):
         yield "제 분석 대상은 BTCUSDT입니다. 같은 회차의 종목 간 비교는 HUNTER에게 문의하세요."
+    if request and name == request[0]:
+        yield f"이 회차에는 {request[1]} 자료가 없어 수치와 방향을 판단할 수 없습니다."
+        if name == "FLOW":
+            yield "거래소 간 종가 차이와 체결 표본으로 대신 계산할 수 없습니다. 같은 시각의 거래소 원자료가 필요합니다."
+        elif name == "NOVA":
+            yield "기사 제목이나 뉴욕 연은 단기 금리로 추정하지 않습니다. 해당 기관의 공식 발표 자료와 발표 시각이 필요합니다."
+        else:
+            yield "거래소의 공개 체결에는 지갑 정보가 없습니다. 시각과 출처를 검증한 온체인 기록이 필요합니다."
+        return
     if name == "NOVA" and has("금리", "연방기금", "뉴욕연은", "effr", "sofr"):
         if row["verifiable"] and "spread_bps" in row["metrics"]:
             yield from row["evidence"][:4]
@@ -381,9 +430,9 @@ def _context(row, parent):
         yield from row["invalid_if"]
 
 
-def _reply(data, row, task, text, review, parent):
+def _reply(data, row, task, text, review, parent, request):
     name = row["agent"]
-    agent = ResearchAgent(name) if "trades" in row["input_ids"] else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "rss"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "ASK" and name == "MEMORY" and entries.query(text):
@@ -436,11 +485,12 @@ def _reply(data, row, task, text, review, parent):
             parts.extend(explanation["evidence"])
             parts.extend(_metrics(row))
     else:
-        if parent is not None:
-            parts.extend(_context(row, parent))
-        parts.append(explanation["summary"])
+        if not request or name != request[0]:
+            if parent is not None:
+                parts.extend(_context(row, parent))
+            parts.append(explanation["summary"])
         before = len(parts)
-        parts.extend(_ask(data, agent, row, text, review))
+        parts.extend(_ask(data, agent, row, text, review, request))
         if len(parts) == before and row["verifiable"]:
             parts.extend(explanation["evidence"])
             parts.append("근거, 반대 의견, 위험, 조건과 지표를 질문할 수 있습니다.")
@@ -466,7 +516,8 @@ def replies(data, agent, task, question, *, review=None, parent=None):
         task = "COUNTER"
     rows = _opinions(data, review)
     targets = [agent] if agent in ROLES else CHANNELS[agent]["members"]
-    return [_reply(data, rows[name], task, text, review, parent) for name in targets]
+    request = source_question(question) if task == "ASK" else None
+    return [_reply(data, rows[name], task, text, review, parent, request) for name in targets]
 
 
 def answer(data, name, question, *, review=None):

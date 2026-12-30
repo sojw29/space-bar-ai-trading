@@ -10,6 +10,7 @@ from threading import Lock
 from agents import analysis_audit as audit
 from agents import analysis_committee_archive as committees
 from agents import analysis_paper_session as personal
+from agents import analysis_research_evidence as evidence
 from agents import analysis_risk_policy as risk
 from agents import analysis_team_dialogue as dialogue
 from agents import analysis_team_instructions as instructions
@@ -367,6 +368,7 @@ class DeskStore:
             projection = None
         if team and projection:
             team.update(project_agenda(events, team))
+            team.update(evidence.project(events, team))
         return dict(owner=owner, version=len(events), total=len(desk), events=visible,
                     scene=projection, scene_error="SCENE_MISMATCH" if team and not projection else None,
                     paper=personal.Personal(events).view(events, now), audit=assessment,

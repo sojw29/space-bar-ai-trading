@@ -8,10 +8,10 @@ import sys
 
 from agents.analysis_peers import valid
 from agents.analysis_research_roles import ROLES, ResearchAgent
-from agents.analysis_sources import accepted
+from agents.analysis_sources import accepted, chart_conflict
 from agents.analysis_team_activity import record_work
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents import analysis_team as team
+from agents import analysis_research_news, analysis_team as team
 
 
 def _unchanged(peer, old):
@@ -32,6 +32,7 @@ def frame(report, *, events=(), policy=None):
     sources = report.get("sources")
     if frozen["status"] != "CURRENT":
         return frozen
+    analysis_research_news.attach(frozen, report)
     if events:
         from agents.analysis_review_memory import attach
         attach(frozen, events)
@@ -80,6 +81,8 @@ def frame(report, *, events=(), policy=None):
         for key in ("macro", "trades"):
             # Never splice two overlapping Bybit pages into a larger sample.
             # Use the first saved sample again for a same-close reconvening.
+            if key == "trades" and chart_conflict(report.get("observations", {})):
+                continue
             if not accepted(key, sources.get(key), close, asof, frozen["inputs"]["bars"][-1]):
                 continue
             row = previous.get(key, sources[key])
@@ -97,7 +100,9 @@ def calculate(obs):
         base = team.calculate(obs)
     if "macro" in obs["inputs"]:
         from agents.analysis_rates import calculate as rates
-        return rates(obs, base)
+        base = rates(obs, base)
+    if "rss" in obs["inputs"]:
+        return analysis_research_news.calculate(obs, base)
     if "trades" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         return prints(obs, base)
@@ -105,7 +110,7 @@ def calculate(obs):
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "rss"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -124,7 +129,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if "trades" not in frozen["inputs"]:
+    if not frozen["inputs"].keys() & {"trades", "rss"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.

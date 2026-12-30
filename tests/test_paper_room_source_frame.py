@@ -13,7 +13,8 @@ from agents.analysis_app import Research, _analysis_response, market_view
 from agents.analysis_audit_score import target
 from agents.analysis_market_waits import MarketWaits
 from agents.analysis_peers import Peers
-from agents.analysis_sources import Sources
+from agents.analysis_prints import parse as parse_prints
+from agents.analysis_sources import Sources, chart_conflict
 from agents.analysis_team_answers import answer
 from agents.analysis_team_instructions import route
 from agents.analysis_team_review import review
@@ -25,6 +26,8 @@ if __package__:
     from .test_paper_room import candles
     from .test_paper_room_observer import END, NOW, market
     from .test_paper_room_peer_frame import source
+    from .test_paper_room_prints import page
+    from .test_paper_room_rule_evidence import flat
     from .test_paper_room_seed import okx
     from .test_paper_room_sources import prints
     from .test_paper_room_team_controls import report
@@ -33,6 +36,8 @@ else:
     from test_paper_room import candles
     from test_paper_room_observer import END, NOW, market
     from test_paper_room_peer_frame import source
+    from test_paper_room_prints import page
+    from test_paper_room_rule_evidence import flat
     from test_paper_room_seed import okx
     from test_paper_room_sources import prints
     from test_paper_room_team_controls import report
@@ -67,7 +72,11 @@ class DashboardSample(TestCase):
         self.primary = self.enterContext(patch("agents.analysis_app.Thread"))
         self.enterContext(patch.object(app.peers, "start"))
         self.worker = self.enterContext(patch("agents.analysis_sources.Thread"))
-        self.fetch = self.enterContext(patch("agents.analysis_sources._fetch", return_value=prints(END)))
+        observed = prints(END)
+        price = market()["result"]["list"][1][4]
+        for item in observed["result"]["list"]:
+            item["price"] = str(price)
+        self.fetch = self.enterContext(patch("agents.analysis_sources._fetch", return_value=observed))
         for module in ("analysis_app", "analysis_sources"):
             self.enterContext(patch("agents."+module+".monotonic", side_effect=lambda: self.tick))
         self.at(-300000+22000)
@@ -121,6 +130,25 @@ class DashboardSample(TestCase):
         self.assertEqual(self.worker.call_count, 3)
         self.assertNotIn("sources", self.dashboard(303000))
         self.assertEqual(self.worker.call_count, 3)
+
+    def test_disputed_chart_withholds_sample_until_reconciled_without_a_second_fetch(self):
+        self.dashboard(2000)
+        job = self.worker.call_args.kwargs
+        job["target"](*job["args"])
+        self.at(22000)
+        self.publish(0)
+        for check, expected in ((dict(status="DIFFERENT"), "INVALID"),
+                                (dict(status="MATCHED", differences=1), "INVALID"),
+                                (dict(status="MATCHED", differences=0), "READY")):
+            view = dict(self.app.observations["bybit"], status="CURRENT", chart_check=check)
+            with patch("agents.analysis_app.observation_status", return_value=view):
+                result = self.app.report()
+            self.assertEqual(result["source_coverage"]["trades"], expected)
+            self.assertEqual("trades" in result["sources"], expected == "READY")
+            public = json.loads(_analysis_response(result, None)[0])
+            self.assertEqual(public["source_coverage"]["trades"], expected)
+            self.assertNotIn("sources", public)
+        self.fetch.assert_called_once_with("trades")
 
     def test_dashboard_respects_admission_until_last_eligible_millisecond(self):
         self.app.next_attempt.update(market=0, bybit=0)
@@ -214,6 +242,70 @@ class DashboardSample(TestCase):
 
 
 class SupplementaryRound(TestCase):
+    def test_only_explicit_consistent_matches_or_absent_comparisons_permit_prints(self):
+        for invalid in (None, [], {"bybit": None}, {"bybit": []}):
+            self.assertTrue(chart_conflict(invalid))
+        for absent in ({}, {"bybit": {}}, {"okx": {"chart_check": {"status": "DIFFERENT"}}}):
+            self.assertFalse(chart_conflict(absent))
+        for check in (None, "", [], {}, {"differences": 0}, {"status": "PENDING"}):
+            self.assertTrue(chart_conflict({"bybit": {"chart_check": check}}))
+        current = report(flat())
+        current["sources"] = dict(sample(current), trades=parse_prints(page(), current["market"]["close_ms"]+2000))
+        saved = session.frame(current)
+        previous = [dict(kind="RESEARCH", created_ms=saved["asof_ms"], data=dict(frame=saved))]
+        for check in (dict(status="DIFFERENT"), *(dict(status="MATCHED", differences=value)
+                      for value in (1, -1, None, "0", 0., False))):
+            current["observations"]["bybit"]["chart_check"] = check
+            inputs = session.frame(current, events=previous)["inputs"]
+            self.assertNotIn("trades", inputs)
+            self.assertIn("macro", inputs)
+        current["observations"]["bybit"]["chart_check"] = dict(status="MATCHED", differences=0)
+        self.assertEqual(session.frame(current, events=previous), saved)
+
+    def test_disputed_trade_prices_drop_both_specialists_sample_not_other_evidence(self):
+        current = report(flat())
+        close = current["market"]["close_ms"]
+        current["sources"] = sample(current)
+        raw = page()
+        raw["result"]["list"][0]["price"] = "999999999"
+        current["sources"]["trades"] = parse_prints(raw, close+2000)
+        frozen = session.frame(current)
+        self.assertNotIn("trades", frozen["inputs"])
+        self.assertIn("macro", frozen["inputs"])
+        rows = {o["agent"]: o for o in session.first_round(frozen, session.calculate)}
+        self.assertEqual(rows["WHALE"]["status"], "INSUFFICIENT")
+        self.assertEqual(rows["FLOW"]["status"], "PARTIAL")
+        self.assertNotIn("prints", rows["FLOW"]["metrics"])
+        self.assertIn("volume_ratio", rows["FLOW"]["metrics"])
+        self.assertIn("spread_bps", rows["NOVA"]["metrics"])
+
+    def test_valid_trades_with_no_prior_volume_replay_separately_from_legacy_abstention(self):
+        bars = flat()
+        for bar in bars[-21:-1]:
+            bar["volume"] = 0.
+        current = report(bars)
+        close = current["market"]["close_ms"]
+        bounded = parse_prints(page(), close+2000)
+        legacy = {k: v for k, v in bounded.items() if k not in ("min_price", "max_price")}
+        for receipt, expected in ((legacy, "INSUFFICIENT"), (bounded, "PARTIAL")):
+            frozen = session.frame(dict(current, sources=dict(trades=receipt)))
+            self.assertEqual(frozen["inputs"]["trades"], receipt)
+            opinions = session.first_round(frozen, session.calculate)
+            initial = dict(frame=frozen, opinions=opinions, source="BYBIT", close_ms=close, asof=current["asof"])
+            rows = {r["agent"]: r for r in opinions}
+            self.assertEqual(rows["FLOW"]["status"], expected)
+            self.assertEqual(rows["WHALE"]["metrics"]["prints"]["count"], 100)
+            self.assertEqual([n for n, r in rows.items() if "trades" in r["input_ids"]], ["WHALE", "FLOW"])
+            saved = btc.canonical(initial)
+            result = session._review(initial, current)
+            self.assertEqual(btc.canonical(initial), saved)
+            self.assertEqual(result["votes"]["FLOW"], "WAIT")
+            self.assertFalse(result["orders_enabled"] or result["used_for_book"])
+            if expected == "PARTIAL":
+                self.assertEqual(result["families"]["VOLUME"], ["WHALE", "FLOW"])
+                self.assertIn("테이커 매수 50건", answer(initial, "FLOW", "체결 표본")["answer"])
+                self.assertEqual(session.verify_saved(initial, ["FLOW"]), {"FLOW":"MATCH"})
+
     def test_isolation_evidence_replay_questions_scene_and_audit(self):
         current = report(candles(200))
         close = current["market"]["close_ms"]

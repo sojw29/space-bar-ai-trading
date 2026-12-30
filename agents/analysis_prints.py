@@ -4,15 +4,19 @@ Each page stands alone. Do not combine overlapping pages or backdate a
 receipt to the candle it describes. Only ordinary executions are retained.
 The result describes trade sizes and taker sides, never wallet ownership.
 """
+from datetime import datetime, timezone
 from decimal import Decimal
+from math import isfinite
 import re
 from statistics import median
 
-from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
+from agents.paper_room import LOOKBACK
 
 
 URL = "https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=BTCUSDT&limit=1000"
 _FIELDS = {"source", "symbol", "received_ms", "provider_ms", "rows"}
+_BOUNDED = _FIELDS | {"min_price", "max_price"}
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _STAMP = re.compile(r"[1-9][0-9]{12}")
 # Bounded fixed-point text. At most 1,000 quantities fit exactly in the
@@ -32,7 +36,7 @@ def _clock(close, provider, received, cutoff):
 
 
 def parse(raw, received_ms):
-    """Check *all* rows before dropping other candles, block trades, IDs and prices.
+    """Check all rows. Keep only price extrema of the actual retained sample.
 
     Same-millisecond fills can legitimately have identical side and size.
     Deduplicate by ephemeral execution ID only. Conflicting copies invalidate
@@ -45,16 +49,18 @@ def parse(raw, received_ms):
     close = received_ms // I * I
     page = result.get("list")
     if (not _clock(close, provider, received_ms, received_ms) or result.get("category") != "linear"
+            or result.get("symbol", "BTCUSDT") != "BTCUSDT"
             or type(page) is not list or len(page) > 1000):
         raise ValueError("INVALID_PRINTS")
-    seen, rows, latest = {}, [], provider
+    seen, rows, prices, latest = {}, [], [], provider
     for item in page:
         if type(item) is not dict:
             raise ValueError("INVALID_PRINTS")
         key, stamp = item.get("execId"), item.get("time")
         side, size, price = item.get("side"), item.get("size"), item.get("price")
         block = item.get("isBlockTrade")
-        if (item.get("symbol") != "BTCUSDT" or type(key) is not str or not _ID.fullmatch(key)
+        if (item.get("symbol") != "BTCUSDT" or item.get("category", "linear") != "linear"
+                or type(key) is not str or not _ID.fullmatch(key)
                 or type(stamp) is not str or not _STAMP.fullmatch(stamp)
                 or side not in ("Buy", "Sell") or type(block) is not bool
                 or not _positive(price) or not _positive(size)):
@@ -66,21 +72,29 @@ def parse(raw, received_ms):
         latest = stamp
         if key not in seen and close - I <= stamp < close and not block:
             rows.append([stamp, side, size])
+            prices.append(price)
         seen[key] = facts
     if not rows:
         raise ValueError("EMPTY_PRINTS")
-    return dict(source="BYBIT", symbol="BTCUSDT", received_ms=received_ms, provider_ms=provider, rows=rows)
+    return dict(source="BYBIT", symbol="BTCUSDT", received_ms=received_ms, provider_ms=provider,
+                rows=rows, min_price=min(prices, key=Decimal), max_price=max(prices, key=Decimal))
 
 
 def valid(receipt, close_ms, asof_ms):
     """Check the compact receipt again at the original meeting cutoff."""
-    if (type(receipt) is not dict or receipt.keys() != _FIELDS
+    if (type(receipt) is not dict or receipt.keys() not in (_FIELDS, _BOUNDED)
             or receipt["source"] != "BYBIT" or receipt["symbol"] != "BTCUSDT"
             or not _clock(close_ms, receipt["provider_ms"], receipt["received_ms"], asof_ms)):
         return False
     rows = receipt["rows"]
     if type(rows) is not list or not 1 <= len(rows) <= 1000:
         return False
+    if "min_price" in receipt:
+        low, high = receipt["min_price"], receipt["max_price"]
+        if not _positive(low) or not _positive(high) or Decimal(low) > Decimal(high):
+            return False
+        if len(rows) == 1 and Decimal(low) != Decimal(high):
+            return False
     latest = close_ms - 1
     for row in rows:
         if (type(row) is not list or len(row) != 3 or type(row[0]) is not int
@@ -89,6 +103,23 @@ def valid(receipt, close_ms, asof_ms):
             return False
         latest = row[0]
     return True
+
+
+def matches_bar(receipt, close_ms, bar):
+    """Reconcile a validated sample with the same closed BTC candle."""
+    try:
+        if (type(bar["timestamp_ms"]) is not int or bar["timestamp_ms"] + I != close_ms
+                or type(bar["volume"]) not in (int, float) or not isfinite(bar["volume"])
+                or sum(Decimal(r[2]) for r in receipt["rows"]) > Decimal(str(bar["volume"]))):
+            return False
+        if "min_price" not in receipt:
+            # Saved compact receipts predate price bounds. Never infer them.
+            return True
+        validate_candles([bar], now=datetime.fromtimestamp(close_ms//1000, timezone.utc), min_bars=1)
+        return (Decimal(str(bar["low"])) <= Decimal(receipt["min_price"])
+                <= Decimal(receipt["max_price"]) <= Decimal(str(bar["high"])))
+    except (LookupError, ArithmeticError, OSError, ValueError, TypeError):
+        return False
 
 
 def _whale(base, sample, sizes, evidence):
@@ -137,11 +168,26 @@ def calculate(obs, base):
             or obs.get("source") != "BYBIT" or obs.get("symbol") != "BTCUSDT"
             or base.get("direction") != "WAIT"
             or (role == "WHALE" and base["status"] != "INSUFFICIENT")
-            or (role == "FLOW" and (base["status"] != "PARTIAL" or base["family"] != "VOLUME"))):
+            or base["status"] == "ERROR"):
         return base
     receipt = obs["inputs"].get("trades")
     if not valid(receipt, obs.get("close_ms"), obs.get("asof_ms")):
         return base
+    if role == "FLOW":
+        # Older rounds must reproduce their abstention byte for byte. New
+        # samples have an independent price and size check even without a ratio.
+        bounded = "min_price" in receipt
+        bars = obs["inputs"].get("bars")
+        if bounded and (type(bars) is not list or len(bars) < LOOKBACK
+                        or not matches_bar(receipt, obs["close_ms"], bars[-1])):
+            return base
+        if bounded and base["status"] == "INSUFFICIENT" and all(b["volume"] == 0 for b in bars[-21:-1]):
+            base = dict(base, status="PARTIAL", family="VOLUME", metrics={"volume": bars[-1]["volume"]},
+                        evidence=["직전 20봉 평균 거래량이 0이어서 거래량 배수는 계산하지 않았습니다."],
+                        missing=[*base["missing"], "호가와 스프레드", "미결제약정·펀딩·청산"],
+                        uncertainty="표본의 매수와 매도만 구분합니다. 거래량 추세는 확인할 수 없습니다.")
+        elif base["status"] != "PARTIAL" or base["family"] != "VOLUME":
+            return base
     rows = receipt["rows"]
     sizes = [Decimal(row[2]) for row in rows]
     volume = sum(sizes)

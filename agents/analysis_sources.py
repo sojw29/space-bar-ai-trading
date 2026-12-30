@@ -4,7 +4,6 @@ Do not expose any address, retry policy or authentication input to callers.
 Each venue is read on a separate worker. Reports never wait on network I/O.
 """
 from copy import deepcopy
-from decimal import Decimal
 from http.client import HTTPException
 import json
 from math import isfinite
@@ -59,17 +58,24 @@ def _fetch(key):
 
 
 def accepted(key, receipt, close, cutoff, bar):
-    """Enforce the candle's total volume even for a structurally valid subset."""
+    """Reconcile the optional execution sample with the matching closed chart."""
     if not _FEEDS[key][0].valid(receipt, close, cutoff):
         return False
-    if key == "macro":
+    return key == "macro" or analysis_prints.matches_bar(receipt, close, bar)
+
+
+def chart_conflict(observations):
+    """Do not use prints for a chart disputed by the independent BTC observer."""
+    if type(observations) is not dict:
         return True
-    try:
-        return (type(bar["timestamp_ms"]) is int and bar["timestamp_ms"] + I == close
-                and type(bar["volume"]) in (int, float) and isfinite(bar["volume"])
-                and sum(Decimal(r[2]) for r in receipt["rows"]) <= Decimal(str(bar["volume"])))
-    except (KeyError, ArithmeticError, ValueError, TypeError):
+    primary = observations.get("bybit", {})
+    if type(primary) is not dict:
+        return True
+    if "chart_check" not in primary:
         return False
+    check = primary["chart_check"]
+    return (type(check) is not dict or check.get("status") != "MATCHED"
+            or type(check.get("differences", 0)) is not int or check.get("differences", 0) != 0)
 
 
 class Sources:

@@ -76,6 +76,21 @@
 #team-focus small{grid-column:1/-1}
 #team-focus button{font-size:13px;padding:6px 10px}
 #team-focus button:disabled{cursor:default}
+#team-evidence{margin:10px 0;padding:0 12px;border:1px solid var(--line);border-radius:12px;word-break:keep-all;font-size:13px}
+#team-evidence summary{cursor:pointer;min-height:44px;padding:11px 0;font-weight:650;color:#b7d5ff}
+#team-evidence p{margin:6px 0 10px}
+#team-evidence #evidence-filter{width:100%;min-width:0;font-size:16px}
+#team-evidence small{display:block;color:var(--soft);font-size:12px}
+#team-evidence #evidence-count{margin:8px 0}
+#team-evidence article{padding:11px 0;border-top:1px solid var(--line)}
+#team-evidence article b{color:#ffce87}
+#team-evidence [data-status=OBSERVED] b{color:var(--signal)}
+#team-evidence [data-status=ERROR] b{color:#ffa2ab}
+#team-evidence [data-input]{margin:4px 0}
+#team-evidence [data-input] small{display:inline-block;margin-left:5px;font-variant-numeric:tabular-nums}
+#team-evidence .evidence-actions{display:flex;gap:7px;margin-top:8px;flex-wrap:wrap}
+#team-evidence .evidence-actions button{flex:auto;padding:7px}
+#team-evidence .evidence-gaps{color:var(--signal)}
 #desk-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:7px;margin:12px 0}
 #desk-controls button{padding:8px 4px;font-size:13px}
 #desk-controls button:last-child:not([hidden]):nth-child(odd),#desk-controls #desk-convene:not([hidden]){grid-column:1/-1}

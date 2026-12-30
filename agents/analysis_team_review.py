@@ -111,6 +111,26 @@ def _entry_exchange(rows):
             dict(speaker="MEMORY", target="AUDITOR", reference=reply["reference"], text=f"{fact} {limit}")]
 
 
+def _news_exchange(rows):
+    """Challenge coverage, not the truth of an external headline or a trading signal."""
+    pulse = rows["PULSE"]
+    if (not rows["DEVIL"]["verifiable"] or not pulse["verifiable"]
+            or "rss" not in pulse["input_ids"] or pulse["metrics"].get("rss_status") not in ("OK", "PARTIAL")):
+        return []
+    question = Agent("DEVIL").challenge(pulse)
+    reply = Agent("PULSE").respond(question, pulse)
+    counts = reply["metrics"]
+    coverage = " · ".join(reply["missing"]) or "수집 대상 매체의 응답 정상"
+    issue = (f'{counts["source_count"]}개 매체의 제목 {counts["article_count"]}건을 '
+             f'각각 독립적인 사건으로 볼 수 있습니까? {question["objections"][0]}')
+    answer = (f'{coverage}. {reply["evidence"][-1]} 60분 내 같은 제목의 중복 후보는 '
+              f'{counts["potentially_repeated_articles"]}건입니다. {counts["cluster_count"]}개 묶음 중 '
+              f'BTC 언급 {counts["btc_mentions"]}건, 보안 언급 {counts["security_mentions"]}건을 확인했습니다. '
+              f'{reply["uncertainty"]}')
+    return [dict(speaker="DEVIL", target="PULSE", reference=question["reference"], text=issue),
+            dict(speaker="PULSE", target="DEVIL", reference=reply["reference"], text=answer)]
+
+
 def _decision(rows, votes, conflicts):
     risk, executor = rows["SHIELD"], rows["EXECUTOR"]
     if risk["status"] == "ERROR":
@@ -189,6 +209,7 @@ def review(opinions):
     if "prints" in rows["WHALE"]["metrics"]:
         exchanges.extend(_exchange(rows, "FLOW", "WHALE",
                                    "이 표본의 큰 체결을 특정 투자자의 매매나 자금 이동으로 볼 수 있습니까?"))
+    exchanges.extend(_news_exchange(rows))
     exchanges.extend(_entry_exchange(rows))
     conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")
                   for condition in rows[name]["invalid_if"]]

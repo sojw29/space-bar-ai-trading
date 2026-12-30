@@ -39,11 +39,14 @@ class TradePageTests(TestCase):
         rows = raw["result"]["list"]
         for row, ms in zip(rows, (CLOSE+1000, CLOSE, CLOSE-1, CLOSE-2, CLOSE-3, CLOSE-I, CLOSE-I-1)):
             row.update(time=str(ms), unused="EXTERNAL_TEXT")
+        for row, price in zip(rows, ("500", "499", "100.01", "600", "99.99", "100", "1")):
+            row["price"] = price
         rows[3]["isBlockTrade"] = True
         before = deepcopy(raw)
         data = parse(raw, RECEIVED)
         self.assertEqual(raw, before)
         self.assertEqual(data, dict(source="BYBIT", symbol="BTCUSDT", provider_ms=CLOSE+1000,
+                                    min_price="99.99", max_price="100.01",
                                     received_ms=RECEIVED, rows=[[CLOSE-1, "Buy", "0.003"],
                                                               [CLOSE-3, "Buy", "0.005"],
                                                               [CLOSE-I, "Sell", "0.006"]]))
@@ -51,6 +54,24 @@ class TradePageTests(TestCase):
         self.assertTrue(valid(data, CLOSE, CLOSE+I-1))
         self.assertNotIn("test-only", canonical(data))
         self.assertNotIn("EXTERNAL_TEXT", canonical(data))
+
+    def test_bound_pair_is_exact_validated_and_optional_only_for_legacy_receipts(self):
+        raw = page(2)
+        raw["result"]["list"][0]["price"] = "0.000000000001"
+        bounded = parse(raw, RECEIVED)
+        self.assertEqual((bounded["min_price"], bounded["max_price"]), ("0.000000000001", "100"))
+        self.assertTrue(valid(bounded, CLOSE, RECEIVED))
+        legacy = {k: v for k, v in bounded.items() if k not in ("min_price", "max_price")}
+        self.assertTrue(valid(legacy, CLOSE, RECEIVED))
+        for fields in (dict(min_price="1"), dict(max_price="100"), dict(min_price="101", max_price="100"),
+                       dict(min_price="1", max_price="100", rows=legacy["rows"][:1])):
+            self.assertFalse(valid(dict(legacy, **fields), CLOSE, RECEIVED))
+        for key in ("min_price", "max_price"):
+            for bad in (None, -1, 100., False, "NaN", "0", "-1", "1e4", "99.0000000000001"):
+                self.assertFalse(valid(dict(bounded, **{key:bad}), CLOSE, RECEIVED))
+        raw["result"]["symbol"] = "ETHUSDT"
+        with self.assertRaisesRegex(ValueError, "^INVALID_PRINTS$"):
+            parse(raw, RECEIVED)
 
     def test_deduplication_never_collapses_distinct_same_millisecond_fills(self):
         raw = page(1)
@@ -87,7 +108,8 @@ class TradePageTests(TestCase):
     def test_bad_trade_invalidates_even_discarded_parts_of_page(self):
         for change in (dict(time=str(CLOSE+1001)), dict(time="0000000000000"), dict(time=CLOSE),
                        dict(execId=""), dict(execId="   "), dict(execId="a"*129), dict(side="BUY"),
-                       dict(symbol="ETHUSDT"), dict(isBlockTrade=1), dict(side=None), dict(execId=1)):
+                       dict(symbol="ETHUSDT"), dict(category="inverse"), dict(isBlockTrade=1),
+                       dict(side=None), dict(execId=1)):
             raw = page(2)
             raw["result"]["list"][0].update(change)
             with self.assertRaisesRegex(ValueError, "^INVALID_PRINTS$"):
@@ -122,6 +144,37 @@ class TradePageTests(TestCase):
 
 
 class TradeEvidenceTests(TestCase):
+    def test_valid_taker_sample_is_independent_of_a_zero_average_on_new_receipts(self):
+        bounded = parse(page(), RECEIVED)
+        obs = observed("FLOW", bounded)
+        for bar in obs["inputs"]["bars"][-21:-1]:
+            bar["volume"] = 0.
+        base = baseline(obs)
+        self.assertEqual(base["status"], "INSUFFICIENT")
+        saved = canonical([obs, base])
+        row = _validated(calculate(obs, base))
+        self.assertEqual(canonical([obs, base]), saved)
+        self.assertEqual((row["status"], row["family"], row["direction"]), ("PARTIAL", "VOLUME", "WAIT"))
+        self.assertEqual(set(row["metrics"]), {"volume", "prints"})
+        self.assertEqual(row["metrics"]["volume"], 1000.)
+        self.assertEqual(row["metrics"]["prints"]["buy_btc"], 2.5)
+        self.assertEqual(row["metrics"]["prints"]["sell_btc"], 2.55)
+        self.assertIn(base["missing"][0], row["missing"])
+        self.assertIn("호가와 스프레드", row["missing"])
+        self.assertIn("테이커", row["evidence"][-1])
+        # Versionless saved evidence keeps its original insufficient opinion.
+        legacy = {k: v for k, v in bounded.items() if k not in ("min_price", "max_price")}
+        for receipt in (legacy, dict(bounded, min_price="99"), dict(bounded, max_price="101")):
+            obs["inputs"]["trades"] = receipt
+            self.assertEqual(canonical(calculate(obs, base)), canonical(base))
+        obs["inputs"]["trades"] = bounded
+        obs["inputs"]["bars"][-1]["volume"] = 5.049
+        self.assertEqual(calculate(obs, base), base)
+        obs["inputs"]["bars"] = obs["inputs"]["bars"][-21:]
+        obs["inputs"]["bars"][-1]["volume"] = 1000.
+        short = baseline(obs)
+        self.assertEqual(calculate(obs, short), short)
+
     def test_whale_distribution_is_observed_only_and_no_raw_prints_are_returned(self):
         for n, expected in ((100, (0.0505, 0.099, 0.1)), (101, (0.051, 0.1, 0.101)),
                             (1000, (0.5005, 0.99, 1.0))):

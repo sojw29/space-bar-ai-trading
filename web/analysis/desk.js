@@ -96,6 +96,17 @@ const prompts={ASK:'질문을 입력하세요.',COUNTER:'분석의 반대 근거
   CONDITIONS:'판단을 무효화하는 조건을 설명해 주세요.',VERIFY:'저장한 원본 자료로 독립 재계산해 주세요.'}
 const checks={MATCH:'재계산 일치',MISMATCH:'재계산 불일치',UNAVAILABLE:'재계산 불가',NONE:''}
 const findings={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
+const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',UNAVAILABLE:'확인 불가'}
+// Mirror analysis_research_roles.ROLES for attribution only. A valid receipt
+// for one specialist cannot be attached to a different role in this view.
+const inputRoles={
+  bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
+  news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],
+  trades:['WHALE','FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
+  statistics:['QUANT','STRATEGY','DEVIL'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
+  ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
+}
+const rssStates={OK:'수신 완료',PARTIAL:'일부 수신',EMPTY:'유효 기사 없음',PENDING:'수신 대기',DELAYED:'수신 지연',UNAVAILABLE:'수신 실패'}
 const conclusions={HALTED:'거래 중지',RISK_LIMIT:'위험 한도 초과',INSUFFICIENT:'자료 부족',
   WAIT:'관망',MORE_ANALYSIS:'추가 분석 필요'}
 const issues={
@@ -145,6 +156,7 @@ const measures={
   cluster_count:'제목 묶음',potentially_repeated_articles:'중복 후보',btc_mentions:'BTC 언급',
   etf_mentions:'ETF 언급',security_mentions:'보안 언급',regulation_mentions:'규제 언급',
   macro_clusters:'거시 기사 묶음',monetary_policy:'통화정책',inflation:'물가',
+  rss_status:'RSS 수신 상태',rss_checked_ms:'RSS 확인 시각',rss_general:'일반 기사',rss_topics:'추가 주제 기사',rss_accepted:'선별 전 기사',
   policy_version:'위험 정책 버전',policy_effective_ms:'정책 적용 시각',policy_halted:'긴급 정지',limits:'위험 한도',
   ...riskLabels
 }
@@ -767,6 +779,34 @@ function validStudy(team) {
       Array.isArray(team.review.invalid_if) && Array.isArray(team.review.exchanges)))
 }
 
+// A source receipt describes what was passed to a role, not what it proved.
+// Keep this optional view independent of current feeds and of risk controls.
+function evidenceFor(team) {
+  const doc=team.evidence, hash=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
+  const map=v=>v && typeof v==='object' && !Array.isArray(v)
+  if (!exact(doc,['round_seq','frame_id','asof_ms','inputs']) || doc.round_seq!==team.seq ||
+      !hash(doc.frame_id) || !reportInstant(doc.asof_ms) || doc.asof_ms<team.close_ms ||
+      !map(doc.inputs) || !Object.hasOwn(doc.inputs,'bars')) return null
+  for (const [key,r] of Object.entries(doc.inputs)) {
+    if (!code(inputRoles,key) || !exact(r,['id','count','label','status']) || !hash(r.id) ||
+        !Number.isSafeInteger(r.count) || r.count<0 || !code(inputStates,r.status) ||
+        (r.count===0)!==['EMPTY','UNAVAILABLE'].includes(r.status) ||
+        typeof r.label!=='string' || r.label.length>600 || Array.from(r.label).length>300 ||
+        !/[가-힣]/u.test(r.label) || /[\p{C}\p{Zl}\p{Zp}<>]|:\/\/|[a-f0-9]{64}/iu.test(r.label)) return null
+  }
+  const seen=new Set()
+  for (const r of team.opinions) {
+    const keys=Object.keys(doc.inputs).filter(k=>inputRoles[k].includes(r.agent))
+    if (r.frame_id!==doc.frame_id || r.asof_ms!==doc.asof_ms || !hash(r.opinion_id) || seen.has(r.opinion_id) ||
+        r.verifiable!==['OBSERVED','PARTIAL'].includes(r.status) || r.verifiable!==!!r.evidence.length ||
+        (r.status!=='OBSERVED' && (!r.missing.length || r.direction!=='WAIT')) ||
+        (r.verifiable && !keys.length) || !exact(r.input_ids,keys) ||
+        !keys.every(k=>doc.inputs[k].id===r.input_ids[k])) return null
+    seen.add(r.opinion_id)
+  }
+  return doc
+}
+
 const pick=(item,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(item,k)).map(k=>[k,item[k]]))
 const comparisons=['ETHUSDT','SOLUSDT']
 const feedLabels={READY:'수신 완료',WAITING:'수신 대기',COLLECTING:'수집 중',RATE_LIMIT:'요청 제한',
@@ -805,8 +845,20 @@ function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
       p.buy_count+p.sell_count!==p.count || Math.abs((p.buy_btc+p.sell_btc)/p.volume_btc-1)>1e-10)) return {}
   return {prints:pick(p,[...printKeys,...printRoles[agent]])}
 }
-function baseMetrics({agent,metrics}) {
-  return pick(metrics,Object.hasOwn(baseKeys,agent)?baseKeys[agent].filter(k=>Number.isFinite(metrics[k])):Object.keys(measures))
+function baseMetrics({agent,metrics:m,asof_ms,input_ids}) {
+  const keys=Object.hasOwn(baseKeys,agent)?baseKeys[agent].filter(k=>Number.isFinite(m[k])):Object.keys(measures)
+  const values=pick(m,keys.filter(k=>!k.startsWith('rss_')))
+  if (!inputRoles.rss.includes(agent) || !code(rssStates,m.rss_status) ||
+      typeof input_ids?.rss!=='string' || !/^[a-f0-9]{64}$/.test(input_ids.rss)) return values
+  const counts=['rss_checked_ms','rss_general','rss_topics','rss_accepted']
+  // At startup the feed can have a known state without any check or count.
+  if (['PENDING','UNAVAILABLE','DELAYED'].includes(m.rss_status) && counts.every(k=>!Object.hasOwn(m,k)))
+    values.rss_status=m.rss_status
+  else if (m.rss_status!=='PENDING' && reportInstant(m.rss_checked_ms) && m.rss_checked_ms<=asof_ms &&
+      [m.rss_general,m.rss_topics,m.rss_accepted].every(n=>Number.isSafeInteger(n) && n>=0) &&
+      m.rss_general<=12 && m.rss_topics<=24 && m.rss_general+m.rss_topics<=m.rss_accepted)
+    Object.assign(values,pick(m,['rss_status',...counts]))
+  return values
 }
 // Use only the immutable meeting projection. Current coverage is not evidence
 // for an older round, and raw venue bars never enter the minutes.
@@ -1818,6 +1870,7 @@ export function createDesk({time,decision,refresh}) {
       add(item,'dt',label)
       const format=v=>typeof v==='boolean'?(v?'예':'아니요'):
         typeof v==='string' && key==='reason'?explainPaper(v):
+        key==='rss_status' && code(rssStates,v)?rssStates[v]:
         key==='kind' && Object.hasOwn(auditKinds,v)?auditKinds[v]:
         (key==='regime' || key==='current_regime') && Object.hasOwn(regimes,v)?regimes[v]:
         key==='decision' && v==='OPINIONS'?'개별 의견':
@@ -1827,7 +1880,7 @@ export function createDesk({time,decision,refresh}) {
       add(item,'dd',value==null?'미산출':Array.isArray(value)?value.map(format).join(' · ')||'없음':
         key.endsWith('_ms')?stamp(value):Object.hasOwn(riskCaps,key)?percent(value)+'%':format(value))
     }
-    const values=Object.hasOwn(baseKeys,agent)?baseMetrics(opinion):metrics
+    const values=Object.hasOwn(baseKeys,agent) || inputRoles.rss.includes(agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
       if (key==='universe' || key==='peer' || key==='entry_last' || key==='entry_count') continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
@@ -2108,6 +2161,99 @@ export function createDesk({time,decision,refresh}) {
     return team===study() && tab==='team' && dialog.open && !document.hidden && !op && !access &&
       briefData===journal?.dialogue && current?.seq===team.seq && current.remaining>0 && !team.paused
   }
+  function taskReceipt(team,agent,reference,task) {
+    // A departmental answer or an older round may cite the same opinion.
+    return briefData?.items.slice().reverse().find(m=>m.round_seq===team.seq && m.agent===agent &&
+      m.task===task && m.replies[0].reference===reference && citedAnswer(m.replies[0]))
+  }
+  function prepareTask(team,agent,task,note) {
+    if (!focusAvailable(team)) return
+    if (replySeq || question.value || $('team-question').value) {
+      note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
+      note.scrollIntoView({block:'nearest'})
+      return
+    }
+    note.textContent=''
+    openBrief({agent,task})
+  }
+  const evidencePanel=$('team-evidence'), evidenceRows=$('evidence-rows'), evidenceFilter=$('evidence-filter')
+  function filterEvidence() {
+    let count=0
+    for (const row of evidenceRows.children) {
+      const status=row.dataset.status, filter=evidenceFilter.value
+      row.hidden=filter!=='all' && (filter==='attention'?['PARTIAL','OBSERVED'].includes(status):
+        status!==filter.toUpperCase())
+      if (!row.hidden) count++
+    }
+    $('evidence-count').textContent=count+'명 표시 · 전체 '+evidenceRows.childElementCount+'명'
+  }
+  evidenceFilter.onchange=filterEvidence
+  function drawEvidence(team) {
+    if (team===agendaTeam) {
+      for (const b of evidenceRows.querySelectorAll('.evidence-gaps')) b.disabled=!focusAvailable(team)
+      return
+    }
+    const same=team && team.seq===agendaTeam?.seq
+    if (!same) {
+      evidenceFilter.value='all'
+      evidencePanel.open=false
+    }
+    const note=$('evidence-notice')
+    evidenceRows.replaceChildren()
+    $('evidence-round').textContent=$('evidence-time').textContent=$('evidence-count').textContent=note.textContent=''
+    $('evidence-body').hidden=true
+    evidencePanel.hidden=!team || !Object.hasOwn(team,'evidence')
+    if (evidencePanel.hidden) return
+    const doc=evidenceFor(team)
+    if (!doc) {
+      note.textContent='이 회차의 자료와 의견을 연결할 수 없습니다. 저장 기록을 다시 확인하세요.'
+      return
+    }
+    $('evidence-body').hidden=false
+    $('evidence-round').textContent='· 분석 #'+team.seq
+    $('evidence-time').textContent=team.source+' · '+stamp(doc.asof_ms)+' 기준'
+    const current=briefData?.rounds[0]
+    note.textContent=team.paused?'회의를 재개한 뒤 요청하세요.':
+      current?.seq!==team.seq?'대화 기록을 다시 확인하세요.':!current.remaining?'이번 회차의 요청 한도를 모두 사용했습니다.':''
+    for (const {agent,opinion_id,status,input_ids,missing} of team.opinions) {
+      const row=add(evidenceRows,'article')
+      Object.assign(row.dataset,{agent,status})
+      add(row,'b',agent+' · '+findings[status])
+      add(row,'small','의견 '+opinion_id.slice(0,12))
+      if (!Object.keys(input_ids).length) add(row,'p','전달된 자료 없음')
+      for (const key of Object.keys(input_ids)) {
+        const r=doc.inputs[key]
+        // RSS health is a distinct receipt, including when no article made
+        // it into the research window. Don't count failed sources as news.
+        const label=key==='news' && !r.count && Object.hasOwn(input_ids,'rss')?'분석에 전달된 기사 0건':r.label
+        const detail=key==='rss' && !r.count?label:label+' · '+inputStates[r.status]
+        const input=add(row,'div',detail)
+        Object.assign(input.dataset,{input:key,status:r.status})
+        add(input,'small','참조 '+r.id.slice(0,12))
+      }
+      if (missing.length) {
+        add(row,'p','확인 필요 · '+missing.map(k=>code(issues,k)?issues[k]:k).join(' · '))
+        const receipt=taskReceipt(team,agent,opinion_id,'GAPS')
+        if (receipt) add(row,'small','누락 확인 답변 #'+receipt.seq)
+      }
+      const actions=add(row,'div',null,'evidence-actions')
+      const detail=add(actions,'button','의견 보기','evidence-details')
+      detail.type='button'
+      detail.setAttribute('aria-label',agent+' 의견 보기')
+      detail.onclick=()=>{if (team===study() && detail.isConnected && !document.hidden) openOpinion(agent)}
+      if (!missing.length) continue
+      const gaps=add(actions,'button','누락 확인','evidence-gaps')
+      gaps.type='button'
+      gaps.setAttribute('aria-label',agent+' 누락 확인 준비')
+      gaps.setAttribute('aria-controls','brief-form')
+      gaps.disabled=!focusAvailable(team)
+      gaps.onclick=async event=>{
+        if (!event.isTrusted || !gaps.isConnected || !focusAvailable(team) || !await signedIn()) return
+        if (gaps.isConnected && evidencePanel.open && !row.hidden) prepareTask(team,agent,'GAPS',note)
+      }
+    }
+    filterEvidence()
+  }
   function drawFocus(team,agenda) {
     focusPanel.replaceChildren()
     focusPanel.hidden=!agenda || !Object.hasOwn(team,'focus')
@@ -2139,24 +2285,15 @@ export function createDesk({time,decision,refresh}) {
       if (agenda.length>1) add(row,'small',keys.map(k=>purposes[k][0]).join(' · '))
       if (task==='GAPS' && opinion.missing.length)
         add(row,'small',opinion.missing.map(k=>code(issues,k)?issues[k]:k).join(' · '))
-      // Only an actual response to the same one-to-one task in this round
-      // counts. A departmental answer or an older round may cite the same ID.
-      const receipt=briefData?.items.slice().reverse().find(m=>m.round_seq===team.seq && m.agent===agent &&
-        m.task===task && m.replies[0].reference===reference && citedAnswer(m.replies[0]))
+      const receipt=taskReceipt(team,agent,reference,task)
       if (receipt) add(row,'small','저장된 답변 #'+receipt.seq+' · '+(checks[receipt.replies[0].verification] || label))
       button.onclick=event=>{
-        if (!event.isTrusted || !button.isConnected || !focusAvailable(team)) return
-        if (replySeq || question.value || $('team-question').value) {
-          note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
-          note.scrollIntoView({block:'nearest'})
-          return
-        }
-        note.textContent=''
-        openBrief({agent,task})
+        if (event.isTrusted && button.isConnected) prepareTask(team,agent,task,note)
       }
     }
   }
   function drawAgenda(team) {
+    drawEvidence(team)
     if (team===agendaTeam) {
       const retry=$('team-agenda-retry')
       if (retry) retry.disabled=!!op

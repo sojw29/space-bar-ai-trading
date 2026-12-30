@@ -1,12 +1,27 @@
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+from threading import Lock
 import unittest
 from unittest.mock import patch
 
 from agents.analysis_team import Agent, canonical, first_round, frame
 from agents.analysis_team_context import analyze
+from agents import analysis_peer_frame as peer
+from agents import analysis_research_news
+from agents.analysis_app import Research
+from agents.analysis_team_answers import replies
+from agents.analysis_team_review import review
+from agents.analysis_team_scene import scene
+from agents.analysis_team_session import research, summary, verify_saved
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room_news import parse_rss
+if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_team_controls import report
+else:
+    from test_paper_room import candles
+    from test_paper_room_team_controls import report
 
 
 NOW = datetime(2025, 1, 1, 12, 0, 10, tzinfo=timezone.utc)
@@ -145,6 +160,214 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(row["metrics"]["submissions"], 0)
         self.assertEqual(row["direction"], "WAIT")
         self.assertNotIn("하락", canonical(row))
+
+
+class ResearchNewsTests(unittest.TestCase):
+    """Run the public collector and the private feed projection without transport."""
+
+    def setUp(self):
+        self.market = report([dict(row, timestamp_ms=CLOSE-(68-i)*INTERVAL_MS)
+                              for i, row in enumerate(candles(68))])
+        self.reader = Research.__new__(Research)
+        self.reader.lock, self.reader.public = Lock(), True
+        self.reader.news, self.reader.news_deadlines = None, {}
+        self.reader.deferred, self.reader.failed = {}, set()
+
+    def collect(self, sources, checked=NOW):
+        def fetch(source):
+            if source not in sources:
+                raise OSError("offline")
+            items = []
+            for i, title in enumerate(sources[source]):
+                offset = timedelta(minutes=i+1)
+                if isinstance(title, tuple):
+                    title, offset = title
+                day = format_datetime(checked-offset)
+                items.append(f"<item><title>{title}</title><link>https://{source}.com/{i}</link>"
+                             f"<pubDate>{day}</pubDate></item>")
+            return ("<rss><channel>" + "".join(items) + "</channel></rss>").encode()
+
+        app = self.reader
+        app.clock = lambda: checked
+        with patch("agents.analysis_news.fetch_rss", fetch):
+            app.news_check, app.news, app.news_seen = app.read_news()
+        app.failed = {"news"} if app.news is None else set()
+        self.show()
+
+    def show(self):
+        self.market["news"], self.market["news_health"] = self.reader.news_view(NOW)
+
+    def opinion(self, agent="PULSE"):
+        return peer.first_round(peer.frame(self.market), peer.calculate, names=[agent])[0]
+
+    def test_partial_topic_beyond_first_twelve_replays_without_external_text(self):
+        titles = [f"Industry development {i}" for i in range(12)]
+        self.collect({"coindesk": titles + ["Bitcoin phishing alert and inflation PRIVATE_TEXT"]})
+        self.market["news"]["topic_articles"][0]["risk_mentions"] = {"PRIVATE_TEXT": "unsafe"}
+        body = dict(action="research", source="BYBIT", close_ms=CLOSE, agent="ALL")
+        with patch("agents.analysis_team_session.first_round",
+                   lambda frozen, compute=peer.calculate, names=None: peer.first_round(frozen, compute, names)):
+            data = research(dict(body, purpose="EMERGENCY"), self.market, [])
+            events = [dict(seq=1, created_ms=ASOF, kind="RESEARCH", data=data)]
+            reviewed = research(dict(body, action="review"), self.market, events)
+        events.append(dict(seq=2, created_ms=ASOF, kind="REVIEW", data=reviewed))
+        projected = summary(events)
+        self.assertTrue(projected["review"])
+        self.assertNotIn("PRIVATE_TEXT", canonical(projected))
+        rows = {row["agent"]: row for row in data["opinions"]}
+        debate = projected["review"]
+        pair = [t for t in debate["exchanges"] if t["reference"] == rows["PULSE"]["opinion_id"]]
+        self.assertEqual([(t["speaker"], t["target"]) for t in pair], [("DEVIL", "PULSE"), ("PULSE", "DEVIL")])
+        self.assertIn("13건", pair[0]["text"])
+        self.assertIn("cointelegraph, theblock", pair[1]["text"])
+        self.assertIn("보안 언급 1건", pair[1]["text"])
+        turns = scene(events, projected)["entries"][-1]["turns"]
+        self.assertEqual(turns, [{k: t[k] for k in ("speaker", "target", "reference")}
+                                 for t in debate["exchanges"]])
+        self.assertEqual(debate["votes"]["PULSE"], "WAIT")
+        roles = ("PULSE", "NOVA", "SECRETARY")
+        self.assertEqual({n for n, row in rows.items() if "rss" in row["input_ids"]}, set(roles))
+        for name in roles:
+            self.assertEqual((rows[name]["status"], rows[name]["direction"]), ("PARTIAL", "WAIT"))
+            self.assertIn("RSS 일부 수신 · cointelegraph, theblock", rows[name]["missing"])
+        metrics = rows["PULSE"]["metrics"]
+        self.assertEqual((metrics["article_count"], metrics["btc_mentions"], metrics["security_mentions"]),
+                         (13, 1, 1))
+        self.assertEqual((metrics["rss_general"], metrics["rss_topics"], metrics["rss_accepted"]), (12, 1, 13))
+        self.assertEqual(rows["NOVA"]["metrics"]["inflation"], 1)
+        self.assertEqual(rows["SECRETARY"]["metrics"]["cluster_count"], 13)
+        gap = replies(data, "PULSE", "GAPS", "누락 자료는?")[0]["answer"]
+        self.assertIn("cointelegraph, theblock", gap)
+        self.assertNotIn("PRIVATE_TEXT", gap)
+        self.market["news"]["topic_articles"][0]["assets"].clear()
+        self.assertEqual(verify_saved(data, roles), {role: "MATCH" for role in roles})
+
+    def test_both_filter_caps_and_collector_counts_are_distinct(self):
+        self.collect({"coindesk": [f"Industry {i}" for i in range(12)] +
+                                  [f"Bitcoin {i}" for i in range(13)] +
+                                  [f"Phishing {i}" for i in range(13)],
+                      "cointelegraph": ["Industry 0"]})
+        row = self.opinion()
+        self.assertEqual(row["status"], "OBSERVED")
+        metrics = row["metrics"]
+        self.assertEqual((metrics["rss_status"], metrics["rss_accepted"], metrics["rss_topics"]),
+                         ("OK", 39, 24))
+        self.assertEqual((metrics["article_count"], metrics["cluster_count"]), (36, 35))
+        self.assertEqual((metrics["btc_mentions"], metrics["security_mentions"]), (12, 12))
+
+    def test_expired_titles_do_not_disqualify_remaining_titles_or_restore_an_old_feed(self):
+        # The second title arrives just within 24 hours and expires before the meeting.
+        checked = NOW-timedelta(seconds=90)
+        self.collect({"coindesk": ["Bitcoin", ("Phishing", timedelta(hours=24))]}, checked)
+        metrics = self.opinion()["metrics"]
+        self.assertEqual((metrics["rss_accepted"], metrics["article_count"], metrics["security_mentions"]),
+                         (2, 1, 0))
+        self.collect({"coindesk": [("Bitcoin", timedelta(hours=24))]}, checked)
+        self.assertEqual(self.opinion()["status"], "INSUFFICIENT")
+        self.assertIn("RSS 유효 기사 없음", self.opinion()["missing"][0])
+
+    def test_cached_or_delayed_and_failed_reports_never_restore_titles(self):
+        self.collect({"coindesk": ["Bitcoin inflation"]})
+        for failed, reason in ((False, "RSS 수신 지연"), (True, "RSS 수신 실패")):
+            self.reader.deferred = {} if failed else {"news": True}
+            self.reader.failed = {"news"} if failed else set()
+            self.show()
+            self.assertTrue(self.market["news"]["articles"])
+            self.assertFalse(peer.frame(self.market)["inputs"]["news"])
+            row = self.opinion()
+            self.assertFalse(row["metrics"] or row["evidence"])
+            self.assertIn(reason, row["missing"][0])
+            self.assertEqual(self.opinion("SECRETARY")["status"], "PARTIAL")
+
+    def test_unchecked_states_are_distinct_without_invented_times_or_counts(self):
+        app = self.reader
+        app.news_check, app.observers, app.pending = None, {}, set()
+        ids = set()
+        for status, reason in (("PENDING", "RSS 수신 대기"), ("DELAYED", "RSS 수신 지연"),
+                               ("UNAVAILABLE", "RSS 수신 실패")):
+            with self.subTest(status=status):
+                app.deferred = {"news": True} if status == "DELAYED" else {}
+                if status == "UNAVAILABLE":
+                    self.collect({"coindesk": ["Bitcoin inflation"]})
+                    with self.assertLogs(level="WARNING"), patch.object(app, "read_news", side_effect=ValueError):
+                        app.update("news")
+                    self.assertIsNone(app.news_check)
+                    self.assertTrue(app.news["articles"])  # Last successful collection still cached.
+                self.show()
+                self.assertEqual(self.market["news_health"], {"status": status})
+                frozen = peer.frame(self.market)
+                obs = peer.ResearchAgent("PULSE").observe(frozen)
+                self.assertTrue(analysis_research_news.valid(obs))
+                self.assertEqual(obs["inputs"]["news"], [])
+                self.assertEqual(obs["inputs"]["rss"], dict(status=status, checked_ms=None,
+                                 sources={}, accepted={}, general_count=None, topic_count=None))
+                pulse = peer.calculate(obs)
+                self.assertEqual(pulse["status"], "INSUFFICIENT")
+                self.assertIn(reason, pulse["missing"][0])
+                self.assertFalse(pulse["metrics"] or pulse["evidence"])
+                secretary = self.opinion("SECRETARY")
+                ids.add(secretary["input_ids"]["rss"])
+                self.assertEqual(secretary["status"], "PARTIAL")
+                self.assertIn("equity", secretary["metrics"])
+                self.assertEqual({k: v for k, v in secretary["metrics"].items() if k.startswith("rss_")},
+                                 {"rss_status": status})
+        self.assertEqual(len(ids), 3)
+
+    def test_unchecked_status_never_accepts_a_title_counter_or_fake_receipt(self):
+        self.market["news_health"] = {"status": "PENDING"}
+        obs = peer.ResearchAgent("PULSE").observe(peer.frame(self.market))
+        for changes in (dict(status="OK"), dict(checked_ms=ASOF), dict(general_count=0),
+                        dict(accepted={"coindesk": 0}), dict(sources={"coindesk": "UNAVAILABLE"})):
+            altered = deepcopy(obs)
+            altered["inputs"]["rss"].update(changes)
+            self.assertFalse(analysis_research_news.valid(altered))
+        obs["inputs"]["news"] = [article("Bitcoin", "not-received")]
+        self.assertFalse(analysis_research_news.valid(obs))
+        self.assertIn("RSS 자료 검증 실패", peer.calculate(obs)["missing"][0])
+
+    def test_five_minute_cutoff_blocks_news_even_if_cached(self):
+        self.collect({"coindesk": ["Bitcoin"]}, NOW-timedelta(minutes=5))
+        self.assertIn("RSS 수신 지연", self.opinion()["missing"][0])
+        debate = review(peer.first_round(peer.frame(self.market), peer.calculate))
+        self.assertFalse(any("PULSE" in (t["speaker"], t["target"]) for t in debate["exchanges"]))
+
+    def test_invalid_evidence_rejected_in_frame_and_again_by_independent_worker(self):
+        self.collect({"coindesk": ["Bitcoin"], "cointelegraph": ["Industry"]})
+        original = deepcopy(self.market)
+        for field, bad in (("source", "evil"), ("assets", ["ETH"]), ("categories", ["INFLATION"]),
+                           ("observed_at_utc", (NOW+timedelta(seconds=1)).isoformat()),
+                           ("article_id", "invalid")):
+            self.market = deepcopy(original)
+            self.market["news"]["articles"][0][field] = bad
+            frozen = peer.frame(self.market)
+            self.assertEqual(frozen["inputs"]["rss"]["status"], "INVALID")
+            self.assertFalse(frozen["inputs"]["news"])
+            self.assertIn("RSS 자료 검증 실패", self.opinion()["missing"][0])
+        obs = peer.ResearchAgent("PULSE").observe(peer.frame(original))
+        obs["inputs"]["rss"]["accepted"]["coindesk"] = True
+        self.assertEqual(peer.calculate(obs)["status"], "INSUFFICIENT")
+        self.assertFalse(peer.calculate(obs)["metrics"])
+
+    def test_source_budget_includes_accepted_stale_and_invalid_before_projection(self):
+        self.collect({"coindesk": ["Bitcoin"], "cointelegraph": ["Industry"]})
+        source = self.market["news"]["sources"]["coindesk"]
+        self.assertEqual(self.market["news_health"]["accepted"]["coindesk"], 1)
+        source["stale"] = 99
+        self.assertEqual(self.opinion()["status"], "OBSERVED")
+        source["stale"] = 100
+        rejected = self.opinion()
+        self.assertEqual(rejected["status"], "INSUFFICIENT")
+        self.assertFalse(rejected["metrics"] or rejected["evidence"])
+        self.assertIn("RSS 자료 검증 실패", rejected["missing"][0])
+
+    def test_earlier_frames_without_collector_receipts_replay_exactly(self):
+        self.collect({"coindesk": ["Bitcoin inflation"]})
+        self.market["news_health"] = {"status": "PARTIAL"}
+        legacy = frame(self.market)
+        self.assertEqual(peer.frame(self.market), legacy)
+        self.assertEqual(peer.first_round(legacy, peer.calculate, NAMES), first_round(legacy, analyze, NAMES))
+        debate = review(peer.first_round(legacy, peer.calculate))
+        self.assertFalse(any("PULSE" in (t["speaker"], t["target"]) for t in debate["exchanges"]))
 
 
 if __name__ == "__main__":

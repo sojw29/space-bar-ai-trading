@@ -11,6 +11,9 @@ ROLES = dict(team.ROLES,
                            tools=("이동 기록 확인", "체결 표본 검사")),
              FLOW=replace(team.ROLES["FLOW"], sources=("bars", "flow", "trades")))
 
+ROLES.update({name: replace(team.ROLES[name], sources=(*team.ROLES[name].sources, "rss"))
+              for name in ("NOVA", "PULSE", "SECRETARY")})
+
 
 class ResearchAgent(team.Agent):
     @property

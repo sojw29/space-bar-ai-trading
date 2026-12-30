@@ -1,4 +1,5 @@
 """Private rate and trade receipts in a real browser, with deterministic local data."""
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -11,44 +12,50 @@ from playwright.sync_api import expect, sync_playwright
 from agents import analysis_prints, analysis_rates
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_schedule import Scheduler
 from agents.paper_room_advisors import TRAIN_BARS
+from agents.paper_room_news import PRIMARY
 from analysis_peers_browser import supplements
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 
 
-def sources(close):
+def sources(close, price, count=100):
     rates = {"refRates": [
         dict(type="EFFR", effectiveDate="2024-12-30", percentRate=4.14,
              targetRateFrom=4.0, targetRateTo=4.25, revisionIndicator=""),
         dict(type="SOFR", effectiveDate="2024-12-30", percentRate=4.22, revisionIndicator="*"),
     ]}
     trades = [dict(execId=f"private-test-{i}", symbol="BTCUSDT", time=str(close-1-i),
-                   price="100", size=f"{(i+1)/1000:.3f}", side="Buy" if i % 2 == 0 else "Sell",
-                   isBlockTrade=False) for i in range(100)]
+                   price=str(price), size=f"{(i+1)/1000:.3f}", side="Buy" if i % 2 == 0 else "Sell",
+                   isBlockTrade=False) for i in range(count)]
     trades.append(dict(trades[-1], execId="excluded-block", size="100", isBlockTrade=True))
     raw = dict(retCode=0, time=close+1000, result=dict(category="linear", list=trades))
     return dict(macro=analysis_rates.parse(rates, close+9000), trades=analysis_prints.parse(raw, close+2000))
 
 
 def exercise(browser, mobile, folder):
+    clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
-                   clock=lambda: NOW)
+                   clock=lambda: clock[0])
     for key in app.next_attempt:
         app.next_attempt[key] = float("inf")
     with patch("agents.analysis_app.fetch_public", return_value=market()):
         app.update("market")
         app.update("bybit")
-    report = app.report()
+    snapshot_report = app.report
+    report = snapshot_report()
+    assert report["news_health"] == {"status": "PENDING"}
     close = report["market"]["close_ms"]
     coverage = dict(close_ms=close, collecting=False, macro="READY", trades="READY")
-    report.update(sources=sources(close), source_coverage=coverage, peers=supplements(report["market"]))
+    report.update(sources=sources(close, report["market"]["bars"][-1]["close"]),
+                  source_coverage=coverage, peers=supplements(report["market"]))
     questions = {"NOVA": "뉴욕 연은의 EFFR와 SOFR 금리를 비교해줘", "WHALE": "대형 체결 규모와 표본 한계는?"}
     with patch.object(app, "report", return_value=report), WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         assets = None if mobile else Path(os.environ["THREE_DIR"])
-        server.RequestHandlerClass = handler(app, Accounts(folder / "private", base, clock=NOW.timestamp),
+        server.RequestHandlerClass = handler(app, Accounts(folder / "private", base, clock=lambda: clock[0].timestamp()),
                                              three_dir=assets)
         Thread(target=server.serve_forever, daemon=True).start()
         page = browser.new_page(viewport={"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880},
@@ -56,6 +63,8 @@ def exercise(browser, mobile, folder):
         page.set_default_timeout(15000)
         errors = []
         graphics = []
+        tasks = []
+        page.on("request", lambda r: tasks.append(r.post_data_json["action"]) if r.url.endswith("/api/desk") else None)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("request", lambda r: graphics.append(r.url) if
                 ("/three/" in r.url or r.url.endswith("/research-office.js")) else None)
@@ -79,6 +88,25 @@ def exercise(browser, mobile, folder):
         nova = q("#desk-team details[data-agent=NOVA]")
         whale = q("#desk-team details[data-agent=WHALE]")
         flow = q("#desk-team details[data-agent=FLOW]")
+        panel = q("#team-evidence")
+        receipts = q("#evidence-rows > article")
+        samples = q("#evidence-rows [data-agent=WHALE]")
+
+        def evidence(data):
+            saved = data["team"]
+            doc = saved["evidence"]
+            assert doc["round_seq"] == saved["seq"]
+            expect(q("#evidence-round")).to_contain_text(f'#{saved["seq"]}')
+            if panel.get_attribute("open") is None:
+                panel.locator("summary").tap()
+            expect(receipts).to_have_count(15)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            for opinion in saved["opinions"]:
+                assert opinion["frame_id"] == doc["frame_id"] and opinion["asof_ms"] == doc["asof_ms"]
+                for key, ref in opinion["input_ids"].items():
+                    assert ref == doc["inputs"][key]["id"]
+            assert not any(x in panel.text_content() for x in (data["owner"], "private-test-", doc["frame_id"]))
+            return doc["inputs"]
 
         def command(selector, action):
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
@@ -218,6 +246,29 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources [data-feed=trades]")).to_contain_text("요청 제한")
             expect(q("#team-sources")).to_contain_text("요청 제한이 풀리고")
             expect(q("#team-sources")).not_to_contain_text("거래량이 0")
+            saved = evidence(restored)
+            assert saved["trades"]["count"] == 100 and saved["news"]["status"] == "EMPTY"
+            assert saved["rss"]["status"] == "UNAVAILABLE"
+            pulse = q("#evidence-rows [data-agent=PULSE]")
+            expect(pulse.locator("[data-input=news]")).to_contain_text("기사 0건")
+            expect(pulse.locator("[data-input=rss]")).to_contain_text("RSS 수신 대기")
+            expect(pulse).to_contain_text("최초 수집 확인 필요")
+            assert roles["PULSE"]["status"] == "INSUFFICIENT" and roles["PULSE"]["metrics"] == {}
+            for name in ("NOVA", "SECRETARY"):
+                metrics = roles[name]["metrics"]
+                assert {k: v for k, v in metrics.items() if k.startswith("rss_")} == {"rss_status":"PENDING"}
+                detail = q(f"#desk-team details[data-agent={name}] .desk-values")
+                expect(detail).to_contain_text("수신 대기")
+                expect(detail).not_to_contain_text("RSS 확인 시각")
+            q("#evidence-filter").select_option("partial")
+            expect(samples.locator("[data-input=trades]")).to_contain_text(saved["trades"]["label"])
+            expect(samples).to_contain_text(saved["trades"]["id"][:12])
+            expect(samples).not_to_contain_text(saved["trades"]["id"])
+            expect(q("#evidence-rows [data-agent=CHART]")).to_be_hidden()
+            samples.locator(".evidence-details").tap()
+            expect(whale).to_have_attribute("open", "")
+            whale.locator("summary").tap()
+            panel.locator("summary").tap()
             cards()
             q("#brief-open").tap()
             expect(latest).to_contain_text(roles["NOVA"]["opinion_id"][:12])
@@ -242,11 +293,102 @@ def exercise(browser, mobile, folder):
             plain = {o["agent"]: o for o in new["team"]["opinions"]}
             expect(q("#desk-team .source-report")).to_have_count(0)
             assert "prints" not in plain["FLOW"]["metrics"]
+            assert "trades" not in evidence(new)
+            expect(samples).to_contain_text("전달된 자료 없음")
+            panel.locator("summary").tap()
             q("#brief-open").tap()
             expect(q("#brief-round")).to_have_value(str(new["team"]["seq"]))
             for role in questions:
                 assert plain[role]["status"] == "INSUFFICIENT" and not plain[role]["verifiable"]
                 ask(plain[role])
+            # Use a new candle rather than replacing the saved 100-trade sample
+            # with a shorter overlapping page from the same candle.
+            clock[0] += timedelta(minutes=5)
+            observation(folder, "bybit", 1)
+            with patch("agents.analysis_app.fetch_public", return_value=market(1)):
+                app.update("market")
+                app.update("bybit")
+            report.update(snapshot_report())
+            bar = report["market"]["bars"][-1]
+            end = report["market"]["close_ms"]
+            assert end == close + 300000
+            report.update(sources=sources(end, bar["close"], 99), source_coverage=dict(coverage, close_ms=end))
+            report["news_health"] = dict(status="UNAVAILABLE", checked=clock[0].isoformat(),
+                                         sources={k: "UNAVAILABLE" for k in PRIMARY}, accepted={k: 0 for k in PRIMARY})
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            short = command("#desk-research", "research")
+            saved = evidence(short)
+            assert saved["trades"]["count"] == 99 and saved["rss"]["status"] == "UNAVAILABLE"
+            for role in ("NOVA", "PULSE", "SECRETARY"):
+                expect(q(f"#evidence-rows [data-agent={role}] [data-input=rss]")).to_contain_text("RSS 수신 실패")
+            expect(q("#evidence-rows [data-input=rss]")).to_have_count(3)
+            expect(nova.locator(".desk-values")).to_contain_text("수신 실패")
+            expect(samples).to_have_attribute("data-status", "INSUFFICIENT")
+            expect(samples).to_contain_text("100건 이상")
+            expect(q("#evidence-rows [data-agent=FLOW] [data-input=trades]")).to_contain_text("99건")
+            q("#evidence-filter").select_option("attention")
+            expect(q("#evidence-rows [data-agent=FLOW]")).to_be_hidden()
+            gaps = samples.locator(".evidence-gaps")
+            before = len(tasks)
+            q("#team-question").fill("작성 중인 질문")
+            gaps.tap()
+            expect(q("#evidence-notice")).to_contain_text("작성 중인 질문")
+            expect(q("#team-question")).to_have_value("작성 중인 질문")
+            q("#team-question").fill("")
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json["action"] == "check_session") as checked:
+                gaps.tap()
+            assert checked.value.ok
+            expect(q("#brief-round")).to_have_value(str(short["team"]["seq"]))
+            expect(q("#brief-agent")).to_have_value("WHALE")
+            expect(q("#brief-task")).to_have_value("GAPS")
+            expect(q("#brief-question")).to_have_value("")
+            assert set(tasks[before:]) <= {"watch"}
+            result = command("#brief-send", "brief")
+            item = result["dialogue"]["items"][-1]
+            assert item["task"] == "GAPS" and item["round_seq"] == short["team"]["seq"]
+            assert result["version"] == short["version"] + 1
+            page.reload()
+            resumed = command(opener, "view")
+            team.tap()
+            evidence(resumed)
+            expect(samples).to_contain_text(f'누락 확인 답변 #{item["seq"]}')
+            original = Scheduler.handle
+
+            def exhausted(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    data["dialogue"]["rounds"][0]["remaining"] = 0
+                return data
+
+            q("#desk-close").tap()
+            with patch.object(Scheduler, "handle", new=exhausted):
+                command(opener, "view")
+                team.tap()
+                panel.locator("summary").tap()
+                expect(gaps).to_be_disabled()
+                expect(q("#evidence-notice")).to_contain_text("요청 한도")
+            command("#team-pause", "pause")
+            expect(gaps).to_be_disabled()
+            expect(q("#evidence-notice")).to_contain_text("재개")
+            q("#desk-close").tap()
+            expect(receipts).to_have_count(0)
+
+            def broken(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    data["team"]["evidence"]["inputs"]["trades"]["id"] = "0"*64
+                return data
+
+            with patch.object(Scheduler, "handle", new=broken):
+                command(opener, "view")
+                team.tap()
+                panel.locator("summary").tap()
+                expect(q("#evidence-notice")).to_contain_text("연결할 수 없습니다")
+                expect(receipts).to_have_count(0)
+                expect(q("#risk-stop")).to_be_visible()
             assert new["paper"] == meeting["paper"] and not errors, errors
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
                   "12 review turns, vote exclusions, NY Fed rates, partial trades, empty vs rate limit, saved citations and export OK")

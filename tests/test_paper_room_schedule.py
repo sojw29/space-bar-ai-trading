@@ -9,6 +9,7 @@ from unittest.mock import patch
 import json
 
 from agents import analysis_schedule as schedule
+from agents import analysis_peer_frame as peer
 from agents import analysis_team_session as session
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
 from agents.analysis_desk_store import DeskStore
@@ -17,9 +18,11 @@ from agents.analysis_team import first_round, calculate
 
 if __package__:
     from .test_paper_room import candles
+    from .test_paper_room_team_context import article
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
+    from test_paper_room_team_context import article
     from test_paper_room_team_controls import report
 
 
@@ -425,6 +428,55 @@ class ScheduleTests(ScheduleFixture):
             self.assertEqual(fetch.call_count, 2)
             run, = self.view()["schedule"]["history"]
             self.assertEqual((run["attempts"], run["state"]), (1, "DONE"))
+
+    def test_pending_news_without_peer_sources_enters_the_same_scheduled_round(self):
+        with self.running():
+            self.now = self.save()["next_ms"]
+            first = dict(self.source.data, pending=["news"], news_health=dict(status="PENDING"))
+            checked = datetime.fromtimestamp(self.now/1000, timezone.utc)
+            sources = ("coindesk", "cointelegraph")
+            news = dict(observed=checked.isoformat(), degraded=False, topic_articles=[],
+                        sources={k:dict(status="OK", stale=0, invalid=0) for k in sources},
+                        articles=[article("Bitcoin", "one", seen=checked),
+                                  article("Inflation", "two", source="cointelegraph", seen=checked)])
+            health = dict(status="OK", checked=news["observed"], sources=dict.fromkeys(sources, "OK"),
+                          accepted=dict.fromkeys(sources, 1))
+            ready = dict(self.source.data, asof=news["observed"], pending=[], news=news, news_health=health)
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[first, ready]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)), \
+                    patch.object(session, "first_round",
+                                 lambda f, compute=peer.calculate, names=None: peer.first_round(f, compute, names)):
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 2)
+            desk = self.view()
+            run, = desk["schedule"]["history"]
+            self.assertEqual((run["attempts"], run["state"], run["review_seq"]), (1, "DONE", 2))
+            pulse = next(o for o in desk["team"]["opinions"] if o["agent"] == "PULSE")
+            self.assertEqual((pulse["metrics"]["rss_status"], pulse["metrics"]["article_count"]), ("OK", 2))
+            self.assertEqual(desk["team"]["review"]["votes"]["PULSE"], "WAIT")
+            self.assertFalse(desk["orders_enabled"] or desk["paper"]["history"])
+
+    def test_stalled_news_shares_the_eight_refresh_limit_and_abstains_without_retry(self):
+        with self.running():
+            self.now = self.save()["next_ms"]
+            first = dict(self.source.data, pending=["news"], news_health=dict(status="PENDING"),
+                         source_coverage=dict(collecting=True))
+            pending = dict(first, source_coverage=dict(collecting=False))
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[first]*3 + [pending]*6) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)), \
+                    patch.object(session, "first_round",
+                                 lambda f, compute=peer.calculate, names=None: peer.first_round(f, compute, names)):
+                self.scheduler.tick()
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 1 + 8)
+            desk = self.view()
+            run, = desk["schedule"]["history"]
+            self.assertEqual((run["attempts"], run["state"], desk["version"]), (1, "DONE", 3))
+            pulse = next(o for o in desk["team"]["opinions"] if o["agent"] == "PULSE")
+            self.assertEqual((pulse["status"], pulse["direction"], pulse["metrics"]), ("INSUFFICIENT", "WAIT", {}))
+            self.assertFalse(desk["orders_enabled"] or desk["paper"]["history"])
 
     def test_stalled_optional_comparison_has_bounded_grace_and_never_triggers_a_retry(self):
         with self.running():

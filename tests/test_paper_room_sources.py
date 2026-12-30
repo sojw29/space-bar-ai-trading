@@ -83,7 +83,7 @@ class SourceCollectorTests(TestCase):
     def at(self, slot, offset=POLL_OFFSET):
         self.close = CLOSE + slot*I
         self.now = datetime.fromtimestamp(self.close/1000, timezone.utc) + timedelta(seconds=offset)
-        self.bar = dict(timestamp_ms=self.close-I, volume=0.003)
+        self.bar = dict(timestamp_ms=self.close-I, open=100., high=100., low=100., close=100., volume=0.003)
         self.raw = dict(macro=sample(), trades=prints(self.close))
 
     def request(self, req, *, timeout):
@@ -294,17 +294,41 @@ class SourceCollectorTests(TestCase):
 
     def test_conflicting_sample_volume_or_different_bar_excludes_only_prints(self):
         self.assertEqual(set(self.drain()["sources"]), {"macro", "trades"})
+        primary = self.bar.copy()
         for bad in (dict(volume=.0029999999), dict(volume=float("nan")), dict(volume=float("inf")),
                     dict(volume=True), dict(volume="0.003"), dict(timestamp_ms=float(CLOSE-I)),
                     dict(timestamp_ms=CLOSE), dict(volume=None), dict(volume=-1)):
-            self.bar = dict(timestamp_ms=CLOSE-I, volume=.003)
-            self.bar.update(bad)
+            self.bar = dict(primary, **bad)
             current = self.poll()
             self.assertEqual(set(current["sources"]), {"macro"})
             self.assertEqual(current["source_coverage"]["trades"], "INVALID")
         for primary in ({}, {"bars": []}):
             self.assertNotIn("trades", self.service.poll(self.now, primary, blocked=False)["sources"])
         self.assertEqual(len(self.calls), 2)
+
+    def test_price_extremes_must_fit_an_intact_candle_without_losing_other_sources(self):
+        raw = self.raw["trades"]
+        raw["result"]["list"][0]["price"] = "99.99"
+        raw["result"]["list"][1]["price"] = "100.01"
+        initial = self.drain()
+        self.assertEqual(initial["source_coverage"]["trades"], "INVALID")
+        self.assertEqual(set(initial["sources"]), {"macro"})
+        good = dict(self.bar, low=99.99, high=100.01)
+        for change in (dict(low=99.991), dict(high=100.009), dict(open=100.02), dict(close=99.98),
+                       dict(low=-1), dict(high=float("inf")), dict(open="100"), dict(low=True)):
+            self.bar = dict(good, **change)
+            self.assertEqual(self.poll(), initial)
+        self.bar = dict(timestamp_ms=CLOSE-I, volume=.003)
+        self.assertEqual(self.poll(), initial)
+        self.bar = good
+        recovered = self.poll()
+        self.assertEqual(recovered["source_coverage"]["trades"], "READY")
+        captured = recovered["sources"]["trades"]
+        self.assertEqual(captured, analysis_prints.parse(raw, CLOSE + POLL_OFFSET*1000))
+        self.assertEqual(self.calls, ["macro", "trades"])
+        for change in (dict(min_price="99.989999999999"), dict(max_price="100.010000000001")):
+            self.assertFalse(sources.accepted("trades", dict(captured, **change),
+                                              CLOSE, CLOSE + POLL_OFFSET*1000, good))
 
     def test_waits_are_per_venue_monotonic_and_only_bybit_wait_is_shared(self):
         until = format_datetime(self.now+timedelta(seconds=620), usegmt=True)

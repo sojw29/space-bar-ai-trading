@@ -598,6 +598,22 @@
       </div>
       <section id="team-agenda" aria-label="이번 회의 목적별 요약" hidden></section>
       <details id="team-focus" hidden></details>
+      <details id="team-evidence" hidden>
+        <summary>저장된 분석 자료 <span id="evidence-round"></span></summary>
+        <div id="evidence-body" hidden>
+          <small id="evidence-time"></small>
+          <p>담당자별로 전달된 자료입니다. 수신했어도 표본이 적으면 판단을 보류합니다. 누락 확인은 업무 지시를 눌러야 전송됩니다.</p>
+          <select id="evidence-filter" aria-label="담당자별 분석 상태">
+            <option value="all">전체 담당자</option>
+            <option value="attention">자료 부족 · 분석 오류</option>
+            <option value="partial">부분 확인</option>
+            <option value="observed">관측 완료</option>
+          </select>
+          <small id="evidence-count" role="status"></small>
+        </div>
+        <p id="evidence-notice" class="desk-limit" role="status"></p>
+        <div id="evidence-rows"></div>
+      </details>
       <div id="brief-modes" role="group" aria-label="연구팀 대화 방식" hidden>
         <button id="brief-direct" aria-controls="team-ask" aria-pressed="true">회의 중 1대1</button>
         <button id="brief-open" aria-controls="brief-panel" aria-pressed="false">업무·질문</button>

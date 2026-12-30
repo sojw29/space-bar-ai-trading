@@ -20,9 +20,15 @@ def _coverage(obs):
     feed = obs["inputs"].get("news")
     if obs["status"] != "CURRENT" or not isinstance(feed, list):
         return None
+    limit = 12
+    if "rss" in obs["inputs"]:
+        from agents.analysis_research_news import valid
+        if not valid(obs):
+            return None
+        limit = 36
     cutoff = datetime.fromtimestamp(obs["asof_ms"] / 1000, timezone.utc)
     articles = {}
-    for item in feed[:12]:
+    for item in feed[:limit]:
         try:
             uid, title = item["article_id"], item["title"]
             published = datetime.fromisoformat(item["published_claim_utc"])
@@ -48,7 +54,7 @@ def _coverage(obs):
     records = [dict(article_id=uid, title=row["title"], url="https://rss.invalid/"+uid,
                     gdelt_seen_at_utc=row["received"].isoformat()) for uid, row in articles.items()]
     groups = cluster({"version": "V127.0", "articles": records})["clusters"]
-    annotated, _ = headline_lists(list(articles.values()))
+    annotated, _ = headline_lists(list(articles.values()), limit=limit)
     by_id = {a["article_id"]: a for a in annotated}
     counts = Counter()
     for group in groups:

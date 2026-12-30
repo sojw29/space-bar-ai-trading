@@ -66,6 +66,51 @@ class Instructions(TestCase):
             with self.subTest(text=text):
                 self.assertEqual(route(text)["view"], view)
 
+    def test_missing_series_stay_separate_from_available_market_prices_and_rates(self):
+        market = report(candles(71))
+        frozen = session.frame(market)
+        data = dict(frame=frozen, opinions=first_round(frozen, calculate))
+        canonical_before = canonical(data)
+        for query, name, terms in (
+            ("미결제 약정이 늘었어?", "FLOW", ["미결제약정"]),
+            ("BTC 호가와 스프레드 분석", "FLOW", ["호가 잔량", "매수·매도"]),
+            ("현재 펀딩 금리와 강제 청산 통계", "FLOW", ["펀딩비", "강제 청산"]),
+            ("비트코인 펀딩비 얼마야?", "FLOW", ["펀딩비"]),
+            ("BTC OI", "FLOW", ["미결제약정"]),
+            ("FLOW OI 값", "FLOW", ["미결제약정"]),
+            ("BTC NFP 발표", "NOVA", ["고용 지표"]),
+            ("OI, funding rate", "FLOW", ["미결제약정", "펀딩비"]),
+            ("10년 국채금리", "NOVA", ["국채 수익률"]),
+            ("NOVA 달러지수와 고용 지표", "NOVA", ["달러 지수", "고용 지표"]),
+            ("CPI와 FOMC 일정", "NOVA", ["물가 지표", "공식 발표 일정"]),
+            ("환율 알려줘", "NOVA", ["환율"]),
+            ("온체인 자금 이동과 거래소 순유입", "WHALE", ["지갑 이동"]),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(route(query), dict(view="BRIEF", agent=name, task="ASK"))
+                item = answer(data, name, query)
+                self.assertIn("자료가 없어", item["answer"])
+                self.assertIn("필요합니다", item["answer"])
+                for word in terms:
+                    self.assertIn(word, item["answer"])
+                self.assertTrue(item["answer"].endswith(item["reference"]))
+        self.assertEqual(canonical(data), canonical_before)
+        self.assertEqual(route("COIN")["view"], "CHOOSE")
+        self.assertEqual(route("BTC 코인 차트 신호가 어때?")["agent"], "CHART")
+        self.assertEqual(route("펀딩비 보고 매수해")["view"], "LOCKED")
+        self.assertEqual(route("FLOW 내 주문 체결 호가 알려줘")["view"], "PAPER")
+        self.assertEqual(route("비트코인 호가를 QUANT에게")["agent"], "QUANT")
+
+    def test_recall_distinguishes_future_boundary_and_no_linked_assessment(self):
+        events = completed(n=65)
+        for n, expected in ((66, "마감되는"), (71, "마감되는"), (72, "기준 봉에서 끝났습니다"),
+                            (73, "검토 번호의 기록")):
+            frozen = session.frame(report(candles(n)), events=events)
+            data = dict(frame=frozen, opinions=first_round(frozen, calculate))
+            text = answer(data, "MEMORY", "회의 #2 결과")["answer"]
+            self.assertIn(expected, text)
+            self.assertNotIn("%", text)
+
     def test_pending_committee_never_borrows_another_assessment_or_a_private_transcript(self):
         events = completed(audited=True)
         _append(events, report(candles(74)), "research", "review", "finish")

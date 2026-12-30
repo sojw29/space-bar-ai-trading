@@ -321,17 +321,22 @@ class Scheduler:
                 if report.get("status") == "CURRENT" or not {"bybit", "market"}.intersection(report.get("pending", ())):
                     break
                 report = self._refresh(job)
-        if (meetings and report.get("status") == "CURRENT" and ("peer_coverage" in report or "source_coverage" in report)
-                and self._awaited_peers != job.close):
+        # RSS also runs without peer or trade collection. It shares the same
+        # eight refreshes per close and cannot cause a retry on its own.
+        supplements = "peer_coverage" in report or "source_coverage" in report
+        if (meetings and report.get("status") == "CURRENT" and self._awaited_peers != job.close
+                and (supplements or "news" in report.get("pending", ()))):
             self._awaited_peers = job.close
             for _ in range(8):
                 coverage = report.get("peer_coverage", {})
                 sources = report.get("source_coverage", {})
-                waiting = report.get("observations", {}).get("bybit", {}).get("status") == "PENDING"
+                pending = report.get("pending", ())
+                waiting = supplements and ("reference" in pending or
+                    report.get("observations", {}).get("bybit", {}).get("status") == "PENDING")
                 if (coverage.get("close_ms", job.close) != job.close
                         or sources.get("close_ms", job.close) != job.close
                         or not (coverage.get("collecting") or sources.get("collecting") or waiting
-                                or "reference" in report.get("pending", ()))):
+                                or "news" in pending)):
                     break
                 report = self._refresh(job)
         if report.get("status") != "CURRENT" or report["market"]["close_ms"] != job.close:
