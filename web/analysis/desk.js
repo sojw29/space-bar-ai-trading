@@ -38,10 +38,13 @@ const auditStatuses={PENDING:'마감 대기',READY:'구간 마감 · 평가 가�
 const auditGroups={V26:'7인',TEAM:'15인'}
 const historyKinds={submission:'7인 제출',analysis:'15인 분석·재분석',review:'15인 검토'}
 const historyStates={pending:'마감 대기',ready:'마감 후 미평가',scored:'평가 완료',excluded:'평가 제외'}
-const historyOrigins={direct:'직접 확인',bridge:'관측 원장',witness:'후속 분석',reused:'이전 감사'}
+const historyOrigins={direct:'직접 확인',bridge:'관측 원장',witness:'후속 분석',reused:'이전 감사',paper:'개인 모의 원장'}
 const historyKind=e=>e.kind==='SUBMIT'?'submission':e.kind==='REVIEW'?'review':'analysis'
 const historyState=e=>e.status==='PENDING'?'pending':e.status==='READY'?'ready':e.status==='SCORED'?'scored':'excluded'
-const historyOrigin=e=>e.status!=='SCORED'?'':e.reused_audit_seq?'reused':e.witness_seq?'witness':e.bridged?'bridge':'direct'
+const historyOrigin=e=>e.status!=='SCORED'?'':e.paper_buy_seq?'paper':
+  e.reused_audit_seq?'reused':e.witness_seq?'witness':e.bridged?'bridge':'direct'
+const paperAuditTarget=e=>e.kind==='SUBMIT' && e.source==='BYBIT' && e.decision==='LONG' &&
+  e.close_ms%300000===0 && e.published_ms<e.close_ms+300000
 const reasons={
   AUDIT_NOT_DUE:'지금 평가할 회의가 없습니다. 평가 종료 시각과 기존 결과를 확인하세요.',
   AUDIT_GAP:'평가 구간의 확정봉이 부족합니다. 누락 구간 복구 후 다시 평가하세요.',
@@ -266,11 +269,14 @@ function validAudit(audit,version,complete=false) {
     'bridged','indirect']
   // Newest first. Even the recent 30 must contain any later price witness.
   const frames=new Map(), subjects=new Map(audit.items.map(e=>[e?.seq,e]))
+  const receipts=new Set(audit.items.map(e=>e?.audit_seq)), paperEvents=new Set()
   return audit.items.every((item,i)=>{
     const scored=item?.status==='SCORED'
     const witnessed=scored && Object.hasOwn(item,'witness_seq')
     const reused=scored && Object.hasOwn(item,'reused_audit_seq')
-    const origin=witnessed?['witness_seq']:reused?['reused_audit_seq','reused_subject_seq']:[]
+    const paper=scored && Object.hasOwn(item,'paper_buy_seq')
+    const origin=witnessed?['witness_seq']:reused?['reused_audit_seq','reused_subject_seq']:
+      paper?['paper_buy_seq','paper_sync_seq']:[]
     if (!exact(item,scored?[...meta,...score,...origin]:meta) ||
         !seq(item.seq) || i && item.seq>=audit.items[i-1].seq ||
         !code(auditStatuses,item.status) || !code(auditKinds,item.kind) ||
@@ -284,6 +290,16 @@ function validAudit(audit,version,complete=false) {
     if (['RESEARCH','REVISE'].includes(item.kind) && ['SCORED','PENDING','READY'].includes(item.status))
       frames.set(item.seq,item)
     if (!scored) return true
+    if (paper) {
+      const {paper_buy_seq:buy,paper_sync_seq:sync}=item
+      // A paper price window belongs only to its own submission. Neither
+      // receipt can also be a ballot, an audit or another order's source.
+      if (!paperAuditTarget(item) || item.prior_seq!==null || item.bridged!==0 || item.indirect!==0 ||
+          !seq(buy) || !seq(sync) || !(item.seq<buy && buy<sync && sync<item.audit_seq) ||
+          [buy,sync].some(n=>subjects.has(n) || receipts.has(n) || paperEvents.has(n))) return false
+      paperEvents.add(buy)
+      paperEvents.add(sync)
+    }
     if (witnessed) {
       const frame=frames.get(item.witness_seq)
       if (!frame || item.bridged || frame.seq<=item.seq || frame.seq>=item.audit_seq ||
@@ -303,6 +319,7 @@ function validAudit(audit,version,complete=false) {
         if (complete || audit.total<=pageSize || subject>=audit.items.at(-1)?.seq) return false
       } else if (original.status!=='SCORED' || original.audit_seq!==receipt ||
           Object.hasOwn(original,'reused_audit_seq') || Object.hasOwn(original,'witness_seq') ||
+          Object.hasOwn(original,'paper_buy_seq') ||
           original.published_ms>item.published_ms ||
           original.recorded_ms>item.recorded_ms || original.recorded_ms<item.end_ms ||
           !['source','close_ms','start_ms','end_ms','reference_price','open','close','change_pct']
@@ -316,7 +333,8 @@ function validAudit(audit,version,complete=false) {
         !code(regimes,item.regime) || ![item.open,item.close,item.reference_price].every(price) ||
         !Number.isFinite(item.change_pct) || Math.abs((item.close/item.open-1)*100-item.change_pct)>1e-8 ||
         !Array.isArray(item.rows) || item.rows.length!==members.length ||
-        new Set(item.rows.map(r=>r?.agent)).size!==members.length) return false
+        new Set(item.rows.map(r=>r?.agent)).size!==members.length ||
+        (paper && !item.rows.some(r=>r?.agent==='COMMANDER' && r.status==='COMPLETE' && r.direction==='LONG'))) return false
     return item.rows.every(r=>exact(r,['agent','status','direction','hit','reference','previous','previous_hit']) &&
       members.includes(r.agent) && code(legacy?labels:findings,r.status) &&
       (r.reference===null || typeof r.reference==='string' && /^[a-f0-9]{64}$/.test(r.reference)) &&
@@ -341,7 +359,8 @@ function sameAudit(a,b) {
 }
 const checkLabels={
   DIRECT:'평가 가능 · 현재 차트', BRIDGE:'평가 가능 · 관측 원장', WITNESS:'평가 가능 · 후속 분석 시세',
-  REUSED:'평가 가능 · 이전 감사 시세', GAP:'확정봉 누락', CONFLICT:'시세 대조 실패', QUEUED:'다음 평가 대기'
+  REUSED:'평가 가능 · 이전 감사 시세', PAPER:'평가 가능 · 개인 모의 원장 시세',
+  GAP:'확정봉 누락', CONFLICT:'시세 대조 실패', QUEUED:'다음 평가 대기'
 }
 function validCheck(result,journal,{asof_ms:since,audit},close) {
   if (!validReport(result,journal,'audit_check') || !exact(result.audit_check,['close_ms','asof_ms','items'])) return false
@@ -352,6 +371,7 @@ function validCheck(result,journal,{asof_ms:since,audit},close) {
   let available=0
   return due.length===items.length && items.every((item,i)=>{
     if (!exact(item,['seq','state']) || item.seq!==due[i].seq || !code(checkLabels,item.state)) return false
+    if (item.state==='PAPER' && !paperAuditTarget(due[i])) return false
     if (available===24 || item.state==='QUEUED') return available===24 && item.state==='QUEUED'
     if (!['GAP','CONFLICT'].includes(item.state)) available++
     return true
@@ -673,7 +693,8 @@ function verifiedOutcomes(result,journal) {
   const all={...journal,audit}, source={symbol:'BTCUSDT',source:'BYBIT',asof_ms}
   if (!validOrders({...envelope,order_review:{...source,items:doc.orders}},all) ||
       !validTrades({...envelope,trade_review:{...source,items:doc.settlements}},all)) return null
-  return linkOutcomes(doc,{exact,activeOrder,near,totalOf})
+  const rows=linkOutcomes(doc,{exact,activeOrder,near,totalOf})
+  return rows?.every(r=>!r.signal.paper_buy_seq || r.signal.paper_buy_seq===r.buy_seq)?rows:null
 }
 
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
@@ -1543,7 +1564,7 @@ export function createDesk({time,decision,refresh}) {
     checkedPrices=null
     checkStatus.textContent=text
     $('history-refresh').hidden=!retry
-    for (const node of historyItems.querySelectorAll('[data-check]')) node.remove()
+    for (const node of historyItems.querySelectorAll('[data-check],[data-check-info]')) node.remove()
   }
   function showCheck(doc) {
     const states=doc.items.map(e=>e.state)
@@ -2097,10 +2118,14 @@ export function createDesk({time,decision,refresh}) {
           openRecall(e.seq)
         }
       }
+      if (check==='PAPER') add(box,'small','이 제출의 모의 매수 후 저장한 시세로 평가할 수 있습니다. 체결 손익은 사용하지 않습니다.').dataset.checkInfo=check
       if (e.status!=='SCORED') continue
       box.dataset.origin=historyOrigin(e)
       add(box,'small','감사 #'+e.audit_seq+' · '+stamp(e.recorded_ms)+' 기록'+(e.prior_seq?' · 참조 #'+e.prior_seq:''))
-      if (e.reused_audit_seq) {
+      if (e.paper_buy_seq) {
+        add(box,'small','개인 모의 원장 · 매수 #'+e.paper_buy_seq+' · 동기화 #'+e.paper_sync_seq)
+        add(box,'small','Bybit 확정봉 7개 · 발표 중 1개 제외 · 이후 6개 봉의 가격 변화만 평가합니다. 모의 체결 손익과 별개입니다.')
+      } else if (e.reused_audit_seq) {
         const target=items===historyItems?fullAudit.audit:auditData
         const original=target.items.find(r=>r.seq===e.reused_subject_seq)
         add(box,'small','이전 감사 #'+e.reused_audit_seq+' · 대상 #'+e.reused_subject_seq+

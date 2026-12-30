@@ -15,11 +15,14 @@ from agents import analysis_audit, analysis_committee_archive, analysis_trade_re
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_desk_store import DeskStore
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room_advisors import TRAIN_BARS
+from test_paper_room import candles
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 from test_paper_room_review_memory import _append as append_research
+from test_paper_room_team_controls import report
 
 
 def exercise(browser, mobile, folder, capture=None):
@@ -744,6 +747,85 @@ def exercise(browser, mobile, folder, capture=None):
             assert data["paper_only"] and not data["orders_enabled"]
             return data
 
+        def check_paper_prices():
+            # Another temporary owner saved a simulated buy and the following
+            # seven bars two days ago. Neither the chart nor the public observer
+            # covers this window. Log in afresh after the original session ends.
+            then = clock[0] - timedelta(days=2)
+            past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
+            store = DeskStore(past)
+            account, cookie = past.handle({"action": "create"}, "", None)
+            bars = candles(62)
+            shift = int(then.timestamp() // 300) * INTERVAL_MS - bars[55]["timestamp_ms"]
+            for bar in bars:
+                bar["timestamp_ms"] += shift
+            assert bars[-1]["timestamp_ms"] < app.report()["market"]["bars"][0]["timestamp_ms"]
+            market_data = report(bars[:55])
+            for version, action in enumerate(("convene", "submit", "paper_buy", "paper_sync")):
+                request = dict(action=action, owner=account["id"], expected=version, request_id=f"{version+1:032x}")
+                if action in ("convene", "submit"):
+                    request.update(agent="ALL", source="BYBIT", close_ms=market_data["market"]["close_ms"])
+                elif action == "paper_buy":
+                    request.update(mode="MARKET", submission=2)
+                else:
+                    then += timedelta(minutes=35)
+                    market_data = report(bars)
+                current = store.handle(cookie, request, lambda: market_data)
+            assert current["version"] == 4 and current["paper"]["quantity"] > 0
+            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                           url=base, httpOnly=True, sameSite="Strict")])
+            reopen()
+            pending, = read_history(current, history_button)["items"]
+            assert pending["seq"] == 2 and pending["status"] == "READY"
+            inspect_prices(current, ["PAPER"])
+            expect(history_items.locator("[data-check=PAPER]")).to_have_text("평가 가능 · 개인 모의 원장 시세")
+            history_items.first.locator("summary").tap()
+            expect(history_items.first).to_contain_text("체결 손익은 사용하지 않습니다")
+            graded = command("audit", "#audit-run")
+            assert graded["version"] == 5 and graded["paper"] == current["paper"]
+            record, = graded["audit"]["items"]
+            assert record["kind"] == "SUBMIT" and record["seq"] == 2 and record["status"] == "SCORED"
+            assert (record["paper_buy_seq"], record["paper_sync_seq"], record["audit_seq"]) == (3, 4, 5)
+            assert record["open"] == bars[56]["open"] and record["close"] == bars[61]["close"]
+            assert not record["bridged"] and not record["indirect"]
+            expect(items.first).to_have_attribute("data-origin", "paper")
+            assert read_history(graded, history_button) == graded["audit"]
+            expect(summary_counts.locator("[data-key=paper]")).to_contain_text("개인 모의 원장 1건")
+            filter_history("origin", "direct")
+            expect(history_items).to_have_count(0)
+            filter_history("origin", "paper")
+            expect(history_items).to_have_count(1)
+            history_items.first.locator("summary").tap()
+            for text in ("개인 모의 원장 · 매수 #3 · 동기화 #4", "Bybit 확정봉 7개", "발표 중 1개 제외", "모의 체결 손익과 별개"):
+                expect(history_items.first).to_contain_text(text)
+            expect(history_items.first).not_to_contain_text("직접 확인")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("paper-prices", history_items.first)
+            with page.expect_download() as download:
+                assert read_history(graded, history_export) == graded["audit"]
+            assert json.loads(download.value.path().read_bytes()) == graded["audit"]
+
+            # Mutate the recent projection itself, without relying on a
+            # full-vs-recent comparison to catch forged source references.
+            original = analysis_audit.summary
+            def invalid_prices(events, now):
+                data = original(events, now)
+                data["items"][0].update(damage)
+                return data
+            for damage in ({"paper_sync_seq": 3}, {"bridged": 1}, {"witness_seq": 4}):
+                q("#desk-close").tap()
+                with patch.object(analysis_audit, "summary", side_effect=invalid_prices):
+                    opener.tap()
+                    team.tap()
+                    expect(q("#audit-status")).to_have_text("기록 검증 실패")
+                    expect(history_button).to_be_disabled()
+                    expect(q("#audit-export")).to_be_disabled()
+                    expect(items).to_have_count(0)
+                    expect(q("#risk-stop")).to_be_enabled()
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "personal paper quotes only, skipped publication bar, filter, JSON and corrupted sources blocked OK")
+
         try:
             page.on("request", monitor)
             page.goto(base + "/dashboard")
@@ -839,15 +921,16 @@ def exercise(browser, mobile, folder, capture=None):
 
             def wrong_check(*args, **kwargs):
                 doc = original_check(*args, **kwargs)
-                doc["items"][0]["state"] = "QUEUED"
+                doc["items"][0]["state"] = invalid_state
                 return doc
 
-            with patch.object(analysis_audit, "readiness", side_effect=wrong_check):
-                q("#history-check").tap()
-                expect(q("#history-check-status")).to_contain_text("조회 실패")
-                expect(history_items.locator("[data-check]")).to_have_count(0)
-                expect(history_items).to_have_count(4)
-                expect(q("#risk-stop")).to_be_enabled()
+            for invalid_state in ("QUEUED", "PAPER"):
+                with patch.object(analysis_audit, "readiness", side_effect=wrong_check):
+                    q("#history-check").tap()
+                    expect(q("#history-check-status")).to_contain_text("조회 실패")
+                    expect(history_items.locator("[data-check]")).to_have_count(0)
+                    expect(history_items).to_have_count(4)
+                    expect(q("#risk-stop")).to_be_enabled()
             reopen()
             expect(queue).to_be_empty()
             expect(q("#audit-items > details[data-status=READY]")).to_have_count(3)
@@ -1021,6 +1104,7 @@ def exercise(browser, mobile, folder, capture=None):
                 q("#desk-close").tap()
             current = check_history(final)
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
+            check_paper_prices()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",
