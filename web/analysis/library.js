@@ -599,6 +599,10 @@ export function validScreening(row,signal) {
 // Only the complete, linked collection can establish which BUY owns a candle.
 // A cancellation never frees that candle. Older V1 files have no block field.
 export function validScreeningLinks(rows,audit=null) {
+  // Newest first. As in analysis_paper_session._proposal, a BUY must follow the latest
+  // submission, even when the timestamps tie. Later ballots cannot reassign
+  // an existing position or its sales. This also applies to pre-screen files.
+  if (rows.some((r,i)=>i && r.orders.length && r.orders[0].seq>=rows[i-1].seq)) return false
   if (!rows.some(r=>r.screening?.block)) return true
   const buys=new Map(), occupied=new Set(), vetoes=new Map(), firstVeto=new Map()
   const subjects=audit && new Map(audit.map(s=>[s.seq,s]))

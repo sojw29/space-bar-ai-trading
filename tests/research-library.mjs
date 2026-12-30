@@ -253,6 +253,16 @@ await import('./paper-library.mjs')
     items:[{...none,screening:{...ready,block:{reason:'SHIELD_VETO',seq:4}}}]}
   const file=rows=>encodePaperLibrary(rows,t+4,6)
   const load=raw=>readPaperLibrary(new Blob([raw]))
+  // An intervening submission supersedes even a same-millisecond LONG.
+  // A cancelled BUY still belongs to the latest ballot at entry.
+  const superseded=structuredClone(used)
+  delete superseded.items[0].screening
+  superseded.audit.items[0].published_ms=buy.created_ms
+  superseded.audit.items[0].seq=superseded.items[0].seq=7
+  superseded.orders[0].seq=superseded.orders[0].history[0].seq=superseded.items[1].buy_seq=5
+  assert.ok(linked(superseded))
+  superseded.audit.items[0].seq=superseded.items[0].seq=4
+  assert.equal(linked(superseded),null)
   for (const [doc,label] of [[used,'선행 매수 #3'],[veto,'SHIELD 거부 기록 #4']]) {
     const rows=linked(doc)
     const expected='사전 심사 통과 · 같은 마감 봉의 진입 제한 · '+label

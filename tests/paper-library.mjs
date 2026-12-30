@@ -89,6 +89,25 @@ await assert.rejects(collision(t+step+3))
 await assert.rejects(collision(t+2*step-1))
 console.log('Paper library: order cancellation before the next buy, including ties and intervening submissions OK')
 
+// Even if timestamps tie, only the last SUBMIT before BUY owns its fills.
+// A later ballot between the buy and the sale must not take over that cycle.
+{
+  const cycle=structuredClone(closed)
+  cycle.duplicate=null
+  cycle.signal.audit_seq=11
+  for (const [i,o] of cycle.orders.entries()) o.seq=o.history[0].seq=i?9:5
+  cycle.settlement.sync_seq=10
+  const later={...noOrder,seq:7,duplicate:2,signal:{...cycle.signal,published_ms:cycle.orders[0].created_ms}}
+  const data=JSON.parse(await encode([later,cycle],asof,11))
+  const loaded=await read(new Blob([JSON.stringify(data)]))
+  assert.equal(loaded.items[1].settlement.net,cycle.settlement.net)
+  assert.equal(loaded.items[0].settlement,null)
+  data.document.items[0].seq=4
+  data.sha256=createHash('sha256').update(JSON.stringify(data.document)).digest('hex')
+  await assert.rejects(read(new Blob([JSON.stringify(data)])))
+  console.log('Paper attribution: only the latest ballot before BUY owns the settlement, including timestamp ties')
+}
+
 const screened=screening=>encode([{...ungraded,screening}],t+1,1)
 for (const [reason,reasons] of [['READY',[]],['PAPER_STALE',[]],['ADMIN_STOP',['ADMIN_STOP']],
   ['SHIELD_VETO',['EXPOSURE_REJECTED','CAPACITY_REJECTED']]]) {
