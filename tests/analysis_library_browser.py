@@ -416,12 +416,16 @@ def compare_references(page, refs, read, cleared, shot):
         proto.digest = async function(...args) {
             proto.digest = digest
             const hash = await digest.apply(this, args)
-            await new Promise(resolve => { window.releaseDigest = resolve })
+            await new Promise(resolve => {
+                window.releaseDigest = resolve
+                document.body.dataset.digestState = 'waiting'
+            })
             return hash
         }
     }""")
     picker.set_input_files(refs["later"])
-    page.wait_for_function("typeof window.releaseDigest==='function'")
+    # WebKit may enforce the document's no-eval CSP during Playwright polling.
+    expect(q("body")).to_have_attribute("data-digest-state", "waiting")
     expect(rows).to_have_count(0)
     page.evaluate("window.dispatchEvent(new Event('pagehide'))")
     cleared()
