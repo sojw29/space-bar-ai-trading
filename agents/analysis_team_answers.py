@@ -4,6 +4,7 @@ import re
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents import analysis_paper_period as periods
+from agents import analysis_whale_comparison as whale_comparison
 from agents.analysis_meeting_purposes import requested
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round, check_confirmed_prints
@@ -901,11 +902,14 @@ def _reply(data, row, task, text, review, parent, request, history):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
-    if task == "ASK" and name == "WHALE" and whale_share_question(text):
-        parts.extend(_question_scope(agent, text))
-        parts.append(describe_share(data, row, text))
-        return dict(agent=name, status=row["status"], reference=row["opinion_id"],
-                    answer=_bounded(parts, row["opinion_id"]))
+    if task == "ASK" and name == "WHALE":
+        message = (describe_share(data, row, text) if whale_share_question(text)
+                   else whale_comparison.compare(data, history, text))
+        if message is not None:
+            parts.extend(_question_scope(agent, text))
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "MEMORY" and seven_query(text):
         parts.extend(_seven(data, row, text, history))
     elif (task == "ASK" and name == "MEMORY" and meeting_query(text)
