@@ -93,6 +93,21 @@ def exercise(browser, mobile, folder, capture=None):
 
                 outcome_cards = q("#outcome-items > details")
 
+                def ballot_lines(signal):
+                    directions={"LONG":"상승","SHORT":"하락","WAIT":"관망"}
+                    labels={"COMPLETE":"분석 완료","ABSTAIN":"판단 유보","INSUFFICIENT":"데이터 부족","ERROR":"분석 오류"}
+                    for row in signal["rows"]:
+                        direction=row["direction"]
+                        eligible=row["status"]=="COMPLETE"
+                        hit=None if not eligible or direction=="WAIT" else (
+                            signal["change_pct"]>0 if direction=="LONG" else signal["change_pct"]<0)
+                        assert row["hit"] is hit
+                        result=labels[row["status"]]
+                        if eligible:
+                            result+=" · "+directions[direction]
+                        result+=" · "+("방향 평가 제외" if hit is None else "적중" if hit else "오판")
+                        yield [row["agent"],result,"참조 "+row["reference"][:12]]
+
                 def check_outcome(state, book, *orders, settlement=None, latest=None):
                     current = review(kind="outcome")
                     doc = current["outcomes"]
@@ -127,6 +142,27 @@ def exercise(browser, mobile, folder, capture=None):
                         if not card.evaluate("n=>n.open"):
                             card.locator("summary").tap()
                         assert ("순손익" in card.inner_text())==(row["state"]=="CLOSED")
+                        signal=submissions[i]
+                        ballots=card.locator(".line[data-agent]")
+                        if signal["status"]!="SCORED":
+                            expect(ballots).to_have_count(0)
+                            continue
+                        expect(card.locator("summary")).to_contain_text("COMMANDER")
+                        expect(ballots).to_have_count(7)
+                        assert ballots.evaluate_all("""nodes=>nodes.map(n=>{
+                            const parts=[...n.children].map(c=>c.textContent)
+                            return n.dataset.agent===parts[0]?parts:null
+                        })""")==list(ballot_lines(signal))
+                        # A legacy abstention has no directional vote. APEX
+                        # completed a risk check with a genuine WAIT.
+                        audit=q(f'#audit-items details[data-seq="{signal["seq"]}"]')
+                        for container in (audit,card):
+                            quant=container.locator('[data-agent=QUANT]')
+                            expect(quant).to_contain_text("판단 유보")
+                            expect(quant).not_to_contain_text("관망")
+                            expect(quant).to_contain_text("방향 평가 제외")
+                            expect(container.locator('[data-agent=APEX]')).to_contain_text("관망")
+                        screenshot("outcome-roles",ballots.first)
                     for order in orders:
                         label = "매수" if order["side"]=="BUY" else "매도"
                         expect(outcome_cards.last).to_contain_text(f'{label} #{order["seq"]}')
@@ -163,10 +199,27 @@ def exercise(browser, mobile, folder, capture=None):
                     seq = settlement["submission"]
                     for value in (f"제출 #{version}",f"제출 #{seq}","주문 없음","청산 완료",str(settlement["net"])+" USDT"):
                         assert value in raw
+                    signal,=[r for r in current["outcomes"]["audit"]["items"] if r["seq"]==seq]
+                    assert signal["status"]=="SCORED" and raw.count("7인 담당자별 방향")==1
+                    for line in ballot_lines(signal):
+                        assert " ".join(line) in raw
+                    assert all(r["reference"] not in raw for r in signal["rows"])
                     assert not any(k in raw for k in (owner,"request_id","frame_id","question","meeting_id"))
 
                     count = len(downloads)
                     original = analysis_trade_review.outcomes
+                    def forged_abstention(events,now):
+                        result=original(events,now)
+                        scored=next(r for r in result["audit"]["items"] if r["seq"]==seq)
+                        quant=next(r for r in scored["rows"] if r["agent"]=="QUANT")
+                        quant.update(direction="LONG",hit=scored["change_pct"]>0)
+                        return result
+                    with patch.object(analysis_trade_review,"outcomes",side_effect=forged_abstention):
+                        q("#outcome-export").tap()
+                        expect(q("#outcome-status")).to_contain_text("저장 실패")
+                        expect(outcome_cards).to_have_count(0)
+                    assert review(kind="outcome")==current
+                    expect(outcome_cards).to_have_count(2)
                     def tamper(events,now):
                         result = original(events,now)
                         result["items"][0]["settlement_seq"] = settlement["sync_seq"]

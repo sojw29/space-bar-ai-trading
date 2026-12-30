@@ -2,10 +2,22 @@
 // personal order. Fifteen-person reviews may share a window but never a fill.
 const stateLabels={NO_ORDER:'주문 없음',PENDING:'체결 대기',UNFILLED:'미체결 종료',
   HELD:'보유 중',EXITING:'청산 진행',CLOSED:'청산 완료'}
+const ballotStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
 const filters={all:()=>true,no_order:r=>r.state==='NO_ORDER',unfilled:r=>r.state==='UNFILLED',
   active:r=>['PENDING','HELD','EXITING'].includes(r.state),closed:r=>r.state==='CLOSED'}
 const pageSize=10
 const $=id=>document.getElementById('outcome-'+id)
+
+// Verified history is newest first. Only Bybit six-bar periods can be
+// scored, so the start identifies a window. Keep the earliest scored
+// submission even when it abstained. A 15-role review is a separate group.
+function firstSubmissions(items) {
+  const first=new Map()
+  for (const r of items) {
+    if (r.kind==='SUBMIT' && r.status==='SCORED') first.set(r.start_ms,r.seq)
+  }
+  return first
+}
 
 // Desk validates the three source reports against the authenticated journal.
 // Reconstruct every join before displaying a single row or offering a file.
@@ -36,11 +48,10 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
   }
   // The audit counts the first scored ballot per window. A second submission
   // may own a fill even though it cannot add another performance sample.
-  const first=new Map()
+  const first=firstSubmissions(signals)
   for (const r of signals) {
     if (r.status!=='SCORED') continue
     if (r.rows.find(row=>row.agent==='COMMANDER')?.direction!==r.decision) return null
-    first.set(r.start_ms,r.seq)
   }
   const rows=[]
   const keys=['seq','state','buy_seq','sell_seqs','settlement_seq','bought','sold','held','fees']
@@ -101,7 +112,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     prev.disabled=disabled || !page
     next.disabled=disabled || !records || (page+1)*pageSize>=records.filtered.length
   }
-  const title=r=>'제출 #'+r.seq+' · '+decision[r.signal.decision]+' · '+stateLabels[r.state]
+  const title=r=>'제출 #'+r.seq+' · COMMANDER '+decision[r.signal.decision]+' · '+stateLabels[r.state]
   function sections(r,at,format) {
     const e=r.signal, t=r.settlement
     const btc=n=>format(n)+' BTC', usdt=n=>format(n)+' USDT'
@@ -109,7 +120,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     if (e.status==='SCORED') {
       const commander=e.rows.find(a=>a.agent==='COMMANDER')
       const grade=commander.hit===null?'방향 평가 제외':commander.hit?'방향 적중':'방향 오판'
-      price[1]=(e.change_pct>0?'+':'')+format(e.change_pct)+'% · '+(r.duplicate?'중복 구간':grade)
+      price[1]=(e.change_pct>0?'+':'')+format(e.change_pct)+'% · '+(r.duplicate?'중복 구간':'COMMANDER '+grade)
       if (r.duplicate) price.push('제출 #'+r.duplicate+'와 같은 평가 구간으로 적중률에서 제외')
       price.push(['평가 #'+e.audit_seq,at(e.recorded_ms)])
     }
@@ -139,6 +150,19 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       }
       parts.push(fills)
     }
+    if (e.status==='SCORED') {
+      const ballots=['7인 담당자별 방향 · 평가 #'+e.audit_seq,
+        r.duplicate?'중복 구간 · 적중률 집계 제외':'같은 구간에서 평가된 첫 제출',
+        'COMMANDER는 최종 판단입니다. 관망과 방향을 내지 않은 담당자는 적중률에서 제외합니다.']
+      for (const row of e.rows) {
+        // WAIT is also the legacy sentinel for a failed or unavailable
+        // analysis. Only an actual completed opinion can mean 관망.
+        const state=ballotStates[row.status]+(row.status==='COMPLETE'?' · '+decision[row.direction]:'')
+        const grade=row.hit===null?'방향 평가 제외':row.hit?'적중':'오판'
+        ballots.push([row.agent,state+' · '+grade,'참조 '+row.reference.slice(0,12)])
+      }
+      parts.push(ballots)
+    }
     return parts
   }
   function render(index,selected=null) {
@@ -163,6 +187,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
           if (!Array.isArray(line)) add(part,'small',line)
           else {
             const pair=add(part,'small',null,'line')
+            if (line.length===3) pair.dataset.agent=line[0]
             for (const value of line) add(pair,'span',value)
           }
         }
@@ -177,6 +202,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
   function save(rows,at,version,counts) {
     const lines=['SPACE BAR · 7인 제출별 예측과 모의 체결','BTCUSDT · 내 계정 전체 · '+reportTime(at),counts,
       '주문과 정산은 최종 제출 번호로만 연결합니다. 30분 가격 변화는 매매 손익과 별개입니다.',
+      '같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 이후 중복 제출도 각각의 결과를 표시합니다.',
       '전량 청산한 모의 거래만 손익을 표시합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
       '개인 보관용 평문입니다. 계정이나 원장을 복원할 수 없습니다.']
     for (const r of rows) {
@@ -200,7 +226,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     add(summary,'b',counts)
     add(summary,'small','가격 평가 '+assessed.length+'건 중 중복 '+duplicates+'건')
     add(summary,'small',shortReport(asof)+' 기준')
-    add(summary,'small','중복 구간은 방향 적중률에서 한 번만 셉니다. 미체결 수량의 가상 손익은 계산하지 않습니다.')
+    add(summary,'small','같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 미체결 수량의 가상 손익은 계산하지 않습니다.')
     $('controls').hidden=$('hint').hidden=download.hidden=false
     filter.value=exporting?prior.filter:'all'
     records={rows,filtered:rows.filter(filters[filter.value])}
@@ -224,5 +250,5 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     controls(false)
   }
   filter.onchange=prev.onclick=next.onclick=browse
-  return {review,download,notice,show,controls,selection:()=>({filter:filter.value,page})}
+  return {review,download,notice,show,controls,firstSubmissions,selection:()=>({filter:filter.value,page})}
 }

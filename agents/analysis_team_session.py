@@ -266,7 +266,7 @@ def research(body, report, events):
         base.update(initial_seq=state.item["seq"], asof=state.data["asof"])
         if action == "consult":
             base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"],
-                        review=state.result, history=direction.reader(events, state.item["seq"])))
+                        review=state.result, history=direction.History(events, state.item["seq"])))
         return base
     if report is None:
         raise ValueError("DESK_MARKET_CHANGED")

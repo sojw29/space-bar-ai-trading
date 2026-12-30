@@ -130,9 +130,9 @@ def route(question, *, provider: TopicClassifier | None = None):
     lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
-    past = direction.query(q)
+    past = direction.query(q, route=True)
     if past is not None:
-        return _brief("MEMORY", "ASK") if past else dict(view="CHOOSE")
+        return _brief("MEMORY", "ASK") if past.number is not None else dict(view="CHOOSE")
     named = set(_ROLES.findall(q))
     if len(named) > 1:
         return dict(view="CHOOSE")

@@ -9,6 +9,7 @@ from threading import Lock
 
 from agents import analysis_audit as audit
 from agents import analysis_committee_archive as committees
+from agents import analysis_committee_direction as direction
 from agents import analysis_paper_session as personal
 from agents import analysis_research_evidence as evidence
 from agents import analysis_risk_policy as risk
@@ -164,6 +165,9 @@ def _market(report, body, *, clock=None):
 
 def _answer(row, question):
     """Match bounded topics to evidence fields, without executing the text."""
+    past = direction.query(question)
+    if past is not None and past.kind == "SUBMIT":
+        return "연구 탭에서 MEMORY에게 질문하세요. " + direction.SUBMISSION_GUIDE
     parts = [f'{row["agent"]} 규칙 기반 답변 · {row["decision"]} · {row["result"]}']
     for words, field in (
         (("근거", "왜", "이유", "판단"), "evidence"),

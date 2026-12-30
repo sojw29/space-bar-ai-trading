@@ -99,16 +99,15 @@ def meeting_query(text):
 _REGIMES = {"UP": "상승장", "DOWN": "하락장", "RANGE": "횡보장"}
 _VERDICTS = {"WAIT": "관망", "HALTED": "중지", "RISK_LIMIT": "위험 한도 초과",
              "INSUFFICIENT": "자료 부족", "MORE_ANALYSIS": "추가 분석"}
-_SEVEN_TEAM = re.compile(r"(?<![#0-9])7(?:인|명)|(?<![a-z0-9])v26(?![a-z0-9])")
 
 
 def seven_query(text):
     """A 7-person submission is distinct from the 15-person research committee."""
-    return (_SEVEN_TEAM.search(text.casefold()) is not None
+    return (direction.SEVEN_TEAM.search(text) is not None
             and any(key in text for key in ("회의", "제출", "평가", "결과", "맞았", "적중", "판단", "성과")))
 
 
-def _seven(data, row, text):
+def _seven(data, row, text, history=None):
     """Resolve the original submission first, then its own frozen price receipt."""
     from agents.analysis_audit_stats import valid_memory
     from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -128,7 +127,7 @@ def _seven(data, row, text):
         return
     # Only an unnumbered question may fall back to the latest submission.
     # Preserve digit boundaries and reject extra IDs or a partial number.
-    subject = _SEVEN_TEAM.sub(" ", text.casefold())
+    subject = direction.SEVEN_TEAM.sub(" ", text.casefold())
     label = re.search(r"(?<![#\d.+-])(?:#([1-9][0-9]{0,8})번?|([1-9][0-9]{0,8})번)(?![\da-z])", subject)
     remainder = subject if not label else subject[:label.start()] + subject[label.end():]
     if (re.search(r"#|\d", remainder) or (not label and "번호" in subject)
@@ -139,6 +138,10 @@ def _seven(data, row, text):
     zone = timezone(timedelta(hours=9))
     cutoff = min(row["close_ms"], row["asof_ms"])
     today = datetime.fromtimestamp(row["asof_ms"]/1000, zone).date()
+    frozen = records
+    if history is not None and row["source"] == "BYBIT":
+        day = today - timedelta(days=int(periods[0] == "어제")) if periods else None
+        records, number = history.submissions(data, number, day)
     candidates = {}
     for item in records:
         if (type(item) is not dict or item.get("kind") != "SUBMIT"
@@ -163,6 +166,8 @@ def _seven(data, row, text):
     side = target["decision"]
     label = {"LONG": "상승", "SHORT": "하락", "WAIT": "관망"}[side]
     yield f'7인 제출 #{target["seq"]} · {published:%Y-%m-%d %H:%M:%S} KST · COMMANDER {label}.'
+    if target not in frozen:
+        yield "저장된 평가와 당시 보관함의 원본 제출을 대조했습니다."
     receipts = [r for r in records if valid_memory(r, cutoff) and r["subject_seq"] == target["seq"]]
     if (len(receipts) != 1 or receipts[0]["subject_kind"] != "SUBMIT"
             or receipts[0]["published_ms"] != target["created_ms"]
@@ -593,7 +598,7 @@ def _failure(row, task, review):
         yield "새 회의에서 다시 분석하세요."
 
 
-def _reply(data, row, task, text, review, parent, request):
+def _reply(data, row, task, text, review, parent, request, history):
     name = row["agent"]
     agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss"} else Agent(name)
     explanation = agent.explain(row)
@@ -621,7 +626,7 @@ def _reply(data, row, task, text, review, parent, request):
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "MEMORY" and seven_query(text):
-        parts.extend(_seven(data, row, text))
+        parts.extend(_seven(data, row, text, history))
     elif (task == "ASK" and name == "MEMORY" and meeting_query(text)
           and (_specific_meeting(text) or row["metrics"].get("committee_last"))
           and not any(k in text for k in ("개인", "청산", "수수료", "슬리피지"))):
@@ -695,7 +700,7 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     if task == "ASK" and any(word in text for word in ("반대의견만", "반대만", "반박만", "반례만")):
         task = "COUNTER"
     request = source_question(question) if task == "ASK" else None
-    return [_reply(data, rows[name], task, text, review, parent, request) for name in targets]
+    return [_reply(data, rows[name], task, text, review, parent, request, history) for name in targets]
 
 
 def answer(data, name, question, *, review=None, history=None):

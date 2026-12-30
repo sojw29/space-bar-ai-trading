@@ -747,6 +747,73 @@ def exercise(browser, mobile, folder, capture=None):
             assert data["paper_only"] and not data["orders_enabled"]
             return data
 
+        def check_submission_questions():
+            # A completed 7-person forecast and a later research round in
+            # their own journal. The chart on screen has already moved on.
+            from test_paper_room_review_memory import _local
+            then = clock[0] - timedelta(days=1)
+            past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
+            store = DeskStore(past)
+            bars = candles(63)
+            shift = int(then.timestamp() // 300) * INTERVAL_MS - bars[55]["timestamp_ms"]
+            for bar in bars:
+                bar["timestamp_ms"] += shift
+            then = then.replace(second=10, microsecond=0) - timedelta(minutes=then.minute % 5)
+            account, cookie = past.handle({"action": "create"}, "", None)
+            with patch("agents.analysis_team_session.first_round", new=_local):
+                for n, (action, count) in enumerate((("convene", 55), ("submit", 55), ("audit", 62), ("research", 63))):
+                    market_data = report(bars[:count])
+                    close = market_data["market"]["close_ms"]
+                    then = then.fromtimestamp(close / 1000 + 10, then.tzinfo)
+                    request = dict(action=action, owner=account["id"], expected=n, request_id=f"{n+1:032x}")
+                    if action != "audit":
+                        request.update(agent="ALL", source="BYBIT", close_ms=close)
+                    current = store.handle(cookie, request, lambda: market_data)
+            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                           url=base, httpOnly=True, sameSite="Strict")])
+            reopen()
+            card = q('#audit-items > details[data-seq="2"]')
+            card.locator("summary").tap()
+            chooser = card.locator(".recall-agent")
+            fill = card.locator(".recall-ask")
+            expect(fill).to_be_disabled()
+            expect(chooser.locator("option")).to_have_count(9)
+            chooser.select_option("QUANT")
+            q("#team-question").fill("임시 질문")
+            fill.tap()
+            expect(card.locator(".recall-prediction [role=status]")).to_contain_text("작성 중인 질문")
+            expect(q("#team-question")).to_have_value("임시 질문")
+            q("#team-question").fill("")
+            capture_history("submission-choice", card.locator(".recall-prediction"))
+            fill.tap()
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-question")).to_have_value("7인 제출 #2에서 QUANT 예측이 맞았어?")
+            # Filling a question cannot append a journal event.
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == 4
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "brief") as reply:
+                q("#brief-send").tap()
+            sent = reply.value.json()
+            assert sent["version"] == 5 and not sent["orders_enabled"] and sent["paper_only"]
+            assert all(sent[k] == current[k] for k in ("events", "team", "risk", "paper"))
+            answer = q('#brief-items .brief-answer[data-agent="MEMORY"]').first
+            expect(answer).to_contain_text("QUANT · 판단 보류 · 방향 평가 제외")
+            expect(answer).not_to_contain_text("COMMANDER")
+            reopen()
+            q("#brief-open").tap()
+            expect(answer).to_contain_text("7인 제출 #2 · 평가 #3")
+            capture_history("submission-answer", answer)
+            card.locator("summary").tap()
+            chooser.select_option("ALL")
+            fill.tap()
+            expect(q("#brief-question")).to_have_value("7인 제출 #2에서 누가 맞았어?")
+            expect(q("#brief-send")).to_be_enabled()
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == 5
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
+
         def check_paper_prices():
             # Another temporary owner saved a simulated buy and the following
             # seven bars two days ago. Neither the chart nor the public observer
@@ -1105,6 +1172,7 @@ def exercise(browser, mobile, folder, capture=None):
             current = check_history(final)
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             check_paper_prices()
+            check_submission_questions()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",

@@ -1,6 +1,8 @@
 """A single historical BTC direction check, scoped to the asking round."""
+from dataclasses import dataclass
 import re
 
+from agents.analysis_desk_evidence import NAMES
 from agents.analysis_team import Agent
 from agents.analysis_team_roles import ROLES
 
@@ -22,10 +24,45 @@ _ABSENT = "이 회차의 기억에서 해당 번호로 종료된 15인 회의를
 _SEPARATE = "BTC 가격 방향만 비교합니다. 개인 모의 매매 손익이나 비용 차감 후 수익률이 아닙니다."
 
 
-def query(question):
-    """None for another intent, () for an ambiguous or malformed direction lookup."""
+# A 7-person submission sequence is different from a meeting ID and
+# from the sequence of the subsequent price assessment.
+SEVEN_TEAM = re.compile(r"(?<![#0-9])7[인명]|(?<![A-Z0-9])V26(?![A-Z0-9])", re.IGNORECASE)
+_BALLOT = "|".join(NAMES)
+_TARGET = rf"{_BALLOT}|누가|누구|전원|전체|모두|담당자별|분석가별|에이전트별"
+_SUBMISSION = re.compile(
+    rf"(?:지난|이전|과거)?(?:7[인명]|V26)제출(?:번호)?(?:#({_NUMBER})번?|({_NUMBER})번)"
+    rf"(?:에서|의|때|당시)?({_TARGET})"
+    r"(?:이|가|의|은|는)?(?:낸|한)?(?:가격)?(?:방향)?(?:예측|전망|판단|방향|의견)?(?:이|은|는|을|의)?"
+    r"(?:(?:맞았|맞혔|틀렸|적중했)(?:어|나요|니|는지|습니까)|적중(?:여부|결과)?|결과|방향일치여부)"
+    r"(?:를|을)?(?:알려줘|보여줘|확인해줘|알려주세요)?"
+)
+SUBMISSION_GUIDE = ("7인 제출 번호로 조회하세요. ‘7인 제출 #번호에서 QUANT 예측이 맞았어?’ 또는 "
+                    "‘7인 제출 #번호에서 누가 맞았어?’처럼 질문할 수 있습니다.")
+
+
+@dataclass(frozen=True)
+class Lookup:
+    kind: str
+    number: int | None = None
+    role: str | None = None
+
+
+def query(question, *, route=False):
+    """Return None for another intent. A missing number requires clarification."""
     upper = question.strip().upper()
     text = "".join(upper.split()).rstrip("?!。？.")
+    if (SEVEN_TEAM.search(text)
+            and ("제출" in text or ("회의" in text and re.search(r"#|[0-9]번|예측|맞았|적중|지난|어제|결과", text)))
+            and (re.search(_TARGET, text) or re.search(r"[A-Z]", text.replace("V26", ""))
+                 or re.search(r"예측|전망|방향|적중|담당자|분석가|에이전트|맞혔|틀렸", text))):
+        # Keep the original desk shortcut for a meeting without an explicit
+        # submission. A legacy desk cannot answer with today's analysis.
+        if route and "제출" not in text and "15인" not in text and "15명" not in text:
+            return None
+        match = _SUBMISSION.fullmatch(text)
+        if not match or re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper):
+            return Lookup("SUBMIT")
+        return Lookup("SUBMIT", int(match[1] or match[2]), match[3] if match[3] in NAMES else "ALL")
     if (not re.search(r"회의|검토", text) or not re.search(r"15[인명]|#|번|지난|이전|과거|어제", text)
             or not re.search(r"예측|전망|방향|적중|맞았|맞혔|틀렸|판단결과|의견결과", text)):
         return None
@@ -35,15 +72,36 @@ def query(question):
         return None
     match = _QUERY.fullmatch(text)
     if not match or re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper):
-        return ()
-    return int(match[1] or match[2] or match[3]), match[4]
+        return Lookup("REVIEW")
+    return Lookup("REVIEW", int(match[1] or match[2] or match[3]), match[4])
 
 
-def reader(events, round_seq):
-    """Bind to the owner's verified journal, never to a client timestamp or ballot."""
-    def read(original, number, role):
+@dataclass(frozen=True, repr=False)
+class History:
+    """Bind reads to the selected round in the authenticated owner's journal."""
+    events: list
+    round_seq: int
+
+    def submission(self, original, number, role):
+        from agents.analysis_submission_direction import read
+        return read(self.events, self.round_seq, original, number, role)
+
+    def submissions(self, original, number, day):
+        from agents.analysis_review_memory import _LIMIT
+        from agents.analysis_submission_memory import latest, validated
+        records = validated(self.events, self.round_seq, original)
+        if number is None and len(records) >= _LIMIT:
+            # Even a more recent, unassessed submission may have been evicted.
+            # Do not substitute an older, still-remembered price assessment.
+            number = latest(self.events, self.round_seq, original, day)
+            if number is None:
+                return [], None
+        return records, number
+
+    def review(self, original, number, role):
         from agents.analysis_committee_archive import recall
 
+        events, round_seq = self.events, self.round_seq
         try:
             selected = events[round_seq-1]
             if selected["data"] is not original or selected["seq"] != round_seq:
@@ -65,7 +123,6 @@ def reader(events, round_seq):
             if str(exc) == "RECALL_UNAVAILABLE":
                 return _ABSENT
             raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
-    return read
 
 
 def _describe(item, role, status, vote, score):
@@ -85,9 +142,11 @@ def _describe(item, role, status, vote, score):
             f'예상은 해당 구간의 가격 방향과 {verdict}. {_SEPARATE}')
 
 
-def respond(request, agent, data, read):
-    if not request or agent not in ("MEMORY", request[1]):
-        return _GUIDE
-    if read is None:
-        return _ABSENT
-    return read(data, *request)
+def respond(request, agent, data, history):
+    submission = request.kind == "SUBMIT"
+    if request.number is None or agent not in ("MEMORY", request.role):
+        return SUBMISSION_GUIDE if submission else _GUIDE
+    if history is None:
+        return "해당 7인 제출의 개인 기록을 확인할 수 없습니다." if submission else _ABSENT
+    read = history.submission if submission else history.review
+    return read(data, request.number, request.role)

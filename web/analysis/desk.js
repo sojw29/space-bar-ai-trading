@@ -1750,15 +1750,28 @@ export function createDesk({time,decision,refresh}) {
     if (!row.assessment || !doc.included.includes(row.seq) || !doc.assessed.includes(row.seq)) return
     const round=briefData?.rounds.find(r=>r.seq===doc.round_seq)
     if (!round) return add(item,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
+    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData)
+  }
+  function submissionPrediction(box,row,audit,archived) {
+    // A published evaluation can only be queried in a subsequent research
+    // round. The server decides whether it was retained in that round.
+    const round=journal.dialogue?.rounds.find(r=>r.source===row.source &&
+      r.seq>row.audit_seq && r.close_ms>row.recorded_ms)
+    if (!round) return add(box,'small','평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.')
+    predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData))
+  }
+  function predictionForm(item,round,seq,seven,available) {
     if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
     if (study()?.seq===round.seq && study().paused)
       return add(item,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
-    const panel=add(item,'details',null,'recall-prediction')
-    add(panel,'summary','담당자별 예측 확인')
-    add(panel,'small','분석 #'+round.seq+'의 기억에서 회의 #'+row.seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.')
+    const panel=add(item,seven?'div':'details',null,'recall-prediction')
+    add(panel,seven?'b':'summary','담당자별 예측 확인')
+    add(panel,'small',seven?'분석 #'+round.seq+' 당시 기억에서 7인 제출 #'+seq+'을 찾습니다. 관망과 기권은 제외합니다.':
+      '분석 #'+round.seq+'의 기억에서 회의 #'+seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.')
+    const options=seven?[...names,'ALL']:researchers
     const agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')
     add(agent,'option','담당자 선택').value=''
-    for (const name of researchers) add(agent,'option',name).value=name
+    for (const name of options) add(agent,'option',name==='ALL'?'7명 전체':name).value=name
     const ask=add(panel,'button','MEMORY 질문 채우기','recall-ask')
     ask.type='button'
     ask.disabled=true
@@ -1766,14 +1779,14 @@ export function createDesk({time,decision,refresh}) {
     const note=add(panel,'small')
     note.setAttribute('role','status')
     agent.onchange=()=>{
-      ask.disabled=!researchers.includes(agent.value)
+      ask.disabled=!options.includes(agent.value)
       note.textContent=''
     }
     ask.onclick=async event=>{
       const name=agent.value
-      const ready=()=>panel.open && panel.isConnected && recallPanel.open && doc===recallData &&
+      const ready=()=>panel.isConnected && (seven || panel.open) && available() &&
         !archiveTask && archiveAllowed() && briefData===journal.dialogue && briefData.rounds.includes(round) &&
-        name===agent.value && researchers.includes(name)
+        name===agent.value && options.includes(name)
       if (!event.isTrusted || ask.disabled || !ready() || !await signedIn() || !ready()) return
       if (replySeq || question.value || $('team-question').value) {
         note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
@@ -1781,7 +1794,9 @@ export function createDesk({time,decision,refresh}) {
         return
       }
       note.textContent=''
-      openBrief({agent:'MEMORY',roundSeq:round.seq,question:'지난 15인 회의 #'+row.seq+'에서 '+name+' 예측이 맞았어?'})
+      const subject=seven?'7인 제출 #':'지난 15인 회의 #'
+      const target=name==='ALL'?'누가':name+' 예측이'
+      openBrief({agent:'MEMORY',roundSeq:round.seq,question:subject+seq+'에서 '+target+' 맞았어?'})
     }
   }
   function renderRecall(index) {
@@ -2108,13 +2123,15 @@ export function createDesk({time,decision,refresh}) {
     items.replaceChildren()
     if (!rows.length && items!==historyItems) add(items,'p','평가할 회의가 없습니다.')
     const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
+    const archived=items===historyItems, audit=archived?fullAudit.audit:auditData
+    // Never identify the first submission from an incomplete or filtered page.
+    const first=audit.items.length===audit.total?outcomes.firstSubmissions(audit.items):null
     for (const e of rows) {
       const box=add(items,'details')
       box.dataset.seq=e.seq
       box.dataset.status=e.status
       box.dataset.kind=historyKind(e)
       const title=add(box,'summary','#'+e.seq+' · '+auditKinds[e.kind]+' · ')
-      const archived=items===historyItems
       const status=archived && e.status==='READY'?historyStates.ready:
         archived && e.status==='PENDING'?'조회 당시 마감 대기':auditStatuses[e.status]
       add(title,'span',status,'audit-state')
@@ -2122,10 +2139,16 @@ export function createDesk({time,decision,refresh}) {
       if (check) add(title,'small',checkLabels[check]).dataset.check=check
       add(title,'small',e.source+' · '+stamp(e.published_ms)+' 게시')
       if (e.status==='INVALID') continue
+      const seven=e.kind==='SUBMIT'
+      if (seven && e.status==='SCORED' && (e.rows.find(r=>r.agent==='COMMANDER')?.direction!==e.decision ||
+          e.rows.some(r=>!r.reference || (r.status!=='COMPLETE' && r.direction!=='WAIT')))) {
+        add(box,'p','제출 판단과 담당자 기록을 대조할 수 없습니다. 전체 감사를 다시 확인하세요.')
+        continue
+      }
       const opinion=e.decision==='OPINIONS'?'개별 의견':conclusions[e.decision] || decision[e.decision]
-      add(box,'b',opinion+' · '+stamp(e.close_ms)+' 기준')
-      if (e.kind==='SUBMIT') {
-        const jump=add(box,'button','제출 #'+e.seq+' 모의 체결 확인','recall-link')
+      add(box,'b',(seven?'COMMANDER ':'')+opinion+' · '+stamp(e.close_ms)+' 기준')
+      if (seven) {
+        const jump=add(box,'button','제출 #'+e.seq+' 판단과 모의 체결 확인','recall-link')
         jump.type='button'
         jump.onclick=event=>{
           if (event.isTrusted) readReport(outcomes.review,e.seq)
@@ -2154,8 +2177,7 @@ export function createDesk({time,decision,refresh}) {
         add(box,'small','개인 모의 원장 · 매수 #'+e.paper_buy_seq+' · 동기화 #'+e.paper_sync_seq)
         add(box,'small','Bybit 확정봉 7개 · 발표 중 1개 제외 · 이후 6개 봉의 가격 변화만 평가합니다. 모의 체결 손익과 별개입니다.')
       } else if (e.reused_audit_seq) {
-        const target=items===historyItems?fullAudit.audit:auditData
-        const original=target.items.find(r=>r.seq===e.reused_subject_seq)
+        const original=audit.items.find(r=>r.seq===e.reused_subject_seq)
         add(box,'small','이전 감사 #'+e.reused_audit_seq+' · 대상 #'+e.reused_subject_seq+
           '의 동일 구간 시세 재사용 · '+(original?'원본 출처 '+historyOrigins[historyOrigin(original)]:
             '원본은 전체 감사 조회에서 확인하세요.'))
@@ -2166,13 +2188,23 @@ export function createDesk({time,decision,refresh}) {
       const prices=add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · ')
       add(prices,'span',display(e.change_pct)+'%','audit-move')
       if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
+      if (seven) {
+        const original=first?.get(e.start_ms)
+        add(box,'small',!original?'중복 구간 여부는 전체 감사 조회에서 확인하세요.':
+          original===e.seq?'같은 구간에서 평가된 첫 제출입니다. 상승·하락만 적중률에 반영합니다.':
+          '제출 #'+original+'와 중복된 구간입니다. 아래 결과는 적중률에서 제외합니다.')
+      }
+      if (seven) submissionPrediction(box,e,audit,archived)
       for (const r of e.rows) {
         const row=add(box,'div',null,'audit-row')
         row.dataset.agent=r.agent
-        add(row,'b',r.agent+' · '+decision[r.direction]+' · '+hit(r.hit),
+        const observed=r.status===(seven?'COMPLETE':'OBSERVED')
+        const state=(seven?labels:findings)[r.status]
+        add(row,'b',r.agent+' · '+(observed?decision[r.direction]:state)+' · '+hit(r.hit),
           r.hit===null?'':r.hit?'correct':'missed')
         if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+hit(r.previous_hit))
-        add(row,'small',(findings[r.status]||labels[r.status])+(r.reference?' · 참조 '+r.reference.slice(0,12):''))
+        if (observed || r.reference) add(row,'small',(observed?state:'')+
+          (r.reference?(observed?' · ':'')+'참조 '+r.reference.slice(0,12):''))
       }
     }
   }
@@ -2917,9 +2949,12 @@ export function createDesk({time,decision,refresh}) {
       const events=recent().filter(e=>e.data.rows?.[select.value])
       add(content,'p',journal?'최근 '+journal.events.length+'건 중 '+select.value+' 참여 '+events.length+'건 · 체험 계정 만료 시 삭제됩니다.':
         '내 보관함에 로그인하면 분석·질문·회의 기록을 확인할 수 있습니다.')
-      for (const {kind,data:d,created_ms} of events) {
+      for (const {kind,data:d,created_ms,seq} of events) {
         const item=add(content,'details')
-        add(item,'summary',stamp(created_ms)+' · '+actions[kind]+' · '+decision[d.rows[select.value].decision])
+        const row=d.rows[select.value]
+        const result=row.status==='COMPLETE'?decision[row.decision]:labels[row.status]
+        const number=kind==='SUBMIT'?' #'+seq:''
+        add(item,'summary',stamp(created_ms)+' · '+actions[kind]+number+' · '+result)
         add(item,'p',d.source+' · '+stamp(d.close_ms)+' 마감')
         if (d.answer) add(item,'p',d.question+' — '+d.answer)
         detail(item,d.rows[select.value])

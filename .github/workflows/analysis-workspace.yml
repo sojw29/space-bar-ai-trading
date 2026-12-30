@@ -61,6 +61,7 @@ jobs:
             test_paper_room_depth_integration test_paper_room_perp test_paper_room_perp_integration \
             test_paper_room_sources test_paper_room_source_frame \
             test_paper_room_review_memory test_paper_room_committee_archive test_paper_room_committee_direction \
+            test_paper_room_submission_memory test_paper_room_submission_direction \
             test_paper_room_purposes test_paper_room_meeting_agenda \
             test_paper_room_entry_memory test_paper_room_entry_answers \
             test_paper_room_trade_review test_paper_room_order_review test_paper_room_order_window \

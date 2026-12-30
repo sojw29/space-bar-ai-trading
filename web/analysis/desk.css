@@ -345,11 +345,11 @@
 :is(#recall-items,#archive-items) li small{margin-top:3px}
 :is(#recall-items,#archive-items) li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
 #recall-items li[data-input=true] strong{color:var(--signal)}
-#recall-items .recall-prediction{margin-top:8px}
-#recall-items .recall-agent{display:block;margin-top:4px}
-#recall-items .recall-ask{width:100%;margin:4px 0;font-size:13px}
-#recall-items .recall-ask:enabled{color:var(--signal)}
-#recall-items .recall-ask:disabled{cursor:default}
+#team-audit .recall-prediction{margin-top:8px}
+#team-audit .recall-agent{display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
+#team-audit .recall-ask{width:100%;margin:4px 0;font-size:13px}
+#team-audit .recall-ask:enabled{color:var(--signal)}
+#team-audit .recall-ask:disabled{cursor:default}
 #recall-items [role=status]{color:#ffce87}
 #team-audit .recall-link{display:block;width:100%;margin:6px 0;font-size:13px}
 #history-panel #history-close{color:var(--soft);background:transparent}

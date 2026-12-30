@@ -162,7 +162,7 @@ def prepare(body, events):
     depth = _depth(body, items)
     original, agent, task = selected.data, body["agent"], body["task"]
     result = replies(original, agent, task, body["question"], review=selected.review,
-                     parent=items.get(body["reply_seq"]), history=direction.reader(events, body["round_seq"]))
+                     parent=items.get(body["reply_seq"]), history=direction.History(events, body["round_seq"]))
     names = _members(agent)
     if task == "VERIFY":
         from agents.analysis_team_session import verify_saved
