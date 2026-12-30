@@ -122,7 +122,7 @@ def _agrees(prices, bars):
     return all(prices.get(bar["timestamp_ms"], bar) == bar for bar in bars)
 
 
-def _quote_window(event, subject, cutoff, prices=None):
+def _quote_window(event, subject, cutoff, prices):
     """Read one later verified SUBMIT. Its own evaluation never supplies prices."""
     # The caller already ran parse, including replay of all seven analysts.
     data = event["data"]
@@ -133,7 +133,7 @@ def _quote_window(event, subject, cutoff, prices=None):
     window = _window(data["audit_bars"], subject["close_ms"])
     # A disputed submission cannot serve as a witness for another ballot,
     # even when its disputed candle is outside the seven measured bars.
-    if not window or (prices is not None and not _agrees(prices, data["audit_bars"])):
+    if not window or not _agrees(prices, data["audit_bars"]):
         return None
     return window if data["audit_quote_id"] == _quote_id(data) else None
 
@@ -435,11 +435,13 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
         selected = {}
         matches = {}
 
-        def eligible_source(seq, bars):
+        def eligible_source(event, bars):
             # A price outside the target window may disqualify a whole
-            # source. Check it once, even when many ballots cite it.
+            # source. Only reconcile a source with the observer once.
+            # SUBMIT has already passed the pinned-price check in _quote_window.
+            seq = event["seq"]
             if seq not in matches:
-                matches[seq] = (_agrees(prices, bars)
+                matches[seq] = ((event["kind"] == "SUBMIT" or _agrees(prices, bars))
                                 and (reconcile is None or reconcile(close, bars) is True))
             return matches[seq]
 
@@ -469,7 +471,7 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
                         window = _witness_window(frame, meta, stamp)
                         if not window:
                             continue
-                        if not eligible_source(frame["seq"], frame["data"]["frame"]["inputs"]["bars"]):
+                        if not eligible_source(frame, frame["data"]["frame"]["inputs"]["bars"]):
                             disputed.add(start)
                             continue
                         recovered[start] = (frame["seq"], window)
@@ -508,10 +510,12 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
                 # precedence and never work around a detected conflict.
                 if joined is None:
                     for quote in quotes:
-                        window = _quote_window(quote, meta, stamp)
+                        # An ineligible quote cannot fill a missing candle.
+                        # Attribute its chart conflict to its own submission.
+                        window = _quote_window(quote, meta, stamp, prices)
                         if not window:
                             continue
-                        if not eligible_source(quote["seq"], quote["data"]["audit_bars"]):
+                        if not eligible_source(quote, quote["data"]["audit_bars"]):
                             disputed.add(start)
                             continue
                         origin["quote_submission_seq"] = quote["seq"]

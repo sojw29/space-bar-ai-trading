@@ -235,6 +235,20 @@ class SubmissionPriceTests(TestCase):
         record = audit.plan(events, market, now, **args).receipt["records"][0]
         self.assertEqual((record["seq"], record["quote_submission_seq"]), (1, 2))
 
+    def test_disqualified_quote_keeps_earlier_missing_price_separate(self):
+        # Missing bar 55 belongs to the earlier ballot. Bar 64 belongs
+        # only to the later quote and conflicts with the current chart.
+        events = [self.original, self.quote(15)]
+        self.assertEqual(self.first(events), "SUBMISSION")
+        changed = deepcopy(self.bars[62:])
+        changed[2]["volume"] += 1
+        market = report(changed)
+        self.assertEqual(audit.readiness(events, market, self.now)["items"],
+                         [dict(seq=1, state="GAP"), dict(seq=2, state="CONFLICT")])
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(events, market, self.now)
+        self.assertEqual(self.first(events), "SUBMISSION")
+
     def test_research_witness_excludes_local_dispute_outside_window_not_saved_score(self):
         bars, market, now, rows, args = self._observer_after_measured_period()
         witness = fixture(bars[:70])[2]
