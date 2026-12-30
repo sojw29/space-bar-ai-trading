@@ -1799,10 +1799,14 @@ export function createDesk({time,decision,refresh}) {
   // Use the selected round's frozen memory, never the current archive or the
   // newest round. The meeting number in the question is the REVIEW sequence.
   function recallPrediction(item,doc,row) {
-    if (!row.assessment || !doc.included.includes(row.seq) || !doc.assessed.includes(row.seq)) return
+    if (!row.assessment || !doc.assessed.includes(row.seq)) return
+    // A retained assessment can outlive its review at the memory cap.
+    // Only the server can verify the original finish against the cutoff.
+    const assessmentOnly=!doc.included.includes(row.seq)
+    if (assessmentOnly && doc.memory_count!==100) return
     const round=briefData?.rounds.find(r=>r.seq===doc.round_seq)
     if (!round) return add(item,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
-    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData)
+    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData,assessmentOnly)
   }
   function submissionPrediction(box,row,audit,archived) {
     // A published evaluation can only be queried in a subsequent research
@@ -1812,13 +1816,15 @@ export function createDesk({time,decision,refresh}) {
     if (!round) return add(box,'small','평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.')
     predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData))
   }
-  function predictionForm(item,round,seq,seven,available) {
+  function predictionForm(item,round,seq,seven,available,assessmentOnly=false) {
     if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
     if (study()?.seq===round.seq && study().paused)
       return add(item,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
     const panel=add(item,seven?'div':'details',null,'recall-prediction')
     add(panel,seven?'b':'summary','담당자별 예측 확인')
-    add(panel,'small',seven?'분석 #'+round.seq+' 당시 기억에서 7인 제출 #'+seq+'을 찾습니다. 관망과 기권은 제외합니다.':
+    if (assessmentOnly) add(panel,'small','분석 #'+round.seq+'의 기억 100건에는 회의 #'+seq+
+      '의 평가만 남았습니다. 질문을 보내면 서버가 당시 보관함의 회의 원본과 평가를 대조합니다.')
+    else add(panel,'small',seven?'분석 #'+round.seq+' 당시 기억에서 7인 제출 #'+seq+'을 찾습니다. 관망과 기권은 제외합니다.':
       '분석 #'+round.seq+'의 기억에서 회의 #'+seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.')
     const options=seven?[...names,'ALL']:researchers
     const agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')

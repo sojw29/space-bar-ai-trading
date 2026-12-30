@@ -633,6 +633,31 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             lookup(reviewed, code=400)
             expect(status).to_contain_text("이 번호로는 당시 기록을 조회할 수 없습니다")
             field.fill(str(latest))
+
+            # Exercise only the shortcut's response gates here. The actual
+            # 100-row cutoff and same-close sibling checks use the journal
+            # in test_paper_room_committee_direction.
+            retained = [n for n in doc["included"] if n != reviewed]
+            for size, receipts in ((99, [reviewed]), (100, []), (100, [reviewed])):
+                projection = dict(doc, included=retained, memory_count=size, assessed=receipts)
+                with patch.object(analysis_committee_archive, "recall", return_value=projection):
+                    assert lookup(latest) == projection
+                expect(status).to_contain_text(f"당시 기억 {size}행")
+                select_filter("outside")
+                expect(rows).to_have_count(1)
+                expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
+                expect(rows.first).to_contain_text("당시 입력 제외")
+                expect(prediction).to_have_count(int(size == 100 and bool(receipts)))
+            prediction.locator("summary").tap()
+            expect(prediction).to_contain_text("서버가 당시 보관함의 회의 원본과 평가를 대조")
+            role.select_option("QUANT")
+            ask.tap()
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-round")).to_have_value(str(latest))
+            expect(q("#brief-question")).to_have_value(f"지난 15인 회의 #{reviewed}에서 QUANT 예측이 맞았어?")
+            assert store.journal.read(cookie, owner) == frozen
+            q("#brief-direct").tap()
+
             assert lookup(latest) == doc
             expect(rows).to_have_count(10)
             count = len(downloads)
