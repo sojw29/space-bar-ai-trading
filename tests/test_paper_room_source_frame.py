@@ -248,6 +248,82 @@ class DashboardSample(TestCase):
         self.worker.assert_not_called()
 
 
+class MissingTradeSample(TestCase):
+    def setUp(self):
+        self.current = report(flat())
+        c = self.close = self.current["market"]["close_ms"]
+        self.gap = dict(source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS", provider_ms=c+8000,
+                        received_ms=c+9000, page_count=1000, first_ms=c, last_ms=c+7999)
+        self.coverage = dict(close_ms=c, trades="EMPTY", collecting=False, trade_gap=self.gap)
+        self.current.update(sources={}, source_coverage=self.coverage)
+        self.body = dict(action="research", agent="ALL", source="BYBIT", close_ms=c)
+
+    def test_strict_receipt_scope_absent_on_legacy_failure_and_disputed_chart(self):
+        old = dict(self.current, source_coverage=dict(trades="EMPTY", close_ms=self.close))
+        prior = session.frame(old)
+        self.assertEqual(prior, session.frame(dict(old, source_coverage={})))
+        for edit in (dict(trades="FAILED"), dict(trades="READY"), dict(trades="INVALID"),
+                     dict(trades_origin="PRE_CLOSE"), dict(close_ms=self.close-300000)):
+            with self.subTest(edit=edit):
+                self.assertEqual(session.frame(dict(self.current, source_coverage=dict(self.coverage, **edit))), prior)
+        for edit in (dict(source="OKX"), dict(symbol="ETHUSDT"), dict(status="READY"), dict(rows=[]),
+                     dict(provider_ms=self.close-1), dict(provider_ms=self.close+9001),
+                     dict(received_ms=self.close+10001), dict(received_ms=float(self.close+9000)),
+                     dict(first_ms=None), dict(first_ms=self.close+8001), dict(last_ms=self.close+8001),
+                     dict(page_count=0), dict(page_count=1), dict(page_count=False), dict(page_count=1001)):
+            with self.subTest(edit=edit):
+                coverage = dict(self.coverage, trade_gap=dict(self.gap, **edit))
+                self.assertEqual(session.frame(dict(self.current, source_coverage=coverage)), prior)
+        self.assertEqual(session.frame(dict(self.current, sources=dict(trades=sample(old)["trades"]))), prior)
+        self.current["observations"]["bybit"]["chart_check"]["status"] = "DIFFERENT"
+        self.assertNotIn("trade_gap", session.frame(self.current)["inputs"])
+
+    def test_only_whale_reports_why_the_sample_is_missing_without_inventing_a_vote(self):
+        original = session.frame(dict(self.current, source_coverage={}))
+        baseline = session.first_round(original, session.calculate)
+        data = session.research(self.body, self.current, [])
+        event = dict(seq=1, kind="RESEARCH", created_ms=self.close+11000, data=data)
+        pending = btc.canonical(data)
+        stored = {o["agent"]: o for o in data["opinions"]}
+        whale = stored["WHALE"]
+        self.assertEqual(whale["input_ids"], {"trade_gap":btc.identity(self.gap)})
+        self.assertEqual((whale["status"], whale["direction"], whale["verifiable"]), ("INSUFFICIENT", "WAIT", False))
+        self.assertEqual((whale["metrics"], whale["evidence"]), ({}, []))
+        self.assertIn("온체인", whale["missing"][1])
+        for role in baseline:
+            if role["agent"] != "WHALE":
+                row = stored[role["agent"]]
+                for k in role.keys() - {"frame_id", "opinion_id"}:
+                    self.assertEqual(row[k], role[k])
+        proof = project([event], session.summary([event]))["evidence"]["inputs"]["trade_gap"]
+        self.assertEqual((proof["id"], proof["status"], proof["count"]), (btc.identity(self.gap), "UNAVAILABLE", 0))
+        self.assertIn("1000행이 모두 다음 봉", proof["label"])
+        self.assertEqual(target(event, {1:event})["status"], "ELIGIBLE")
+        self.assertEqual(session.verify_saved(data, ["WHALE"]), {"WHALE":"UNAVAILABLE"})
+        self.assertEqual(session._review(data, self.current)["votes"], review(baseline)["votes"])
+
+        # A later valid sample of this same candle does not rewrite the earlier answer.
+        self.current.update(sources={"trades":parse_prints(page(), self.close+12000)}, source_coverage={},
+                            asof=datetime.fromtimestamp(self.close/1000+13, timezone.utc).isoformat())
+        latest = session.frame(self.current, events=[event])
+        self.assertNotIn("trade_gap", latest["inputs"])
+        self.assertIn("trades", latest["inputs"])
+        for question in ("공개 체결 표본이 왜 없어?", "5분봉 거래량 중 체결 표본 비중은?"):
+            result = answer(data, "WHALE", question)
+            self.assertEqual(result["reference"], whale["opinion_id"])
+            self.assertIn("거래가 없었다는 뜻은 아닙니다", result["answer"])
+            self.assertIn("1000행이 모두 다음 봉", result["answer"])
+            self.assertIn("KST", result["answer"])
+            self.assertNotIn("0%", result["answer"])
+        self.assertEqual(btc.canonical(data), pending)
+        whale["missing"][0] = "다른 설명"
+        whale["opinion_id"] = btc.identity({k:v for k,v in whale.items() if k != "opinion_id"})
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "WHALE", "표본은?")
+        self.assertEqual(project([event], session.summary([event])), {})
+        self.assertEqual(target(event, {1:event})["status"], "INVALID")
+
+
 class StaggeredDates(TestCase):
     def setUp(self):
         self.current = report(candles(200))

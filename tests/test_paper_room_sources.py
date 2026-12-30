@@ -125,6 +125,7 @@ class SourceCollectorTests(TestCase):
         self.raw["trades"] = current
         result = self.drain()
         self.assertEqual(result["source_coverage"]["trades_origin"], "PRE_CLOSE")
+        self.assertNotIn("trade_gap", result["source_coverage"])
         confirmed = result["sources"]["trades"]
         self.assertEqual(confirmed["rows"], [[CLOSE+2, "Buy", "0.001"], [CLOSE+1, "Sell", "0.002"]])
         self.assertEqual(confirmed["received_ms"], CLOSE+POLL_OFFSET*1000)
@@ -237,9 +238,37 @@ class SourceCollectorTests(TestCase):
         self.assertEqual(self.drain()["source_coverage"]["trades"], "EMPTY")
         self.at(0, 30)
         self.assertEqual(self.poll()["source_coverage"]["trades"], "EXPIRED")
+        self.assertNotIn("trade_gap", self.poll()["source_coverage"])
         self.at(0, 30.001)
         self.assertEqual(self.poll()["source_coverage"]["trades"], "EMPTY")
         self.assertEqual(self.calls.count("trades"), 1)
+
+    def test_only_a_validated_empty_sample_exposes_page_bounds_in_its_own_slot(self):
+        for count, changes, phrase in ((0, {}, "목록이 비었습니다"),
+                                       (1, dict(time=str(CLOSE-I-1)), "대상 봉보다 앞섭니다"),
+                                       (2, dict(isBlockTrade=True), "일반 체결이 없습니다"),
+                                       (1000, dict(time=str(CLOSE)), "모두 다음 봉")):
+            with self.subTest(count=count):
+                self.reset()
+                raw = self.raw["trades"] = page(count)
+                raw["time"] = CLOSE+1000
+                for i, row in enumerate(raw["result"]["list"]):
+                    row["time"] = str(CLOSE-1-i)
+                    row.update(changes)
+                result = self.drain()
+                self.assertNotIn("trades", result["sources"])
+                gap = result["source_coverage"]["trade_gap"]
+                self.assertTrue(analysis_prints.valid_gap(gap, CLOSE, CLOSE+POLL_OFFSET*1000))
+                self.assertIn(phrase, analysis_prints.gap_label(gap, CLOSE))
+                self.assertEqual(gap["page_count"], count)
+                self.assertNotIn("0건", analysis_prints.gap_label(gap, CLOSE))
+                gap["page_count"] = 888
+                self.assertEqual(self.poll()["source_coverage"]["trade_gap"]["page_count"], count)
+                self.at(1)
+                self.errors["trades"] = TimeoutError()
+                later = self.drain()["source_coverage"]
+                self.assertEqual(later["trades"], "FAILED")
+                self.assertNotIn("trade_gap", later)
 
     def test_blocked_prime_skips_request_regular_poll_can_run_after_release(self):
         self.at(0, 2)
@@ -432,7 +461,10 @@ class SourceCollectorTests(TestCase):
         self.errors["macro"] = TimeoutError()
         empty = self.drain()
         self.assertEqual(empty, dict(sources={}, source_coverage=dict(
-            close_ms=self.close, collecting=False, macro="FAILED", trades="EMPTY")))
+            close_ms=self.close, collecting=False, macro="FAILED", trades="EMPTY",
+            trade_gap=dict(source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS",
+                           provider_ms=self.close+1000, received_ms=self.close+POLL_OFFSET*1000,
+                           page_count=2, first_ms=self.close, last_ms=self.close))))
         self.at(14)
         self.errors.clear()
         self.assertEqual(set(self.drain()["sources"]), {"macro", "trades"})

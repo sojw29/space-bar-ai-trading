@@ -227,14 +227,22 @@ def frame(report, *, events=(), policy=None):
             gap = coverage.get("rate_gap")
             if "close_ms" in coverage and valid_gap(gap, close, asof):
                 frozen["inputs"]["macro"] = deepcopy(gap)
-        if coverage.get("trades") == "EMPTY" and "trades" in previous and "trades" not in sources:
-            saved = _saved_trades(report, frozen, events)
-            if saved is not None:
-                frozen["inputs"]["trades"] = saved
+        if coverage.get("trades") == "EMPTY" and "trades" not in sources:
+            # A proven same-close receipt still outranks an empty subsequent
+            # page. Never treat a diagnostic as a sample in a later round.
+            from agents.analysis_prints import valid_gap
+            if "trade_gap" not in coverage or valid_gap(coverage["trade_gap"], close, asof):
+                saved = _saved_trades(report, frozen, events) if "trades" in previous else None
+                if saved is not None:
+                    frozen["inputs"]["trades"] = saved
+                elif ("trade_gap" in coverage and "close_ms" in coverage and "trades_origin" not in coverage
+                      and not chart_conflict(report.get("observations", {}))):
+                    frozen["inputs"]["trade_gap"] = deepcopy(coverage["trade_gap"])
         for key in ("macro", "treasury", "trades", "depth", "perp"):
             # Explicit failures override even a well-formed cached receipt.
             # Treasury has always required a full, slot-bound READY marker.
-            if coverage.get(key, "READY") != "READY" or key == "macro" and "rate_gap" in coverage:
+            if (coverage.get(key, "READY") != "READY" or key == "macro" and "rate_gap" in coverage
+                    or key == "trades" and "trade_gap" in coverage):
                 continue
             if key == "treasury" and (key not in coverage or "close_ms" not in coverage):
                 continue
@@ -278,7 +286,7 @@ def calculate(obs):
     if "treasury" in obs["inputs"]:
         from agents.analysis_yield_curve import calculate as yield_curve
         return yield_curve(obs, base)
-    if "trades" in obs["inputs"]:
+    if "trades" in obs["inputs"] or "trade_gap" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         base = prints(obs, base)
     if "depth" in obs["inputs"]:
@@ -291,7 +299,7 @@ def calculate(obs):
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss", "paired", "treasury"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -310,7 +318,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"}:
+    if not frozen["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.

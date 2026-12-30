@@ -113,7 +113,7 @@ class Sources:
         self._latest = {}
         self._rate_gap = None
         self._next_trades = None
-        self._empty_ms = None
+        self._trade_gap = None
 
     def _bybit_wait(self):
         return max((self._wait.get(k, (0, None)) for k in _BYBIT), key=lambda pair: pair[0])
@@ -161,7 +161,7 @@ class Sources:
     def _read(self, key, close, start):
         status, receipt, delay, reason = "FAILED", None, 0, None
         gap = None
-        provisional, empty_ms, missed_prime = None, None, False
+        provisional, trade_gap, missed_prime = None, None, False
         try:
             before = _ms(self.clock())
             early = start < close + EARLY_END_MS
@@ -185,7 +185,14 @@ class Sources:
                     if receipt is None:
                         receipt = analysis_prints.confirm(prior, close, raw["time"], received)
                         if receipt is None:
-                            empty_ms = received
+                            # Only a fully validated page can explain a missing
+                            # sample. Preserve the range of response rows, not
+                            # trades, quantities or any per-execution fields.
+                            page = raw["result"]["list"]
+                            trade_gap = dict(source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS",
+                                             provider_ms=raw["time"], received_ms=received, page_count=len(page),
+                                             first_ms=int(page[-1]["time"]) if page else None,
+                                             last_ms=int(page[0]["time"]) if page else None)
                 else:
                     receipt = _FEEDS[key][0].parse(raw, received)
                 status = "READY" if receipt is not None else "EMPTY"
@@ -215,7 +222,7 @@ class Sources:
                     # request. Permit the ordinary first read at POLL_OFFSET.
                     self._attempted.pop(key, None)
                 elif key == "trades":
-                    self._next_trades, self._empty_ms = provisional, empty_ms
+                    self._next_trades, self._trade_gap = provisional, trade_gap
                 elif key == "macro":
                     self._rate_gap = gap
                 if receipt is not None:
@@ -263,8 +270,11 @@ class Sources:
                     continue
                 if attempt == close and self._status.get(key) != "READY":
                     state = self._status[key]
-                    if key == "trades" and state == "EMPTY" and (self._empty_ms is None or self._empty_ms > cutoff):
-                        state = "EXPIRED"
+                    if key == "trades" and state == "EMPTY":
+                        if analysis_prints.valid_gap(self._trade_gap, close, cutoff):
+                            states["trade_gap"] = deepcopy(self._trade_gap)
+                        else:
+                            state = "EXPIRED"
                     if key == "macro" and state == "INVALID" and self._rate_gap is not None:
                         if analysis_rates.valid_gap(self._rate_gap, close, cutoff):
                             states["rate_gap"] = deepcopy(self._rate_gap)

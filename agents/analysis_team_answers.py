@@ -961,7 +961,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if (task == "ASK" and name == "MEMORY" and request is None and periods.scoped(text)

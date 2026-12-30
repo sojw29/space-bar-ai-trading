@@ -104,6 +104,21 @@ class SameCloseReceipt(TestCase):
                 self.assertEqual(rows["WHALE"]["metrics"], prior["WHALE"]["metrics"])
                 self.assertFalse(events[2]["data"]["review"]["used_for_book"])
 
+    def test_saved_trades_precede_a_later_verified_page_gap_but_not_a_future_response(self):
+        c = self.close
+        gap = dict(source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS", provider_ms=c+10500,
+                   received_ms=c+11000, page_count=1000, first_ms=c+10, last_ms=c+10200)
+        self.empty["source_coverage"]["trade_gap"] = gap
+        for before in (True, False):
+            events = self.first_sample(before=before)
+            inputs = session.frame(self.empty, events=events)["inputs"]
+            self.assertEqual(inputs["trades"], events[0]["data"]["frame"]["inputs"]["trades"])
+            self.assertNotIn("trade_gap", inputs)
+        gap["received_ms"] += 1
+        inputs = session.frame(self.empty, events=self.events)["inputs"]
+        self.assertNotIn("trades", inputs)
+        self.assertNotIn("trade_gap", inputs)
+
     def test_insufficient_or_failed_witness_is_not_replaced_by_an_older_page(self):
         for options in (dict(count=99), dict(count=99, before=True), dict(insufficient=True),
                         dict(failed=("FLOW", "WHALE"))):

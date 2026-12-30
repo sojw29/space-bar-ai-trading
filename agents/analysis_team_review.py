@@ -21,9 +21,21 @@ _SAMPLE = ("source", "symbol", "provider_ms", "received_ms", "first_ms", "last_m
            "count", "volume_btc", "confirm_provider_ms", "confirm_received_ms")
 
 
-def confirmed_receipt(frame):
-    """Recheck a pre-close sample at the saved cutoff, without changing older receipts."""
+def confirmed_receipt(frame, whale=None):
+    """Recheck the saved diagnostic or pre-close receipt, never later availability."""
     inputs = frame["inputs"]
+    if "trade_gap" in inputs or whale and "trade_gap" in whale["input_ids"]:
+        gap = inputs.get("trade_gap")
+        if (not whale or "trades" in inputs or frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT"
+                or frame["status"] != "CURRENT" or not analysis_prints.valid_gap(gap, frame["close_ms"], frame["asof_ms"])
+                or whale["input_ids"].get("trade_gap") != identity(gap)):
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        if whale["status"] != "ERROR":
+            from agents.analysis_peer_frame import calculate
+            agent = ResearchAgent("WHALE")
+            saved = agent.analyze(agent.observe(frame), calculate)
+            if saved["status"] != "INSUFFICIENT" or saved["opinion_id"] != whale["opinion_id"]:
+                raise ValueError("RESEARCH_REPLAY_MISMATCH")
     page = inputs.get("trades")
     if not isinstance(page, dict) or not page.keys() & {"confirm_provider_ms", "confirm_received_ms"}:
         return None
@@ -36,7 +48,9 @@ def confirmed_receipt(frame):
 
 def check_confirmed_prints(frame, rows):
     """Compare the saved statements with the same private page. Never retry failed workers."""
-    page = confirmed_receipt(frame) if frame is not None else None
+    if frame is None and "trade_gap" in rows["WHALE"]["input_ids"]:
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    page = confirmed_receipt(frame, rows["WHALE"]) if frame is not None else None
     roles = ("WHALE", "FLOW")
     if page is None:
         if any("confirm_provider_ms" in rows[k]["metrics"].get("prints", {}) for k in roles):
@@ -80,6 +94,8 @@ def _validated_round(opinions):
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
         metrics = row["metrics"]
+        if "trade_gap" in ids and ("trades" in ids or metrics or row["status"] not in ("INSUFFICIENT", "ERROR")):
+            raise ValueError("INCONSISTENT_EVIDENCE")
         if "treasury" in ids or "treasury" in metrics:
             from agents.analysis_yield_curve import check
             check(row)

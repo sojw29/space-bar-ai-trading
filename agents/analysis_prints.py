@@ -4,7 +4,7 @@ Each page stands alone. Do not combine overlapping pages or backdate a
 receipt to the candle it describes. Only ordinary executions are retained.
 The result describes trade sizes and taker sides, never wallet ownership.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from math import isclose, isfinite
 import re
@@ -18,6 +18,7 @@ URL = "https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=BTCUS
 _FIELDS = {"source", "symbol", "received_ms", "provider_ms", "rows"}
 _BOUNDED = _FIELDS | {"min_price", "max_price"}
 _CONFIRM = {"confirm_provider_ms", "confirm_received_ms"}
+_GAP = _FIELDS - {"rows"} | {"status", "page_count", "first_ms", "last_ms"}
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _STAMP = re.compile(r"[1-9][0-9]{12}")
 # Bounded fixed-point text. At most 1,000 quantities fit exactly in the
@@ -102,6 +103,45 @@ def confirm(provisional, close, provider, received):
         return None
     row = dict(provisional, confirm_provider_ms=provider, confirm_received_ms=received)
     return row if valid(row, close, received) else None
+
+
+def valid_gap(gap, close, cutoff):
+    """A page range can explain a missing sample, never measure candle activity."""
+    if (type(gap) is not dict or gap.keys() != _GAP or gap["status"] != "NO_CLOSED_PRINTS"
+            or gap["source"] != "BYBIT" or gap["symbol"] != "BTCUSDT"
+            or not _clock(close, gap["provider_ms"], gap["received_ms"], cutoff)):
+        return False
+    n, first, last = gap["page_count"], gap["first_ms"], gap["last_ms"]
+    if type(n) is not int or not 0 <= n <= 1000:
+        return False
+    if not n:
+        return first is None and last is None
+    return (type(first) is int and type(last) is int and 10**12 <= first <= last <= gap["provider_ms"]
+            and (n > 1 or first == last))
+
+
+def gap_label(gap, close):
+    """Format a validated response, including duplicates and block-trade rows."""
+    n = gap["page_count"]
+    if not n:
+        reason = "조회 목록이 비었습니다"
+    elif gap["first_ms"] >= close:
+        reason = f"조회한 {n}행이 모두 다음 봉에 속합니다"
+    elif gap["last_ms"] < close - I:
+        reason = f"조회한 {n}행이 모두 대상 봉보다 앞섭니다"
+    else:
+        reason = f"조회한 {n}행에 직전 봉의 일반 체결이 없습니다"
+    return f"Bybit BTCUSDT · {reason}"
+
+
+def _gap(obs, base):
+    gap, close = obs["inputs"]["trade_gap"], obs["close_ms"]
+    if "trades" in obs["inputs"] or not valid_gap(gap, close, obs["asof_ms"]):
+        raise ValueError("INVALID_PRINTS")
+    received = datetime.fromtimestamp(gap["received_ms"]/1000, timezone(timedelta(hours=9)))
+    detail = f"{gap_label(gap, close)}. 서버 수신 {received:%Y-%m-%d %H:%M:%S} KST."
+    return dict(base, summary="직전 5분봉의 일반 체결 표본을 확보하지 못했습니다.",
+                missing=[detail + " 해당 봉에 거래가 없었다는 뜻은 아닙니다.", *base["missing"]])
 
 
 def _sample_clock(sample, close, cutoff):
@@ -235,6 +275,8 @@ def calculate(obs, base):
             or (role == "WHALE" and base["status"] != "INSUFFICIENT")
             or base["status"] == "ERROR"):
         return base
+    if role == "WHALE" and "trade_gap" in obs["inputs"]:
+        return _gap(obs, base)
     receipt = obs["inputs"].get("trades")
     if not valid(receipt, obs.get("close_ms"), obs.get("asof_ms")):
         return base

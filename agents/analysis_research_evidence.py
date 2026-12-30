@@ -60,6 +60,9 @@ def _describe(key, frame):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "호가 자료 검증 실패", "UNAVAILABLE")
         return _item(5, "Bybit BTCUSDT · 매수·매도 각 5단계 호가")
+    if key == "trade_gap":
+        from agents.analysis_prints import gap_label
+        return _item(0, gap_label(value, close), "UNAVAILABLE")
     if key in ("macro", "trades"):
         if key == "macro":
             from agents.analysis_rates import gap_label, valid_gap

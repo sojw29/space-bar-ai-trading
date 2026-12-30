@@ -31,6 +31,9 @@ def describe_share(data, row, text):
     if (not frozen or row["source"] != "BYBIT" or row["symbol"] != "BTCUSDT"
             or row["market_status"] != "CURRENT"):
         return "해당 시점의 Bybit BTCUSDT 확정봉을 확인할 수 없어 비중 계산을 보류합니다." + retry
+    if "trade_gap" in row["input_ids"]:
+        # _opinions has verified the absence diagnostic against the original frame.
+        return row["missing"][0] + " 비중 계산을 보류합니다." + retry
     if "trades" not in row["input_ids"]:
         return "이 회차에 저장된 WHALE 체결 표본이 없습니다. 비중 계산을 보류합니다." + retry
 
