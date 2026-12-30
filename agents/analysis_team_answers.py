@@ -84,6 +84,53 @@ def _correlations(row, text, wanted):
     yield "한 구간의 동행 정도만 비교합니다. 인과관계나 다음 가격 방향을 판단할 수 없습니다."
 
 
+_CANDLE = re.compile(r"\d+(?:초|분|시간|일|주|개월|[mhdw])봉?|(?:초|분|시간|일|주|월|연)봉|[일주월]간")
+_BUCKETS = {"15분봉": ("15m", 3), "1시간봉": ("1h", 12), "4시간봉": ("4h", 48)}
+_CHART_WORDS = re.compile(
+    r"chart|차트|비트코인|btc(?:/?usdt)?|최근|직전|마지막|이번|저장된|확정된?|닫힌|완료된?|"
+    r"시가|종가|대비|기준|가격|변화율|변동률|등락률|수익률|변화|마감|종료|시각|언제|몇|퍼센트|"
+    r"얼마야?|어떻게|어때|알려|보여|확인|해줘|주세요|에게|에서|인가요|[의은는이가을를좀줘해돼나요]|[?？!.,%]"
+)
+
+
+def _other_interval(text):
+    # A rolling duration such as "4시간" need not be the last aligned 4h candle.
+    # Keep such requests out of the generic five-minute metrics response.
+    periods = _CANDLE.findall(text)
+    return bool(periods) and periods != ["5분봉"]
+
+
+def _chart_bucket(data, row, text):
+    """Cite only a stored, complete UTC bucket. The RSI etc. use five-minute inputs."""
+    periods = _CANDLE.findall(text)
+    if len(periods) != 1 or periods[0] not in _BUCKETS or _CHART_WORDS.sub("", _CANDLE.sub("", text)):
+        return ("요청한 주기와 조건의 수치를 확인할 수 없습니다. RSI 등 기술 지표는 5분봉 기준입니다. "
+                "15분봉·1시간봉·4시간봉은 마지막 확정봉의 시가 대비 종가 변화율을 한 주기씩 확인할 수 있습니다.")
+    label = periods[0]
+    key, count = _BUCKETS[label]
+    metrics = row["metrics"]
+    change, end = metrics.get("change_"+key+"_pct"), metrics.get("close_"+key+"_ms")
+    if not row["verifiable"] or (end is None and change is None):
+        return f"이 회차에는 완전한 {label}의 변화율이 없습니다. 미완성 봉은 사용하지 않습니다."
+    try:
+        bars = data["frame"]["inputs"]["bars"]
+        close = row["close_ms"]
+        stop = len(bars) - close // INTERVAL_MS % count
+        if (type(end) is not int or type(change) not in (int, float) or stop < count
+                or row["input_ids"].get("bars") != identity(bars)
+                or end != close - close % (count * INTERVAL_MS) or end > row["asof_ms"]
+                or bars[stop-1]["timestamp_ms"] + INTERVAL_MS != end
+                or bars[stop-count]["timestamp_ms"] + count * INTERVAL_MS != end
+                or change != 100 * (bars[stop-1]["close"] / bars[stop-count]["open"] - 1)):
+            raise ValueError()
+        at = datetime.fromtimestamp(end // 1000, timezone(timedelta(hours=9)))
+    except (ValueError, TypeError, LookupError, ArithmeticError, OSError):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
+    source = "과거 CSV" if row["source"] == "CSV" else "Bybit"
+    return (f"{source} BTCUSDT · {at:%Y-%m-%d %H:%M} KST 마감 · 마지막 확정 {label}의 "
+            f"시가 대비 종가 변화율은 {change:+.8g}%입니다.")
+
+
 def source_question(text):
     """Name requested series separately from similarly worded available figures."""
     # Expand stand-alone acronyms before removing spaces. BTC OI must not
@@ -115,6 +162,8 @@ def source_question(text):
         missing = [label for label, pattern in series if re.search(pattern, text)]
         if missing:
             return agent, "·".join(missing)
+    if _other_interval(text) and re.search(r"변화율|변동률|등락률|수익률|마감|rsi|macd|atr|adx|vwap", text):
+        return "CHART", "확정봉"
     return None
 
 
@@ -825,6 +874,9 @@ def _reply(data, row, task, text, review, parent, request, history):
             parts.extend(_question_scope(agent, text))
             if parent is not None:
                 parts.extend(_context(row, parent))
+    elif task == "ASK" and name == "CHART" and _other_interval(text):
+        parts.extend(_question_scope(agent, text))
+        parts.append(_chart_bucket(data, row, text))
     elif task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])

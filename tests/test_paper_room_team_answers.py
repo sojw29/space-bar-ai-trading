@@ -1,6 +1,6 @@
 """Grounded Korean replies for personal and department queries, without network access."""
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from subprocess import TimeoutExpired
 from unittest import TestCase
 from unittest.mock import patch
@@ -8,6 +8,7 @@ from unittest.mock import patch
 from agents import analysis_peer_frame as extended
 from agents.analysis_team import Agent, calculate, canonical, first_round, frame, identity, unavailable
 from agents.analysis_team_answers import CHANNELS, TASKS, answer, replies, _seven, seven_query
+from agents.analysis_team_instructions import route
 from agents.analysis_team_review import review
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -85,6 +86,48 @@ class TeamAnswerTests(TestCase):
         changed["revisions"][0]["current"] = chart["opinion_id"]
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             answer(changed, "CHART", "이전 판단과 비교")
+
+    def test_chart_names_closed_buckets_and_never_substitutes_five_minute_indicators(self):
+        bars = candles(200)
+        # The latest five-minute bar falls inside all three unfinished buckets.
+        bars[-1].update(close=400., high=400.)
+        data = analysis(bars=bars)
+        before = canonical(data)
+        chart = by_name(data)["CHART"]
+        kst = timezone(timedelta(hours=9))
+        for label, count in (("15분봉", 3), ("1시간봉", 12), ("4시간봉", 48)):
+            end = chart["close_ms"] // (count * INTERVAL_MS) * (count * INTERVAL_MS)
+            self.assertLess(end, chart["close_ms"])
+            i = (end - bars[0]["timestamp_ms"]) // INTERVAL_MS
+            expected = 100 * (bars[i-1]["close"] / bars[i-count]["open"] - 1)
+            question = f"직전 {label}의 변화율 알려줘."
+            self.assertEqual(route(question), dict(view="BRIEF", agent="CHART", task="ASK"))
+            reply = answer(data, "CHART", question)
+            self.assertEqual(reply["reference"], chart["opinion_id"])
+            self.assertIn(label, reply["answer"])
+            self.assertIn(datetime.fromtimestamp(end/1000, kst).strftime("%Y-%m-%d %H:%M KST"), reply["answer"])
+            self.assertIn(f"{expected:+.8g}%", reply["answer"])
+            self.assertNotIn("400", reply["answer"].split("의견 ID")[0])
+        for text in ("CHART 일봉 RSI 알려줘", "CHART 4h RSI", "CHART 4시간 RSI",
+                     "15분봉 RSI 얼마야?", "4시간봉 MACD", "CHART 지난 4시간 변화율",
+                     "30분봉 등락률", "ETH 1시간봉 변화율", "내일 4시간봉 변화율", "1시간봉과 일봉 비교"):
+            if text.startswith("CHART"):
+                self.assertEqual(route(text), dict(view="BRIEF", agent="CHART", task="ASK"))
+            msg = answer(data, "CHART", text)["answer"]
+            self.assertIn("확인할 수 없습니다", msg)
+            self.assertNotRegex(msg, r"rsi14|macd|%|20봉 평균|상승 추세")
+        self.assertIn("rsi14", answer(data, "CHART", "5분봉 RSI")["answer"])
+        self.assertIn("미완성", answer(self.data, "CHART", "4시간봉 변화율")["answer"])
+        self.assertEqual(canonical(data), before)
+
+    def test_chart_rejects_altered_or_future_bucket_even_with_new_opinion_id(self):
+        for key, delta in (("change_4h_pct", 1), ("close_4h_ms", 48*INTERVAL_MS)):
+            data = analysis(200)
+            chart = by_name(data)["CHART"]
+            chart["metrics"][key] += delta
+            chart["opinion_id"] = identity({k:v for k, v in chart.items() if k != "opinion_id"})
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                answer(data, "CHART", "4시간봉 변화율")
 
     def test_counter_gaps_conditions_and_verify_select_distinct_original_fields(self):
         self.assertEqual(set(TASKS), {"ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY"})
