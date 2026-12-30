@@ -89,6 +89,43 @@ await assert.rejects(collision(t+step+3))
 await assert.rejects(collision(t+2*step-1))
 console.log('Paper library: order cancellation before the next buy, including ties and intervening submissions OK')
 
+// A limit records the submission price. Size the whole order from the flat
+// book, even when only part fills or it is cancelled without an execution.
+{
+  const limit=98765.4
+  function entry(seq,time,equity) {
+    const row=cancelled(seq,time,time+2*step+1)
+    const quantity=equity*.1/limit
+    Object.assign(row.orders[0],{limit,quantity,remaining:quantity})
+    return row
+  }
+  await read(new Blob([await encode([entry(1,t,10000)],asof,3)]))
+  const next=JSON.parse(JSON.stringify(closed),(key,value)=>
+    key.endsWith('_ms')?value+9*step:key==='seq' || key.endsWith('_seq')?value+9:value)
+  next.duplicate=null
+  const equity=10000+settlement.net+next.settlement.net
+  const skipped=entry(20,t+18*step,equity)
+  const partial=entry(24,t+21*step,equity+1e-11) // small accumulated rounding
+  const buy=partial.orders[0], quantity=buy.quantity/4, price=limit-1, fee=quantity*price*.00055
+  buy.remaining-=quantity
+  buy.history.unshift({...buy.history[0],status:'PARTIAL',reason:'LIMIT',at_ms:buy.first_close_ms,
+    quantity,price,fee})
+  Object.assign(partial,{state:'HELD',bought:quantity,held:quantity,fees:fee})
+  const file=await encode([partial,skipped,next,closed,noOrder],t+29*step,27)
+  assert.equal((await read(new Blob([file]))).items[0].held,quantity)
+  for (const index of [0,1]) {
+    const data=JSON.parse(file)
+    const order=data.document.items[index].orders[0]
+    // Dropping either one or both net results preserves all fills and fees.
+    const stale=(10000+index*settlement.net)*.1/limit
+    order.remaining+=stale-order.quantity
+    order.quantity=stale
+    data.sha256=createHash('sha256').update(JSON.stringify(data.document)).digest('hex')
+    await assert.rejects(read(new Blob([JSON.stringify(data)])))
+  }
+  console.log('Paper limit allocation: starting balance, prior net, cancellation and partial fill OK')
+}
+
 // Even if timestamps tie, only the last SUBMIT before BUY owns its fills.
 // A later ballot between the buy and the sale must not take over that cycle.
 {

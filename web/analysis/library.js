@@ -483,6 +483,9 @@ function checkPaperCycle(r,asof,previous,record) {
     if (i===0) {
       if (o.exit_reason!==null || o.created_ms>=signal.start_ms ||
           (o.limit!==null && !(Number.isFinite(o.limit) && o.limit>0))) throw Error()
+      // Only a LIMIT stores the signal close in V1. Compare the requested
+      // notional in USDT, not the quantity that happened to fill.
+      if (o.limit!==null && !cashMatches(o.quantity*o.limit,previous.equity*.1)) throw Error()
       bought=totalOf(o,'quantity')
     } else {
       if (o.limit!==null || !tradeReasons.includes(o.exit_reason) ||
@@ -513,7 +516,8 @@ function checkPaperCycle(r,asof,previous,record) {
         !Number.isFinite(t.gross)) throw Error()
     record(t.sync_seq,t.created_ms)
   } else if (sales.length && last.status==='FILLED') throw Error()
-  if (buy) return {active:!!held || activeOrder(last),seq:t?.sync_seq??seq,close:signal.close_ms,at:t?.created_ms??at}
+  if (buy) return {active:!!held || activeOrder(last),seq:t?.sync_seq??seq,close:signal.close_ms,
+    at:t?.created_ms??at,equity:previous.equity+(t?.net??0)}
   return previous
 }
 
@@ -530,7 +534,9 @@ function paperFile(doc) {
       throw Error()
     events.set(seq,{time,audit,count:(prior?.count??0)+1})
   }
-  let previous={seq:0,close:0,at:0}, seq=0
+  // V1 exports the entire account, regardless of the display filter. Only
+  // a fully closed cycle changes capital available to the next BUY.
+  let previous={seq:0,close:0,at:0,equity:10000}, seq=0
   for (let i=doc.items.length-1;i>=0;i--) {
     const r=doc.items[i]
     const keys=[...paperRow,'signal','orders','settlement']
