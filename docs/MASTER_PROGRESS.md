@@ -312,3 +312,12 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 2026-12-30 한국 시간, [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) 브랜치 `work/research-organization`에서 `699f06b` 다음으로 `d961837`을 구현했다. 기존 단일 관측은 두 번째 관측이 없어 증감을 계산할 수 없었다. 이제 **분석가 데스크 → 연구 → 15명 독립 분석 → 의견 검토 → 다음 확정봉에서 새 봉 재분석 → FLOW**에서 두 시각과 실제 변화를 대조한다. 원자료가 있는 경우에만 표를 표시한다.
 
 11시 35분과 40분 마감 봉을 새 시험 계정에 재생했다. [계산](PERFORMANCE_REPORT.md)과 [질의·반박](MEETING_ENGINE.md), [모바일 QA](MOBILE_QA.md)를 확인했다. 새로고침 후에도 이전 의견과 재검토 내역이 동일했다. 추가 비용은 0원이다. 서버 보존 기간은 그대로이며, [출시 조건](RELEASE_CHECKLIST.md) 중 장기 기억과 모든 회의 평가가 남았다. 다음 과제는 회의 당시 확인할 수 있던 역할별 예측 평가를 조회하는 것이다.
+
+## PHASE 8~9·11~13 · 지난 위원회의 담당자 예측 확인
+
+2026-12-30 한국 시간, [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 누적 브랜치 `work/research-organization`에서 `f161b9a` 다음으로 `fd68158`을 개발했다. “지난 15인 회의 #2에서 CHART 예측이 맞았어?”가 현재 CHART의 가격으로 연결되고 #999도 같은 답을 주던 문제를 재현했다. 이제 선택한 분석이 당시 보관한 회의와 평가만 읽는다.
+
+**연구 → 회의 성과 감사 → 당시 회의에 어떤 기록이 있었나요? → 당시 기록 조회 → 담당자별 예측 확인**에서 질문을 준비한다. 작성 중인 문장을 보호하고 사용자가 제출해야 저장한다. 현재 임시 보관함, 최근 12회차와 회차별 12건 한도 안에서 동작한다. 답변은 규칙 기반이다.
+
+- 기준판 `f161b9a`의 [분석 검사 730건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52665903498)과 [모의 회귀 1,381건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/52665900762)을 포함해 137개 워크플로가 통과했다. 중복 항목이 있다. 새 변경의 [독립 검증](PERFORMANCE_REPORT.md)과 구분한다.
+- [출시 기준](RELEASE_CHECKLIST.md) 13/20을 유지한다. 전체 기록의 누락 평가 추적과 기기 보관 자료의 안전한 장기 검색이 남아 있다. 공개 자료와 로컬 시험 원장만 사용했다. 추가 비용은 없다.
