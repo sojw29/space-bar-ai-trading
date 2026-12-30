@@ -670,6 +670,10 @@
           <select id="team-agent" aria-label="연구팀 질문 대상"></select>
           <label for="team-question">규칙 기반 질문 <span id="team-count"></span></label>
         </div>
+        <span id="chart-prompts" role="group" aria-label="확정봉 지표 질문 작성" hidden>
+          <input type="button" value="15분봉 RSI·ATR" aria-label="15분봉 RSI와 ATR 질문 작성">
+          <input type="button" value="1시간봉 RSI·ATR" aria-label="1시간봉 RSI와 ATR 질문 작성">
+        </span>
         <div>
           <input id="team-question" maxlength="80" pattern="[^&lt;&gt;]*" autocomplete="off" required placeholder="반대 근거와 위험은?">
           <button>질문</button>

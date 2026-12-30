@@ -109,7 +109,7 @@ class TeamAnswerTests(TestCase):
             self.assertIn(f"{expected:+.8g}%", reply["answer"])
             self.assertNotIn("400", reply["answer"].split("의견 ID")[0])
         for text in ("CHART 일봉 RSI 알려줘", "CHART 4h RSI", "CHART 4시간 RSI",
-                     "15분봉 RSI 얼마야?", "4시간봉 MACD", "CHART 지난 4시간 변화율",
+                     "15분봉 RSI(7) 얼마야?", "4시간봉 MACD", "CHART 지난 4시간 변화율",
                      "30분봉 등락률", "ETH 1시간봉 변화율", "내일 4시간봉 변화율", "1시간봉과 일봉 비교"):
             if text.startswith("CHART"):
                 self.assertEqual(route(text), dict(view="BRIEF", agent="CHART", task="ASK"))
@@ -117,8 +117,71 @@ class TeamAnswerTests(TestCase):
             self.assertIn("확인할 수 없습니다", msg)
             self.assertNotRegex(msg, r"rsi14|macd|%|20봉 평균|상승 추세")
         self.assertIn("rsi14", answer(data, "CHART", "5분봉 RSI")["answer"])
+        self.assertEqual(route("5분봉 ATR 알려줘"), dict(view="BRIEF", agent="CHART", task="ASK"))
+        self.assertIn("확인할 수 없습니다", answer(data, "CHART", "5분봉 RSI(7)")["answer"])
         self.assertIn("미완성", answer(self.data, "CHART", "4시간봉 변화율")["answer"])
         self.assertEqual(canonical(data), before)
+
+    def test_chart_recalculates_aligned_hour_and_quarter_hour_from_frozen_prices(self):
+        from agents.atlas import calculate_atr, calculate_rsi
+        bars = candles(200)
+        for i, b in enumerate(bars):
+            price = 100 + (i * 17) % 13
+            b.update(open=price, close=price + 1, high=price+2+i%5, low=price-1-i%4)
+        bars[-1].update(close=9999., high=9999.)
+        data = analysis(bars=bars)
+        before = canonical(data)
+        chart = by_name(data)["CHART"]
+        for label, size in (("15분봉", 3), ("1시간봉", 12)):
+            # Independent grouping, even when the first/last group is incomplete.
+            groups = {}
+            for bar in bars:
+                groups.setdefault(bar["timestamp_ms"] // (size*INTERVAL_MS), []).append(bar)
+            closed = [dict(high=max(b["high"] for b in g), low=min(b["low"] for b in g),
+                           close=g[-1]["close"]) for g in groups.values() if len(g)==size][-55:]
+            rsi = calculate_rsi([b["close"] for b in closed])
+            atr = calculate_atr(closed)
+            query = f"CHART {label} RSI(14)와 ATR 14 알려줘"
+            self.assertEqual(route(query), dict(view="BRIEF", agent="CHART", task="ASK"))
+            reply = answer(data, "CHART", query)
+            self.assertEqual(reply["reference"], chart["opinion_id"])
+            self.assertIn(f"RSI(14) {rsi:.8g}", reply["answer"])
+            self.assertIn(f"ATR(14) {atr:.8g} USDT", reply["answer"])
+            self.assertIn(f"{label} {len(closed)}개", reply["answer"])
+            self.assertIn("KST 마감", reply["answer"])
+            self.assertNotIn("ATR", answer(data, "CHART", f"{label} RSI 얼마야?")["answer"])
+            direct = replies(data, "CHART", "ASK", f"{label} ATR")[0]["answer"]
+            self.assertIn(f"ATR(14) {atr:.8g}", direct)
+            self.assertNotIn("RSI", direct)
+            check = replies(data, "CHART", "VERIFY", f"{label} RSI 재계산해줘")[0]["answer"]
+            self.assertIn(f"RSI(14) {rsi:.8g}", check)
+            self.assertNotIn("rsi14", check)
+        self.assertEqual(before, canonical(data))
+
+    def test_chart_requires_fifteen_closed_buckets_and_never_infers_another_interval(self):
+        for count in (14, 15):
+            bars = candles(count * 12 + 1)
+            base = (bars[0]["timestamp_ms"] // 3600000) * 3600000
+            for i, bar in enumerate(bars):
+                bar["timestamp_ms"] = base + i*INTERVAL_MS
+                bar.update(open=80, high=81, low=79, close=80)
+            bars[-1].update(high=800, close=800)
+            data = analysis(bars=bars, source="CSV", status="HISTORY")
+            text = answer(data, "CHART", "1시간봉 RSI와 ATR")["answer"]
+            self.assertIn("과거 CSV", text)
+            self.assertIn(f"1시간봉 {count}개", text)
+            if count == 15:
+                self.assertIn("RSI(14) 50", text)
+                self.assertIn("ATR(14) 2 USDT", text)
+            else:
+                self.assertIn("최소 15개", text)
+                self.assertNotRegex(text, r"RSI\(14\) \d|ATR\(14\) \d")
+        self.assertIn("최소 15개", answer(data, "CHART", "4시간봉 ATR")["answer"])
+        for text in ("최근 1시간 RSI", "ETH 15분봉 RSI", "15분봉과 1시간봉 RSI", "15분봉 RSI 7",
+                     "15분봉 RSI와 MACD", "지난주 1시간봉 ATR", "1시간봉 RSI 및 종가", "내일 1시간봉 RSI"):
+            response = answer(data, "CHART", text)["answer"]
+            self.assertIn("확인할 수 없습니다", response)
+            self.assertNotRegex(response, r"RSI\(14\) \d|ATR\(14\) \d|rsi14")
 
     def test_chart_rejects_altered_or_future_bucket_even_with_new_opinion_id(self):
         for key, delta in (("change_4h_pct", 1), ("close_4h_ms", 48*INTERVAL_MS)):
@@ -128,6 +191,8 @@ class TeamAnswerTests(TestCase):
             chart["opinion_id"] = identity({k:v for k, v in chart.items() if k != "opinion_id"})
             with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
                 answer(data, "CHART", "4시간봉 변화율")
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                answer(data, "CHART", "4시간봉 RSI")
 
     def test_counter_gaps_conditions_and_verify_select_distinct_original_fields(self):
         self.assertEqual(set(TASKS), {"ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY"})

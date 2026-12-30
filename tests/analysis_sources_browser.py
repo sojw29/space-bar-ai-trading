@@ -893,11 +893,33 @@ def exercise(browser, mobile, folder):
             assert exported["treasury"] == expected and "spread_bps" not in exported
 
             # The page was reloaded with supplementary feeds unavailable.
-            # Both consultations must cite the frozen CHART opinion.
+            # All consultations must cite the frozen CHART opinion.
             chart = next(o for o in answered["team"]["opinions"] if o["agent"] == "CHART")
             change = chart["metrics"]["change_4h_pct"]
+            prompts = q("#chart-prompts")
+            expect(prompts).to_be_hidden()
+            q("#team-question").fill("작성 중인 질문")
+            q("#team-agent").select_option("CHART")
+            expect(q("#team-question")).to_have_value("작성 중인 질문")
+            expect(prompts).to_be_hidden()
+            q("#team-question").fill("")
+            # A rising test market advances 0.10 each 5m with a high 0.02
+            # above the last close. TR includes the gap to the previous close.
+            for i, (interval, atr) in enumerate((("15분봉", "0.32"), ("1시간봉", "1.22"))):
+                expect(prompts).to_be_visible()
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                chip = prompts.locator("input").nth(i)
+                chip.tap()
+                expect(q("#team-question")).to_have_value(interval+" RSI와 ATR 알려줘")
+                expect(prompts).to_be_hidden()
+                saved = command("#team-ask button", "consult")
+                direct = saved["team"]["questions"][-1]
+                assert direct["reference"] == chart["opinion_id"] and "RSI(14) 100" in direct["answer"]
+                assert f"ATR(14) {atr} USDT" in direct["answer"] and interval in direct["answer"]
+                assert saved["team"]["review"] == reviewed["team"]["review"] and saved["paper"] == answered["paper"]
+                expect(q("#team-questions")).to_contain_text(f"ATR(14) {atr} USDT")
             for prompt, fragment in (("CHART 4시간봉 변화율 알려줘", f"시가 대비 종가 변화율은 {change:+.8g}%"),
-                                     ("CHART 일봉 RSI 알려줘", "RSI 등 기술 지표는 5분봉 기준입니다")):
+                                     ("CHART 일봉 RSI 알려줘", "기본 지표는 5분봉 기준입니다")):
                 q("#team-agent").select_option("CHART")
                 q("#team-question").fill(prompt)
                 saved = command("#team-ask button", "consult")
@@ -910,6 +932,9 @@ def exercise(browser, mobile, folder):
             team.tap()
             expect(q("#team-questions")).to_contain_text("KST 마감")
             expect(q("#team-questions")).to_contain_text(fragment)
+            for value in ("0.32", "1.22"):
+                expect(q("#team-questions")).to_contain_text(f"ATR(14) {value} USDT")
+            print("CHART frozen 15m and hourly RSI/ATR, drafts, verdict and reload OK")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("CHART closed four-hour candle and unavailable daily RSI, consultation and reload OK")
 
