@@ -170,7 +170,7 @@ def prepare(body, events, *, activity=None, scope=None):
         from agents.analysis_team_session import verify_saved
         # The authenticated journal selects the frame and the recipients.
         # The client never supplies a source or a close for this operation.
-        with activity.verifying(body, original, names) if activity else nullcontext():
+        with activity.verifying(body, original, names, scope=scope) if activity else nullcontext():
             verification = verify_saved(original, names)
     else:
         verification = dict.fromkeys(names, "NONE")

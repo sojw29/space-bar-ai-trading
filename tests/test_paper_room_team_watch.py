@@ -452,6 +452,66 @@ class TeamWatchTests(TestCase):
         self.assertFalse(desk.activity._answers)
         self.assertEqual(len(self.store.read(self.cookie, self.owner)), 1)
 
+    def test_rotating_login_hides_manual_workers_but_does_not_free_their_slot(self):
+        desk = self.scheduler.desk
+        first, later = report(candles()), report(candles(56))
+        login = dict(action="login", code=self.code)
+        for version, action in enumerate(("research", "review", "revise", "verify")):
+            data = first if version < 2 else later
+            self.now = datetime.fromisoformat(data["asof"]).timestamp()
+            _, header = self.accounts.handle(login, "", None)
+            self.cookie = header.split(";")[0]
+            body = dict(action=action, owner=self.owner, expected=version, request_id=str(version)*32)
+            if action == "verify":
+                # The active recording is now #3, the requested original is #1.
+                body.update(action="brief", task="VERIFY", agent="CHART", round_seq=1,
+                            reply_seq=0, question="첫 분석을 재계산해 줘")
+            else:
+                body.update(source="BYBIT", close_ms=data["market"]["close_ms"], agent="ALL")
+            method = ("agents.analysis_team_session.calculate" if action == "review"
+                      else "agents.analysis_peer_frame.team.isolated")
+            entered, release = Event(), Event()
+
+            def held(obs):
+                entered.set()
+                if not release.wait(10):
+                    raise TimeoutError
+                return calculate(obs)
+
+            with patch(method, held), ThreadPoolExecutor(1) as pool:
+                for rotate in (True, False):
+                    entered.clear()
+                    release.clear()
+                    baseline = self.request(200)
+                    pending = pool.submit(desk.handle, self.cookie, body, lambda: data)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        active = self.request(200)["activity"]
+                        self.assertEqual(active["action"], action)
+                        self.assertIn("RUNNING", active["roles"].values())
+                        if action == "verify":
+                            self.assertEqual(active["round_seq"], 1)
+                        if rotate:
+                            # Keep owner, version and expiry unchanged across rotation.
+                            _, renewed = self.accounts.handle(login, "", None)
+                            self.request(403)
+                            self.cookie = renewed.split(";")[0]
+                            self.assertEqual(self.request(200), baseline)
+                            with self.assertRaisesRegex(OverflowError, "RESEARCH_BUSY"):
+                                desk.handle(self.cookie, dict(body, request_id="e"*32), lambda: data)
+                            self.assertEqual(self.request(200), baseline)
+                    finally:
+                        release.set()
+                    if rotate:
+                        with self.assertRaises(PermissionError):
+                            pending.result(timeout=10)
+                        self.assertEqual(self.request(200), baseline)
+                    else:
+                        self.assertEqual(pending.result(timeout=10)["version"], version+1)
+                        self.assertNotIn("activity", self.request(200))
+        self.assertEqual([e["kind"] for e in self.store.read(self.cookie, self.owner)],
+                         ["RESEARCH", "REVIEW", "REVISE", "BRIEF"])
+
     def test_answering_starts_after_validation_and_ends_before_commit_and_retry(self):
         desk, consult, ask = self.answer_round()
         before = self.request(200)

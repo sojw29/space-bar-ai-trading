@@ -262,7 +262,7 @@ class DeskStore:
         # An old job cannot follow an owner across a logout or login change,
         # even if the account, version and expiry second are unchanged.
         scope = None
-        if body["action"] in ("watch", "brief", "consult"):
+        if body["action"] in ("watch", "brief", "consult", *RESEARCH):
             session = self.accounts.session(cookie)
             scope = digest("answering-v1:" + session)
         if body["action"] == "watch":
@@ -344,7 +344,7 @@ class DeskStore:
             elif body["action"] in risk.ACTIONS:
                 data = risk.change(body, events, report, self.accounts.clock)
             elif body["action"] in RESEARCH:
-                with self.activity.track(owner, body):
+                with self.activity.track(owner, body, scope=scope):
                     data = research(body, snapshot, events)
             elif body["action"] in RECORDED:
                 data = research(body, snapshot, events, activity=self.activity, scope=scope)

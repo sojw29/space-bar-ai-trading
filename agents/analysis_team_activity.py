@@ -7,12 +7,25 @@ No worker observations, answers, request IDs or credentials are retained.
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from threading import Lock, get_ident
 
 from agents.analysis_team_roles import ROLES
 
 
 _request = ContextVar("research_request", default=None)
+
+
+@dataclass(eq=False, repr=False)
+class _Work:
+    # Keep visibility separate from the public fields and the owner/version
+    # execution gate. A login change must neither expose nor free a manual job.
+    item: dict
+    scheduled: bool
+    scope: str | None
+
+    def snapshot(self):
+        return dict(self.item, roles=self.item["roles"].copy())
 
 
 class Activity:
@@ -42,7 +55,7 @@ class Activity:
                 if not any(counts.values()):
                     del self._answers[key]
 
-    def track(self, owner, body, *, scheduled=False):
+    def track(self, owner, body, *, scheduled=False, scope=None):
         """Bind the request locally. Admission and data checks may still fail."""
         action, source = body["action"], body["source"]
         version, close = body["expected"], body["close_ms"]
@@ -51,9 +64,9 @@ class Activity:
                 or type(close) is not int or not 0 < close < 2**53):
             raise ValueError("DESK_REQUEST_INVALID")
         item = dict(action=action, source=source, close_ms=close)
-        return self._bind((owner, version), item, scheduled)
+        return self._bind((owner, version), _Work(item, scheduled, scope))
 
-    def verifying(self, body, original, names):
+    def verifying(self, body, original, names, *, scope=None):
         """Bind a validated BRIEF to one saved round, including older meetings."""
         version, seq = body["expected"], body["round_seq"]
         if (body["action"] != "brief" or body["task"] != "VERIFY"
@@ -61,11 +74,11 @@ class Activity:
                 or not names or not set(names) <= ROLES.keys()):
             raise ValueError("DESK_REQUEST_INVALID")
         item = dict(action="verify", source=original["source"], close_ms=original["close_ms"], round_seq=seq)
-        return self._bind((body["owner"], version), item, False, frozenset(names))
+        return self._bind((body["owner"], version), _Work(item, False, scope), frozenset(names))
 
     @contextmanager
-    def _bind(self, key, item, scheduled, assigned=None):
-        token = _request.set((self, key, item, get_ident(), scheduled, assigned))
+    def _bind(self, key, work, assigned=None):
+        token = _request.set((self, key, work, get_ident(), assigned))
         try:
             yield
         finally:
@@ -73,10 +86,11 @@ class Activity:
             with self._lock:
                 # A second attempt rejected by the session's capacity gate
                 # must not erase an already running analysis.
-                if self._active.get(key) is item:
+                if self._active.get(key) is work:
                     del self._active[key]
                 # A context copied during the request cannot revive its hint.
-                item.clear()
+                work.item.clear()
+                work.scope = None
 
     def hints(self, owner, version, scope=None):
         """Copy both signals at one instant without retaining a question or reply."""
@@ -84,16 +98,21 @@ class Activity:
             return {}
         with self._lock:
             result = {}
-            item = self._active.get((owner, version))
-            if item is not None:
-                result["activity"] = dict(item, roles=item["roles"].copy())
+            work = self._active.get((owner, version))
+            if work is not None and (work.scheduled or work.scope == scope):
+                result["activity"] = work.snapshot()
             counts = self._answers.get((owner, version, scope))
             if counts:
                 result["answering"] = [name for name in ROLES if counts[name]]
             return result
 
     def snapshot(self, owner, version):
-        return self.hints(owner, version).get("activity")
+        """Internal capacity probe. Authenticated watches must use hints()."""
+        if type(version) is not int:
+            return None
+        with self._lock:
+            work = self._active.get((owner, version))
+            return work.snapshot() if work is not None else None
 
 
 def record_work(frozen, compute, names, dispatch, *, review=False):
@@ -101,7 +120,8 @@ def record_work(frozen, compute, names, dispatch, *, review=False):
     context = _request.get()
     if context is None:
         return dispatch(frozen, compute, names)
-    activity, key, item, thread, scheduled, assigned = context
+    activity, key, work, thread, assigned = context
+    item = work.item
     # Explicit rosters are not sufficient to identify a review or an assignment.
     verify = assigned is not None
     if (names is not None) != (review or verify):
@@ -111,7 +131,7 @@ def record_work(frozen, compute, names, dispatch, *, review=False):
         return dispatch(frozen, compute, names)
     # A scheduled research/review batch has just one committed journal head.
     # Replace the first phase's states together, keeping that owner/version.
-    transition = review and scheduled and item["action"] == "research"
+    transition = review and work.scheduled and item["action"] == "research"
     if not transition and (item["action"] == "review") != review:
         return dispatch(frozen, compute, names)
     if (review or verify) and (not names or len(set(names)) != len(names)
@@ -119,7 +139,7 @@ def record_work(frozen, compute, names, dispatch, *, review=False):
         raise ValueError("INVALID_ROSTER")
     with activity._lock:
         active = activity._active.get(key)
-        if active is not None and not (transition and active is item):
+        if active is not None and not (transition and active is work):
             raise OverflowError("RESEARCH_BUSY")
         if verify:
             roles = {name: "UNAVAILABLE" if name in assigned else "UNASSIGNED" for name in ROLES}
@@ -129,7 +149,7 @@ def record_work(frozen, compute, names, dispatch, *, review=False):
         if review:
             item["action"] = "review"
         item["roles"] = roles
-        activity._active[key] = item
+        activity._active[key] = work
 
     # ThreadPoolExecutor does not have to propagate the request context.
     # The calculator receives the original observation and no extra inputs.
