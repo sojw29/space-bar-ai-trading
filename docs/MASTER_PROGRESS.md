@@ -292,3 +292,11 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 **분석가 데스크 → 연구 → 회의 성과 감사 → 15인 종료 회의 → 회의 결과 JSON 저장**에서 만료 전에 직접 저장한다. 열람기는 개인 프리뷰 `/reader`에서 열거나 PC용 HTML로 받을 수 있다. 7일 보존 기한, 접근 제어, 7인 분석 경로와 모의 원장은 변경하지 않았다. 계정이 삭제되면 서버는 기록을 복원할 수 없다.
 
 [가격과 표결 대조](PERFORMANCE_REPORT.md), [만료·브라우저 시험](MOBILE_QA.md), [검증 결과와 남은 조건](RELEASE_CHECKLIST.md)을 함께 확인한다. 다음 과제는 계정 간 자료가 섞이거나 미래 정보가 유입되지 않는 장기 기억 활용과 전략의 별도 표본 검증이다. 추가 결제 0원. 실주문·외부 배포·main 병합 없음.
+
+## PHASE 3~5·8·11~13 · FLOW의 공개 호가 · 2026-12-30 KST
+
+[Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) 누적 브랜치 `work/research-organization`에서 `18d24a0` 다음 코드 `9c54149`를 검사했다. 기존 7인 시세·분석과 15인 최초 의견의 경계를 유지했다. **분석가 데스크 → 연구 → 새 회의 → FLOW**에서만 수신한 호가를 열 수 있다. 이전 회차에 호가를 소급하지 않는다.
+
+- 10시 45분 KST에 마감한 공개 BTCUSDT 5분봉 200개와 직전 봉의 일반 체결 109건, 마감 37.321초 후 호가를 함께 고정했다. [독립 검산](PERFORMANCE_REPORT.md)과 [모바일 검증](MOBILE_QA.md)을 참조한다.
+- [15인 역할표](AGENT_CAPABILITIES.md)에서 FLOW의 원자료만 확대했다. 타 종목 질문에 BTC 수치가 연결되는 문제와 호가 수신 후 체결 근거가 밀리는 문제를 바로잡았다. [회의](MEETING_ENGINE.md)와 [결론](DECISION_ENGINE.md), [위험](RISK_MANAGEMENT.md)과 [모의 원장](PAPER_TRADING.md)을 각각 대조했다.
+- [출시 점검](RELEASE_CHECKLIST.md)은 13/20이다. 단일 관측으로 지속적인 수급이나 주문 가능 가격을 추정하지 않는다. 다음 범위는 독립 자료의 관측 시각 검증과 장기 기억·전략 복구다. 추가 비용은 0원이다.
