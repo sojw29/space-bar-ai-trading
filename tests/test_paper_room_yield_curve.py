@@ -149,10 +149,18 @@ class YieldRound(TestCase):
         self.view["sources"]["macro"] = rates(matched(), CLOSE+6000)
         data, row = self.start()
         self.assertEqual(row["metrics"]["spread_bps"], 8.)
-        for q in ("한국 국채 10년 금리", "미국 국채 12년물", "30년 국채 수익률", "어제 미국 국채 수익률"):
+        for q in ("한국 국채 10년 금리", "미국 국채 12년물", "30년 국채 수익률", "어제 미국 국채 수익률",
+                  "미국 30년물 금리는?", "독일 10년물 금리", "오늘 미 재무부 금리", "회사채 2년물 금리"):
             reply = answer(data, "NOVA", q)["answer"]
             self.assertNotIn("4.85%", reply)
+            self.assertNotIn("+8bp", reply)
             self.assertIn("확인할 수 없습니다", reply)
+        for q in ("미국 재무부 2년물과 10년물 금리 차이는?", "미국 10년물 금리 알려줘",
+                  "10년물 금리는?", "미국 국채 10년물과 2년물 금리차이가 몇 bp야?", "UST 2Y 10Y"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="NOVA", task="ASK"))
+            reply = answer(data, "NOVA", q)["answer"]
+            self.assertNotIn("+8bp", reply)
+            self.assertIn("+22bp", reply)
         fed = answer(data, "NOVA", "SOFR 금리")["answer"]
         self.assertIn("+8bp", fed)
         self.assertNotIn("+22bp", fed)
