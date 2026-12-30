@@ -45,27 +45,29 @@ def _position(s, policy, close):
 
 
 def _performance(topics, events, close):
-    """Attribute evaluated windows and net round trips to their actual end times."""
+    """Limit knowledge to before the close, then group by the actual end time."""
     if not _PERIODS.keys() & set(topics):
         return []
     # Personal replay already checked these receipts. Its display list only
     # retains the latest 30 closes, so do not aggregate the display projection.
+    # Match the agenda's cutoff without hiding later orders, risk changes
+    # or invalid audit receipts from the normal live checks.
     outcomes = [e["data"]["outcome"] for e in events
-                if e["kind"] == "PAPER_SYNC" and e["data"]["outcome"]]
-    records = recorded(events)
+                if e["kind"] == "PAPER_SYNC" and e["created_ms"] < close and e["data"]["outcome"]]
+    records = [r for r in recorded(events) if r["recorded_ms"] < close]
     local = _kst(close)
     midnight = local.replace(hour=0, minute=0)
     month = midnight.replace(day=1)
     periods = {"evening": (midnight, local),
                "weekly": (midnight - timedelta(days=midnight.weekday()), local),
-               "monthly": ((month - timedelta(days=1)).replace(day=1), month - timedelta(milliseconds=1))}
-    lines = []
+               "monthly": ((month - timedelta(days=1)).replace(day=1), month)}
+    lines = ["성과는 기준봉 마감 전에 저장된 기록만 평가 종료·청산 시각별로 집계합니다."]
     for key, label in _PERIODS.items():
         if key not in topics:
             continue
         start, end = periods[key]
-        totals = statistics(r for r in records if start <= _kst(r["end_ms"]) <= end)
-        net = [o["net"] for o in outcomes if start <= _kst(o["closed_ms"]) <= end]
+        totals = statistics(r for r in records if start <= _kst(r["end_ms"]) < end)
+        net = [o["net"] for o in outcomes if start <= _kst(o["closed_ms"]) < end]
         if not totals["windows"]:
             score = "평가 기록 없음"
         else:

@@ -12,7 +12,7 @@ from agents.analysis_schedule_reports import prepare
 from agents.analysis_schedule_timing import DEFAULTS, due
 from agents.analysis_team import calculate, first_round
 from agents.analysis_team_scene import scene
-from agents.analysis_team_session import research, summary
+from agents.analysis_team_session import project_agenda, research, summary
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 if __package__:
     from .test_paper_room import candles
@@ -211,6 +211,58 @@ class ReportTests(unittest.TestCase):
         receipt["records"][0]["digest"] = "invalid"
         with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
             prepare(config, due(config, close), now, events, _now(now))
+
+    def test_report_and_agenda_use_only_assessments_saved_before_the_close(self):
+        # The window ended on Saturday at 23:55. Its assessment arrives
+        # either side of Sunday's 00:10 report, after the month changed.
+        close = int(datetime.fromisoformat("2026-03-01T00:10:00+09:00").timestamp()*1000)
+        bars = candles(76)
+        for i, bar in enumerate(bars):
+            bar["timestamp_ms"] = close - (75-i)*I
+        initial = report(bars[:65])
+        prior = []
+        _append(prior, prepare(DEFAULTS, ["interval"], initial, prior, _now(initial))[2], initial)
+        for offset in (-1, 0, 1):
+            with self.subTest(offset=offset):
+                events = prior.copy()
+                stamp = close+offset
+                source = report(bars[:74 if offset < 0 else 75])
+                source["asof"] = datetime.fromtimestamp(stamp/1000, timezone.utc).isoformat()
+                source["observations"]["bybit"]["checked"] = source["asof"]
+                receipt = audit.prepare(events, source, stamp)
+                events.append(dict(seq=4, kind="AUDIT", data=receipt, created_ms=stamp))
+                for n, clock in ((75, "00:10"), (76, "00:15")):
+                    data = report(bars[:n])
+                    config = dict(DEFAULTS, weekly=clock, monthly=clock)
+                    topics = due(config, data["market"]["close_ms"])
+                    _, text, batch = prepare(config, topics, data, events, _now(data))
+                    self.assertIn("기준봉 마감 전", text)
+                    self.assertIn("평가 종료·청산 시각", text)
+                    _append(events, batch, data)
+                    sections = project_agenda(events, summary(events))["agenda"]
+                    self.assertEqual([s["purpose"] for s in sections], ["WEEKLY", "MONTHLY"])
+                    known = stamp < data["market"]["close_ms"]
+                    for label, section in zip(("이번 주", "지난달"), sections):
+                        score = "평가 1구간" if known else "평가 기록 없음"
+                        self.assertIn(f"{label} · {score}", text)
+                        self.assertIn(f"평가 {int(known)}구간", section["lines"][1])
+                        self.assertEqual("마지막 평가 #4" in " ".join(section["lines"]), known)
+
+    def test_late_sync_updates_exposure_now_but_closed_profit_only_next_report(self):
+        events = _pending()
+        _order(events, 57, "paper_sync")
+        _order(events, 57, "paper_sell")
+        # The sale filled on candle 59, but it was only recorded at 60.
+        _order(events, 60, "paper_sync")
+        trip, = Personal(events).closed
+        self.assertLess(trip["closed_ms"], events[-1]["data"]["close_ms"])
+        for n, expected in ((60, "청산 0건"), (61, f'청산 1건 {trip["net"]:+.2f} USDT')):
+            data = report(candles(n))
+            topics, text, batch = prepare(DEFAULTS, ["evening", "positions"], data, events, _now(data))
+            self.assertEqual(topics, ["evening"])
+            self.assertIn(expected, text)
+            self.assertNotIn("매도 대기", text)
+            _append(events, batch, data)
 
     def test_no_scheduled_action_on_invalid_or_future_market(self):
         data = report(candles(60))
