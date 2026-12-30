@@ -10,6 +10,7 @@ from typing import Protocol
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_meeting_purposes import invitation
+from agents.analysis_paper_period import requested_period, scoped as period_scope
 from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, paper_submission, personal_fill,
                                          meeting_query, seven_query, source_question)
 from agents.analysis_team_roles import ROLES
@@ -132,7 +133,7 @@ def route(question, *, provider: TopicClassifier | None = None):
     lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
-    if paper_submission(q) is not None:
+    if paper_submission(q) is not None or requested_period(q):
         return _brief("MEMORY", "ASK")
     past = direction.query(q, route=True)
     if past is not None:
@@ -159,6 +160,10 @@ def route(question, *, provider: TopicClassifier | None = None):
     agent = name or _topic(text, _TEAM) or peer or earlier or (series and series[0]) or _topic(text, _TOPICS)
     if agent:
         return _brief(agent, _topic(text, _TASKS) or "ASK")
+    if period_scope(text):
+        # Keep ambiguous financial periods local. A topic adapter must not
+        # reinterpret a multi-period comparison as a supported private lookup.
+        return dict(view="CHOOSE")
     if provider is not None:
         try:
             selected = provider.classify(question)

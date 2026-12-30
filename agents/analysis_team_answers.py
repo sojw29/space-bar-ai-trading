@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
+from agents import analysis_paper_period as periods
 from agents.analysis_meeting_purposes import requested
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round, check_confirmed_prints
@@ -839,6 +840,15 @@ def _reply(data, row, task, text, review, parent, request, history):
     agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
+    if (task == "ASK" and name == "MEMORY" and request is None and periods.scoped(text)
+            and not meeting_query(text) and not seven_query(text)):
+        # Exact period questions were handled before per-role replies. A
+        # generic summary here can quote an unrelated latest order or P&L.
+        parts.extend(_question_scope(agent, text))
+        parts.append("요청한 기간의 손익을 확인할 수 없습니다. 오늘, 어제, 이번 주, 지난주, 이번 달, 지난달 중 "
+                     "한 기간을 골라 ‘지난달 개인 모의 손익’처럼 질문하세요.")
+        return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                    answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "MEMORY" and entries.query(text):
         entry = row["metrics"].get("entry_last")
         if row["status"] == "ERROR":
@@ -931,8 +941,10 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     text = re.sub(r"(?<!\d) | (?!\d)", "", " ".join(question.casefold().split()))
     rows = _opinions(data, review)
     targets = [agent] if agent in ROLES else CHANNELS[agent]["members"]
-    if task == "ASK" and _cycle_question(text):
-        message = _cycle_answer(data, agent, question, history)
+    period = periods.requested_period(question) if task == "ASK" else None
+    if task == "ASK" and (period or _cycle_question(text)):
+        message = (periods.answer(period, agent, data, history) if period
+                   else _cycle_answer(data, agent, question, history))
         return [dict(agent=name, status=rows[name]["status"], reference=rows[name]["opinion_id"],
                      answer=_bounded([f"{name} 규칙 기반 답변 ·", message], rows[name]["opinion_id"]))
                 for name in targets]

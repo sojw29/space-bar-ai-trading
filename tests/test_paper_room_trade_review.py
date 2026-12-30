@@ -563,6 +563,111 @@ class SubmissionAnswerTests(TestCase):
         t.append("BRIEF", old)
         self.assertEqual(summary(t.events)["items"][-1]["replies"], old["replies"])
 
+    def test_period_loss_all_costs_and_direct_only(self):
+        t = self.t
+        price = t.bars[56]["close"]
+        t.bars[58].update(low=price, close=price+.10)
+        t.submit()  # An untraded sibling on the same candle.
+        t.buy()
+        t.exit()
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+        row, = t.items()
+        self.assertLess(row["net"], 0)
+        self.assertGreater(row["gross"], 0)
+        q = "이번 달 손실 원인을 분석해줘."
+        message = self.ask(q)
+        for text in ("전량 청산 1건 중 손실 1건", "비용 반영 후 손실 전환 1건", "비용 전부터 손실 0건",
+                     "7인 제출 #2 · 청산 기록 #6", f'실현 순손익 {row["net"]:+.9g} USDT',
+                     f'수수료 {row["fees"]:.9g}', f'스프레드 {row["spread"]:.9g}', f'슬리피지 {row["slippage"]:.9g}'):
+            self.assertIn(text, message)
+        self.assertNotRegex(message, "평가 #|%|PRIVATE_|주문 승인")
+        for query in (q, "이번 달 청산 수수료는?", "MEMORY에게 이번달 개인 모의 순손익 알려줘"):
+            self.assertEqual(route(query), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(self.ask(query), message)
+        for agent in ("MEMORY", "AUDITOR", "ORG"):
+            request = dict(agent=agent, task="ASK", question=q, round_seq=len(t.events), reply_seq=0)
+            replies = brief(request, t.events)["replies"]
+            if agent == "MEMORY":
+                self.assertEqual(replies[0]["answer"], message)
+            else:
+                for result in replies:
+                    self.assertNotRegex(result["answer"], "USDT|제출 #|청산 기록")
+                    self.assertIn("MEMORY에게", result["answer"])
+        self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", q)["answer"])
+        self.assertEqual(canonical(t.events), before)
+        t.events[5]["data"]["outcome"]["fees"] += 1
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            self.ask(q)
+
+    def test_market_spread_is_not_a_private_cost_without_explicit_paper_scope(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        for q in ("오늘 스프레드 알려줘", "어제 스프레드", "지난달 스프레드는?"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="FLOW", task="ASK"))
+            reply = self.ask(q, "FLOW")
+            self.assertIn("스프레드", reply)
+            self.assertNotRegex(reply, "MEMORY에게|순손익|청산 기록")
+            self.assertNotRegex(self.ask(q), "USDT|매수 #|청산 기록")
+        for q in ("오늘 모의 스프레드", "오늘 청산 스프레드는?", "오늘 개인 거래 스프레드 알려줘"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertIn("청산 기록 #5", self.ask(q))
+        self.assertEqual(route("오늘 국채 수익률"), dict(view="BRIEF", agent="NOVA", task="ASK"))
+        self.assertEqual(route("지난달 강제 청산 통계"), dict(view="BRIEF", agent="FLOW", task="ASK"))
+
+    def test_period_never_substitutes_a_recent_settlement_for_an_unrequested_date(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        for q in ("지난달 청산", "지난 달 청산 원인?", "지난달 수익", "지난달 모의 청산 내역"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            reply = self.ask(q)
+            self.assertIn("지난달 ·", reply)
+            self.assertIn("이 기간에 확인된 개인 모의 전량 청산이 없습니다", reply)
+            self.assertNotRegex(reply, "USDT|매수 #|청산 기록")
+        for q in ("올해 손실", "이번 달과 지난달 비용 비교", "지난주 비용 알려줄래?",
+                  "지난달 매도 수익은?", "작년 순손익", "2024년 1월 청산", "지난주 모의 매수 비용"):
+            self.assertNotRegex(self.ask(q), "USDT|매수 #|청산 기록|최근 개인 모의", q)
+        with patch("agents.analysis_team_instructions.TopicClassifier") as provider:
+            self.assertEqual(route("지난달과 이번 달 비용 비교", provider=provider), dict(view="CHOOSE"))
+            provider.classify.assert_not_called()
+        for q, label in (("지난주 손익", "지난주"), ("이번주 손실", "이번 주"), ("이번달 청산", "이번 달")):
+            self.assertIn(label + " ·", self.ask(q))
+        self.assertIn("청산 기록 #5", self.ask("오늘 청산"))
+
+    def test_period_uses_kst_final_fill_not_receipt_or_submission(self):
+        for stamp, yes, no, span in (
+                ("2024-02-29T23:55:00+09:00", "지난달", "이번달", "2024-02-01부터 2024-03-01"),
+                ("2025-01-01T00:00:00+09:00", "이번달", "지난달", "2025-01-01부터 2025-01-01"),
+                ("2026-03-01T23:55:00+09:00", "지난주", "이번주", "2026-02-23부터 2026-03-02"),
+                ("2026-03-02T00:00:00+09:00", "오늘", "어제", "2026-03-02부터 2026-03-02")):
+            with self.subTest(stamp=stamp):
+                t = self.t = _Tape()
+                offset = int(datetime.fromisoformat(stamp).timestamp()*1000) - t.bars[58]["timestamp_ms"] - I
+                for bar in t.bars:
+                    bar["timestamp_ms"] += offset
+                t.at(55)
+                t.buy()
+                t.at(57)
+                t.command("paper_sync")
+                t.command("paper_sell")
+                t.at(60)
+                t.command("paper_sync")  # One close late, possibly in a different KST period.
+                t.at(65)
+                _append(t.events, t.market, "research")
+                included = self.ask(yes + " 모의 손익")
+                self.assertIn(span, included)
+                self.assertIn("청산 기록 #5", included)
+                self.assertNotIn("USDT", self.ask(no + " 모의 손익"))
+                self.assertNotIn("USDT", self.ask(yes + "과 " + no + " 개인 손실 비교"))
+
     def test_exclude_same_millisecond_settlement_and_later_records_on_reask(self):
         t = self.t
         t.buy()
@@ -578,6 +683,8 @@ class SubmissionAnswerTests(TestCase):
         _append(t.events, t.market, "research")
         question = "제출 #1 청산손익은?"
         old = self.ask(question)
+        old_period = self.ask("이번 주 개인 모의 손익")
+        self.assertNotIn("USDT", old_period)
         self.assertIn("매도 진행 중", old)
         self.assertNotIn("청산 기록", old)
         sale = "7인 제출 #1 매도 체결량"
@@ -588,6 +695,10 @@ class SubmissionAnswerTests(TestCase):
         t.at(60)
         _append(t.events, t.market, "research")
         self.assertIn("전량 청산 기록 #5", self.ask(question))
+        self.assertIn("청산 기록 #5", self.ask("이번 주 개인 모의 손익"))
+        prior = brief(dict(agent="MEMORY", task="ASK", question="이번 주 개인 모의 손익",
+                           round_seq=6, reply_seq=0), t.events)
+        self.assertEqual(prior["replies"][0]["answer"], old_period)
         self.assertIn("전량 체결", self.ask(sale))
         self.assertIn("잔량 0 BTC", self.ask(sale))
         earlier = brief(dict(agent="MEMORY", task="ASK", question=sale, round_seq=6, reply_seq=0), t.events)
@@ -610,6 +721,7 @@ class SubmissionAnswerTests(TestCase):
                     t.command("paper_cancel")
                 t.at(60)
                 _append(t.events, t.market, "research")
+                self.assertNotIn("USDT", self.ask("오늘 개인 모의 손익"))
                 reply = self.ask("7인 제출 #1 모의 손익")
                 self.assertIn(status, reply)
                 self.assertNotRegex(reply, "전량 청산 기록|비용 전|평가 #")
@@ -829,6 +941,7 @@ class SubmissionAnswerTests(TestCase):
         _append(t.events, t.market, "research")
         frozen = t.events[-1]["data"]
         memory = frozen["frame"]["inputs"]["memory"]
+        self.assertNotIn("USDT", self.ask("이번 달 개인 모의 손익"))
         self.assertEqual(len(memory), 100)
         self.assertTrue(any(r.get("subject_seq") == 1 for r in memory))
         self.assertFalse(any(r["seq"] == 1 for r in memory))

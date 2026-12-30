@@ -1,0 +1,110 @@
+"""Period-specific MEMORY answers using only the selected round's private evidence."""
+from datetime import timedelta
+from math import fsum
+import re
+
+from agents.analysis_entry_memory import flat_before_cost
+from agents.analysis_schedule_timing import _kst
+
+_REQUEST = re.compile(
+    r"(?:memory(?:에게|한테)?)?(오늘|어제|이번주|지난주|이번달|지난달)(?:의)?"
+    r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:전량)?"
+    r"(?:청산(?:원인|이유|내역)?|(?:청산|실현)?(?:순손익|손익|수익|손실(?:원인|이유|내역)?|비용|수수료|슬리피지|스프레드))"
+    r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
+)
+_PERIOD = re.compile(r"오늘|어제|그제|그저께|내일|올해|작년|내년|지난해|(?:이번|지난|다음)(?:주(?!문)|달|분기)|"
+                     r"\d+(?:년(?!물)|개월|월|주|일|시간)")
+_FINANCIAL = re.compile(r"청산|손실|손익|수익|비용|수수료|슬리피지|스프레드")
+
+
+def requested_period(question):
+    """One KST period, no position identifier, other asset, or trading instruction."""
+    text = "".join(question.casefold().split())
+    # An unqualified spread belongs to FLOW's book, not the owner's fills.
+    if "스프레드" in text and not re.search("개인|모의|매매|거래|원장|청산|실현", text):
+        return None
+    match = _REQUEST.fullmatch(text)
+    return match[1] if match else None
+
+
+def scoped(text):
+    """Detect a requested time span defensively. Never grant access from a partial match."""
+    return bool(_PERIOD.search(text) and _FINANCIAL.search(text))
+
+
+def _bounds(period, cutoff):
+    now = _kst(cutoff)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    monday = day - timedelta(days=day.weekday())
+    month = day.replace(day=1)
+    return {
+        "오늘": (day, now),
+        "어제": (day - timedelta(days=1), day),
+        "이번주": (monday, now),
+        "지난주": (monday - timedelta(days=7), monday),
+        "이번달": (month, now),
+        "지난달": ((month - timedelta(days=1)).replace(day=1), month),
+    }[period]
+
+
+def _describe(rows):
+    if not rows:
+        return "이 기간에 확인된 개인 모의 전량 청산이 없습니다. 미체결·보유·부분 매도는 제외합니다."
+    losses = [r for r in rows if r["net"] < 0]
+    price = sum(r["gross"] < 0 and not flat_before_cost(r) for r in losses)
+
+    def total(field):
+        return fsum(r[field] for r in rows)
+
+    details = (f'개인 모의 전량 청산 {len(rows)}건 중 손실 {len(losses)}건. '
+               f'비용 전 {total("gross"):+.9g} USDT · 실현 순손익 {total("net"):+.9g} USDT. '
+               f'수수료 {total("fees"):.9g} · 스프레드 {total("spread"):.9g} · '
+               f'슬리피지 {total("slippage"):.9g} USDT. ')
+    if losses:
+        cited = min(losses, key=lambda r: (r["net"], r["sync_seq"]))
+        details += (f'비용 전부터 손실 {price}건 · 비용 반영 후 손실 전환 {len(losses)-price}건. '
+                    '최대 손실은 ')
+    else:
+        cited = max(rows, key=lambda r: (r["closed_ms"], r["sync_seq"]))
+        details += "최근 청산은 "
+    details += (f'7인 제출 #{cited["submission"]} · 청산 기록 #{cited["sync_seq"]} '
+                f'({_kst(cited["closed_ms"]):%Y-%m-%d %H:%M} KST) · {cited["net"]:+.9g} USDT. ')
+    return details + "미체결·보유·부분 매도는 제외합니다."
+
+
+def answer(period, agent, data, history):
+    """Do not promote the full journal into the agent's bounded memory.
+
+    Confirm membership and the settlement replay independently. An evicted
+    submission, even with a surviving price audit, cannot supply private P&L.
+    """
+    from agents.analysis_committee_archive import recall
+    from agents.analysis_submission_memory import _scope
+    from agents.analysis_trade_review import review
+
+    if agent != "MEMORY":
+        return "개인 모의 기간별 손익은 MEMORY에게 직접 질문하세요."
+    unavailable = "이 회차에 연결된 기록으로는 기간 전체를 확인할 수 없습니다. 연구 탭의 7인 제출 결과 비교를 확인하세요."
+    if history is None:
+        return unavailable
+    try:
+        seq, events = history.round_seq, history.events
+        memory, indexed = _scope(events, seq, data)
+        if not memory:
+            return unavailable
+        proof = recall(events[:seq], events[seq-1]["created_ms"], seq)
+        cutoff = proof["cutoff_ms"]
+        start, end = _bounds(period, cutoff)
+        # The final fill determines the reporting period. The journal write
+        # determines when the round can know it. Neither uses the ask time.
+        rows = [r for r in review(list(indexed.values()), cutoff-1)["items"]
+                if start <= _kst(r["closed_ms"]) < end]
+        retained = {r["seq"]: r["outcome"]["sync_seq"] for r in memory
+                    if r["kind"] == "SUBMIT" and "outcome" in r}
+        if any(retained.get(r["submission"]) != r["sync_seq"] for r in rows):
+            return unavailable
+        label = period[:2] + " " + period[2:] if period.startswith("이번") else period
+        return (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+                f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 청산 기준. ' + _describe(rows))
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, OSError):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
