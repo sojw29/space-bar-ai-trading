@@ -40,11 +40,12 @@ function add(parent,kind,text='') {
 }
 // The same scheduled batch may grade earlier opinions. Only the REVIEW's
 // own later receipt in this authenticated audit snapshot grades this meeting.
-function assessment(h,journal) {
-  const rows=journal.audit?.items
+function assessment(h,journal,full) {
+  const rows=(full || journal.audit)?.items
   // desk.validAudit checks individual prices and score calculations. Match
   // only adjacent subjects in the newest-first projection, never by time alone.
-  if (journal.audit_error || !Array.isArray(rows) || rows.length>30 ||
+  if (journal.audit_error || !Array.isArray(rows) ||
+      (full?rows.length!==journal.audit.total:rows.length>30) ||
       !rows.every((r,i)=>seq(r?.seq) && r.seq<=journal.version && (!i || r.seq<rows[i-1].seq) &&
         r.seq!==h.review_seq+1 && r.seq!==h.audit_seq)) return null
   const i=rows.findIndex(r=>r.seq===h.review_seq)
@@ -68,7 +69,7 @@ function assessment(h,journal) {
   }
   return review
 }
-function records(li,h,journal) {
+function records(li,h,journal,full,inspect) {
   if (h.state!=='DONE' || !count(journal.version)) return
   const graded=seq(h.audit_seq) && h.audit_seq<=journal.version
   const hint='회의 성과 감사 → 전체 감사 조회에서 확인하세요.'
@@ -84,12 +85,13 @@ function records(li,h,journal) {
   if (linked) ids.push('회의 #'+h.review_seq)
   if (analysis && graded && h.audit_seq===h.seq+3) ids.push('이전 의견 평가 #'+h.audit_seq)
   if (ids.length) add(li,'div',ids.join(' · ')).className='schedule-records'
-  const review=linked && assessment(h,journal)
+  const review=linked && assessment(h,journal,full)
   const line=add(li,'div')
   line.className='schedule-assessment'
   if (!review) {
     line.textContent='이번 회의 평가 확인 불가'
-    add(li,'small','최근 감사 30건에서 대조하지 못했습니다. '+hint)
+    add(li,'small',full?'전체 감사의 분석과 회의가 일치하지 않습니다. 개인 기록을 새로고침하세요.':
+      '최근 감사 30건에서 대조하지 못했습니다. '+hint)
   } else if (review.status==='SCORED') {
     line.textContent='이번 회의 평가 #'+review.audit_seq+' · BTC 6봉 '
     const move=(review.change_pct>=0?'+':'')+review.change_pct.toFixed(4)+'%'
@@ -99,8 +101,20 @@ function records(li,h,journal) {
     line.textContent=review.status==='READY'?'이번 회의 평가 시점 도달':'이번 회의 평가 대기'
     add(li,'small',stamp(review.end_ms)+' 평가 구간 종료')
   }
+  if (full && review) add(li,'small','전체 감사 기록과 대조함')
+  // A missing partner beyond the 30-row projection can only be
+  // resolved by explicitly reading the authenticated complete history.
+  const recent=journal.audit
+  if (linked && inspect && (review || (!full && !journal.audit_error && recent?.total>30 &&
+      h.seq<recent.items.at(-1)?.seq))) {
+    const see=add(li,'button','회의 #'+h.review_seq+' 평가 기록 열기')
+    see.type='button'
+    see.onclick=event=>{
+      if (event.isTrusted && see.isConnected) inspect(h)
+    }
+  }
 }
-export function createSchedule({submit,refresh}) {
+export function createSchedule({submit,refresh,inspect}) {
   const panel=document.getElementById('team-schedule')
   const $=key=>document.getElementById('schedule-'+key)
   let latest, owner, base, busy, feedback='', success=false
@@ -180,6 +194,24 @@ export function createSchedule({submit,refresh}) {
     $('conflict').hidden=$('pause').hidden=true
     $('save').textContent='예약 시작'
   }
+  // Only the schedule projection is redrawn. Never reset an unsaved
+  // draft when the verified full audit is opened, withdrawn or refreshed.
+  function historyRows(journal,full=null) {
+    if (!latest || journal?.schedule!==latest || journal.owner!==owner) return
+    const s=latest
+    const history=$('history')
+    history.replaceChildren()
+    if (!s.history.length) add(history,'li','아직 실행 기록이 없습니다.')
+    for (const h of s.history) {
+      const li=add(history,'li')
+      li.dataset.state=h.state
+      add(li,'b',states[h.state]+' · '+h.attempts+'회 시도')
+      records(li,h,journal,full,inspect)
+      add(li,'small',stamp(h.close_ms)+' 마감')
+      if (h.topics.length) add(li,'div',h.topics.map(k=>labels[k]).join(' / '))
+      if (h.message) add(li,'small',h.message)
+    }
+  }
   function show(journal,locked,current) {
     const s=journal?.schedule
     if (!valid(s)) return clear()
@@ -198,18 +230,7 @@ export function createSchedule({submit,refresh}) {
         s.status==='ACTIVE'?'로그인 만료 전 남은 일정 없음':s.status==='REAUTHORIZE'?
           '이전 세션 종료 · 예약 재개가 필요합니다.':!s.available?'자동 회의 서버를 사용할 수 없습니다.':'다음 일정 없음'
       $('expiry').textContent='로그인 만료 · '+stamp(s.expires_ms)
-      const history=$('history')
-      history.replaceChildren()
-      if (!s.history.length) add(history,'li','아직 실행 기록이 없습니다.')
-      for (const h of s.history) {
-        const li=add(history,'li')
-        li.dataset.state=h.state
-        add(li,'b',states[h.state]+' · '+h.attempts+'회 시도')
-        records(li,h,journal)
-        add(li,'small',stamp(h.close_ms)+' 마감')
-        if (h.topics.length) add(li,'div',h.topics.map(k=>labels[k]).join(' / '))
-        if (h.message) add(li,'small',h.message)
-      }
+      historyRows(journal)
     }
     $('condition').textContent=!s.available?'서버에서 자동 회의를 켜야 예약할 수 있습니다.':
       '5분봉 마감 30초 후 일정 확인'+(current?'':' · Bybit 최신 시세 확인 필요')
@@ -249,5 +270,5 @@ export function createSchedule({submit,refresh}) {
   $('refresh').onclick=refresh
   $('reset').onclick=()=>{reset();controls()}
   $('keep').onclick=()=>{base=latest;edit()}
-  return {show,clear,request,saved,notice}
+  return {show,clear,request,saved,notice,historyRows,assessment}
 }

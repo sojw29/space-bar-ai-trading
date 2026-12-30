@@ -1096,7 +1096,7 @@ export function createDesk({time,decision,refresh}) {
       max:percent(max),inputMode:'decimal',required:true})
   }
   let data, health, journal, op, expiry, tab, message='', access='', rendered
-  const schedule=createSchedule({submit:enabled=>send('schedule',null,enabled),refresh:()=>send('view')})
+  const schedule=createSchedule({inspect:openScheduled,submit:enabled=>send('schedule',null,enabled),refresh:()=>send('view')})
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
   const study=()=>journal?.team
@@ -1543,6 +1543,7 @@ export function createDesk({time,decision,refresh}) {
     showPage(page)
   }
   function historyNotice(message='',retry=false) {
+    if (fullAudit) schedule.historyRows(journal)
     fullAudit=null
     checkNotice()
     page=0
@@ -1585,9 +1586,30 @@ export function createDesk({time,decision,refresh}) {
     $('history-nav').hidden=pages<2
     auditItems(rows.slice(start,start+pageSize),historyItems)
   }
+  async function openScheduled(entry) {
+    const current=journal
+    if (archiveTask || !current?.schedule?.history.includes(entry) || auditPanel.hidden) return
+    auditPanel.open=true
+    archiveControls()
+    if (!archiveAllowed() || historyButton.disabled) return
+    $('history-status').scrollIntoView({block:'center'})
+    await readReport(historyButton)
+    if (current!==journal || !archiveAllowed() || archiveTask || !fullAudit) return
+    const review=schedule.assessment(entry,current,fullAudit.audit)
+    if (!review) {
+      historyNotice('예약 기록과 전체 감사의 분석·검토 번호 또는 시세가 일치하지 않습니다.',true)
+      return
+    }
+    showPage(Math.floor(fullAudit.audit.items.indexOf(review)/pageSize))
+    const detail=historyItems.querySelector('details[data-seq="'+review.seq+'"]')
+    detail.open=true
+    detail.querySelector('summary').focus({preventScroll:true})
+    detail.scrollIntoView({block:'start'})
+  }
   function showHistory(doc,download,version,index,choices) {
     if (!doc.audit.total) return historyNotice('감사 기록이 없습니다.')
     fullAudit=doc
+    schedule.historyRows(journal,doc.audit)
     if (choices) historyFilters.forEach(([control],i)=>{control.value=choices[i]})
     summarizeHistory(doc.audit.items)
     showPage(index,download)

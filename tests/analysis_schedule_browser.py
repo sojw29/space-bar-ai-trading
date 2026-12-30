@@ -335,6 +335,109 @@ def exercise(browser, mobile, folder, capture=None):
                 assert not errors and set(requests) <= {"schedule", "watch", "view"}, (errors, requests)
                 print("WebKit 320" if mobile else "Chromium 1320",
                       "KST / no tab / 15 / pause / conflict / reload / audit-only +7 / opt-out / offline")
+
+                # #6 is the oldest visible subject, but its paired analysis #5
+                # falls just outside the recent 30. Do not infer the result from
+                # a matching timestamp or the receipt printed for meeting #9.
+                session, = [c for c in context.cookies(base) if c["name"] == accounts.name]
+                cookie = accounts.name + "=" + session["value"]
+                page.close()
+                store, snapshot = workspace.scheduler.desk, app.report()
+                version = mixed["version"]
+                for _ in range(27):
+                    for action in ("convene", "submit"):
+                        body = dict(action=action, owner=mixed["owner"], expected=version,
+                                    request_id=f"{version+1:032x}", agent="ALL", source="BYBIT",
+                                    close_ms=snapshot["market"]["close_ms"])
+                        extended = store.handle(cookie, body, lambda: snapshot)
+                        version = extended["version"]
+                recent = extended["audit"]
+                assert (version, recent["total"], recent["scored"], recent["pending"]) == (65, 33, 4, 29)
+                assert len(recent["items"]) == 30 and recent["items"][-3:] == [subjects[n] for n in (9, 8, 6)]
+                # The new proposal is allowed to change, the book is not.
+                assert dict(extended["paper"], proposal=None) == dict(mixed["paper"], proposal=None)
+                assert not extended["orders_enabled"] and not extended["paper"]["history"]
+
+                requests.clear()
+                page = open_tab()
+                q = page.locator
+                panel("ACTIVE")
+                meeting(7, 5, "확인 불가")
+                q("#schedule-interval").select_option("30")
+                q("#team-audit > summary").tap()
+                button, status = q("#audit-history"), q("#history-status")
+
+                def check_history(opened):
+                    row = meeting(7, 5, scored(subjects[6], 11) if opened else "확인 불가")
+                    meeting(0, 8, "대기", previous=11)
+                    expect(q("#schedule-interval")).to_have_value("30")
+                    expect(q("#schedule-notice")).to_contain_text("저장하지 않은 변경")
+                    expect(q("#schedule-save")).to_be_enabled()
+                    if opened:
+                        expect(row.locator("small").filter(has_text="전체 감사").first).to_be_visible()
+                    else:
+                        expect(row.locator(".schedule-assessment")).not_to_contain_text("#11")
+                        expect(q("#history-items > details")).to_have_count(0)
+                    return row
+
+                def read_all(jump=False):
+                    with page.expect_response(lambda r: r.url.endswith("/api/desk")
+                                              and r.request.post_data_json["action"] == "audit_history") as reply:
+                        if jump:
+                            q("#schedule-history li").nth(7).get_by_role("button", name="회의 #6 평가 기록 열기").tap()
+                        else:
+                            button.tap()
+                    assert reply.value.ok
+                    doc = reply.value.json()
+                    assert doc["owner"] == mixed["owner"] and doc["version"] == version
+                    assert doc["audit_history"]["audit"]["items"] == recent["items"] + [subjects[n] for n in (5, 2, 1)]
+                    expect(status).to_contain_text("전체 33건")
+                    expect(q("#history-items > details")).to_have_count(30)
+                    if jump:
+                        review = q('#history-items details[data-seq="6"]')
+                        expect(review).to_have_js_property("open", True)
+                        expect(review).to_contain_text("감사 #11")
+                        expect(q('#history-items details[open]')).to_have_count(1)
+                        screenshot("schedule-review", review)
+                    return check_history(True)
+
+                check_history(False)
+                screenshot("meeting-full-history", read_all())
+                q("#history-close").tap()
+                check_history(False)
+                q("#team-audit > summary").tap()
+                read_all(jump=True)
+
+                # Damage only the older analysis in the read-only response.
+                # A failed re-read must also retract the earlier valid display.
+                def broken_link(cookie, body):
+                    doc = original(cookie, body)
+                    if body["action"] == "audit_history":
+                        older = doc["audit_history"]["audit"]["items"][30]
+                        assert older == subjects[5]
+                        older["rows"][0]["reference"] = ""
+                    return doc
+
+                with patch.object(workspace.scheduler, "handle", broken_link):
+                    button.tap()
+                    expect(status).to_contain_text("조회 실패")
+                check_history(False)
+                read_all()
+                assert store.handle(cookie, dict(action="view"), None)["version"] == version
+                assert set(requests) <= {"view", "watch", "audit_history"} and requests.count("audit_history") == 4
+
+                # Revocation in another client must clear both the history
+                # and the restored schedule assessment on the next page check.
+                expect(q("#history-next")).to_be_enabled()
+                accounts.handle(dict(action="logout", account=mixed["owner"]), cookie, None)
+                q("#history-next").tap()
+                expect(q("#team-schedule")).to_be_hidden()
+                expect(q("#schedule-history li")).to_have_count(0)
+                expect(q("#history-items > details")).to_have_count(0)
+                expect(status).to_be_empty()
+                assert not errors, errors
+                print("WebKit 320" if mobile else "Chromium 1320",
+                      "33 subjects / #5 outside recent 30 / #6 receipt #11 / draft / close / invalid / logout")
         finally:
             context.close()
             server.shutdown()

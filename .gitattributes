@@ -1,4 +1,4 @@
-# Preserve the bytes pinned by both preregistered filter studies on CRLF checkouts.
+# Preserve bytes checked by registered studies on CRLF checkouts.
 agents/analysis_risk_policy.py text eol=lf
 agents/analysis_team.py text eol=lf
 agents/analysis_team_roles.py text eol=lf
@@ -30,7 +30,7 @@ agents/paper_room_rule_evidence.py text eol=lf
 agents/paper_room_trial.py text eol=lf
 agents/paper_room_walkforward.py text eol=lf
 agents/tester.py text eol=lf
-docs/paper_room_trials/filters/historical-2026-11/plan.json text eol=lf
-docs/paper_room_trials/filters/historical-2026-11/protocol.json text eol=lf
-docs/paper_room_trials/filters/forward-2027-01/plan.json text eol=lf
-docs/paper_room_trials/filters/forward-2027-01/protocol.json text eol=lf
+agents/paper_room_delay_trial.py text eol=lf
+agents/paper_room_delayed.py text eol=lf
+agents/paper_room_scoring.py text eol=lf
+docs/paper_room_trials/**/*.json text eol=lf

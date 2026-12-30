@@ -65,6 +65,122 @@ class RegisteredFilterTests(unittest.TestCase):
         self.assertEqual({call.args[0] for call in read.call_args_list}, {plan, protocol})
 
 
+class RegistrationWindowTests(unittest.TestCase):
+    """Check calendar separation, not profitability, data access or approval.
+
+    A delayed replay and a paired filter both use their own parent's sample.
+    Count that sample once, including warm-up, from the saved metadata only.
+    Older registrations were made with different code and must not be refit.
+    """
+
+    def setUp(self):
+        root = RegisteredFilterTests.root.parent
+        self.plans = {p.relative_to(root): p.read_bytes() for pattern in
+                      ("*.json", "filters/*/plan.json") for p in root.glob(pattern)}
+        self.protocols = {p.relative_to(root): json.loads(p.read_bytes()) for pattern in
+                          ("delayed/*.json", "filters/*/protocol.json") for p in root.glob(pattern)}
+
+    def check_safety(self, path, saved):
+        for key, required in trial.SAFETY.items():
+            self.assertIs(saved.get(key), required, f"{path} {key}")
+        self.assertIs(type(saved.get("registered_ms")), int, path)
+        self.assertGreater(saved["registered_ms"], 0, path)
+
+    def check_windows(self):
+        for path, protocol in self.protocols.items():
+            self.check_safety(path, protocol)
+            delayed = path.parts[0] == "delayed"
+            parent = Path(path.name) if delayed else path.with_name("plan.json")
+            self.assertIn(parent, self.plans, path)
+            self.assertEqual(protocol["version"], "PAPER_DELAY_TRIAL_1" if delayed else "PAPER_FILTER_TRIAL_1")
+            self.assertEqual(protocol["plan_sha256"], sha256(self.plans[parent]).hexdigest(), path)
+            plan = json.loads(self.plans[parent])
+            self.check_safety(parent, plan)
+            self.assertEqual(protocol["timing"], plan["timing"], path)
+            self.assertLessEqual(plan["registered_ms"], protocol["registered_ms"], path)
+            if plan["timing"] == "FUTURE_TEST_WINDOW":
+                # Delayed trials freeze before testing. Filters freeze before training.
+                deadline = plan["test_start_ms"] if delayed else plan["training_start_ms"]
+                self.assertLess(protocol["registered_ms"], deadline, path)
+            else:
+                self.assertEqual(plan["timing"], "HISTORICAL", path)
+                self.assertLessEqual(plan["end_exclusive_ms"], plan["registered_ms"], path)
+
+        groups = {}
+        for path, raw in self.plans.items():
+            if path.parts[0] == "filters":
+                self.assertIn(path.with_name("protocol.json"), self.protocols, path)
+            plan = json.loads(raw)
+            self.assertEqual(plan["version"], "PAPER_TRIAL_1", path)
+            self.check_safety(path, plan)
+            start, test, end = (plan[k] for k in ("training_start_ms", "test_start_ms", "end_exclusive_ms"))
+            step = plan["interval_ms"]
+            self.assertTrue(all(type(x) is int and x > 0 for x in (start, test, end, step)), path)
+            self.assertEqual(start % step, 0, path)
+            self.assertTrue(start < test < end, path)
+            # A standalone parent has no dependent protocol to check its timing.
+            if plan["timing"] == "HISTORICAL":
+                self.assertGreaterEqual(plan["registered_ms"], end, path)
+            else:
+                self.assertEqual(plan["timing"], "FUTURE_TEST_WINDOW", path)
+                self.assertLess(plan["registered_ms"], test, f"{path} future test")
+            self.assertEqual(test - start, plan["training_bars"] * step, path)
+            self.assertEqual(end - test, plan["folds"] * plan["test_bars_per_fold"] * step, path)
+            key = plan["source"], plan["symbol"], step
+            groups.setdefault(key, []).append((start, end, path))
+        for windows in groups.values():
+            windows.sort()
+            for (_, end, earlier), (start, _, later) in zip(windows, windows[1:]):
+                self.assertLessEqual(end, start, f"{earlier} and {later} overlap")
+
+    def test_all_registered_windows_including_training(self):
+        self.check_windows()
+        self.assertEqual({p.parent.name for p in self.protocols if p.parts[0] == "filters"},
+                         RegisteredFilterTests.pins.keys())
+
+    def test_touching_windows_pass_but_one_reused_training_candle_fails(self):
+        # Exercise the boundary independently of the UTC-date registration UI.
+        last = max(map(json.loads, self.plans.values()), key=lambda p: p["end_exclusive_ms"])
+        duration = last["end_exclusive_ms"] - last["training_start_ms"]
+
+        def add(offset):
+            dates = {key: last[key]+offset for key in ("training_start_ms", "test_start_ms", "end_exclusive_ms")}
+            self.plans[Path("another.json")] = trial._json(dict(last, timing="FUTURE_TEST_WINDOW",
+                                                                  registered_ms=dates["training_start_ms"]-1, **dates))
+
+        add(duration)
+        self.check_windows()
+        add(duration - last["interval_ms"])
+        with self.assertRaisesRegex(AssertionError, "another.json overlap"):
+            self.check_windows()
+
+    def test_registration_cannot_claim_live_authority_or_relabel_a_late_test(self):
+        fixture = json.loads(next(iter(self.plans.values())))
+        path = Path("other.json")
+        for changes, detail in ((dict(orders_enabled=True), "orders_enabled"),
+                                (dict(validated_edge=True), "validated_edge"),
+                                (dict(timing="FUTURE_TEST_WINDOW", registered_ms=fixture["test_start_ms"]), "future test")):
+            with self.subTest(changes=changes), patch.dict(self.plans):
+                self.plans[path] = trial._json(dict(fixture, **changes))
+                with self.assertRaisesRegex(AssertionError, detail):
+                    self.check_windows()
+
+    def test_orphan_missing_or_swapped_protocol_cannot_hide_a_window(self):
+        delayed = Path("delayed/forward-2026-12.json")
+        linked = Path("filters/forward-2027-01/protocol.json")
+        for invalid in (delayed, linked):
+            with self.subTest(path=invalid), patch.dict(self.protocols):
+                self.protocols[invalid] = dict(self.protocols[invalid], plan_sha256="0"*64)
+                with self.assertRaisesRegex(AssertionError, invalid.name):
+                    self.check_windows()
+        with patch.dict(self.plans), self.assertRaisesRegex(AssertionError, delayed.name):
+            del self.plans[Path(delayed.name)]
+            self.check_windows()
+        with patch.dict(self.protocols), self.assertRaisesRegex(AssertionError, linked.name):
+            del self.protocols[linked]
+            self.check_windows()
+
+
 class FilterTrialTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
