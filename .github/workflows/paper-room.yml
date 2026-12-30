@@ -21,7 +21,8 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    # The full 1,400+ test suite and the separate 303-step replay share this budget.
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
