@@ -71,11 +71,11 @@ def accepted(key, receipt, close, cutoff, bar):
     return key != "trades" or analysis_prints.matches_bar(receipt, close, bar)
 
 
-def chart_conflict(observations):
-    """Do not use Bybit sources for a chart disputed by the independent BTC observer."""
+def chart_conflict(observations, venue="bybit"):
+    """A missing observer is optional. An explicit chart disagreement is binding."""
     if type(observations) is not dict:
         return True
-    primary = observations.get("bybit", {})
+    primary = observations.get(venue, {})
     if type(primary) is not dict:
         return True
     if "chart_check" not in primary:
@@ -83,6 +83,15 @@ def chart_conflict(observations):
     check = primary["chart_check"]
     return (type(check) is not dict or check.get("status") != "MATCHED"
             or type(check.get("differences", 0)) is not int or check.get("differences", 0) != 0)
+
+
+def checked_peers(peers, observations):
+    """The Bybit chart anchors every comparison. Only FLOW also uses OKX."""
+    if type(peers) is not dict or chart_conflict(observations):
+        return {}
+    if "flow" in peers and chart_conflict(observations, "okx"):
+        return {k: v for k, v in peers.items() if k != "flow"}
+    return peers
 
 
 class Sources:

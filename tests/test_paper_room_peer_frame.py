@@ -35,6 +35,32 @@ def source():
 
 
 class PeerRound(TestCase):
+    def test_chart_dispute_withholds_only_affected_comparisons_on_new_rounds(self):
+        current = source()
+        before = session.frame(current)
+        initial = session.first_round(before, session.calculate)
+        original = btc.canonical(initial)
+        difference = dict(status="DIFFERENT", differences=1, fields=["close"],
+                          first_close_ms=current["market"]["close_ms"])
+        for venue in ("bybit", "okx"):
+            changed = deepcopy(current)
+            changed["observations"].setdefault(venue, {})["chart_check"] = difference
+            frozen = session.frame(changed)
+            inputs = frozen["inputs"]
+            self.assertNotIn("flow", inputs)
+            for key in ("paired", "universe"):
+                self.assertEqual(key in inputs, venue == "okx")
+            rows = session.first_round(frozen, session.calculate)
+            data = dict(frame=frozen, opinions=rows)
+            flow = answer(data, "FLOW", "OKX와 Bybit의 종가 차이는?")["answer"]
+            self.assertNotIn("101.01bp", flow)
+            self.assertIn("검증한 기록이 없습니다", flow)
+            hunter = answer(data, "HUNTER", "이더리움과 비트코인을 비교해줘.")["answer"]
+            self.assertEqual("ETHUSDT 5봉" in hunter, venue == "okx")
+            self.assertEqual(review(rows)["votes"], review(initial)["votes"])
+        self.assertEqual(session.frame(current), before)
+        self.assertEqual(btc.canonical(initial), original)
+
     def test_research_replay_is_independent_of_later_feeds_and_cannot_change_votes(self):
         current = source()
         close = current["market"]["close_ms"]
@@ -128,3 +154,33 @@ class PublicBoundary(TestCase):
         self.assertEqual(public["peer_coverage"]["symbols"], [])
         self.assertFalse(public["orders_enabled"])
         self.assertIn("peers", internal)
+
+    def test_public_coverage_tracks_comparisons_after_observer_check(self):
+        now = NOW + timedelta(seconds=20)
+        app = Research(history(TRAIN_BARS), training=workspace_seed(), clock=lambda: now,
+                       public=True, compare_peers=True, compare_okx=True)
+        bars = completed_bars("BTCUSDT", lambda _:market(), now=now, strict=True)
+        for key in ("market", "reference"):
+            app.publish_market(key, market_view(bars))
+        close = app.latest["close_ms"]
+        app.observers = dict(bybit=None, okx=None)
+        app.next_attempt.update(news=float("inf"), bybit=float("inf"), okx=float("inf"))
+        app.peers._latest["ETHUSDT"] = dict(source="BYBIT", symbol="ETHUSDT", bars=bars,
+                                             provider_ms=close+1000, received_ms=close+2000)
+        with patch.object(app.peers, "start"), patch("socket.socket", side_effect=AssertionError):
+            for venue, symbols, okx in (("bybit", [], False), ("okx", ["ETHUSDT"], False),
+                                        (None, ["ETHUSDT"], True)):
+                altered = dict(bars[-1], volume=bars[-1]["volume"]+1)
+                app.observations = {} if not venue else {
+                    venue: dict(checked=now.isoformat(), incident=None, close_ms=close,
+                                _price_window=([altered], 1, 0))}
+                data = app.report()
+                if venue:
+                    self.assertEqual(data["observations"][venue]["chart_check"]["status"], "DIFFERENT")
+                self.assertEqual(sorted(data["peers"].get("universe", {})), symbols)
+                self.assertEqual("flow" in data["peers"], okx)
+                public = json.loads(_analysis_response(data, None)[0])
+                self.assertNotIn("peers", public)
+                self.assertEqual(public["peer_coverage"]["symbols"], symbols)
+                self.assertEqual(public["peer_coverage"]["okx"], okx)
+                self.assertEqual(public["peer_coverage"].get("blocked_chart"), venue)

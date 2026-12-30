@@ -33,7 +33,7 @@ from agents.analysis_evaluation import evaluate
 from agents.analysis_folds import chronological_screen
 from agents.analysis_history import read_desktop_history
 from agents.analysis_peers import Peers
-from agents.analysis_sources import EARLY_END_MS, EARLY_START_MS, Sources, chart_conflict
+from agents.analysis_sources import EARLY_END_MS, EARLY_START_MS, Sources, chart_conflict, checked_peers
 from agents.analysis_market_waits import MarketWaits, chart_failure
 from agents.analysis_news import NewsRequests, headline_lists
 from agents.analysis_observers import ObservationLog, ballot_version, observation_status
@@ -922,15 +922,6 @@ class Research:
                 self.market_waits.peers(*self.sources.wait, tick)
                 if self.market_waits.active("bybit", tick):
                     waits.update(self.market_waits.report(tick))
-            if self.peers is not None:
-                # Prioritize the primary BTC collection and its rate limits.
-                self.peers.start(now, blocked=not active or reading_bybit or "bybit" in waits)
-                if active:
-                    reference = self.reference if comparison["status"] == "PAIRED" else None
-                    collecting = self.peers.pending
-                    peers = self.peers.snapshot(now, self.latest, reference)
-                    extra.update(peers=peers, peer_coverage=dict(close_ms=slot, collecting=collecting,
-                                 symbols=sorted(peers.get("universe", {})), okx="flow" in peers))
             observations = {}
             for venue in self.observers:
                 if venue in self.failed or venue in self.deferred:
@@ -946,6 +937,19 @@ class Research:
                             not (active if venue=="bybit" else reference_current) and
                             observations[venue]["status"]=="CURRENT" and "_chart_blocker" in audit):
                         waits[venue]["local_blocker"] = audit["_chart_blocker"]
+            if self.peers is not None:
+                # Prioritize the primary BTC collection and its rate limits.
+                self.peers.start(now, blocked=not active or reading_bybit or "bybit" in waits)
+                if active:
+                    reference = self.reference if comparison["status"] == "PAIRED" else None
+                    collecting = self.peers.pending
+                    peers = checked_peers(self.peers.snapshot(now, self.latest, reference), observations)
+                    extra.update(peers=peers, peer_coverage=dict(close_ms=slot, collecting=collecting,
+                                 symbols=sorted(peers.get("universe", {})), okx="flow" in peers))
+                    for venue in ("bybit", "okx"):
+                        if chart_conflict(observations, venue):
+                            extra["peer_coverage"]["blocked_chart"] = venue
+                            break
             # Do not advertise a sample that the meeting will refuse because
             # the independently observed candle history disagrees.
             if extra.get("sources") and chart_conflict(observations):

@@ -149,7 +149,7 @@ def frame(report, *, events=(), policy=None):
     # collection stack on the server side of the JSON boundary.
     from agents import analysis_research_news
     from agents.analysis_peer_receipt import valid
-    from agents.analysis_sources import accepted, chart_conflict
+    from agents.analysis_sources import accepted, chart_conflict, checked_peers
 
     analysis_research_news.attach(frozen, report)
     if events:
@@ -168,10 +168,9 @@ def frame(report, *, events=(), policy=None):
                     # opinion or round a monetary value in the private journal.
                     if "outcome" in row and flat_before_cost(row["outcome"]):
                         row["flat_before_cost"] = True
-    peers = peers if type(peers) is dict else {}
+    peers = checked_peers(peers, report.get("observations", {}))
     close, asof = frozen["close_ms"], frozen["asof_ms"]
     previous = {}
-    consistent_btc = True
     # A fresh collector after restart cannot detect a prior amendment on
     # its own. Check each participant's earlier windows in this journal.
     for event in reversed(events):
@@ -183,9 +182,9 @@ def frame(report, *, events=(), policy=None):
                 or not close - 21*INTERVAL_MS < old["close_ms"] <= close or old["asof_ms"] > asof):
             continue
         inputs = old["inputs"]
-        if ("bars" in inputs and old.get("source") == "BYBIT" and peers.get("universe")
+        if ("bars" in inputs and old.get("source") == "BYBIT" and peers
                 and not _unchanged(dict(bars=frozen["inputs"]["bars"][-21:]), inputs)):
-            consistent_btc = False
+            peers = {}
         if old["close_ms"] == close and "trades" in inputs:
             previous.setdefault("trades", inputs["trades"])
         if "flow" in inputs:
@@ -198,8 +197,7 @@ def frame(report, *, events=(), policy=None):
             row = universe.get(symbol)
             if valid(row, "BYBIT", symbol, close, asof) and _unchanged(row, previous.get(symbol)):
                 frozen["inputs"].setdefault("universe", {})[symbol] = deepcopy(row)
-    if ("universe" in frozen["inputs"] and consistent_btc
-            and not chart_conflict(report.get("observations", {}))):
+    if "universe" in frozen["inputs"]:
         from agents.analysis_correlations import paired
         frozen["inputs"]["paired"] = paired(frozen["inputs"]["universe"], close, asof)
     flow = peers.get("flow")
