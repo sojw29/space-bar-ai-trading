@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from agents import analysis_committee_direction as direction
 from agents.analysis_team import Agent
 from agents.analysis_team_answers import CHANNELS, TASKS, replies
 from agents.analysis_team_instructions import validate_text
@@ -161,7 +162,7 @@ def prepare(body, events):
     depth = _depth(body, items)
     original, agent, task = selected.data, body["agent"], body["task"]
     result = replies(original, agent, task, body["question"], review=selected.review,
-                     parent=items.get(body["reply_seq"]))
+                     parent=items.get(body["reply_seq"]), history=direction.reader(events, body["round_seq"]))
     names = _members(agent)
     if task == "VERIFY":
         from agents.analysis_team_session import verify_saved

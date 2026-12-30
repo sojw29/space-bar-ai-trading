@@ -370,6 +370,7 @@ def exercise(browser, mobile, folder, capture=None):
             assert all("purposes" not in item for item in doc["archive"]["items"][:-1])
             assert sorted(doc["included"]) == sorted(ids) and doc["assessed"] == [reviewed]
             expect(rows).to_have_count(10)
+            expect(q("#recall-items .recall-prediction")).to_have_count(0)
             expect(q("#recall-prev")).to_be_disabled()
             expect(q("#recall-count")).to_contain_text("11건 · 1 / 2")
             for i, seq in enumerate(ids[:10]):
@@ -406,6 +407,32 @@ def exercise(browser, mobile, folder, capture=None):
             expect(q("#recall-next")).to_be_disabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("recall-assessed", status)
+
+            # A saved assessment can prepare a MEMORY question, but only
+            # for the selected cutoff. Do not overwrite a draft or send it.
+            prediction = rows.first.locator(".recall-prediction")
+            prediction.locator("summary").tap()
+            ask = prediction.locator(".recall-ask")
+            expect(ask).to_be_disabled()
+            role = prediction.locator(".recall-agent")
+            expect(role.locator("option[value]:not([value=''])")).to_have_count(15)
+            role.select_option("CHART")
+            expect(ask).to_be_enabled()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            q("#team-question").fill("작성 중인 질문")
+            ask.tap()
+            expect(prediction.locator("[role=status]")).to_contain_text("작성 중인 질문")
+            expect(q("#team-question")).to_have_value("작성 중인 질문")
+            q("#team-question").fill("")
+            ask.tap()
+            expect(q("#brief-form")).to_be_visible()
+            expect(q("#brief-round")).to_have_value(str(latest))
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-task")).to_have_value("ASK")
+            expect(q("#brief-question")).to_have_value(f"지난 15인 회의 #{reviewed}에서 CHART 예측이 맞았어?")
+            expect(q("#brief-send")).to_be_enabled()
+            assert store.journal.read(cookie, owner) == frozen
+            q("#brief-direct").tap()
             with page.expect_download() as download:
                 assert lookup(latest, export) == doc
             assert download.value.suggested_filename == f"space-bar-recall-{latest}-v{latest}.txt"
@@ -429,6 +456,7 @@ def exercise(browser, mobile, folder, capture=None):
             expect(rows).to_have_count(1)
             expect(rows.first).not_to_contain_text("평가 #")
             expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
+            expect(q("#recall-items .recall-prediction")).to_have_count(0)
             capture_history("recall-cutoff", status)
             field.fill(str(revision))
             expect(rows).to_have_count(0)

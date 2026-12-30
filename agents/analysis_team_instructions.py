@@ -7,7 +7,7 @@ adapter receives no account, transcript, market data or execution tools.
 import re
 from typing import Protocol
 
-from agents import analysis_entry_memory as entries
+from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_meeting_purposes import invitation
 from agents.analysis_team_answers import CHANNELS, TASKS, personal_fill, meeting_query, seven_query, source_question
@@ -130,6 +130,9 @@ def route(question, *, provider: TopicClassifier | None = None):
     lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
         return lookup
+    past = direction.query(q)
+    if past is not None:
+        return _brief("MEMORY", "ASK") if past else dict(view="CHOOSE")
     named = set(_ROLES.findall(q))
     if len(named) > 1:
         return dict(view="CHOOSE")

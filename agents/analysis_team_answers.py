@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import re
 
-from agents import analysis_entry_memory as entries
+from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_meeting_purposes import requested
 from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
@@ -622,7 +622,7 @@ def _reply(data, row, task, text, review, parent, request):
                 answer=_bounded(parts, row["opinion_id"]))
 
 
-def replies(data, agent, task, question, *, review=None, parent=None):
+def replies(data, agent, task, question, *, review=None, parent=None, history=None):
     """One request produces one ordered set of independently cited answers."""
     if type(agent) is not str or (agent not in ROLES and agent not in CHANNELS) or task not in TASKS:
         raise ValueError("DESK_REQUEST_INVALID")
@@ -631,17 +631,25 @@ def replies(data, agent, task, question, *, review=None, parent=None):
         raise ValueError("DESK_QUESTION_INVALID")
     # A space between digits cannot silently turn two identifiers into one.
     text = re.sub(r"(?<!\d) | (?!\d)", "", " ".join(question.casefold().split()))
-    if task == "ASK" and any(word in text for word in ("반대의견만", "반대만", "반박만", "반례만")):
-        task = "COUNTER"
     rows = _opinions(data, review)
     targets = [agent] if agent in ROLES else CHANNELS[agent]["members"]
+    past = direction.query(question) if task == "ASK" else None
+    if past is not None:
+        # The answering role still cites its selected round. The explicitly
+        # labelled historical review and its assessment are separate evidence.
+        message = direction.respond(past, agent, data, history)
+        return [dict(agent=name, status=rows[name]["status"], reference=rows[name]["opinion_id"],
+                     answer=_bounded([f"{name} 규칙 기반 답변 ·", message], rows[name]["opinion_id"]))
+                for name in targets]
+    if task == "ASK" and any(word in text for word in ("반대의견만", "반대만", "반박만", "반례만")):
+        task = "COUNTER"
     request = source_question(question) if task == "ASK" else None
     return [_reply(data, rows[name], task, text, review, parent, request) for name in targets]
 
 
-def answer(data, name, question, *, review=None):
+def answer(data, name, question, *, review=None, history=None):
     """Preserve the single-specialist CONSULT payload."""
     if type(name) is not str or name not in ROLES:
         raise ValueError("DESK_QUESTION_INVALID")
-    reply, = replies(data, name, "ASK", question, review=review)
+    reply, = replies(data, name, "ASK", question, review=review, history=history)
     return dict(question=question, answer=reply["answer"], reference=reply["reference"])

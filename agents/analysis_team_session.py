@@ -6,6 +6,7 @@ functions only project existing events or prepare one new event payload.
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
+from agents import analysis_committee_direction as direction
 from agents.analysis_risk_policy import state as risk_state, trip
 from agents.analysis_team import Agent, _ms, canonical, identity
 from agents.analysis_peer_frame import calculate, frame, first_round
@@ -261,7 +262,8 @@ def research(body, report, events):
     if action in _CONTROLS:
         base.update(initial_seq=state.item["seq"], asof=state.data["asof"])
         if action == "consult":
-            base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"], review=state.result))
+            base.update(agent=body["agent"], **_answer(state.data, body["agent"], body["question"],
+                        review=state.result, history=direction.reader(events, state.item["seq"])))
         return base
     if report is None:
         raise ValueError("DESK_MARKET_CHANGED")

@@ -1549,6 +1549,46 @@ export function createDesk({time,decision,refresh}) {
     readReport(recallRead)
     recallPanel.scrollIntoView({block:'start'})
   }
+  // Use the selected round's frozen memory, never the current archive or the
+  // newest round. The meeting number in the question is the REVIEW sequence.
+  function recallPrediction(item,doc,row) {
+    if (!row.assessment || !doc.included.includes(row.seq) || !doc.assessed.includes(row.seq)) return
+    const round=briefData?.rounds.find(r=>r.seq===doc.round_seq)
+    if (!round) return add(item,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
+    if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
+    if (study()?.seq===round.seq && study().paused)
+      return add(item,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
+    const panel=add(item,'details',null,'recall-prediction')
+    add(panel,'summary','담당자별 예측 확인')
+    add(panel,'small','분석 #'+round.seq+'의 기억에서 회의 #'+row.seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.')
+    const agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')
+    add(agent,'option','담당자 선택').value=''
+    for (const name of researchers) add(agent,'option',name).value=name
+    const ask=add(panel,'button','MEMORY 질문 채우기','recall-ask')
+    ask.type='button'
+    ask.disabled=true
+    ask.setAttribute('aria-controls','brief-form')
+    const note=add(panel,'small')
+    note.setAttribute('role','status')
+    agent.onchange=()=>{
+      ask.disabled=!researchers.includes(agent.value)
+      note.textContent=''
+    }
+    ask.onclick=async event=>{
+      const name=agent.value
+      const ready=()=>panel.open && panel.isConnected && recallPanel.open && doc===recallData &&
+        !archiveTask && archiveAllowed() && briefData===journal.dialogue && briefData.rounds.includes(round) &&
+        name===agent.value && researchers.includes(name)
+      if (!event.isTrusted || ask.disabled || !ready() || !await signedIn() || !ready()) return
+      if (replySeq || question.value || $('team-question').value) {
+        note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
+        note.scrollIntoView({block:'nearest'})
+        return
+      }
+      note.textContent=''
+      openBrief({agent:'MEMORY',roundSeq:round.seq,question:'지난 15인 회의 #'+row.seq+'에서 '+name+' 예측이 맞았어?'})
+    }
+  }
   function renderRecall(index) {
     if (!recallData) return
     const doc=recallData, filter=recallFilter.value, purpose=recallPurpose.value
@@ -1574,6 +1614,7 @@ export function createDesk({time,decision,refresh}) {
         {maximumSignificantDigits:4,signDisplay:'exceptZero'})+'%')
       add(li,'small',recallScore(doc,r))
       if (a) add(li,'small','평가 #'+a.audit_seq+' · '+shortReport(a.recorded_ms))
+      recallPrediction(li,doc,r)
     }
   }
   function showRecall(doc,version,download,filter,purpose,index) {
@@ -2203,10 +2244,10 @@ export function createDesk({time,decision,refresh}) {
       button.disabled=item.depth>=3 || !briefEnabled(briefData.rounds.find(r=>r.seq===item.round_seq))
     }
   }
-  function openBrief({agent,task='ASK',question:prompt='',reply}={}) {
+  function openBrief({agent,task='ASK',question:prompt='',reply,roundSeq=reply?.round_seq}={}) {
     if (!briefData || op || tab!=='team' || !Object.hasOwn(prompts,task) ||
         !(researchers.includes(agent) || channels.includes(agent))) return false
-    const round=reply?briefData.rounds.find(r=>r.seq===reply.round_seq):briefData.rounds[0]
+    const round=roundSeq===undefined?briefData.rounds[0]:briefData.rounds.find(r=>r.seq===roundSeq)
     if (!round || (study().paused && round.seq===study().seq) || reply?.depth>=3) return false
     briefActive=true
     replySeq=reply?.seq||0
