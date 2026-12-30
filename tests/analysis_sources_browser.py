@@ -728,7 +728,9 @@ def exercise(browser, mobile, folder):
             q("#team-question").fill("")
             expect(prompt).to_be_visible()
             expect(q("#chart-prompts")).to_be_hidden()
-            prompt.locator("input").tap()
+            expect(prompt.locator("input")).to_have_count(2)
+            assert prompt.locator("input").evaluate_all("xs=>xs.every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1)")
+            prompt.locator("input").first.tap()
             expect(prompt).to_be_hidden()
             expect(q("#team-question")).to_have_value("5분봉 거래량 중 체결 표본 비중은?")
             sampled = command("#team-ask button", "consult")
@@ -743,6 +745,17 @@ def exercise(browser, mobile, folder):
             expect(q("#team-questions")).to_contain_text("0.4590909%")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("WHALE closed volume share, no current tape, saved reply, unchanged ballot and reload OK")
+            q("#team-agent").select_option("WHALE")
+            prompt.locator("input").last.tap()
+            expect(q("#team-question")).to_have_value("직전 5분봉과 이번 5분봉의 체결 크기 분포를 비교해줘.")
+            held_pair = command("#team-ask button", "consult")
+            pair_reply = held_pair["team"]["questions"][-1]
+            assert "체결 크기 비교를 보류" in pair_reply["answer"] and "100건 이상" in pair_reply["answer"]
+            assert pair_reply["reference"] == whale_opinion["opinion_id"]
+            assert held_pair["team"]["opinions"] == early["team"]["opinions"] and held_pair["paper"] == early["paper"]
+            expect(q("#team-questions")).to_contain_text("체결 크기 비교를 보류")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("WHALE adjacent-sample prompt held on missing prior tape, original ballot preserved OK")
 
             def export_prints():
                 with page.expect_download() as download:
