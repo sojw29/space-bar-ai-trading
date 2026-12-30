@@ -1,4 +1,4 @@
-"""Offline checks of Bybit's pre-settlement, single-observation FLOW context."""
+"""Offline checks of Bybit's pre-settlement FLOW context and adjacent samples."""
 from copy import deepcopy
 from fractions import Fraction
 import json
@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from agents import analysis_depth, analysis_prints
 from agents.analysis_peer_signals import calculate as peer_signals
-from agents.analysis_perp import URL, calculate, parse, valid
+from agents.analysis_perp import URL, calculate, parse, valid, valid_previous
 from agents.analysis_team import _validated, canonical, unavailable
 from agents.analysis_team_answers import answer
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -42,6 +42,102 @@ def flow(**fields):
     obs = observation("FLOW")
     obs["inputs"]["perp"] = parse(ticker(**fields), RECEIVED)
     return obs
+
+
+def prior(stamp=CLOSE-I+1500, **fields):
+    raw = ticker(CLOSE-I, **dict({"markPrice":"100", "openInterest":"20", "openInterestValue":"2000"}, **fields))
+    raw["time"] = stamp
+    return dict(previous_seq=7, close_ms=CLOSE-I, asof_ms=stamp, created_ms=stamp,
+                receipt=parse(raw, stamp))
+
+
+class PreviousOpenInterestTests(TestCase):
+    def test_timing_and_safe_number_are_strict_and_bad_links_preserve_the_single_observation(self):
+        obs = flow()
+        base = peer_signals(obs)
+        single = canonical(calculate(obs, base))
+        data = prior()
+        self.assertTrue(valid_previous(dict(data, previous_seq=2**53-1, created_ms=CLOSE-1), CLOSE))
+        for key in data:
+            self.assertFalse(valid_previous({k:v for k,v in data.items() if k != key}, CLOSE))
+        for close in (None, False, float(CLOSE), CLOSE+I, CLOSE-I, CLOSE+1):
+            self.assertFalse(valid_previous(data, close))
+        bad = [None, [], {}, dict(data, extra=True), dict(data, receipt={}),
+               dict(data, asof_ms=data["asof_ms"]-1), dict(data, asof_ms=data["created_ms"]+1),
+               dict(data, created_ms=CLOSE), dict(data, close_ms=CLOSE), dict(data, close_ms=CLOSE-2*I)]
+        for key in ("previous_seq", "close_ms", "asof_ms", "created_ms"):
+            bad.extend(dict(data, **{key:v}) for v in (True, float(data[key]), None, -1, 0, 2**53))
+        for change in (dict(source="CSV"), dict(symbol="ETHUSDT"), dict(oi_btc="19.98"),
+                       dict(oi_btc="0"), dict(provider_ms=CLOSE), dict(received_ms=CLOSE-1)):
+            bad.append(dict(data, receipt=dict(data["receipt"], **change)))
+        for previous in bad:
+            with self.subTest(previous=previous):
+                self.assertFalse(valid_previous(previous, CLOSE))
+                obs["inputs"]["oi_change"] = previous
+                self.assertEqual(canonical(calculate(obs, base)), single)
+
+    def test_elapsed_is_the_exchange_interval_not_publication_time_or_a_constant_bar(self):
+        for first, second in ((CLOSE-1, CLOSE), (CLOSE-I, CLOSE+I-1), (CLOSE-I+9286, CLOSE+1500)):
+            obs = observation("FLOW")
+            obs["asof_ms"] = second
+            earlier = prior(first)
+            earlier["created_ms"] = CLOSE-1
+            obs["inputs"].update(perp=parse(dict(ticker(), time=second), second), oi_change=earlier)
+            row = _validated(calculate(obs, peer_signals(obs)))
+            self.assertEqual(row["metrics"]["oi_change"], dict(
+                previous_seq=7, close_ms=CLOSE-I, asof_ms=first, created_ms=CLOSE-1, provider_ms=first,
+                received_ms=first, oi_btc=20., elapsed_ms=second-first, delta_btc=.003, delta_pct=.015))
+            self.assertIn(f"{(second-first)/1000:.3f}초", row["evidence"][-1])
+            self.assertIn("미결제약정 증감은 +0.003 BTC (+0.015%)", row["evidence"][-1])
+            self.assertIn("5분 변화율로 환산하지 않습니다", row["uncertainty"])
+            self.assertEqual((row["direction"], row["status"], row["family"]), ("WAIT", "PARTIAL", "VOLUME"))
+
+    def test_paired_evidence_does_not_shift_quote_or_taker_citations(self):
+        obs = flow()
+        data = obs["inputs"]
+        data.update(depth=analysis_depth.parse(book(), RECEIVED), trades=analysis_prints.parse(page(), RECEIVED))
+        base = analysis_depth.calculate(obs, analysis_prints.calculate(obs, peer_signals(obs)))
+        original = calculate(obs, base)
+        previous = prior()
+        previous["receipt"]["received_ms"] += 50
+        previous.update(asof_ms=CLOSE-I+2100, created_ms=CLOSE-I+3200)
+        data["oi_change"] = previous
+        preserved = canonical([obs, base])
+        row = _validated(calculate(obs, base))
+        self.assertEqual(canonical([obs, base]), preserved)
+        self.assertEqual(row, calculate(json.loads(canonical(obs)), base))
+        self.assertEqual(row["metrics"]["oi_change"]["received_ms"], CLOSE-I+1550)
+        self.assertEqual(row["metrics"]["oi_change"]["elapsed_ms"], I)
+        self.assertEqual(row["evidence"][:-1], original["evidence"][:-1])
+        self.assertEqual(row["counter"][1:], original["counter"][1:])
+        detail = row["evidence"][-1]
+        self.assertTrue(detail.startswith(original["evidence"][-1]))
+        self.assertIn("2023-11-15 11:50:01.500 KST", detail)
+        self.assertIn("직전 분석 #7의 Bybit 2023-11-15 11:45:01.500 KST", detail)
+        self.assertIn("두 관측값", row["counter"][0])
+        self.assertNotIn("미결제약정 변화 이력", row["missing"])
+        self.assertIn("청산 자료", row["missing"])
+        self.assertNotEqual(row["scenarios"], original["scenarios"])
+        self.assertNotEqual(row["invalid_if"], original["invalid_if"])
+        del data["perp"]
+        self.assertEqual(calculate(obs, base), base)
+
+    def test_negative_flat_and_extreme_changes_are_not_rounded_before_computing_pct(self):
+        for amount, value in (("30", "3000"), ("20.003", "2000.30"), ("20.003001", "2000.30"),
+                              ("99999999.999999", "9999999999.99")):
+            obs = flow()
+            obs["inputs"]["oi_change"] = prior(openInterest=amount, openInterestValue=value)
+            row = calculate(obs, peer_signals(obs))
+            delta = Fraction("20.003") - Fraction(amount)
+            stats = row["metrics"]["oi_change"]
+            self.assertEqual(stats["delta_btc"], float(delta))
+            self.assertEqual(stats["delta_pct"], float(100*delta / Fraction(amount)))
+            self.assertEqual(row["direction"], "WAIT")
+        obs["inputs"]["perp"] = parse(ticker(markPrice="1000000", openInterest="0.000001",
+                                              openInterestValue="1"), RECEIVED)
+        row = calculate(obs, peer_signals(obs))
+        self.assertNotIn("(-100%)", row["evidence"][-1])
+        self.assertGreater(row["metrics"]["oi_change"]["delta_pct"], -100)
 
 
 class PerpReceiptTests(TestCase):

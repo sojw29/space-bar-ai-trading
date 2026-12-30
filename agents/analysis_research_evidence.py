@@ -45,6 +45,8 @@ def _describe(key, frame):
         return _item(len(value), f"{label} BTCUSDT · 5분 확정봉 {len(value)}개")
     if key in ("news", "rss"):
         return _headlines(key, frame)
+    if key == "oi_change":
+        return _item(1, f"Bybit BTCUSDT · 직전 봉 분석 #{value['previous_seq']}의 미결제약정")
     if key == "perp":
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "펀딩·미결제약정 자료 검증 실패", "UNAVAILABLE")
@@ -99,6 +101,14 @@ def project(events, team):
                 or any(data[k] != team[k] for k in ("asof", "source", "close_ms"))):
             return {}
         _, rows = _round(data, asof, frame["status"])
+        if "oi_change" in frame["inputs"]:
+            from agents.analysis_peer_frame import prior_perp, reproduces_flow
+            previous = prior_perp(frame, events[:seq-1])
+            flow = rows["FLOW"]
+            if (previous is None or previous != frame["inputs"]["oi_change"]
+                    or "perp" not in frame["inputs"]
+                    or flow["verifiable"] and not reproduces_flow(frame, flow)):
+                return {}
         refs = {}
         for row, visible in zip(rows.values(), team["opinions"], strict=True):
             if any(visible[k] != v for k, v in row.items()):

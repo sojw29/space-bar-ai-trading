@@ -11,7 +11,7 @@ from agents.analysis_research_roles import ROLES, ResearchAgent
 from agents.analysis_sources import accepted, chart_conflict
 from agents.analysis_team_activity import record_work
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
-from agents import analysis_research_news, analysis_team as team
+from agents import analysis_perp, analysis_research_news, analysis_team as team
 
 
 def _unchanged(peer, old):
@@ -19,6 +19,51 @@ def _unchanged(peer, old):
         return True
     previous = {r["timestamp_ms"]: r for r in old["bars"]}
     return all(previous.get(b["timestamp_ms"], b) == b for b in peer["bars"])
+
+
+def reproduces_flow(frozen, row):
+    """Match the actual specialist calculation, including its quoted evidence."""
+    agent = ResearchAgent("FLOW")
+    replay = agent.analyze(agent.observe(frozen), calculate)
+    return replay["verifiable"] and replay["opinion_id"] == row["opinion_id"]
+
+
+def prior_perp(frozen, events):
+    """Recheck one adjacent observation in this owner's authenticated journal.
+
+    Only a stored public receipt and its provenance cross into the next round.
+    Never follow a chain of prior comparisons, use a current peer's opinion or
+    reach past a damaged candidate to cherry-pick a different change.
+    """
+    from agents.analysis_audit_score import _round
+
+    close = frozen["close_ms"]
+    for index in range(len(events)-1, -1, -1):
+        event = events[index]
+        if (event.get("kind") not in ("RESEARCH", "REVISE")
+                or type(event.get("created_ms")) is not int or event["created_ms"] >= close):
+            continue
+        try:
+            data = event["data"]
+            prior = data["frame"]
+            if prior["close_ms"] != close - INTERVAL_MS or "perp" not in prior["inputs"]:
+                continue
+            item = dict(previous_seq=event["seq"], close_ms=prior["close_ms"], asof_ms=prior["asof_ms"],
+                        created_ms=event["created_ms"], receipt=prior["inputs"]["perp"])
+            if (event["seq"] != index+1 or data["source"] != "BYBIT"
+                    or not analysis_perp.valid_previous(item, close)
+                    or not _unchanged(frozen["inputs"], prior["inputs"])):
+                return None
+            _, rows = _round(data, team._ms(data["asof"]), "CURRENT")
+            flow = rows["FLOW"]
+            if not flow["verifiable"] or "perp" not in flow["metrics"]:
+                return None
+            if not reproduces_flow(prior, flow):
+                return None
+            return deepcopy(item)
+        except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, OSError):
+            return None
+    return None
 
 
 def frame(report, *, events=(), policy=None):
@@ -88,6 +133,10 @@ def frame(report, *, events=(), policy=None):
             row = previous.get(key, sources[key])
             if accepted(key, row, close, asof, frozen["inputs"]["bars"][-1]):
                 frozen["inputs"][key] = deepcopy(row)
+    if "perp" in frozen["inputs"]:
+        prior = prior_perp(frozen, events)
+        if prior is not None:
+            frozen["inputs"]["oi_change"] = prior
     frozen["id"] = team.identity({k: v for k, v in frozen.items() if k != "id"})
     return frozen
 

@@ -18,11 +18,17 @@ from agents.analysis_team_review import review
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 if __package__:
+    from .test_paper_room import candles
+    from .test_paper_room_review_memory import _append
+    from .test_paper_room_team_controls import report
     from .test_paper_room_depth import book
     from .test_paper_room_depth_integration import meeting, observation
     from .test_paper_room_perp import ticker
     from .test_paper_room_sources import CLOSE, prints, response, sample
 else:
+    from test_paper_room import candles
+    from test_paper_room_review_memory import _append
+    from test_paper_room_team_controls import report
     from test_paper_room_depth import book
     from test_paper_room_depth_integration import meeting, observation
     from test_paper_room_perp import ticker
@@ -238,3 +244,157 @@ class TickerRound(TestCase):
         self.assertIn("20.003 BTC", reply)
         self.assertIn("호가 차이 자료가 없어", reply)
         self.assertNotIn("최우선 매수", reply)
+
+
+def regular(n, *, previous=False):
+    market = report(candles(n))
+    end = market["market"]["close_ms"]
+    raw = ticker(end)
+    if previous:
+        raw["time"] += 5500
+        raw["result"]["list"][0].update(openInterest="20.000", openInterestValue="1998.00")
+    market["sources"] = dict(perp=parse(raw, raw["time"]+100))
+    return market
+
+
+def specialist(data, name="FLOW"):
+    return next(o for o in data["opinions"] if o["agent"] == name)
+
+
+class AdjacentQuotes(TestCase):
+    def setUp(self):
+        self.events = []
+        self.a, self.b = regular(68, previous=True), regular(69)
+        _append(self.events, self.a, "research", "review")
+
+    def test_commit_before_close_evidence_and_recomputation_after_revise(self):
+        original = btc.canonical(self.events)
+        one = session.first_round(session.frame(self.b), session.calculate)
+        _append(self.events, self.b, "revise", "review")
+        self.assertEqual(original, btc.canonical(self.events[:2]))
+        data = self.events[2]["data"]
+        item = data["frame"]["inputs"]["oi_change"]
+        self.assertEqual(set(item), {"previous_seq", "close_ms", "asof_ms", "created_ms", "receipt"})
+        self.assertEqual(item["receipt"], self.a["sources"]["perp"])
+        self.assertEqual(item["previous_seq"], 1)
+        self.assertEqual(item["created_ms"], self.events[0]["created_ms"])
+        for row, old in zip(data["opinions"], one, strict=True):
+            self.assertEqual(row["agent_id"], old["agent_id"])
+            if row["agent"] == "FLOW":
+                self.assertEqual(row["input_ids"]["oi_change"], btc.identity(item))
+                continue
+            for field in ("input_ids", "direction", "evidence", "metrics", "status", "counter"):
+                self.assertEqual(row[field], old[field], (field, row["agent"]))
+        actual = specialist(data)
+        self.assertEqual((actual["direction"], actual["status"]), ("WAIT", "PARTIAL"))
+        change = actual["metrics"]["oi_change"]
+        self.assertEqual((change["delta_btc"], change["delta_pct"], change["elapsed_ms"]), (.003, .015, 294500))
+        after, before = self.events[-1]["data"]["review"], review(one)
+        for key in ("decision", "votes", "families", "shield_veto", "entry_blocked"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertFalse(after["orders_enabled"] or after["used_for_book"])
+        response, = [r for r in after["exchanges"] if r["speaker"] == "FLOW"]
+        self.assertEqual(response["reference"], actual["opinion_id"])
+        for token in ("+0.003 BTC", "294.500초", "직전 분석 #1"):
+            self.assertIn(token, response["text"])
+        shown = project(self.events, session.summary(self.events))["evidence"]["inputs"]["oi_change"]
+        self.assertEqual((shown["status"], shown["id"], shown["count"]), ("READY", btc.identity(item), 1))
+        self.assertNotIn("receipt", shown)
+        self.assertEqual(target(self.events[-1], {e["seq"]:e for e in self.events[:-1]})["status"], "ELIGIBLE")
+        self.a["sources"].clear()
+        self.b["sources"].clear()
+        with patch.object(sources, "_fetch", side_effect=AssertionError):
+            self.assertEqual(session.verify_saved(data, ["FLOW"]), {"FLOW": "MATCH"})
+
+    def test_latest_prior_revised_round_and_no_recursive_history(self):
+        _append(self.events, self.b, "revise", "review", "finish")
+        third = regular(70)
+        _append(self.events, third, "research", "review")
+        data = self.events[-2]["data"]
+        previous = data["frame"]["inputs"]["oi_change"]
+        self.assertEqual(previous["previous_seq"], 3)
+        self.assertEqual(previous["receipt"], self.b["sources"]["perp"])
+        self.assertNotIn("oi_change", btc.canonical(previous))
+        self.assertEqual(specialist(data)["metrics"]["oi_change"]["delta_btc"], 0)
+        self.assertIn("oi_change", project(self.events, session.summary(self.events))["evidence"]["inputs"])
+
+    def test_owner_journal_only_and_no_future_or_stale_link(self):
+        other = session.frame(self.b)
+        self.b["sources"]["oi_change"] = self.events[0]["data"]
+        self.assertEqual(other, session.frame(self.b))
+        self.assertNotIn("oi_change", session.frame(regular(70), events=self.events)["inputs"])
+        self.assertNotIn("oi_change", session.frame(self.a, events=self.events)["inputs"])
+        close = other["close_ms"]
+        for stamp in (close, close+1, self.events[0]["created_ms"]-1, False):
+            altered = deepcopy(self.events[:1])
+            altered[0]["created_ms"] = stamp
+            self.assertEqual(session.frame(self.b, events=altered), other)
+        self.events[0]["created_ms"] = close-1
+        self.assertIn("oi_change", session.frame(self.b, events=self.events[:1])["inputs"])
+        self.b["sources"].clear()
+        self.assertNotIn("oi_change", session.frame(self.b, events=self.events)["inputs"])
+
+    def test_reject_modified_history_without_losing_current_quote(self):
+        for key in ("seq", "clock", "receipt", "metric", "overlap", "substitution"):
+            first = deepcopy(self.events[:1])
+            data = first[0]["data"]
+            if key == "seq":
+                first[0]["seq"] = 2
+            elif key == "clock":
+                data["asof"] = self.b["asof"]
+            elif key == "receipt":
+                data["frame"]["inputs"]["perp"]["oi_btc"] = "999"
+            elif key == "overlap":
+                changed = deepcopy(self.a["market"]["bars"])
+                changed[-2]["volume"] += 1
+                altered = dict(report(changed), sources=self.a["sources"])
+                first = []
+                _append(first, altered, "research")
+            else:
+                flow = specialist(data)
+                flow["metrics"]["perp"]["oi_btc"] = 900
+                if key == "substitution":
+                    flow["opinion_id"] = btc.identity({k:v for k,v in flow.items() if k != "opinion_id"})
+            self.assertEqual(session.frame(self.b, events=first), session.frame(self.b), key)
+
+    def test_display_and_answers_check_computed_change_not_just_reissued_opinion_id(self):
+        _append(self.events, self.b, "revise")
+        for field in ("value", "citation", "link"):
+            events = deepcopy(self.events)
+            data = events[-1]["data"]
+            row = specialist(data)
+            if field == "value":
+                row["metrics"]["oi_change"]["delta_btc"] = 999.
+            elif field == "citation":
+                row["evidence"][-1] = "altered"
+            else:
+                events[0]["created_ms"] += 1
+            row["opinion_id"] = btc.identity({k:v for k,v in row.items() if k != "opinion_id"})
+            self.assertFalse(project(events, session.summary(events)), field)
+            if field != "link":
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                    answer(data, "FLOW", "OI 변화")
+
+    def test_direct_questions_have_market_period_and_input_scope(self):
+        _append(self.events, self.b, "revise", "review")
+        data = self.events[2]["data"]
+        for text in ("미결제약정이 얼마나 늘었어?", "직전 관측 대비 BTC OI 증감률은?", "미결제약정 변화 알려줘",
+                     "직전 5분봉 미결제약정 변화", "Bybit BTCUSDT 미결제약정 증감"):
+            self.assertEqual(route(text)["agent"], "FLOW", text)
+            answer_text = answer(data, "FLOW", text)["answer"]
+            for token in ("직전 분석 #1", "+0.003 BTC", "+0.015%", "294.500초"):
+                self.assertIn(token, answer_text, text)
+        for text in ("어제 OI 변화", "1시간 OI 변화", "5분 전 OI 증감", "ETH OI 변화", "바이낸스 OI 증감",
+                     "OKX OI 변화", "펀딩비율 추이", "펀딩비와 미결제약정 증감"):
+            self.assertNotIn("0.003 BTC", answer(data, "FLOW", text)["answer"], text)
+        for key in ("perp", "oi_change"):
+            altered = deepcopy(data)
+            row = specialist(altered)
+            del row["input_ids"][key]
+            row["opinion_id"] = btc.identity({k:v for k,v in row.items() if k != "opinion_id"})
+            with self.assertRaisesRegex(ValueError, "INCONSISTENT_EVIDENCE"):
+                review(altered["opinions"])
+        data["frame"]["inputs"]["oi_change"]["receipt"]["oi_btc"] = "7"
+        self.assertFalse(project(self.events, session.summary(self.events)))
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "FLOW", "OI 변화")

@@ -1,4 +1,4 @@
-"""One public Bybit BTCUSDT perpetual ticker at its original observation time.
+"""Public Bybit BTCUSDT perpetual tickers at their original observation times.
 
 The quoted funding rate can change before settlement. This receipt neither
 models a charge nor identifies a position, a trade or the direction of a flow.
@@ -24,6 +24,7 @@ _NUMBERS = dict(mark_price="markPrice", index_price="indexPrice", oi_btc="openIn
                 oi_value_usdt="openInterestValue", funding_rate="fundingRate", funding_cap="fundingCap")
 _META = ("source", "symbol", "provider_ms", "received_ms", "next_funding_ms", "interval_hours")
 _FIELDS = set(_META) | _NUMBERS.keys()
+_PREVIOUS = ("previous_seq", "close_ms", "asof_ms", "created_ms")
 
 
 def valid(receipt, close_ms, asof_ms):
@@ -78,6 +79,42 @@ def parse(raw, received_ms):
     return receipt
 
 
+def valid_previous(previous, close_ms):
+    """The journal supplies provenance. Check the prior slot and both cutoffs here."""
+    return (type(previous) is dict and previous.keys() == {*_PREVIOUS, "receipt"}
+            and type(close_ms) is int and 10**12 <= close_ms < 10**13
+            and all(type(previous[k]) is int for k in _PREVIOUS)
+            and 0 < previous["previous_seq"] < 2**53
+            and previous["close_ms"] == close_ms - I
+            and previous["asof_ms"] <= previous["created_ms"] < close_ms
+            and valid(previous["receipt"], previous["close_ms"], previous["asof_ms"]))
+
+
+def _kst(stamp):
+    clock = datetime.fromtimestamp(stamp // 1000, _KST).strftime("%Y-%m-%d %H:%M:%S")
+    return f"{clock}.{stamp % 1000:03d} KST"
+
+
+def comparison(previous, current):
+    """Calculate from two validated receipts. Never rescale to a presumed five minutes."""
+    prior = previous["receipt"]
+    original = Decimal(prior["oi_btc"])
+    delta = Decimal(current["oi_btc"]) - original
+    pct = 100 * delta / original
+    elapsed = current["provider_ms"] - prior["provider_ms"]
+    metrics = {k: previous[k] for k in _PREVIOUS}
+    metrics.update(provider_ms=prior["provider_ms"], received_ms=prior["received_ms"],
+                   oi_btc=float(original), elapsed_ms=elapsed, delta_btc=float(delta), delta_pct=float(pct))
+    shown = Decimal(format(pct, ".8g")).normalize()
+    # Both amounts are positive. Never show a rounded drop to zero.
+    if shown == -100:
+        shown = Decimal(format(pct, ".16g")).normalize()
+    text = (f"직전 분석 #{previous['previous_seq']}의 Bybit {_kst(prior['provider_ms'])} "
+            f"미결제약정 {original:f} BTC와 비교한 실제 관측 간격은 {elapsed // 1000}.{elapsed % 1000:03d}초입니다. "
+            f"미결제약정 증감은 {delta.normalize():+f} BTC ({shown:+f}%)입니다.")
+    return metrics, text
+
+
 def calculate(obs, base):
     """Add one time-labelled observation to FLOW, retaining all earlier evidence."""
     if (obs.get("agent") != "FLOW" or obs.get("status") != "CURRENT" or obs.get("source") != "BYBIT"
@@ -104,19 +141,30 @@ def calculate(obs, base):
     metrics = {k: data[k] for k in _META}
     metrics.update({k: float(data[k]) for k in _NUMBERS})
     metrics.update(funding_pct=float(pct), basis_bps=float(basis))
-    stamp = data["provider_ms"]
-    time = datetime.fromtimestamp(stamp // 1000, _KST).strftime("%Y-%m-%d %H:%M:%S")
     next_time = datetime.fromtimestamp(data["next_funding_ms"] // 1000, _KST).strftime("%Y-%m-%d %H:%M")
-    evidence = (f"Bybit BTCUSDT 무기한 {time}.{stamp % 1000:03d} KST 관측분입니다. "
+    evidence = (f"Bybit BTCUSDT 무기한 {_kst(data['provider_ms'])} 관측분입니다. "
                 f"미결제약정 {data['oi_btc']} BTC, 평가액 {data['oi_value_usdt']} USDT입니다. "
                 f"표시가격 {mark:f} USDT의 지수가격 {index:f} USDT 대비 괴리는 {basis:+.6g}bp입니다. "
                 f"8시간 펀딩비율은 {pct.normalize():+f}%이며 다음 정산 예정은 {next_time} KST입니다.")
+    observed = dict(base["metrics"], perp=metrics)
+    previous = obs["inputs"].get("oi_change")
+    uncertainty = "펀딩비율은 정산 전 수치로 실제 비용이 확정되지 않았습니다. "
+    invalid_if = [*base["invalid_if"], "정산 주기나 표시가격 기준의 미결제약정 평가액을 검증할 수 없으면 제외합니다."]
+    if valid_previous(previous, obs["close_ms"]):
+        observed["oi_change"], description = comparison(previous, data)
+        evidence += " " + description
+        counter = "정산 전 펀딩비율은 바뀔 수 있습니다. 두 관측값의 차이로 매매 방향이나 청산 여부를 알 수 없습니다."
+        scenario = "다음 관측분이 생기면 이번 구간과 미결제약정 증감을 비교합니다."
+        invalid_if.append("직전 봉의 출처나 저장 시각을 확인할 수 없으면 미결제약정 증감을 제외합니다.")
+        uncertainty += "두 시점의 관측 차이만 계산하며 5분 변화율로 환산하지 않습니다. "
+        missing.append("두 시점 사이의 미결제약정 이력")
+    else:
+        counter = "정산 전 펀딩비율은 바뀔 수 있습니다. 한 시점의 미결제약정으로 증감이나 매매 방향을 알 수 없습니다."
+        scenario = "다음 관측분이 생기면 미결제약정과 가격 괴리의 변화를 별도로 비교합니다."
+        missing.append("미결제약정 변화 이력")
     return dict(base, status="PARTIAL", direction="WAIT", family="VOLUME",
                 summary="Bybit BTCUSDT 무기한 수급과 정산 전 펀딩비율",
-                metrics=dict(base["metrics"], perp=metrics), evidence=[*base["evidence"], evidence],
-                counter=["정산 전 펀딩비율은 바뀔 수 있습니다. 한 시점의 미결제약정으로 증감이나 매매 방향을 알 수 없습니다.",
-                         *base["counter"]],
-                scenarios=[*base["scenarios"], "다음 관측분이 생기면 미결제약정과 가격 괴리의 변화를 별도로 비교합니다."],
-                invalid_if=[*base["invalid_if"], "정산 주기나 표시가격 기준의 미결제약정 평가액을 검증할 수 없으면 제외합니다."],
-                uncertainty="펀딩비율은 정산 전 수치로 실제 비용이 확정되지 않았습니다. " + base["uncertainty"],
-                missing=[*missing, "미결제약정 변화 이력", "확정 펀딩비율과 정산 이력", "청산 자료"])
+                metrics=observed, evidence=[*base["evidence"], evidence],
+                counter=[counter, *base["counter"]], scenarios=[*base["scenarios"], scenario],
+                invalid_if=invalid_if, uncertainty=uncertainty + base["uncertainty"],
+                missing=[*missing, "확정 펀딩비율과 정산 이력", "청산 자료"])

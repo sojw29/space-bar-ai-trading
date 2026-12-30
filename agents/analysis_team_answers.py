@@ -8,6 +8,7 @@ from agents.analysis_team import Agent, identity
 from agents.analysis_team_review import _validated_round
 from agents.analysis_team_roles import ROLES
 from agents.analysis_research_roles import ResearchAgent
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 
 CHANNELS = {
@@ -29,6 +30,16 @@ _FLOW_WORDS = re.compile(
     r"테이커|체결량?|표본|거래량|거래소|수급|근거|분석|결과|자료|시장|기록|회의|회차|기준|현재|지금|이번|"
     r"마지막|최근|저장된|관측|시각|언제|몇|얼마야?|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
     r"에게|에서|대한|대해|하고|있어|인가요|입니까|뭐야|[의과와랑및은는이가을를도만좀줘해돼되나요값]|[^\w]"
+)
+# Only for paired ticker answers. Do not expand the allowed venue, contract
+# or period when accepting a natural-language comparison.
+_CHANGE = re.compile(
+    r"증감[률폭량]?|증가[율량]?|감소[율량]?|변화[율량폭]?|변동[률폭]?|추이|늘었|줄었|늘어났|줄어들었|"
+    r"늘어난|줄어든|변했|변한|달라졌|바뀌었|직전|이전|앞선|지난봉|두시점"
+)
+_COMPARISON_WORDS = re.compile(
+    _CHANGE.pattern + r"|관측값|시점|간격|얼마나|퍼센트|에비해|" +
+    _FLOW_WORDS.pattern + r"|했|됐|었|하면|나요|어|서|지|보다|부터|봉|양|야"
 )
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
 
@@ -259,14 +270,26 @@ def _opinions(data, review):
         sample = rows["ATLAS"]
         if any(data.get(key, sample[key]) != sample[key] for key in ("source", "symbol", "close_ms")):
             raise ValueError()
-        if "frame" in data:
+        flow = rows["FLOW"]
+        if "frame" in data or "oi_change" in flow["input_ids"]:
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
-            for key in ("perp", "depth"):
-                if (key in rows["FLOW"]["input_ids"] and
-                        rows["FLOW"]["input_ids"][key] != identity(frame["inputs"][key])):
+            if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
+                raise ValueError()
+            for key in ("perp", "depth", "oi_change"):
+                if key in flow["input_ids"] and flow["input_ids"][key] != identity(frame["inputs"][key]):
+                    raise ValueError()
+            if "oi_change" in flow["metrics"]:
+                from agents.analysis_perp import comparison, valid, valid_previous
+                previous, current = frame["inputs"]["oi_change"], frame["inputs"]["perp"]
+                if not (valid_previous(previous, flow["close_ms"])
+                        and valid(current, flow["close_ms"], flow["asof_ms"])):
+                    raise ValueError()
+                metrics, fact = comparison(previous, current)
+                if (identity(metrics) != identity(flow["metrics"]["oi_change"])
+                        or not flow["evidence"][-1].endswith(" " + fact)):
                     raise ValueError()
         if review is not None and (
                 review["frame_id"] != sample["frame_id"] or review["orders_enabled"] is not False
@@ -374,11 +397,27 @@ def _ask(data, agent, row, text, review, request):
     if perp and has("정산된", "확정", "지불", "지급", "차감", "받았", "내계좌", "내포지션", "내펀딩", "청구"):
         yield "정산 전 공개 펀딩비율만 저장합니다. 실제 정산 내역과 개인 지급액은 확인할 수 없습니다."
         return
-    if perp and has("증감", "증가", "감소", "늘었", "줄었", "변화", "변동", "추이"):
-        yield "펀딩비율과 미결제약정이 한 시점에만 있어 증감을 계산할 수 없습니다. 같은 계약의 다른 시각 자료가 필요합니다."
-        return
+    scope, allowed = text, _FLOW_WORDS
+    if perp:
+        change = row["metrics"].get("oi_change")
+        if not change and has("증감", "증가", "감소", "늘었", "줄었", "변화", "변동", "추이"):
+            yield "펀딩비율과 미결제약정이 한 시점에만 있어 증감을 계산할 수 없습니다. 같은 계약의 다른 시각 자료가 필요합니다."
+            return
+        if change and (_CHANGE.search(text) or topics == [_PERP_LABELS[1]]):
+            if _PERP_LABELS[0] in topics or _PERP_LABELS[2] in topics:
+                yield "직전 관측과 비교한 항목은 미결제약정뿐입니다. 펀딩비율과 가격의 증감은 확인할 수 없습니다."
+                return
+            # Adjacent five-minute candles do not guarantee snapshots
+            # exactly five minutes apart. Always cite the actual interval.
+            scope = re.sub(r"(?<!\d)5분봉", "", text)
+            if change["elapsed_ms"] == INTERVAL_MS:
+                scope = re.sub(r"(?<!\d)5분전?", "", scope)
+            if re.search(r"\d+(?:분|시간|일|주|개월|초)", scope):
+                yield "요청한 기간의 증감을 확인할 수 없습니다. 직전 관측과 이번 관측의 미결제약정만 비교할 수 있습니다."
+                return
+            allowed = _COMPARISON_WORDS
     if book or perp:
-        if _FLOW_WORDS.sub("", text):
+        if allowed.sub("", scope):
             example = "‘Bybit BTCUSDT 호가·펀딩비·미결제약정’을" if perp else "‘Bybit BTCUSDT 호가’를"
             yield f"요청한 시장이나 조건을 확인할 자료가 없어 수치를 제시하지 않습니다. {example} 물어보세요."
             return

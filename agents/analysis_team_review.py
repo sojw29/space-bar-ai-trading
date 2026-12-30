@@ -42,7 +42,16 @@ def _validated_round(opinions):
         ids = row["input_ids"]
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
-        if name == "FLOW" and any(k in row["metrics"] and k not in ids for k in ("perp", "depth")):
+        metrics = row["metrics"]
+        if name == "FLOW" and any(k in metrics and k not in ids for k in ("perp", "depth", "oi_change")):
+            raise ValueError("INCONSISTENT_EVIDENCE")
+        # Failed workers retain input IDs, but no comparison or vote.
+        if "oi_change" in ids and ("perp" not in ids or row["verifiable"] != ("oi_change" in metrics)):
+            raise ValueError("INCONSISTENT_EVIDENCE")
+        if "oi_change" in metrics and (
+                name != "FLOW" or row["status"] != "PARTIAL" or row["family"] != "VOLUME"
+                or row["market_status"] != "CURRENT" or type(metrics["oi_change"]) is not dict
+                or type(metrics.get("perp")) is not dict):
             raise ValueError("INCONSISTENT_EVIDENCE")
         for key, digest in ids.items():
             if (type(digest) is not str or not _HASH.fullmatch(digest)
@@ -81,8 +90,8 @@ def _exchange(rows, speaker, target, issue):
     text = f"{target}의 근거 · {question['subject'][0]} {challenge} {issue}"
     fact = reply["evidence"][0 if target == "NOVA" and "spread_bps" in other["metrics"] else -1]
     if target == "FLOW" and "perp" in other["metrics"]:
-        # Quote the complete paired evidence, including the earlier book
-        # when present. Both are snapshots and neither creates a vote.
+        # The change, when available, shares the ticker's evidence and
+        # counter. Do not include an extra trade sample or add another vote.
         count = 2 if "depth" in other["metrics"] else 1
         answer = " ".join([*reply["evidence"][-count:], *reply["counter"][:count]])
     else:
@@ -205,7 +214,11 @@ def review(opinions):
     flow = rows["FLOW"]["metrics"]
     if "perp" in flow:
         observed = "호가와 " if "depth" in flow else ""
-        flow_question = f"{observed}펀딩비율·미결제약정을 확인한 시각과 수급 판단의 한계는 무엇입니까?"
+        if "oi_change" in flow:
+            flow_question = (f"{observed}펀딩비율·미결제약정을 확인한 시각과 직전 관측 대비 "
+                             "미결제약정 증감은 얼마이며, 수급 판단의 한계는 무엇입니까?")
+        else:
+            flow_question = f"{observed}펀딩비율·미결제약정을 확인한 시각과 수급 판단의 한계는 무엇입니까?"
     elif "depth" in flow:
         flow_question = "5단계 호가 잔량과 실제 체결을 구분해 수급 방향을 판단할 수 있습니까?"
     else:

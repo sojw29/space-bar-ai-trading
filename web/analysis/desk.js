@@ -94,7 +94,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],
-  trades:['WHALE','FLOW'],depth:['FLOW'],perp:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
+  trades:['WHALE','FLOW'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
 }
@@ -795,6 +795,8 @@ const depthKeys=['source','symbol','snapshot_ms','provider_ms','received_ms','le
   'spread','spread_bps','bid_btc','ask_btc','imbalance_pct']
 const perpKeys=['source','symbol','provider_ms','received_ms','next_funding_ms','interval_hours',
   'mark_price','index_price','oi_btc','oi_value_usdt','funding_rate','funding_cap','funding_pct','basis_bps']
+const oiChangeKeys=['previous_seq','close_ms','asof_ms','created_ms','provider_ms','received_ms',
+  'oi_btc','elapsed_ms','delta_btc','delta_pct']
 const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
   FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
 
@@ -826,16 +828,20 @@ function sourceMetrics({agent,source,close_ms,asof_ms,metrics:m}) {
 }
 // Each FLOW snapshot belongs to a saved round, independently of current coverage.
 const flowTime=t=>Number.isSafeInteger(t) && t>=1e12 && t<1e13
+function flowInput(doc,opinion,key,count) {
+  const receipt=doc?.inputs?.[key]
+  return receipt?.status==='READY' && receipt.count===count && typeof receipt.id==='string' &&
+    /^[a-f0-9]{64}$/.test(receipt.id) && receipt.id===opinion.input_ids?.[key]
+}
 function flowSnapshot(team,opinion,key,keys,count) {
   const d=opinion.metrics[key]
   if (opinion.agent!=='FLOW' || !d) return null
-  const {close_ms,asof_ms,input_ids}=opinion
-  const doc=team.evidence, receipt=doc?.inputs?.[key]
+  const {close_ms,asof_ms}=opinion
+  const doc=team.evidence
   if (!exact(d,keys) || opinion.verifiable!==true || opinion.market_status!=='CURRENT' ||
       opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='VOLUME' ||
       opinion.source!=='BYBIT' || d.source!==opinion.source || d.symbol!=='BTCUSDT' ||
-      receipt?.status!=='READY' || receipt.count!==count || typeof receipt.id!=='string' ||
-      !/^[a-f0-9]{64}$/.test(receipt.id) || receipt.id!==input_ids?.[key] ||
+      !flowInput(doc,opinion,key,count) ||
       doc.frame_id!==opinion.frame_id || doc.round_seq!==team.seq || doc.asof_ms!==asof_ms ||
       ![close_ms,d.provider_ms,d.received_ms,asof_ms].every(flowTime) ||
       close_ms%300000 || d.provider_ms<close_ms || d.provider_ms>d.received_ms ||
@@ -880,7 +886,23 @@ function perpMetrics(team,opinion) {
   const cent=BigInt(1e10), cents=BigInt(whole+fraction.padEnd(2,'0'))
   const difference=BigInt(mark)*BigInt(oi)-cents*cent
   if (difference < -cent || difference > cent) return {}
-  return {perp:pick(d,perpKeys)}
+  return {perp:pick(d,perpKeys),...oiChangeMetrics(team,opinion,d)}
+}
+// Only compare a verified current ticker to a saved input from the immediately
+// preceding candle. The two exchange observations can be less or more than 5m apart.
+function oiChangeMetrics(team,opinion,current) {
+  const p=opinion.metrics.oi_change
+  if (!exact(p,oiChangeKeys) || !flowInput(team.evidence,opinion,'oi_change',1) ||
+      opinion.input_ids.oi_change===opinion.input_ids.perp ||
+      !Number.isSafeInteger(p.previous_seq) || p.previous_seq<1 || p.previous_seq>=team.seq ||
+      ![p.close_ms,p.provider_ms,p.received_ms,p.asof_ms,p.created_ms].every(flowTime) ||
+      p.close_ms!==opinion.close_ms-300000 || p.provider_ms<p.close_ms ||
+      p.received_ms<p.provider_ms || p.received_ms-p.provider_ms>10000 ||
+      p.received_ms>p.asof_ms || p.asof_ms>p.created_ms || p.created_ms>=opinion.close_ms ||
+      p.elapsed_ms!==current.provider_ms-p.provider_ms) return {}
+  const prior=flowUnits(p.oi_btc), delta=flowUnits(current.oi_btc)-prior
+  if (!prior || p.delta_btc!==delta/1e6 || !flowAgrees(p.delta_pct,delta*100/prior)) return {}
+  return {oi_change:pick(p,oiChangeKeys)}
 }
 function baseMetrics({agent,metrics:m,asof_ms,input_ids}) {
   const keys=Object.hasOwn(baseKeys,agent)?baseKeys[agent].filter(k=>Number.isFinite(m[k])):Object.keys(measures)
@@ -1920,7 +1942,7 @@ export function createDesk({time,decision,refresh}) {
     }
     const values=Object.hasOwn(baseKeys,agent) || inputRoles.rss.includes(agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
-      if (key==='universe' || key==='peer' || key==='depth' || key==='perp' || key==='entry_last' || key==='entry_count') continue
+      if (['universe','peer','depth','perp','oi_change','entry_last','entry_count'].includes(key)) continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
@@ -1995,9 +2017,10 @@ export function createDesk({time,decision,refresh}) {
       add(box,'small','새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
   }
   function snapshotPanel(parent,feed,d,title,timeLabel,ms) {
-    const panel=add(parent,'div',null,'source-report source-'+feed)
+    const change=feed==='change'
+    const panel=add(parent,'div',null,'source-report source-'+(change?'oi-change':feed))
     add(panel,'b','FLOW · Bybit BTCUSDT · '+title)
-    add(panel,'small','USDT 무기한 · 봉 마감 후 단일 시점')
+    add(panel,'small',change?'USDT 무기한 · 직전 분석 #'+d.previous_seq+'와 비교':'USDT 무기한 · 봉 마감 후 단일 시점')
     function timestamp(label,ms) {
       const line=add(panel,'small',label+' · ')
       add(line,'time',reportClock(ms+kstOffset)+' KST').dateTime=new Date(ms).toISOString()
@@ -2007,9 +2030,11 @@ export function createDesk({time,decision,refresh}) {
     function row(key,label,unit) {
       const cell=add(stats,'div')
       add(cell,'dt',label)
-      const sign=['imbalance_pct','funding_pct','basis_bps'].includes(key) && d[key]>0?'+':''
-      const rate=['spread_bps','imbalance_pct','basis_bps'].includes(key)
-      const amount=d[key].toLocaleString('ko-KR',rate?{maximumSignificantDigits:12}:{maximumFractionDigits:6})
+      const sign=['imbalance_pct','funding_pct','basis_bps','delta_btc','delta_pct'].includes(key) && d[key]>0?'+':''
+      const rate=['spread_bps','imbalance_pct','basis_bps','delta_pct'].includes(key)
+      const digits=key!=='delta_pct'?12:(Number(d[key].toPrecision(8))===-100?16:8)
+      const amount=key==='elapsed_ms'?(d[key]/1000).toFixed(3):
+        d[key].toLocaleString('ko-KR',rate?{maximumSignificantDigits:digits}:{maximumFractionDigits:6})
       add(cell,'dd',sign+amount+unit).dataset[feed]=key
     }
     return {panel,timestamp,row}
@@ -2031,7 +2056,7 @@ export function createDesk({time,decision,refresh}) {
       '이 표본만으로 현재 잔량이나 체결 방향, 주문 의도를 알 수 없습니다.')
   }
   function teamPerp(parent,team,opinion) {
-    const {perp:d}=perpMetrics(team,opinion)
+    const {perp:d,oi_change:change}=perpMetrics(team,opinion)
     if (!d) return
     const {panel,timestamp,row}=snapshotPanel(parent,'perp',d,'펀딩과 미결제약정','거래소 시각',d.provider_ms)
     row('mark_price','기준가 · 표시가격',' USDT')
@@ -2045,6 +2070,17 @@ export function createDesk({time,decision,refresh}) {
     timestamp('Bybit 수신',d.received_ms)
     add(panel,'small','펀딩비율은 정산 전까지 바뀔 수 있어 확정 비용을 뜻하지 않습니다. '+
       '한 시점의 미결제약정만으로 증감이나 매매 방향을 알 수 없습니다.')
+    if (!change) return
+    const comparison=snapshotPanel(parent,'change',{...change,current_oi_btc:d.oi_btc},
+      '미결제약정 변화','직전 거래소 시각',change.provider_ms)
+    comparison.row('oi_btc','직전 미결제약정',' BTC')
+    comparison.row('current_oi_btc','이번 미결제약정',' BTC')
+    comparison.row('delta_btc','변화량',' BTC')
+    comparison.row('delta_pct','직전 대비 변화율','%')
+    comparison.row('elapsed_ms','관측 간격','초')
+    comparison.timestamp('이번 거래소 시각',d.provider_ms)
+    add(comparison.panel,'small','연속된 두 5분봉 마감 후의 관측값입니다. '+
+      '미결제약정 변화만으로 자금 유입이나 매수·매도 방향을 알 수 없습니다.')
   }
   function teamSources(parent,opinion) {
     const {metrics,agent}=opinion

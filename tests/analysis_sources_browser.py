@@ -444,7 +444,8 @@ def exercise(browser, mobile, folder):
             expect(q("#brief-round")).to_have_value(str(new["team"]["seq"]))
             for role in questions:
                 if role != "FLOW":
-                    assert plain[role]["status"] == "INSUFFICIENT" and not plain[role]["verifiable"]
+                    assert plain[role]["status"] == "INSUFFICIENT" and not plain[role]["verifiable"], (
+                        role, plain[role]["status"], plain[role]["missing"])
                 ask(plain[role])
             # Use a new candle rather than replacing the saved 100-trade sample
             # with a shorter overlapping page from the same candle.
@@ -548,7 +549,63 @@ def exercise(browser, mobile, folder):
                 expect(q("#evidence-notice")).to_contain_text("연결할 수 없습니다")
                 expect(receipts).to_have_count(0)
                 expect(q("#risk-stop")).to_be_visible()
-            assert new["paper"] == meeting["paper"] and not errors, errors
+            # Same owner's immediately preceding close has one saved quote.
+            # A later same-close report had no ticker. It cannot replace it.
+            fresh = perp(end)
+            fresh.update(oi_btc="20", oi_value_usdt="1998.00", provider_ms=end+6500, received_ms=end+6880)
+            report["sources"] = {"perp": fresh}
+            report["source_coverage"].update(perp="READY", trades="EMPTY")
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            command("#team-resume", "resume")
+            updated = command("#desk-research", "research")
+            row = next(o for o in updated["team"]["opinions"] if o["agent"] == "FLOW")
+            change = row["metrics"]["oi_change"]
+            assert change["previous_seq"] == meeting["team"]["seq"]
+            assert change["elapsed_ms"] == 305000 and change["delta_btc"] == -.003
+            assert "receipt" not in change and "receipt" not in json.dumps(updated["team"]["evidence"])
+            proof = evidence(updated)
+            assert proof["oi_change"]["status"] == "READY"
+            expect(q("#evidence-rows [data-input=oi_change]")).to_have_count(1)
+            panel.locator("summary").tap()
+            flow.locator("summary").tap()
+            card = flow.locator(".source-oi-change")
+            expect(card).to_be_visible()
+            for value in ("직전 분석 #", "21:00:01.500 KST", "21:05:06.500 KST", "변화량", "관측 간격"):
+                expect(card).to_contain_text(value)
+            measured(card, "change", dict(oi_btc=20.003, current_oi_btc=20, delta_btc=-.003,
+                                          delta_pct=float(format(-.3/20.003, ".8g")), elapsed_ms=305),
+                     oi_btc="BTC", current_oi_btc="BTC", delta_btc="BTC", delta_pct="%", elapsed_ms="초")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            reviewed = command("#desk-review", "review")
+            turn, = [v for v in reviewed["team"]["review"]["exchanges"] if v["speaker"] == "FLOW"]
+            assert turn["reference"] == row["opinion_id"] and "-0.003 BTC" in turn["text"]
+            report["sources"] = {}
+            page.reload()
+            restored = command(opener, "view")
+            assert restored["team"] == reviewed["team"]
+            team.tap()
+            with page.expect_download() as out:
+                q("#team-export").tap()
+            doc = json.loads(out.value.path().read_bytes())
+            item = next(o for o in doc["opinions"] if o["agent"] == "FLOW")
+            assert item["metrics"]["oi_change"] == change and "receipt" not in item["metrics"]
+            damaged, field = "oi_change", "delta_btc"
+            q("#desk-close").tap()
+            with patch.object(Scheduler, "handle", new=wrong_aggregate):
+                command(opener, "view")
+                team.tap()
+                flow.locator("summary").tap()
+                expect(card).to_have_count(0)
+                expect(ticker).to_be_visible()
+                with page.expect_download() as out:
+                    q("#team-export").tap()
+                doc = json.loads(out.value.path().read_bytes())
+                item = next(o for o in doc["opinions"] if o["agent"] == "FLOW")
+                assert "oi_change" not in item["metrics"] and item["metrics"]["perp"] == row["metrics"]["perp"]
+            assert updated["paper"] == new["paper"] == meeting["paper"] and not errors, errors
+            print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",
                   "12 review turns, NY Fed, trades, FLOW 5-level depth, invalid input, saved citations and export OK")
             print("FLOW perpetual funding, open interest, paired question, replay, isolated invalid metrics and export OK")
