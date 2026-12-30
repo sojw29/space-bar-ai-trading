@@ -892,6 +892,27 @@ def exercise(browser, mobile, folder):
             exported = export_nova()
             assert exported["treasury"] == expected and "spread_bps" not in exported
 
+            # The page was reloaded with supplementary feeds unavailable.
+            # Both consultations must cite the frozen CHART opinion.
+            chart = next(o for o in answered["team"]["opinions"] if o["agent"] == "CHART")
+            change = chart["metrics"]["change_4h_pct"]
+            for prompt, fragment in (("CHART 4시간봉 변화율 알려줘", f"시가 대비 종가 변화율은 {change:+.8g}%"),
+                                     ("CHART 일봉 RSI 알려줘", "RSI 등 기술 지표는 5분봉 기준입니다")):
+                q("#team-agent").select_option("CHART")
+                q("#team-question").fill(prompt)
+                saved = command("#team-ask button", "consult")
+                direct = saved["team"]["questions"][-1]
+                assert direct["reference"] == chart["opinion_id"] and fragment in direct["answer"]
+                assert saved["team"]["review"] == reviewed["team"]["review"] and saved["paper"] == answered["paper"]
+                expect(q("#team-questions")).to_contain_text(fragment)
+            page.reload()
+            assert command(opener, "view")["team"] == saved["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("KST 마감")
+            expect(q("#team-questions")).to_contain_text(fragment)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("CHART closed four-hour candle and unavailable daily RSI, consultation and reload OK")
+
             def damaged_curve(self, cookie, body):
                 data = original(self, cookie, body)
                 if body["action"] == "view":
