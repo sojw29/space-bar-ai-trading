@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 const src=readFileSync(new URL('../web/analysis/library.js',import.meta.url),'utf8')
-const {encodeSubmissionLibrary:encode,readSubmissionLibrary:read,readLibrary,readMemoryReference}=
+const {encodeSubmissionLibrary:encode,readSubmissionLibrary:read,readLibrary,readMemoryReference,submissionPatterns}=
   await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(src))
 
 const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
@@ -105,6 +105,7 @@ for (const side of ['LONG','SHORT']) {
   for (const i of [0,1,3,6]) Object.assign(r.rows[i],{direction:side,hit:side==='LONG'})
   const live=await decode(await encode(history([r],r.recorded_ms),3))
   assert.equal(live.items[0].rows[6].direction,side)
+  assert.equal(submissionPatterns(live,'COMMANDER').rows[0].grade,side==='LONG')
   r.decision='WAIT'
   Object.assign(r.rows[6],{direction:'WAIT',hit:null})
   await decode(await encode(history([r]),3))
@@ -113,10 +114,48 @@ for (const status of ['INSUFFICIENT','ERROR']) {
   const r=item()
   Object.assign(r.rows[1],{status,direction:'WAIT',hit:null})
   if (status==='ERROR') r.rows[6].status='ERROR'
-  await decode(await encode(history([r]),version))
+  const failed=await decode(await encode(history([r]),version))
+  assert.equal(submissionPatterns(failed,'ORBIT').rows[0].reason,'UNOBSERVED')
 }
 const batch=Array.from({length:25},(_,i)=>item(50-2*i,t,51))
 await decode(await encode(history(batch.slice(1)),51))
 await assert.rejects(encode(history(batch),51))
 console.log('Submission library: strict 7-person projection, shared prices, 24-per-receipt, neutral and veto cases OK;',
   damaged.length+1,'bad files,',changes.length,'rehashed mutations and',invalidHistory.length,'invalid exports rejected')
+
+
+// A newer WAIT cannot erase an older directional vote for that start. The
+// first direction in an overlapping window only blocks duplicate starts.
+const recorded=t+31*step
+const submissions=[0,6,8,8,12,18,18,18,24].map((offset,i)=>{
+  const r=item(2*i+2,t+offset*step,19,recorded,100,offset===18?99:offset===12?100:101)
+  if (i===7) Object.assign(r.rows[1],{direction:'WAIT',hit:null})
+  return r
+}).reverse()
+const series=await decode(await encode(history(submissions,recorded),19))
+const originalSeries=structuredClone(series)
+const orbit=submissionPatterns(series,'ORBIT',recorded+1)
+assert.deepEqual(orbit.rows.map(r=>[r.seq,r.reason,r.grade]),[
+  [18,'INCLUDED',true],[16,'WAIT',null],[14,'INCLUDED',false],[12,'DUPLICATE',null],
+  [10,'INCLUDED',false],[8,'OVERLAP',null],[6,'DUPLICATE',null],[4,'INCLUDED',true],[2,'INCLUDED',true]])
+assert.ok(orbit.rows.every(r=>r.rows.length===1 && r.rows[0].agent==='ORBIT'))
+assert.deepEqual([orbit.hits,orbit.misses,orbit.neutral,orbit.duplicates,orbit.overlaps],[3,2,1,2,1])
+assert.deepEqual(orbit.repeated,{LONG:[14,10],SHORT:[]})
+assert.deepEqual(submissionPatterns(series,'PULSE').repeated,{LONG:[],SHORT:[18,10,4,2]})
+for (const role of names) {
+  const empty=submissionPatterns(series,role,recorded)
+  assert.deepEqual(empty,{agent:role,rows:[],hits:0,misses:0,neutral:0,duplicates:0,overlaps:0,
+    repeated:{LONG:[],SHORT:[]}})
+  if (!['PULSE','ORBIT'].includes(role)) assert.equal(submissionPatterns(series,role).neutral,9)
+}
+assert.equal(submissionPatterns(series,'QUANT').rows[0].reason,'UNOBSERVED')
+assert.equal(submissionPatterns(series,'APEX').rows[0].reason,'WAIT')
+assert.equal(submissionPatterns(series,'ORBIT',null,12).misses,1)
+assert.equal(submissionPatterns(series,'ORBIT',null,20).rows.length,0)
+for (const args of [['CHART'],['__proto__'],['ORBIT',0],['ORBIT',Infinity],['ORBIT',null,'4']])
+  assert.throws(()=>submissionPatterns(series,...args))
+assert.deepEqual(series,originalSeries)
+const corrupted=structuredClone(series)
+corrupted.items[1].close++
+assert.throws(()=>submissionPatterns(corrupted,'ORBIT'))
+console.log('7-person comparisons: exclusive cutoff, adjacent, shared, overlapping, flat, neutrality and repeated misses OK')

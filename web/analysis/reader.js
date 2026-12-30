@@ -5,7 +5,7 @@
   const findings={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
   const submissionStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
   const directions={LONG:'상승',SHORT:'하락',WAIT:'관망'}
-  const exclusions={OVERLAP:'평가 구간 중복',UNSCORED:'당시 평가 기록 없음',UNOBSERVED:'관측 미완료',WAIT:'관망'}
+  const exclusions={DUPLICATE:'같은 평가 구간',OVERLAP:'평가 구간 중복',UNSCORED:'당시 평가 기록 없음',UNOBSERVED:'관측 미완료',WAIT:'관망'}
   const filters=['asof','number','purpose','regime','state','veto','agent','finding'].map($)
   const size=10
   const opened='파일을 열었습니다. 모든 시각은 한국 시간입니다.'
@@ -26,6 +26,8 @@
     add($('agent'),'option',agent).value=agent
     add($('memory-agent'),'option',agent).value=agent
   }
+
+  for (const name of analysts) add($('seven-agent'),'option',name).value=name
 
   function clearRows(prefix='') {
     $(prefix+'items').replaceChildren()
@@ -217,6 +219,7 @@
   }
   function resetSeven() {
     $('seven-asof').value=$('seven-number').value=''
+    $('seven-agent').value='all'
     sevenPage=0
   }
   function renderSubmission(row) {
@@ -225,6 +228,11 @@
     const head=add(item,'div',null,'card-head')
     add(head,'h3','제출 #'+row.seq)
     add(head,'span','평가 #'+row.audit_seq,'state')
+    if (row.reason) {
+      item.dataset.reason=row.reason
+      item.tabIndex=-1
+      add(item,'p',row.reason==='INCLUDED'?'방향 비교 포함':'비교 제외 · '+exclusions[row.reason],'meta')
+    }
     when(item,'평가 기록',row.recorded_ms)
     const price=add(item,'p','BTC 6봉 ','change')
     const change=100*((row.close-row.open)/row.open)
@@ -241,7 +249,7 @@
     when(times,'평가 종료',row.end_ms)
     for (const vote of row.rows) {
       const complete=vote.status==='COMPLETE'
-      const hit=!complete || vote.direction==='WAIT'?null:
+      const hit=row.reason?row.grade:!complete || vote.direction==='WAIT'?null:
         vote.direction==='LONG'?row.close>row.open:row.close<row.open
       const line=add(item,'div',null,'opinion reader-seven-vote')
       line.dataset.agent=vote.agent
@@ -264,9 +272,18 @@
       return
     }
     // This is the strict pre-analysis boundary, unlike the inclusive 15-role timeline.
-    const rows=seven.items.filter(row=>(cutoff===null || row.recorded_ms<cutoff) && (!query || row.seq===Number(query)))
-    when($('seven-summary'),cutoff===null?'보관 시각 · KST':'이 시각 직전 · KST',cutoff??seven.asof_ms)
-    sevenPage=renderPage(rows,index,false,true)
+    const parent=$('seven-summary'), agent=$('seven-agent').value
+    when(parent,cutoff===null?'보관 시각 · KST':'이 시각 직전 · KST',cutoff??seven.asof_ms)
+    if (agent==='all') {
+      const rows=seven.items.filter(row=>(cutoff===null || row.recorded_ms<cutoff) && (!query || row.seq===Number(query)))
+      sevenPage=renderPage(rows,index,false,true)
+      return
+    }
+    const data=submissionPatterns(seven,agent,cutoff,query?Number(query):null)
+    add(parent,'p',agent+' · 전체 국면 · 비교 '+(data.hits+data.misses)+'건','outlook')
+    add(parent,'p','관망·보류 '+data.neutral+'건 · 같은 구간 '+data.duplicates+'건 · 일부 겹침 '+data.overlaps+'건','meta')
+    renderDirections(parent,data,true)
+    sevenPage=renderPage(data.rows,index,false,true)
   }
   const sevenFile=$('seven-file'), sevenStatus=$('seven-status')
   const clearSeven=()=>clear('')
@@ -296,6 +313,7 @@
     sevenStatus.textContent='화면에서 자료를 지웠습니다.'
     sevenFile.focus()
   }
+  $('seven-agent').onchange=()=>renderSeven()
   $('seven-reset').onclick=()=>{resetSeven(); renderSeven()}
   for (const field of [$('seven-asof'),$('seven-number')]) {
     field.oninput=field.onchange=()=>renderSeven()
@@ -319,6 +337,37 @@
       $('memory').scrollIntoView({block:'start'})
     }
   }
+  function renderDirections(parent,data,submissions) {
+    const items=$(submissions?'seven-items':'memory-items'), label=submissions?'제출 #':'검토 #'
+    const stats=add(parent,'dl',null,'stats')
+    for (const [label,count] of [['방향 일치',data.hits],['방향 불일치',data.misses],
+                                 ['비교 제외',data.rows.length-data.hits-data.misses]]) {
+      const block=add(stats,'div')
+      add(block,'dt',label+' ')
+      add(block,'dd',count+'건')
+    }
+    for (const [direction,ids] of Object.entries(data.repeated)) {
+      if (ids.length<2) continue
+      const pattern=add(parent,'p',directions[direction]+' 예상 반복 불일치 '+ids.length+'건','pattern')
+      for (const id of ids) {
+        const jump=add(pattern,'button',label+id)
+        jump.dataset.seq=id
+        jump.type='button'
+        jump.setAttribute('aria-label',label+id+'의 불일치 근거 보기')
+        jump.onclick=()=>{
+          if (!jump.isConnected || !(submissions?seven:reference)) return
+          const position=data.rows.findIndex(row=>row.seq===id)
+          items.replaceChildren()
+          const pageIndex=renderPage(data.rows,Math.floor(position/size),!submissions,submissions)
+          if (submissions) sevenPage=pageIndex
+          else memoryPage=pageIndex
+          const card=items.querySelector('[data-seq="'+id+'"]')
+          card.focus({preventScroll:true})
+          card.scrollIntoView({block:'start'})
+        }
+      }
+    }
+  }
   function renderMemory(index=0) {
     if (!reference || !library) return
     clearRows('memory-')
@@ -329,31 +378,7 @@
       when(parent,'분석 기준 · KST',data.cutoff_ms)
       when(parent,'조회 기준 · KST',data.asof_ms)
       add(parent,'p','동일 국면 종료 '+data.rows.length+'건 · SHIELD 거부권 발동 '+data.vetoes+'건','meta')
-      const stats=add(parent,'dl',null,'stats')
-      for (const [label,count] of [['방향 일치',data.hits],['방향 불일치',data.misses],
-                                   ['비교 제외',data.rows.length-data.hits-data.misses]]) {
-        const block=add(stats,'div')
-        add(block,'dt',label+' ')
-        add(block,'dd',count+'건')
-      }
-      for (const [direction,ids] of Object.entries(data.repeated)) {
-        if (ids.length<2) continue
-        const pattern=add(parent,'p',directions[direction]+' 예상 반복 불일치 '+ids.length+'건','pattern')
-        for (const id of ids) {
-          const jump=add(pattern,'button','검토 #'+id)
-          jump.type='button'
-          jump.setAttribute('aria-label','검토 #'+id+'의 불일치 근거 보기')
-          jump.onclick=()=>{
-            if (!jump.isConnected || !reference) return
-            const position=data.rows.findIndex(row=>row.seq===id)
-            $('memory-items').replaceChildren()
-            memoryPage=renderPage(data.rows,Math.floor(position/size),true)
-            const card=$('memory-items').querySelector('[data-seq="'+id+'"]')
-            card.focus({preventScroll:true})
-            card.scrollIntoView({block:'start'})
-          }
-        }
-      }
+      renderDirections(parent,data,false)
       memoryPage=renderPage(data.rows,index,true)
     } catch (error) {invalid(error,true)}
   }

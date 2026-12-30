@@ -19,11 +19,30 @@ def _unchanged(peer, old):
     return all(previous.get(b["timestamp_ms"], b) == b for b in peer["bars"])
 
 
-def reproduces_flow(frozen, row):
+def _reproduces(name, frozen, row):
     """Match the actual specialist calculation, including its quoted evidence."""
-    agent = ResearchAgent("FLOW")
+    agent = ResearchAgent(name)
     replay = agent.analyze(agent.observe(frozen), calculate)
     return replay["verifiable"] and replay["opinion_id"] == row["opinion_id"]
+
+
+def reproduces_flow(frozen, row):
+    return _reproduces("FLOW", frozen, row)
+
+
+def _proves_trades(frozen, rows):
+    """parse() has bound both input IDs to this exact page and saved cutoff."""
+    flow = rows["FLOW"]
+    if flow["status"] != "ERROR":
+        # Never substitute another opinion for a missing or mismatched result.
+        return "prints" in flow["metrics"] and reproduces_flow(frozen, flow)
+    # Only a standard worker failure permits the independent size analysis.
+    # A partial result relabelled as an error must not bypass FLOW's replay.
+    failure = team.unavailable(flow["missing"][0], error=True)
+    if any(flow[key] != value for key, value in failure.items()):
+        return False
+    whale = rows["WHALE"]
+    return "prints" in whale["metrics"] and _reproduces("WHALE", frozen, whale)
 
 
 def _saved_trades(report, frozen, events):
@@ -66,7 +85,7 @@ def _saved_trades(report, frozen, events):
                     or "min_price" not in receipt
                     or not accepted("trades", receipt, close, old["asof_ms"], bars[-1])
                     or not accepted("trades", receipt, close, asof, frozen["inputs"]["bars"][-1])
-                    or "prints" not in rows["FLOW"]["metrics"] or not reproduces_flow(old, rows["FLOW"])):
+                    or not _proves_trades(old, rows)):
                 return None
             _check_book(inputs["ledger"])
             _check_book(frozen["inputs"]["ledger"])

@@ -25,20 +25,26 @@ const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
 // Project only role states. A returned calculation is not a verified opinion.
 export const workLabels=Object.freeze({WAITING:'대기',RUNNING:'분석 중',RETURNED:'계산 종료',ERROR:'계산 오류'})
 const reviewLabels=Object.freeze({...workLabels,RUNNING:'검산 중',EXCLUDED:'검산 제외'})
+const verifyLabels=Object.freeze({...workLabels,RUNNING:'재계산 중',UNAVAILABLE:'비교 불가',UNASSIGNED:'대상 아님'})
 export function workState(info) {
-  if (!info || !['research','revise','review'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
+  if (!info || !['research','revise','review','verify'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
       !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles || Array.isArray(info.roles) ||
       Object.keys(info.roles).length!==roles.length) return null
-  const reviewing=info.action==='review', labels=reviewing?reviewLabels:workLabels
+  const reviewing=info.action==='review', verifying=info.action==='verify'
+  const labels=verifying?verifyLabels:reviewing?reviewLabels:workLabels
   const codes=roles.map(name=>Object.hasOwn(info.roles,name)?info.roles[name]:null)
   if (!codes.every(code=>typeof code==='string' && Object.hasOwn(labels,code))) return null
-  const title=reviewing?'의견 검산':info.action==='research'?'새 분석':'재분석'
+  if (verifying && (!positive(info.round_seq) || !codes.some(code=>Object.hasOwn(workLabels,code)))) return null
+  const title=verifying?'독립 재계산 · 분석 #'+info.round_seq:reviewing?'의견 검산':info.action==='research'?'새 분석':'재분석'
   const counts=Object.entries(labels).map(([code,label])=>label+' '+codes.filter(c=>c===code).length).join(' · ')
   const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>[name,codes[i]])))
-  const note=reviewing?'기존 분석 오류는 검산 제외로 표시합니다. 검토 결과는 저장 후 공개됩니다.':
+  const note=verifying?'지정한 담당자의 당시 입력으로 계산합니다. 비교 결과는 저장 후 공개되며 기존 투표는 유지됩니다.':
+    reviewing?'기존 분석 오류는 검산 제외로 표시합니다. 검토 결과는 저장 후 공개됩니다.':
     '계산이 끝난 의견은 검증과 저장 후 공개됩니다.'
-  return {codes,title,counts,workers,reviewing,labels,note,key:[info.action,info.source,info.close_ms,...codes].join('|'),
-    text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+utc(info.close_ms)+'\n'+counts+'\n'+note}
+  const close=verifying?new Date(info.close_ms+9*3600000).toISOString().slice(0,19).replace('T',' ')+' KST':utc(info.close_ms)
+  return {codes,title,counts,workers,reviewing,verifying,labels,note,close,
+    key:[info.action,title,info.source,info.close_ms,...codes].join('|'),
+    text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+close+'\n'+counts+'\n'+note}
 }
 
 const liveTitle=state=>'저장 전 · '+(state.reviewing?'의견 검산':'첫 분석')
@@ -264,8 +270,9 @@ function graphics(parent,listen,live,move) {
     }
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
+      if (frame.verifying) add(work,'span',null,frame.workClose+' 마감 · 열어 둔 기록은 분석 #'+frame.seq)
       add(work,'span',null,'책상 표시')
-      for (const [code,label] of Object.entries(frame.reviewing?reviewLabels:workLabels))
+      for (const [code,label] of Object.entries(frame.verifying?verifyLabels:frame.reviewing?reviewLabels:workLabels))
         add(work,'span',null,label).dataset.work=code
     }
     try {viewer.update(frame)} catch {close(true)}
@@ -347,7 +354,7 @@ export function createResearchFloor(root,options={}) {
     if (current?.scene) return false
     const next=workState(info)
     // A scheduled meeting can reach review before the first atomic save.
-    if (!next || info.action==='revise' || document.hidden || root.closest('[hidden]')) {
+    if (!next || next.verifying || info.action==='revise' || document.hidden || root.closest('[hidden]')) {
       clear()
       return false
     }
@@ -607,7 +614,8 @@ export function createResearchFloor(root,options={}) {
         const name=selectedFrame.speaker
         showReceipt(name)
         const label=work?'저장 전 · '+work.title+' · '+name+' '+work.labels[work.codes[roles.indexOf(name)]]:''
-        const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing})
+        const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing,
+          verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
         // Graphics need only the sequence. A saved answer is never a floor turn.
         office?.update(Object.freeze({...frame,receipt:work?null:receipts[name] || null}))
         if (!receiptOnly && live()) notify(frame)
@@ -628,11 +636,12 @@ export function createResearchFloor(root,options={}) {
       syncWork=()=>{
         workLabel.hidden=!work
         workLabel.textContent=work?.text || ''
+        if (work?.verifying) workLabel.textContent+='\n열어 둔 기록 · 분석 #'+scene.seq
         for (const [i,button] of buttons.entries()) {
           if (work) button.dataset.work=work.codes[i]
           else delete button.dataset.work
           seatWork[i].hidden=!work
-          seatWork[i].textContent=work?'저장 전 · '+work.labels[work.codes[i]]:''
+          seatWork[i].textContent=work?(work.verifying?'업무 · ':'저장 전 · ')+work.labels[work.codes[i]]:''
         }
         publish()
       }

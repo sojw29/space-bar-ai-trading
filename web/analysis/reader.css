@@ -86,7 +86,6 @@ details[open]>summary::after {transform:rotate(225deg);margin-bottom:-3px}
 #reader-summary .outlook {margin-top:10px}
 #reader-count,#reader-memory-count,#reader-seven-count {margin:15px 0 10px;font-size:14px;color:#cde3ff;scroll-margin-top:16px}
 #reader-seven-result .note {margin-top:6px}
-#reader-seven-items li {padding-bottom:6px}
 #reader-seven-items .state {color:#b7d9ff}
 #reader-seven-items [data-hit=miss] span:last-child {color:var(--warn)}
 ol {list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:0}
@@ -132,12 +131,12 @@ nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
 .memory-head h2 {width:100%;order:-1}
 .memory-head label {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
 .memory-head select {width:119px;font-size:16px}
-#reader-memory-summary .outlook {font-size:18px;font-weight:700}
-#reader-memory-summary .stats {margin-top:12px}
+:is(#reader-memory-summary,#reader-seven-summary) .outlook {font-size:18px;font-weight:700}
+:is(#reader-memory-summary,#reader-seven-summary) .stats {margin-top:12px}
 .pattern {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px;color:var(--warn);font-size:14px}
 .pattern button {padding:5px 12px;background:#2b2a30;border-color:#71604b;color:var(--warn);white-space:nowrap}
-#reader-memory-items li {padding-bottom:6px;scroll-margin-top:16px}
-#reader-memory-items li:focus {outline:2px solid var(--warn);outline-offset:2px}
+:is(#reader-memory-items,#reader-seven-items) li {padding-bottom:6px;scroll-margin-top:16px}
+:is(#reader-memory-items,#reader-seven-items) li:focus {outline:2px solid var(--warn);outline-offset:2px}
 #reader-memory-items .opinion {margin-top:12px}
 #reader-memory-clear {margin-top:16px}
 @media (min-width:560px) {

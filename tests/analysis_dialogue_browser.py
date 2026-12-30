@@ -1,6 +1,7 @@
 """Private dialogue over recorded research, using synthetic CSV and temporary accounts."""
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -10,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
+from analysis_research_browser import hold_workers
 from test_paper_room_advisors import history
 
 
@@ -29,10 +31,15 @@ def exercise(browser, base, mobile):
     actions = []
     page.on("request", lambda r: actions.append(r.post_data_json["action"]) if r.url.endswith("/api/desk") else None)
 
-    def command(selector, action):
+    def command(selector, action, during=None):
         with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                   r.request.post_data_json["action"] == action, timeout=32000) as event:
-            q(selector).tap()
+            if during:
+                with hold_workers():
+                    q(selector).tap()
+                    during()
+            else:
+                q(selector).tap()
         response = event.value
         assert response.ok, (action, response.status, response.text()[:80])
         data = response.json()
@@ -206,9 +213,73 @@ def exercise(browser, base, mobile):
         expect(receipt).to_be_hidden()
         q("#brief-open").tap()
         expect(q("#brief-round")).to_have_value(str(next_team["seq"]))
-        command("#team-pause", "pause")
+        paused = command("#team-pause", "pause")
         q("#brief-round").select_option(str(saved["seq"]))
+        # The two CSV rounds share a price, close and opinion identities.
+        # Verify the *older* assignment while the new recording stays paused.
+        assert saved["close_ms"] == next_team["close_ms"]
+        q("#brief-agent").select_option("MARKET")
+        q("#brief-task").select_option("VERIFY")
+        members = paused["dialogue"]["channels"]["MARKET"]["members"]
+        submitted = {o["agent"]: o for o in saved["opinions"]}
+        expect(q("#floor-phase")).to_have_text("회의 일시정지")
+        turn = q("#floor-turn").text_content()
+        last_answer = latest.get_attribute("data-seq")
+        before = len(actions)
+
+        def during_assignment():
+            expect(q("#desk-state")).to_have_text("재계산 중", timeout=10000)
+            title = f'독립 재계산 · 분석 #{saved["seq"]}'
+            kst = datetime.fromtimestamp(saved["close_ms"]/1000, timezone(timedelta(hours=9)))
+            expect(q("#work-title")).to_contain_text(title)
+            expect(q("#work-title")).to_contain_text(kst.strftime("%Y-%m-%d %H:%M:%S KST"))
+            expect(q("#floor-work")).to_contain_text(title)
+            expect(q("#floor-work")).to_contain_text(f'열어 둔 기록 · 분석 #{next_team["seq"]}')
+            expect(q("#work-roles [data-state=UNASSIGNED]")).to_have_count(15-len(members))
+            expect(q("#work-roles [data-agent=CHART]")).to_contain_text("재계산 중")
+            expect(q("#floor-agents [data-agent=WHALE]")).to_contain_text("비교 불가")
+            expect(q("#floor-agents [data-agent=ATLAS]")).to_contain_text("대상 아님")
+            expect(q("#floor-turn")).to_have_text(turn)
+            expect(latest).to_have_attribute("data-seq", last_answer)
+            expect(q("#brief-send")).to_be_disabled()
+            expect(q("#risk-stop")).to_be_enabled()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "watch", timeout=6000) as event:
+                expect(q("#floor-phase")).to_have_text("회의 일시정지")
+            head = event.value.json()
+            assert head["version"] == paused["version"] and head["owner"] == paused["owner"]
+            work = head["activity"]
+            assert work == dict(action="verify", round_seq=saved["seq"], source="CSV",
+                                close_ms=saved["close_ms"], roles=work["roles"])
+            assert set(work["roles"]) == set(submitted)
+            for name, role in work["roles"].items():
+                if name not in members:
+                    assert role == "UNASSIGNED"
+                elif not submitted[name]["verifiable"]:
+                    assert role == "UNAVAILABLE"
+                else:
+                    assert role in ("WAITING", "RUNNING", "RETURNED")
+            assert work["roles"]["CHART"] == "RUNNING"
+            assert not {"team","events","scene","dialogue","replies","opinions","votes"} & head.keys()
+
+        checked = command("#brief-send", "brief", during_assignment)
+        assert actions[before:].count("brief") == 1 and set(actions[before:]) == {"brief", "watch"}
+        assert checked["team"] == paused["team"] and checked["scene"] == paused["scene"]
+        item = checked["dialogue"]["items"][-1]
+        assert item["round_seq"] == saved["seq"] and item["task"] == "VERIFY"
+        assert {r["agent"]:r["verification"] for r in item["replies"]} == {
+            name:"MATCH" if submitted[name]["verifiable"] else "UNAVAILABLE" for name in members}
+        expect(q("#team-work")).to_be_hidden()
+        expect(q("#work-title, #work-note, #work-progress")).to_have_text(["", "", ""])
+        expect(q("#floor-work")).to_be_hidden()
+        expect(q("#work-roles [data-state], #floor-agents [data-work], #research-work")).to_have_count(0)
+        expect(q("#desk-state")).to_have_text("일시정지")
+        expect(q("#floor-turn")).to_have_text(turn)
+        expect(seats).to_have_count(0)
+        expect(q("#brief-round")).to_have_value(str(saved["seq"]))
         q("#brief-agent").select_option("QUANT")
+        q("#brief-task").select_option("ASK")
         q("#brief-question").fill("이전 회의의 통계 근거를 확인해줘.")
         data = command("#brief-send", "brief")
         assert data["dialogue"]["items"][-1]["round_seq"] == saved["seq"]
@@ -228,11 +299,40 @@ def exercise(browser, base, mobile):
         assert doc == dict(items=data["dialogue"]["items"], rounds=data["dialogue"]["rounds"],
                            paper_only=True, orders_enabled=False, used_for_book=False)
         assert data["owner"] not in json.dumps(doc)
+        # The emergency control must stay usable even while all selected
+        # workers are busy. The older request may finish, but cannot commit.
+        q("#brief-round").select_option(str(saved["seq"]))
+        q("#brief-agent").select_option("CHART")
+        q("#brief-task").select_option("VERIFY")
+        before = len(actions)
+        with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"] == "brief", timeout=32000) as stale:
+            with hold_workers():
+                q("#brief-send").tap()
+                expect(q("#desk-state")).to_have_text("재계산 중", timeout=10000)
+                expect(q("#risk-stop")).to_be_enabled()
+                stopped = command("#risk-stop", "risk_stop")
+                assert stopped["risk"]["halted"] and stopped["version"] == data["version"] + 1
+                assert stopped["dialogue"] == data["dialogue"]
+                expect(q("#team-work")).to_be_hidden()
+        assert stale.value.status == 409
+        expect(q("#risk-stop")).to_be_hidden()
+        expect(q("#risk-resume")).to_be_visible()
+        expect(q("#desk-notice")).to_contain_text("긴급 정지")
+        assert actions[before:].count("risk_stop") == actions[before:].count("brief") == 1
+        page.reload()
+        opener.tap()
+        team.tap()
+        expect(q("#risk-resume")).to_be_visible()
+        q("#brief-open").tap()
+        expect(latest).to_have_attribute("data-seq", str(data["dialogue"]["items"][-1]["seq"]))
+        print("WebKit 320" if mobile else "Chromium desktop", "older VERIFY and emergency stop / 409 / reload OK")
         page.evaluate("window.dispatchEvent(new Event('offline'))")
         expect(q("#brief-panel")).to_be_hidden()
         expect(q("#brief-items > details")).to_have_count(0)
         expect(q("#brief-round option")).to_have_count(0)
         expect(q("#floor-receipt, #floor-agents [data-receipt]")).to_have_count(0)
+        expect(q("#team-work [data-agent], #floor-work, #research-work")).to_have_count(0)
         assert not errors, errors
         print("WebKit 320" if mobile else "Chromium desktop", "private dialogue, follow-ups, replay, archive and export OK")
     finally:

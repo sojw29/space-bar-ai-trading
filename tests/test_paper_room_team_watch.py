@@ -247,6 +247,74 @@ class TeamWatchTests(TestCase):
         self.assertEqual(batch[2]["data"]["review"]["decision"], "HALTED")
         self.assertTrue(all("activity" not in e["data"] for e in batch))
 
+    def test_verify_an_older_department_during_an_outage_never_exposes_a_reply(self):
+        desk = self.scheduler.desk
+        first, current = report(candles()), report(candles(56))
+        first["status"] = "HISTORY"
+        with patch("agents.analysis_peer_frame.team.isolated", calculate):
+            for i, (source, data) in enumerate((("CSV", first), ("BYBIT", current))):
+                self.now = datetime.fromisoformat(data["asof"]).timestamp()
+                body = dict(action="research", owner=self.owner, expected=i, request_id=str(i)*32,
+                            source=source, close_ms=data["market"]["close_ms"], agent="ALL")
+                desk.handle(self.cookie, body, lambda: data)
+        before = self.store.read(self.cookie, self.owner)
+        verify = dict(action="brief", expected=2, owner=self.owner, request_id="a"*32, agent="MARKET",
+                      round_seq=1, reply_seq=0, task="VERIFY", question="과거 자료로 재계산해 줘")
+        entered, release, counted = Event(), Event(), Lock()
+        running = []
+
+        def repeat(obs):
+            with counted:
+                running.append(obs["agent"])
+                if len(running) == 3:
+                    entered.set()
+            if not release.wait(15):
+                raise TimeoutError
+            return calculate(obs)
+
+        offline = Mock(side_effect=AssertionError("must not request the latest price"))
+        with patch("agents.analysis_peer_frame.team.isolated", repeat), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(desk.handle, self.cookie, verify, offline)
+            try:
+                self.assertTrue(entered.wait(5))
+                roles = dict.fromkeys(ROLES, "UNASSIGNED")
+                roles.update(dict.fromkeys(("CHART","FLOW","HUNTER"), "RUNNING"))
+                roles.update(dict.fromkeys(("NOVA","PULSE","WHALE"), "UNAVAILABLE"))
+                expected = dict(action="verify", source="CSV", round_seq=1,
+                                close_ms=first["market"]["close_ms"], roles=roles)
+                self.assertEqual(self.request(200)["activity"], expected)
+                self.assertIsNone(desk.activity.snapshot(self.owner, 1))
+                self.assertEqual(before, self.store.read(self.cookie, self.owner))
+                other, header = self.accounts.handle({"action": "create"}, "", None)
+                self.request(403, cookie=header.split(";")[0])
+                self.assertIsNone(desk.activity.snapshot(other["id"], 2))
+                # Review has a different worker pool, but must never take over
+                # the private activity or publish a competing version.
+                with self.assertRaisesRegex(OverflowError, "RESEARCH_BUSY"):
+                    desk.handle(self.cookie, dict(body, expected=2, action="review", request_id="b"*32),
+                                lambda: current)
+                self.assertEqual(self.request(200)["activity"], expected)
+            finally:
+                release.set()
+            result = pending.result(timeout=10)
+        self.assertCountEqual(running, ["CHART", "FLOW", "HUNTER"])
+        self.assertIsNone(desk.activity.snapshot(self.owner, 2))
+        self.assertNotIn("activity", self.request(200))
+        self.assertEqual(result["team"]["seq"], 2)
+        reply, = result["dialogue"]["items"]
+        self.assertEqual(reply["round_seq"], 1)
+        self.assertCountEqual([r["verification"] for r in reply["replies"]], ["MATCH"]*3+["UNAVAILABLE"]*3)
+        with patch("agents.analysis_team_session.first_round", side_effect=AssertionError):
+            self.assertEqual(desk.handle(self.cookie, verify, offline)["version"], 3)
+            unavailable = dict(verify, agent="NOVA", expected=3, request_id="c"*32)
+            desk.handle(self.cookie, unavailable, offline)
+        self.assertIsNone(desk.activity.snapshot(self.owner, 3))
+        updated = self.store.read(self.cookie, self.owner)
+        self.assertEqual(updated[:2], before)
+        self.assertEqual([e["kind"] for e in updated[2:]], ["BRIEF", "BRIEF"])
+        self.assertTrue(all("activity" not in e["data"] for e in updated))
+        offline.assert_not_called()
+
     def test_review_replay_failure_drops_hint_and_keeps_original(self):
         data = report(candles())
         self.now = datetime.fromisoformat(data["asof"]).timestamp()

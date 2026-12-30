@@ -1,6 +1,6 @@
 """Transient worker states for an authenticated, same-version desk watch.
 
-Only a first round or the committee's own replay can publish activity.
+First rounds, committee reviews and assigned recalculations publish activity.
 No worker observations, answers, request IDs or credentials are retained.
 """
 from contextlib import contextmanager
@@ -18,7 +18,6 @@ class Activity:
         self._lock = Lock()
         self._active = {}
 
-    @contextmanager
     def track(self, owner, body, *, scheduled=False):
         """Bind the request locally. Admission and data checks may still fail."""
         action, source = body["action"], body["source"]
@@ -27,9 +26,22 @@ class Activity:
                 or type(version) is not int or version < 0
                 or type(close) is not int or not 0 < close < 2**53):
             raise ValueError("DESK_REQUEST_INVALID")
-        key = owner, version
         item = dict(action=action, source=source, close_ms=close)
-        token = _request.set((self, key, item, get_ident(), scheduled))
+        return self._bind((owner, version), item, scheduled)
+
+    def verifying(self, body, original, names):
+        """Bind a validated BRIEF to one saved round, including older meetings."""
+        version, seq = body["expected"], body["round_seq"]
+        if (body["action"] != "brief" or body["task"] != "VERIFY"
+                or type(seq) is not int or type(version) is not int or not 0 < seq <= version
+                or not names or not set(names) <= ROLES.keys()):
+            raise ValueError("DESK_REQUEST_INVALID")
+        item = dict(action="verify", source=original["source"], close_ms=original["close_ms"], round_seq=seq)
+        return self._bind((body["owner"], version), item, False, frozenset(names))
+
+    @contextmanager
+    def _bind(self, key, item, scheduled, assigned=None):
+        token = _request.set((self, key, item, get_ident(), scheduled, assigned))
         try:
             yield
         finally:
@@ -55,10 +67,13 @@ class Activity:
 def record_work(frozen, compute, names, dispatch, *, review=False):
     """Observe the real compute boundary for both pinned and extended rosters."""
     context = _request.get()
-    # An explicit roster alone (e.g. VERIFY) never starts a review hint.
-    if context is None or (names is not None) != review:
+    if context is None:
         return dispatch(frozen, compute, names)
-    activity, key, item, thread, scheduled = context
+    activity, key, item, thread, scheduled, assigned = context
+    # Explicit rosters are not sufficient to identify a review or an assignment.
+    verify = assigned is not None
+    if (names is not None) != (review or verify):
+        return dispatch(frozen, compute, names)
     if (get_ident() != thread or not item or frozen["source"] != item["source"]
             or frozen["close_ms"] != item["close_ms"]):
         return dispatch(frozen, compute, names)
@@ -67,13 +82,18 @@ def record_work(frozen, compute, names, dispatch, *, review=False):
     transition = review and scheduled and item["action"] == "research"
     if not transition and (item["action"] == "review") != review:
         return dispatch(frozen, compute, names)
-    if review and (not names or len(set(names)) != len(names) or not set(names) <= ROLES.keys()):
+    if (review or verify) and (not names or len(set(names)) != len(names)
+                               or not set(names) <= (assigned if verify else ROLES.keys())):
         raise ValueError("INVALID_ROSTER")
     with activity._lock:
         active = activity._active.get(key)
         if active is not None and not (transition and active is item):
             raise OverflowError("RESEARCH_BUSY")
-        roles = {name: "WAITING" if not review or name in names else "EXCLUDED" for name in ROLES}
+        if verify:
+            roles = {name: "UNAVAILABLE" if name in assigned else "UNASSIGNED" for name in ROLES}
+            roles.update(dict.fromkeys(names, "WAITING"))
+        else:
+            roles = {name: "WAITING" if not review or name in names else "EXCLUDED" for name in ROLES}
         if review:
             item["action"] = "review"
         item["roles"] = roles

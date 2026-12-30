@@ -1,5 +1,6 @@
 """Bounded, private questions about published research. No live data or commands."""
 from copy import deepcopy
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from agents import analysis_committee_direction as direction
@@ -149,7 +150,7 @@ def _read(events):
         raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
 
 
-def prepare(body, events):
+def prepare(body, events, *, activity=None):
     _fields(body)
     rounds, items, current = _read(events)
     selected = rounds.get(body["round_seq"])
@@ -166,7 +167,10 @@ def prepare(body, events):
     names = _members(agent)
     if task == "VERIFY":
         from agents.analysis_team_session import verify_saved
-        verification = verify_saved(original, names)
+        # The authenticated journal selects the frame and the recipients.
+        # The client never supplies a source or a close for this operation.
+        with activity.verifying(body, original, names) if activity else nullcontext():
+            verification = verify_saved(original, names)
     else:
         verification = dict.fromkeys(names, "NONE")
     _require(type(verification) is dict and verification.keys() == set(names)

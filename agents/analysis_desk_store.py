@@ -327,7 +327,7 @@ class DeskStore:
                     diagnostics["audit_queue"] = plan.counts()
                 check = audit.validate_commit
             elif body["action"] == "brief":
-                data = dialogue.prepare(body, events)
+                data = dialogue.prepare(body, events, activity=self.activity)
             elif body["action"] in personal.ACTIONS:
                 book = personal.Personal(events)
                 data = book.prepare(body, events, snapshot, int(self.accounts.clock()*1000), self.history)

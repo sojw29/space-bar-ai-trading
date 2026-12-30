@@ -143,4 +143,25 @@ assert.equal(memoryBefore(archive,key(later+step,'RANGE'),'CHART').rows.length,0
 assert.deepEqual(archive,series)
 console.log('Local MEMORY: reference scope, strict cutoff, later prices, regimes, overlaps and repeated misses OK')
 
+// A valid checksum cannot create a 25th assessment in one receipt. Two
+// independent receipts at exactly the same timestamp are permitted.
+const many=structuredClone(doc)
+many.archive.asof_ms=t+152*step
+many.archive.total=25
+many.archive.items=Array.from({length:25},(_,i)=>{
+  const seq=3*i+2, close_ms=t+6*i*step
+  return {...review,seq,initial_seq:seq-1,finish_seq:seq+1,close_ms,
+    created_ms:close_ms+10,finished_ms:close_ms+20,
+    assessment:{...review.assessment,audit_seq:76,recorded_ms:many.archive.asof_ms,
+      start_ms:close_ms+step,end_ms:close_ms+7*step}}
+}).reverse()
+many.details=many.archive.items.map(({seq})=>({seq,opening,closing,opinions}))
+await assert.rejects(encodeLibrary(many))
+await assert.rejects(decode(envelope(many)))
+assert.throws(()=>memoryBefore(many,key(t+153*step,'UP'),'CHART'))
+many.archive.items[0].assessment.audit_seq=77
+const split=await decode(await encodeLibrary(many))
+assert.equal(memoryBefore(split,key(t+153*step,'UP'),'CHART').hits,25)
+console.log('Committee library: 24-per-receipt boundary and simultaneous batches OK')
+
 await import('./submission-library.mjs')

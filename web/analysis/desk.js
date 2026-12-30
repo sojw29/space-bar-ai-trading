@@ -1270,6 +1270,7 @@ export function createDesk({time,decision,refresh}) {
     if (op?.scheduling) return ['예약 저장 중','']
     if (heading && tab==='team' && workHeading) return [workHeading,'']
     if (op?.observing?.action==='review') return ['검토 요청 중','저장된 의견의 검산과 검토 결과를 기다립니다.']
+    if (op?.observing?.action==='verify') return ['재계산 요청 중','지정한 회차의 원본과 비교할 수 있는 의견을 확인합니다.']
     if (op?.writing) return ['분석 진행 중','서버에서 같은 기준 봉으로 계산하고 있습니다.']
     if (op) return ['분석 대기','개인 기록을 확인하고 있습니다.']
     if (tab==='team') {
@@ -1312,9 +1313,10 @@ export function createDesk({time,decision,refresh}) {
     return result
   }
   function riskAllowed(action) {
-    if (tab!=='team' || !journal || op || access || document.hidden) return false
+    if (tab!=='team' || !journal || access || document.hidden) return false
     const risk=journal.risk
-    if (action==='risk_stop') return !risk.halted
+    if (action==='risk_stop') return !risk.halted && (!op || !!op.observing)
+    if (op) return false
     if (action==='risk_set') {
       const next=requestedLimits()
       return next && Object.keys(next).some(k=>next[k]!==risk.limits[k])
@@ -3695,8 +3697,27 @@ export function createDesk({time,decision,refresh}) {
     if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
     return auditFailed
   }
-  // Only a verified view can change the saved meeting. A live calculation
-  // or review supplies transient worker states, never a provisional vote.
+  // Match the saved round by number as two submissions can share a close.
+  // A passive watch also needs a real individual or department assignment.
+  function matchesVerification(info,state) {
+    const dialogue=journal?.dialogue, round=dialogue?.rounds.find(r=>r.seq===info.round_seq)
+    if (!round || !round.remaining || round.close_ms!==info.close_ms || round.source!==info.source ||
+        !exact(info,['action','source','close_ms','round_seq','roles'])) return false
+    const assigned=researchers.filter(name=>state.workers[name]!=='UNASSIGNED')
+    const matches=members=>members.length===assigned.length && members.every(name=>assigned.includes(name))
+    const agent=op?.observing?.agent
+    if (agent) {
+      if (!matches(dialogue.channels[agent]?.members || [agent])) return false
+    } else if (assigned.length!==1 && !channels.some(code=>matches(dialogue.channels[code].members))) return false
+    // Never use the visible round's opinions to infer the historical result.
+    if (journal.team.seq!==round.seq) return true
+    return !journal.team.paused && assigned.every(name=>{
+      const row=journal.team.opinions.find(item=>item.agent===name)
+      return row?.verifiable===(state.workers[name]!=='UNAVAILABLE')
+    })
+  }
+  // Only a verified view can change the saved meeting. A live calculation,
+  // saved task or review supplies worker states, never a provisional vote.
   const work=$('team-work'), workRoles=$('work-roles')
   let workExpiry=null, workHeading=''
   // Keep the last submitted phase on the recording. The header follows
@@ -3720,8 +3741,8 @@ export function createDesk({time,decision,refresh}) {
       return
     }
     const state=workState(info)
-    if (!state) throw Error('503')
-    const action=state.reviewing?'검산':'분석'
+    if (!state || (state.verifying && !matchesVerification(info,state))) throw Error('503')
+    const action=state.verifying?'재계산':state.reviewing?'검산':'분석'
     setWorkHeading(state.codes.includes('RUNNING')?action+' 중':
       state.codes.includes('WAITING')?action+' 대기':action+' 종료 · 저장 전')
     const first=work.hidden
@@ -3741,9 +3762,10 @@ export function createDesk({time,decision,refresh}) {
       item.dataset.state=code
       item.lastElementChild.textContent=label
     }
-    const title=state.reviewing?state.title:actions[info.action.toUpperCase()]
-    $('work-title').textContent=title+' · '+info.source+' BTC/USDT · '+stamp(info.close_ms)+' 마감'
-    $('work-note').textContent=state.reviewing?state.note:'서버에서 확인한 계산 상태입니다. 의견과 근거는 저장 후 공개됩니다.'
+    const title=state.reviewing || state.verifying?state.title:actions[info.action.toUpperCase()]
+    const close=state.verifying?state.close:stamp(info.close_ms)
+    $('work-title').textContent=title+' · '+info.source+' BTC/USDT · '+close+' 마감'
+    $('work-note').textContent=state.reviewing || state.verifying?state.note:'서버에서 확인한 계산 상태입니다. 의견과 근거는 저장 후 공개됩니다.'
     // Keep each count next to its label on narrow screens.
     const counts=state.counts.split(' · ').map(item=>item.replaceAll(' ','\u00a0')).join(' · ')
     if ($('work-progress').textContent!==counts) $('work-progress').textContent=counts
@@ -3830,6 +3852,7 @@ export function createDesk({time,decision,refresh}) {
       if (!active()) return
       const requested=operation?.observing
       const matchesRequest=!requested || (head.activity?.action===requested.action &&
+        (requested.action!=='verify' || head.activity.round_seq===requested.round_seq) &&
         head.activity.source===requested.source && head.activity.close_ms===requested.close_ms)
       const info=matchesRequest && head.version===current.version && performance.now()-started<2500?head.activity:null
       showWork(info)
@@ -3865,7 +3888,10 @@ export function createDesk({time,decision,refresh}) {
   }
   syncCheck.onclick=()=>checkChanges()
   async function send(action,agent,enabled) {
-    if (op || !dialog.open || !data.sandbox || document.hidden) return
+    // A manual stop can supersede a calculation. Both requests keep their
+    // expected version. Only the current controller may render a response.
+    const stopping=action==='risk_stop'
+    if ((op && !(stopping && op.observing)) || !dialog.open || !data.sandbox || document.hidden) return
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
     const auditing=action==='audit', scheduling=action==='schedule'
@@ -3899,7 +3925,9 @@ export function createDesk({time,decision,refresh}) {
       if (action==='consult') payload.question=$('team-question').value.trim()
     }
     const controller=new AbortController()
-    const observing=newRound || action==='review'?{action,source:payload.source,close_ms:payload.close_ms}:null
+    const prior=brief && payload.task==='VERIFY'?briefRound():null
+    const observing=prior?{action:'verify',agent,round_seq:prior.seq,source:prior.source,close_ms:prior.close_ms}:
+      newRound || action==='review'?{action,source:payload.source,close_ms:payload.close_ms}:null
     op={controller,writing,scheduling,observing}
     access=message=''
     draw()
@@ -3912,7 +3940,7 @@ export function createDesk({time,decision,refresh}) {
         const error=[400,409].includes(response.status)?await response.json().catch(()=>({})):null
         const reason=error?.reason
         const changed=reason==='DESK_PRICE_CONFLICT' && ['submit','research','revise'].includes(action)
-        if ((personal || brief || auditing || scheduling || changed || (action==='research' && response.status===409)) &&
+        if ((personal || brief || auditing || scheduling || changed || stopping || (action==='research' && response.status===409)) &&
             [400,409].includes(response.status) && op?.controller===controller) {
           // Never repeat a write after a rejection or a version conflict.
           // Read the latest journal before allowing a new request.
@@ -3921,7 +3949,12 @@ export function createDesk({time,decision,refresh}) {
           await send('view')
           if (!journal || op || !dialog.open || payload.owner!==journal.owner) return
           message=Object.hasOwn(reasons,reason)?reasons[reason]:reasons[response.status]
-          if (scheduling) schedule.notice(message)
+          if (stopping) {
+            if (journal.risk.halted) message='SHIELD 정지 상태를 확인했습니다.'
+            else message='긴급 정지가 적용되지 않았습니다. '+message+' 현재 상태를 확인한 뒤 다시 정지하세요.'
+            $('desk-body').scrollTop=0
+          }
+          else if (scheduling) schedule.notice(message)
           else if (auditing && response.status===400 && ['AUDIT_CONFLICT','AUDIT_GAP'].includes(reason)) {
             if (journal.version!==payload.expected) message=reasons[409]
             else showAuditQueue(payload,priorAudit,error.audit_queue,reason)

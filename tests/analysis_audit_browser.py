@@ -48,6 +48,7 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     picker, status = q("#reader-seven-file"), q("#reader-seven-status")
     cards, number = q("#reader-seven-items > li"), q("#reader-seven-number")
+    agent, summary = q("#reader-seven-agent"), q("#reader-seven-summary")
 
     def load(data, field=picker):
         field.set_input_files(dict(name="saved.json", mimeType="application/json", buffer=data))
@@ -64,6 +65,8 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
     def cleared():
         expect(q("#reader-seven-result")).to_be_hidden()
         expect(cards).to_have_count(0)
+        expect(agent).to_have_value("all")
+        expect(summary).to_be_empty()
         for node in (picker, number, q("#reader-seven-asof")):
             expect(node).to_have_value("")
 
@@ -88,17 +91,70 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
             cards.evaluate("n=>n.scrollIntoView({block:'start'})")
             page.screenshot(path=capture / f"submission-library-{viewport['width']}.png")
 
+        agent.select_option("QUANT")
+        expect(cards).to_have_attribute("data-reason", "UNOBSERVED")
+        expect(votes).to_have_count(1)
+        expect(votes).to_have_attribute("data-hit", "excluded")
         # Use a non-Korean browser zone and require a strictly later cutoff, down to 1 ms.
         for delta, count in ((-1, 0), (0, 0), (1, 1)):
             at(delta)
             expect(cards).to_have_count(count)
             expect(q("#reader-seven-count")).to_contain_text(f"조건 일치 {count}건")
+            expect(summary).to_contain_text(f"비교 제외 {count}건")
         number.fill("4")
         expect(cards).to_have_count(0)
         number.fill(str(target["seq"]))
         expect(cards).to_have_count(1)
         q("#reader-seven-clear").tap()
         expect(status).to_contain_text("화면에서 자료를 지웠습니다")
+        cleared()
+
+        # Separate synthetic V1 file: 11 adjacent half-hours with the two
+        # COMMANDER misses on different pages. Exercise jumps, not just totals.
+        sample = json.loads(payload)
+        doc = sample["document"]
+        start = 1_800_000_000_000
+        end = start + 67 * INTERVAL_MS
+        rows = [dict(agent=v["agent"], status="ABSTAIN" if v["agent"] == "QUANT" else "COMPLETE",
+                     direction="LONG" if v["agent"] in ("ATLAS", "ORBIT", "PULSE", "COMMANDER") else "WAIT")
+                for v in target["rows"]]
+        doc.update(version=23, asof_ms=end, items=[])
+        for i in reversed(range(11)):
+            close = start + i * 6 * INTERVAL_MS
+            doc["items"].append(dict(seq=2*i+2, close_ms=close, published_ms=close+10000,
+                                     start_ms=close+INTERVAL_MS, end_ms=close+7*INTERVAL_MS,
+                                     audit_seq=23, recorded_ms=end, open=100, close=99 if i in (0, 10) else 101,
+                                     rows=rows))
+        sample["sha256"] = sha256(json.dumps(doc, separators=(",", ":")).encode()).hexdigest()
+        load(json.dumps(sample, separators=(",", ":")).encode())
+        expect(cards).to_have_count(10)
+        agent.select_option("COMMANDER")
+        expect(summary).to_contain_text("방향 일치 9건")
+        expect(summary).to_contain_text("상승 예상 반복 불일치 2건")
+        jumps = summary.locator(".pattern button")
+        expect(jumps).to_have_text(["제출 #22", "제출 #2"])
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        if capture:
+            summary.evaluate("n=>n.scrollIntoView({block:'start'})")
+            page.screenshot(path=capture / f"submission-patterns-{viewport['width']}.png")
+        jumps.last.tap()
+        expect(cards).to_have_count(1)
+        expect(cards).to_have_attribute("data-seq", "2")
+        expect(cards).to_be_focused()
+        expect(votes).to_have_attribute("data-hit", "miss")
+        expect(q("#reader-seven-page")).to_have_text("2 / 2쪽")
+        q("#reader-seven-prev").tap()
+        expect(cards).to_have_count(10)
+        number.fill("2")
+        expect(summary).to_contain_text("방향 불일치 1건")
+        expect(jumps).to_have_count(0)
+        q("#reader-seven-reset").tap()
+        expect(agent).to_have_value("all")
+        expect(number).to_have_value("")
+        expect(summary.locator(".stats")).to_have_count(0)
+        expect(cards.first.locator(".reader-seven-vote")).to_have_count(7)
+        agent.select_option("COMMANDER")
+        q("#reader-seven-clear").tap()
         cleared()
 
         # Without recalculating the digest, a different sequence must fail. A

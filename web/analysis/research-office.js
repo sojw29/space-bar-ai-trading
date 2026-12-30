@@ -9,7 +9,8 @@ const palette=[0x51e7c7,0x68adff,0x788eff,0x63c8e3,0xd1a1ff,
   0x55bbed,0x9d98ff,0xa5d27e,0xffaf88]
 const active=0x63ffe0, destination=0xffc17d
 const phaseLabel={PUBLISHED:'의견 제출',REVIEWED:'검토 완료',PAUSED:'정지',FINISHED:'종료'}
-const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277,EXCLUDED:0xcf9ff3}
+const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277,EXCLUDED:0xcf9ff3,
+  UNASSIGNED:0x374b64,UNAVAILABLE:0xffc075}
 const TWO_PI=2*Math.PI
 
 function structure(scene) {
@@ -338,8 +339,10 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       try {
         if (workOnly || frame.workers) {
           validateRoster(Object.keys(frame.workers))
+          if (frame.verifying && (frame.reviewing || workOnly)) throw Error()
           if (!Object.values(frame.workers).every(code=>typeof code==='string' && Object.hasOwn(workColors,code) &&
-              (code!=='EXCLUDED' || frame.reviewing===true))) throw Error()
+              (code!=='EXCLUDED' || frame.reviewing===true) &&
+              (!['UNASSIGNED','UNAVAILABLE'].includes(code) || frame.verifying===true))) throw Error()
         }
         if (workOnly) {
           // No chair, ballot, price or recorded movement exists yet.

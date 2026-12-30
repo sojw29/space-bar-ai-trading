@@ -22,6 +22,8 @@ const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
 export const validPurposes=values=>Array.isArray(values) && values.length>0 && values.length<=purposeOrder.length &&
   values.every((key,i)=>code(purposes,key) && (!i || purposeOrder.indexOf(key)>purposeOrder.indexOf(values[i-1])))
 
+// The same audit batch limit applies to both offline formats.
+const maxPerAudit=24
 export function validCommitteeRows(doc,version,before=null) {
   const interval=300000, kstOffset=9*3600000
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=version && (before===null || n<before)
@@ -53,9 +55,10 @@ export function validCommitteeRows(doc,version,before=null) {
           a.start_ms!==r.close_ms+interval || a.end_ms!==a.start_ms+6*interval ||
           a.recorded_ms<a.end_ms || a.recorded_ms>doc.asof_ms ||
           (a.audit_seq<r.finish_seq?a.recorded_ms>r.finished_ms:a.recorded_ms<r.finished_ms) ||
-          !Number.isFinite(a.change_pct) || a.change_pct<=-100 ||
-          (assessments.has(a.audit_seq) && assessments.get(a.audit_seq)!==a.recorded_ms)) return false
-      assessments.set(a.audit_seq,a.recorded_ms)
+          !Number.isFinite(a.change_pct) || a.change_pct<=-100) return false
+      const batch=assessments.get(a.audit_seq)
+      if (batch && (batch.time!==a.recorded_ms || batch.count>=maxPerAudit)) return false
+      assessments.set(a.audit_seq,{time:a.recorded_ms,count:(batch?.count||0)+1})
     }
   }
   return !Array.from(assessments.keys()).some(n=>meetings.has(n))
@@ -235,7 +238,7 @@ function validBallots(rows) {
       (chair.direction!=='LONG' || rows[1].direction==='LONG'))
 }
 
-function submissionFile(doc) {
+function validateSubmissions(doc) {
   const interval=300000
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=doc.version
   if (!exact(doc,['source','symbol','version','asof_ms','items']) ||
@@ -258,7 +261,7 @@ function submissionFile(doc) {
     prices.set(r.start_ms,r)
     // One audit may grade up to 24 different submissions at one timestamp.
     const count=batches.get(r.audit_seq) || 0
-    if (times.has(r.seq) || count>=24 ||
+    if (times.has(r.seq) || count>=maxPerAudit ||
         (times.has(r.audit_seq) && (!count || times.get(r.audit_seq)!==r.recorded_ms))) throw Error()
     batches.set(r.audit_seq,count+1)
     times.set(r.seq,r.published_ms)
@@ -266,7 +269,52 @@ function submissionFile(doc) {
   }
   const order=[...times.keys()].sort((a,b)=>a-b)
   if (order.some((n,i)=>i && times.get(n)<times.get(order[i-1]))) throw Error()
+}
+
+function submissionFile(doc) {
+  validateSubmissions(doc)
   return envelope(submissionFormat,doc,maxBytes)
+}
+
+// V1 does not carry a regime. Work only with this file's validated ballots,
+// in descending publication order, before the optional exclusive cutoff.
+export function submissionPatterns(doc,agent,cutoff_ms=null,number=null) {
+  if (!analysts.includes(agent) || (cutoff_ms!==null && !submissionStamp(cutoff_ms)) ||
+      (number!==null && (!Number.isSafeInteger(number) || number<1))) throw Error()
+  validateSubmissions(doc)
+  const rows=[], repeated={LONG:[],SHORT:[]}, seen=new Set()
+  let hits=0, misses=0, neutral=0, duplicates=0, overlaps=0, nextStart=Infinity
+  for (const row of doc.items) {
+    if ((cutoff_ms!==null && row.recorded_ms>=cutoff_ms) || (number!==null && row.seq!==number)) continue
+    const vote=row.rows[analysts.indexOf(agent)]
+    let reason, grade=null
+    if (vote.status!=='COMPLETE' || vote.direction==='WAIT') {
+      reason=vote.status==='COMPLETE'?'WAIT':'UNOBSERVED'
+      neutral++
+    } else if (seen.has(row.start_ms)) {
+      reason='DUPLICATE'
+      duplicates++
+    } else {
+      // A neutral ballot cannot displace a direction. Only included intervals
+      // block an older one, and touching endpoints share no candles.
+      seen.add(row.start_ms)
+      if (row.end_ms>nextStart) {
+        reason='OVERLAP'
+        overlaps++
+      } else {
+        reason='INCLUDED'
+        nextStart=row.start_ms
+        grade=vote.direction==='LONG'?row.close>row.open:row.close<row.open
+        if (grade) hits++
+        else {
+          misses++
+          repeated[vote.direction].push(row.seq)
+        }
+      }
+    }
+    rows.push({...row,rows:[vote],reason,grade})
+  }
+  return {agent,rows,hits,misses,neutral,duplicates,overlaps,repeated}
 }
 
 // Call only after validHistory has matched this full response to the active

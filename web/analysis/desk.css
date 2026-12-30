@@ -51,6 +51,8 @@
 #work-roles [data-state=RUNNING] small{color:#95f6df}
 #work-roles [data-state=ERROR] small{color:#ffacb6}
 #work-roles [data-state=EXCLUDED] small{color:#e6caff}
+#work-roles [data-state=UNASSIGNED] small{color:#9db0c7}
+#work-roles [data-state=UNAVAILABLE] small{color:#ffcd90}
 #work-roles [data-state=RETURNED] small{color:#b7d5ff}
 #research-floor #floor-participation{margin:5px 0;word-break:keep-all;color:#b7d5ff}
 #floor-focus>div{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}

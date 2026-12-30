@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents import analysis_team as btc, analysis_team_session as session
+from agents import analysis_peer_frame as peer, analysis_team as btc, analysis_team_session as session
 from agents.analysis_audit_score import target
 from agents.analysis_depth import parse
 from agents.analysis_prints import confirm, parse as parse_prints, split_page
@@ -53,6 +53,92 @@ class SameCloseReceipt(TestCase):
         current["source_coverage"] = dict(close_ms=self.close, trades="EMPTY", collecting=False)
         current["asof"] = (datetime.fromisoformat(current["asof"])+timedelta(seconds=1)).isoformat()
         self.empty = current
+
+    def first_sample(self, *, count=100, before=False, failed=("FLOW",), insufficient=False):
+        current = observation()
+        if before:
+            _, active = split_page(dict(page(count), time=self.close-1), self.close-1)
+            sample = confirm(active, self.close, self.close+1000, self.close+2000)
+        else:
+            sample = parse_prints(page(count), self.close+2000)
+        current["sources"]["trades"] = sample
+
+        def worker(obs):
+            if obs["agent"] in failed:
+                if insufficient:
+                    return btc.unavailable("자료 부족")
+                raise RuntimeError("worker failed")
+            return session.calculate(obs)
+
+        with patch.object(session, "first_round", lambda frozen: peer.first_round(frozen, worker)):
+            data = meeting(current)
+        return [dict(seq=1, kind="RESEARCH", data=data, created_ms=data["frame"]["asof_ms"])]
+
+    def test_whale_can_prove_the_same_page_after_a_flow_error_only(self):
+        for before in (False, True):
+            with self.subTest(before=before):
+                events = self.first_sample(before=before)
+                original = btc.canonical(events)
+                data = events[0]["data"]
+                sample = data["frame"]["inputs"]["trades"]
+                prior = {row["agent"]: row for row in data["opinions"]}
+                self.assertEqual(prior["FLOW"]["status"], "ERROR")
+                self.assertEqual(prior["WHALE"]["metrics"]["prints"]["count"], 100)
+                with patch.object(peer, "calculate", wraps=session.calculate) as replay:
+                    current = session.frame(self.empty, events=events)
+                self.assertEqual(current["inputs"]["trades"], sample)
+                # Other specialists (e.g. QUANT) may independently verify their inputs.
+                observed = [c.args[0] for c in replay.call_args_list]
+                self.assertNotIn("FLOW", [o["agent"] for o in observed])
+                self.assertEqual([(o["agent"], o["inputs"]) for o in observed if "trades" in o["inputs"]],
+                                 [("WHALE", {"trades": sample})])
+                with patch("agents.analysis_sources._fetch", side_effect=AssertionError):
+                    _append(events, self.empty, "research", "review")
+                self.assertEqual(btc.canonical(events[:1]), original)
+                self.assertNotIn("trades", self.empty["sources"])
+                rows = {row["agent"]: row for row in events[1]["data"]["opinions"]}
+                for role in ("WHALE", "FLOW"):
+                    self.assertEqual(rows[role]["input_ids"]["trades"], btc.identity(sample))
+                    self.assertEqual(rows[role]["metrics"]["prints"]["count"], 100)
+                    self.assertEqual((rows[role]["status"], rows[role]["direction"]), ("PARTIAL", "WAIT"))
+                self.assertEqual(rows["WHALE"]["metrics"], prior["WHALE"]["metrics"])
+                self.assertFalse(events[2]["data"]["review"]["used_for_book"])
+
+    def test_insufficient_or_failed_witness_is_not_replaced_by_an_older_page(self):
+        for options in (dict(count=99), dict(count=99, before=True), dict(insufficient=True),
+                        dict(failed=("FLOW", "WHALE"))):
+            with self.subTest(options=options):
+                events = self.first_sample(**options)
+                self.assertEqual(target(events[0], {1: events[0]})["status"], "ELIGIBLE")
+                self.assertNotIn("trades", session.frame(self.empty, events=events)["inputs"])
+                events = [self.events[0], dict(events[0], seq=2)]
+                self.assertNotIn("trades", session.frame(self.empty, events=events)["inputs"])
+        # FLOW's own proof is still sufficient even below WHALE's threshold.
+        events = self.first_sample(count=99, failed=("WHALE",))
+        self.assertEqual(len(session.frame(self.empty, events=events)["inputs"]["trades"]["rows"]), 99)
+
+    def test_error_path_requires_replay_not_just_a_rehashed_opinion(self):
+        failed = self.first_sample()
+        for base, name, key in ((failed, "WHALE", "evidence"), (failed, "FLOW", "evidence"),
+                                (failed, "WHALE", "input_ids"), (failed, "FLOW", "agent_id"),
+                                (self.events, "FLOW", "evidence")):
+            with self.subTest(name=name, key=key):
+                events = deepcopy(base)
+                row = next(r for r in events[0]["data"]["opinions"] if r["agent"] == name)
+                if key == "input_ids":
+                    row[key]["trades"] = "0"*64
+                elif key == "agent_id":
+                    row[key] = "organization:WHALE"
+                else:
+                    row["evidence"] = ["일치하지 않는 근거"]
+                row["opinion_id"] = btc.identity({k: v for k, v in row.items() if k != "opinion_id"})
+                self.assertNotIn("trades", session.frame(self.empty, events=events)["inputs"])
+        for key in ("high", "volume"):
+            changed = deepcopy(self.empty)
+            changed["market"]["bars"][-1][key] += 1
+            self.assertNotIn("trades", session.frame(changed, events=failed)["inputs"])
+        future = [dict(failed[0], created_ms=self.close+11001)]
+        self.assertNotIn("trades", session.frame(self.empty, events=future)["inputs"])
 
     def test_empty_after_restart_reproduces_the_original_sample_not_a_combined_page(self):
         saved = btc.canonical(self.events)
