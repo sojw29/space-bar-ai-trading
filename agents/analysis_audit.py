@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from agents.analysis_audit_score import parse, score_parsed
 from agents.analysis_audit_stats import statistics
+from agents.analysis_sources import chart_conflict
 from agents.analysis_team import _ms, _paper, identity
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
 from agents.paper_room import LOOKBACK
@@ -111,9 +112,40 @@ def _witness_window(event, subject, cutoff):
     return bars[offset-1:offset+7]
 
 
-def _receipt(event, by_seq, prices, results):
+@dataclass(frozen=True)
+class _Prices:
+    """A verified, first-hand receipt. Never carries a ballot or a hit."""
+    audit: int
+    subject: int
+    published: int
+    recorded: int
+    close: int
+    _window: tuple
+
+    @property
+    def window(self):
+        # A staged result must not share mutable price rows with the journal.
+        return [dict(bar) for bar in self._window]
+
+    def available(self, meta, cutoff):
+        return (self.subject < meta["seq"] < self.audit and self.close == meta["close_ms"]
+                and self.published <= meta["published_ms"] < meta["start_ms"] == self.close + I
+                and meta["end_ms"] == self.close + 7*I <= self.recorded <= cutoff)
+
+
+def _digest(outcome, origin, boundary, bars):
+    # Preserve existing direct and witness digests. Bind the entire reused
+    # price path, including volume and the skipped candle, to the NEW score.
+    value = {**outcome, **origin}
+    if "reused_audit_seq" in origin:
+        value["reused_window"] = [boundary, *bars]
+    return identity(value)
+
+
+def _receipt(event, by_seq, prices, results, roots):
     data, stamp = event["data"], event["created_ms"]
-    _check(data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
+    _check(type(stamp) is int and type(event["seq"]) is int
+           and data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
            and type(data["version"]) is int and data["version"] == 1
            and data["source"] == "BYBIT" and data["symbol"] == "BTCUSDT"
            and type(data["close_ms"]) is int and type(data["asof_ms"]) is int
@@ -130,6 +162,11 @@ def _receipt(event, by_seq, prices, results):
             _check(type(witness) is int and type(seq) is int and seq < witness < event["seq"]
                    and entry["bridged"] == 0)
             origin["witness_seq"] = witness
+        elif "reused_audit_seq" in entry:
+            receipt, subject = entry["reused_audit_seq"], entry["reused_subject_seq"]
+            _check(type(receipt) is int and type(subject) is int and type(seq) is int
+                   and 0 < subject < seq < receipt < event["seq"] and entry["bridged"] == 0)
+            origin.update(reused_audit_seq=receipt, reused_subject_seq=subject)
         _check(entry.keys() == {"seq", "bars", "digest", "bridged", "indirect", *origin}
                and type(seq) is int and 0 < seq < event["seq"] and seq not in results
                and type(entry["bridged"]) is int and type(entry["indirect"]) is int
@@ -137,31 +174,40 @@ def _receipt(event, by_seq, prices, results):
         validate_candles(bars, now=cutoff, min_bars=7)
         parsed = parse(by_seq[seq], by_seq)
         _check(parsed[0]["status"] == "ELIGIBLE")
-        if origin:
+        if "witness_seq" in origin:
             frame = by_seq[witness]
             if witness not in checked:
                 _check(parse(frame, by_seq)[0]["status"] == "ELIGIBLE")
                 checked.add(witness)
             _check(_witness_window(frame, parsed[0], data["asof_ms"]) == [parsed[1][-1], *bars])
+        elif "reused_audit_seq" in origin:
+            root = roots[receipt, subject]
+            _check(root.available(parsed[0], data["asof_ms"]) and root.window == [parsed[1][-1], *bars])
         _merge(prices, parsed[1])
         _merge(prices, bars)
         outcome = score_parsed(parsed, bars[1:], now=cutoff)
         # Bind recovery provenance to the calculation. Legacy/direct receipts
         # retain their exact digest, but a saved-frame link cannot be stripped.
-        _check(outcome["end_ms"] <= data["close_ms"] and identity({**outcome, **origin}) == entry["digest"])
+        _check(outcome["end_ms"] <= data["close_ms"]
+               and _digest(outcome, origin, parsed[1][-1], bars) == entry["digest"])
+        if not origin:
+            roots[event["seq"], seq] = _Prices(event["seq"], seq, outcome["published_ms"], stamp,
+                                               outcome["close_ms"], (parsed[1][-1], *bars))
         results[seq] = dict(outcome, audit_seq=event["seq"], recorded_ms=stamp,
                             bridged=entry["bridged"], indirect=entry["indirect"], **origin)
 
 
-def _verified(events, *, before=None):
+def _verified(events, *, before=None, roots=None):
     by_seq, prices, results = {}, {}, {}
+    if roots is None:
+        roots = {}
     for event in events:
         if before is not None and type(event.get("created_ms")) is int and event["created_ms"] >= before:
             raise ValueError("AUDIT_STALE")
         by_seq[event["seq"]] = event
         if event["kind"] == "AUDIT":
             try:
-                _receipt(event, by_seq, prices, results)
+                _receipt(event, by_seq, prices, results, roots)
             except _ERRORS:
                 raise ValueError("AUDIT_MISMATCH") from None
     return by_seq, prices, results
@@ -218,11 +264,10 @@ def validated_market(report, now):
                 or type(close) is not int or not close <= stamp <= now < close+I
                 or len(bars) > 200 or bars[-1]["timestamp_ms"]+I != close):
             raise ValueError()
-        check = report.get("observations", {}).get("bybit", {}).get("chart_check", {})
         validate_candles(bars, now=_time(stamp), min_bars=LOOKBACK)
     except _ERRORS:
         raise ValueError("AUDIT_STALE") from None
-    _check(type(check) is dict and check.get("status") != "DIFFERENT")
+    _check(not chart_conflict(report.get("observations", {})))
     return close, stamp, bars
 
 
@@ -275,7 +320,7 @@ def has_due(events, close):
     return next(_due(by_seq, done, close), None) is not None
 
 
-def plan(events, report, now, history=None, *, reconcile=None):
+def _batch(events, report, now, history, reconcile):
     """Keep damaged receipts fatal and quarantine only ambiguous observations.
 
     Index all published inputs before selecting up to 24 scores. A later subject
@@ -283,8 +328,9 @@ def plan(events, report, now, history=None, *, reconcile=None):
     This index is local to this attempt. Only complete scores enter the journal.
     """
     close, stamp, chart = validated_market(report, now)
-    by_seq, prices, done = _verified(events, before=now+1)
-    records, missing, conflicts, remaining = [], 0, 0, 0
+    roots = {}
+    by_seq, prices, done = _verified(events, before=now+1, roots=roots)
+    records, checks = [], []
     try:
         _observe(prices, chart)
         _pin_orders(by_seq.values(), prices)
@@ -293,14 +339,21 @@ def plan(events, report, now, history=None, *, reconcile=None):
         due = list(_due(by_seq, done, close, prices=prices, frames=frames))
         selected = {}
         recovered = {}
-        for index, parsed in enumerate(due):
+        saved = {}
+        for root in roots.values():
+            saved.setdefault(root.close, []).append(root)
+        for parsed in due:
             meta, prior = parsed[:2]
+            item = dict(seq=meta["seq"], state="QUEUED")
+            checks.append(item)
+            if len(records) == _BATCH:
+                continue
             if any(prices[bar["timestamp_ms"]] is None for bar in prior):
-                conflicts += 1
+                item["state"] = "CONFLICT"
                 continue
             joined = _join(prior, chart, history)
             origin = {}
-            if joined is None and frames:
+            if joined is None and frames is not None:
                 start = meta["close_ms"]
                 if start not in recovered:
                     recovered[start] = None
@@ -311,36 +364,59 @@ def plan(events, report, now, history=None, *, reconcile=None):
                             break
                 if recovered[start]:
                     witness, window = recovered[start]
-                    if (window[0] != prior[-1] or
-                            (reconcile is not None and reconcile(close, prior+window[1:]) is not True)):
-                        conflicts += 1
+                    origin["witness_seq"] = witness
+                else:
+                    root = next((r for r in saved.get(start, ()) if r.available(meta, stamp)), None)
+                    if root:
+                        window = root.window
+                        origin.update(reused_audit_seq=root.audit, reused_subject_seq=root.subject)
+                if origin:
+                    if window[0] != prior[-1]:
+                        item["state"] = "CONFLICT"
                         continue
                     joined = window[1:], 0, 0
-                    origin["witness_seq"] = witness
             if joined is None:
-                missing += 1
+                item["state"] = "GAP"
                 continue
             bars, bridged, indirect = joined
-            if any(prices.get(bar["timestamp_ms"], bar) != bar for bar in bars):
-                conflicts += 1
+            # A recent chart may start exactly one candle after the decision.
+            # Check its pinned boundary too, even without a bridge or witness.
+            # If the optional observer is absent, a direct chart still suffices.
+            if (any(prices.get(bar["timestamp_ms"], bar) != bar for bar in bars)
+                    or (frames is not None and reconcile is not None
+                        and reconcile(close, prior + bars) is not True)):
+                item["state"] = "CONFLICT"
                 continue
             outcome = score_parsed(parsed, bars[1:], now=_time(stamp))
             # A bridge contradicting another bridge in this very read
             # indicates an inconsistent source, not a local amendment.
             _merge(selected, bars)
-            records.append(dict(seq=meta["seq"], bars=bars, digest=identity({**outcome, **origin}),
+            records.append(dict(seq=meta["seq"], bars=bars, digest=_digest(outcome, origin, prior[-1], bars),
                                 bridged=bridged, indirect=indirect, **origin))
-            if len(records) == _BATCH:
-                remaining = len(due) - index - 1
-                break
+            item["state"] = ("REUSED" if "reused_audit_seq" in origin else
+                             "WITNESS" if "witness_seq" in origin else
+                             "BRIDGE" if bridged else "DIRECT")
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
-    if not records:
+    receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
+    return receipt, checks
+
+
+def readiness(events, report, now, history=None, *, reconcile=None):
+    """Read-only, same rules and limit as the next audit. No quotes or receipts leave the server."""
+    receipt, checks = _batch(events, report, now, history, reconcile)
+    return dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
+
+
+def plan(events, report, now, history=None, *, reconcile=None):
+    receipt, checks = _batch(events, report, now, history, reconcile)
+    states = [item["state"] for item in checks]
+    missing, conflicts = states.count("GAP"), states.count("CONFLICT")
+    if not receipt["records"]:
         if conflicts:
             raise AuditConflict(missing, conflicts)
         raise ValueError("AUDIT_GAP" if missing else "AUDIT_NOT_DUE")
-    receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
-    return AuditPlan(receipt, missing, conflicts, remaining)
+    return AuditPlan(receipt, missing, conflicts, states.count("QUEUED"))
 
 
 def prepare(events, report, now, history=None):
@@ -394,7 +470,7 @@ def conflicts_with_history(events, bars):
 
 
 def verify_pending(events, data, stamp):
-    """Recompute only the new batch against the authenticated, unchanged prefix."""
+    """Recheck the new batch and only the earlier price receipts it cites."""
     try:
         _check(type(stamp) is int and 0 < stamp < 2**53)
         by_seq, done = {}, {}
@@ -409,8 +485,24 @@ def verify_pending(events, data, stamp):
         _check(type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
         subjects = [record["seq"] for record in data["records"]]
         _check(subjects == sorted(subjects))
+        roots = {}
+        for entry in data["records"]:
+            if "reused_audit_seq" not in entry:
+                continue
+            audit, subject = entry["reused_audit_seq"], entry["reused_subject_seq"]
+            _check(type(audit) is int and type(subject) is int)
+            if (audit, subject) in roots:
+                continue
+            earlier = by_seq[audit]
+            _check(earlier["kind"] == "AUDIT")
+            entries = earlier["data"]["records"]
+            _check(type(entries) is list and 0 < len(entries) <= _BATCH)
+            source, = (r for r in entries if r["seq"] == subject)
+            _check("reused_audit_seq" not in source and "witness_seq" not in source)
+            subset = dict(earlier, data=dict(earlier["data"], records=[source]))
+            _receipt(subset, by_seq, {}, {}, roots)
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
-        _receipt(pending, by_seq, prices, done)
+        _receipt(pending, by_seq, prices, done, roots)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 

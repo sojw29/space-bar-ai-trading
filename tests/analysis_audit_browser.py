@@ -63,6 +63,13 @@ def exercise(browser, mobile, folder, capture=None):
         history_items = q("#history-items > details")
         history_status = q("#history-status")
         history_export = q("#history-export")
+        summary_counts = q("#history-summary")
+
+        def filter_history(name, key):
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json["action"] == "check_session") as checked:
+                q("#history-" + name).select_option(key)
+            assert checked.value.ok and checked.value.json()["signed_in"] is True
 
         def read_archive(current, button=archive_read):
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
@@ -93,6 +100,20 @@ def exercise(browser, mobile, folder, capture=None):
             document = body["audit_history"]
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
             return document["audit"]
+
+        def inspect_prices(current, states):
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "audit_check") as reply:
+                q("#history-check").tap()
+            response = reply.value
+            assert response.ok and response.headers["cache-control"] == "no-store"
+            assert response.request.post_data_json == dict(action="audit_check", owner=current["owner"],
+                                                           expected=current["version"])
+            rows = response.json()["audit_check"]["items"]
+            assert [r["state"] for r in rows] == states
+            expect(q("#history-check-status")).to_contain_text("미저장")
+            expect(q("#risk-stop")).to_be_enabled()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
         def capture_history(name, node):
             if capture:
@@ -130,7 +151,32 @@ def exercise(browser, mobile, folder, capture=None):
             expect(history_items).to_have_count(30)
             assert history_items.evaluate_all("a=>a.map(e=>+e.dataset.seq)") == [e["seq"] for e in recent["items"]]
             expect(q("#history-prev")).to_be_disabled()
+            expect(q("#history-check")).to_be_disabled()
             capture_history("recent", history_status)
+            for key, size in (("submission", 31), ("analysis", 3), ("review", 2),
+                              ("pending", 30), ("scored", 6), ("ready", 0), ("excluded", 0)):
+                expect(summary_counts.locator(f'[data-key="{key}"]')).to_contain_text(f" {size}건")
+            filter_history("kind", "analysis")
+            expect(history_items).to_have_count(3)
+            expect(q("#history-nav")).to_be_hidden()
+            filter_history("state", "pending")
+            expect(history_items).to_have_count(0)
+            expect(history_status).to_contain_text("조건에 맞는 기록이 없습니다")
+            filter_history("state", "scored")
+            expect(history_items).to_have_count(3)
+            filter_history("origin", "direct")
+            expect(q("#history-items [data-origin=direct]")).to_have_count(3)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("filtered-analysis", history_status)
+            with page.expect_download() as complete:
+                assert read_history(current, history_export) == expected
+            assert json.loads(complete.value.path().read_text(encoding="utf-8")) == expected
+            expect(history_items).to_have_count(3)
+            expect(q("#history-kind")).to_have_value("analysis")
+            expect(q("#history-state")).to_have_value("scored")
+            expect(q("#history-origin")).to_have_value("direct")
+            assert read_history(current, history_button) == expected
+            expect(history_items).to_have_count(30)
             q("#history-next").tap()
             expect(history_status).to_contain_text("2 / 2")
             expect(q("#history-next")).to_be_disabled()
@@ -225,6 +271,33 @@ def exercise(browser, mobile, folder, capture=None):
                 doc["audit"]["items"][-1]["rows"][0]["reference"] = '<img src=x onerror="window.injected=true">'
                 return doc
 
+            # Synthetic projections of two verified, same-close rows below
+            # the recent 30. Both were recorded by different audit batches.
+            def reused(events, now, wrong=False):
+                doc = original(events, now)
+                rows = doc["audit"]["items"]
+                source, target = rows[-1], rows[-2]
+                assert source["close_ms"] == target["close_ms"] and source["audit_seq"] < target["audit_seq"]
+                target.update(reused_audit_seq=source["audit_seq"],
+                              reused_subject_seq=target["seq"] if wrong else source["seq"])
+                return doc
+
+            with patch.object(analysis_audit, "audit_history", side_effect=reused):
+                read_history(current, history_button)
+                expect(summary_counts.locator("[data-key=reused]")).to_contain_text("이전 감사 1건")
+                filter_history("origin", "reused")
+                expect(history_items).to_have_count(1)
+                history_items.first.locator("summary").tap()
+                expect(history_items.first).to_contain_text(f'이전 감사 #{oldest["audit_seq"]}')
+                expect(history_items.first).to_contain_text(f'대상 #{oldest["seq"]}')
+            with patch.object(analysis_audit, "audit_history", side_effect=lambda *args: reused(*args, wrong=True)):
+                history_button.tap()
+                expect(history_status).to_contain_text("조회 실패")
+                expect(summary_counts).to_be_empty()
+                expect(history_items).to_have_count(0)
+                expect(q("#risk-stop")).to_be_enabled()
+            assert read_history(current, history_button) == expected
+            expect(history_export).to_be_enabled()
             count = len(downloads)
             with patch.object(analysis_audit, "audit_history", side_effect=tamper):
                 history_export.tap()
@@ -244,8 +317,24 @@ def exercise(browser, mobile, folder, capture=None):
             expect(panel).to_be_hidden()
             expect(history_items).to_have_count(0)
             expect(history_status).to_be_empty()
+            expect(summary_counts).to_be_empty()
+            expect(q("#history-controls")).to_be_hidden()
             expect(history_export).to_be_hidden()
             expect(q("#history-nav")).to_be_hidden()
+            # The 31st ungraded submission is also immature. A recent-only
+            # projection cannot tell, but the full report can rule it out.
+            for action in ("convene", "submit"):
+                version = current["version"]
+                body = dict(action=action, owner=earlier["owner"], expected=version, request_id=f"{version+1:032x}",
+                            agent="ALL", source="BYBIT", close_ms=snapshot["market"]["close_ms"])
+                current = store.handle(cookie, body, lambda: snapshot)
+            assert current["audit"]["pending"] == 31
+            reopen()
+            expect(q("#audit-guide")).to_contain_text("최근 30건보다 앞선")
+            read_history(current, history_button)
+            expect(summary_counts.locator("[data-key=pending]")).to_contain_text("31건")
+            expect(q("#audit-guide")).to_contain_text("아직 평가 구간이 마감되지 않았습니다")
+            expect(run).to_be_disabled()
             return current
 
         def check_recall(earlier, revision, reviewed, audit_seq):
@@ -619,7 +708,14 @@ def exercise(browser, mobile, folder, capture=None):
             revised = command("revise", "#team-revise")
             assert revised["audit"]["pending"] == 4
             expect(run).to_be_disabled()
+            items.first.locator("summary").tap()
             advance(8)
+            # A dashboard refresh can mature a window with no new journal
+            # version. The reader's expanded detail must stay open.
+            page.evaluate("document.getElementById('refresh').click()")
+            expect(q("#audit-items > details[data-status=READY]")).to_have_count(4)
+            expect(items.first).to_have_js_property("open", True)
+            expect(run).to_be_enabled()
             reopen()
             expect(run).to_be_enabled()
             expect(q("#audit-items > details[data-status=READY]")).to_have_count(4)
@@ -660,9 +756,35 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#risk-stop")).to_be_enabled()
                 assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                 capture_history("conflict-held", q("#audit-status"))
+                read_history(partial, history_button)
+                inspect_prices(partial, ["CONFLICT"]*3)
+                expect(q("#history-check-status")).to_contain_text("시세 대조 실패 3건")
+                expect(history_items.locator("[data-check=CONFLICT]")).to_have_count(3)
+                capture_history("check-held", q("#history-check"))
+            inspect_prices(partial, ["DIRECT"]*3)
+            expect(history_items.locator("[data-check=DIRECT]")).to_have_count(3)
+            expect(q("#history-items")).not_to_contain_text("평가 가능 여부 확인 필요")
+            capture_history("check-ready", q("#history-check"))
+            original_check = analysis_audit.readiness
+
+            def wrong_check(*args, **kwargs):
+                doc = original_check(*args, **kwargs)
+                doc["items"][0]["state"] = "QUEUED"
+                return doc
+
+            with patch.object(analysis_audit, "readiness", side_effect=wrong_check):
+                q("#history-check").tap()
+                expect(q("#history-check-status")).to_contain_text("조회 실패")
+                expect(history_items.locator("[data-check]")).to_have_count(0)
+                expect(history_items).to_have_count(4)
+                expect(q("#risk-stop")).to_be_enabled()
             reopen()
             expect(queue).to_be_empty()
             expect(q("#audit-items > details[data-status=READY]")).to_have_count(3)
+            read_history(partial, history_button)
+            expect(summary_counts.locator("[data-key=ready]")).to_contain_text("마감 후 미평가 3건")
+            filter_history("state", "ready")
+            expect(history_items).to_have_count(3)
             data = command("audit", "#audit-run")
             audit = data["audit"]
             assert "audit_queue" not in data
@@ -830,6 +952,7 @@ def exercise(browser, mobile, folder, capture=None):
             current = check_history(final)
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             assert not page.evaluate("window.injected") and not errors, errors
+            print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",
                   "audit, revisions, overlap, stale, conflict isolation and recovery, committee TXT, 36 records, paging, full JSON, tamper and offline OK")
         finally:

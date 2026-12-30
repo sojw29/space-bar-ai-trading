@@ -66,6 +66,69 @@ class AuditSessionTests(unittest.TestCase):
     def events(self):
         return self.store.journal.read(self.cookie, self.owner)
 
+    def check(self):
+        body = dict(action="audit_check", owner=self.owner, expected=self.version)
+        result = self.store.handle(self.cookie, body, lambda: self.data)
+        self.assertEqual(result, dict(owner=self.owner, version=self.version, paper_only=True,
+                                     orders_enabled=False, audit_check=result["audit_check"]))
+        self.assertEqual(result["audit_check"], dict(asof_ms=int(self.now*1000),
+                         close_ms=self.data["market"]["close_ms"], items=result["audit_check"]["items"]))
+        return result["audit_check"]["items"]
+
+    def test_check_never_writes_and_rechecks_close_and_session(self):
+        self.submit()
+        self.at(61)
+        self.assertEqual(self.check(), [])
+        self.at(62)
+        before = self.events()
+        self.assertEqual(self.check(), [dict(seq=2, state="DIRECT")])
+        self.assertEqual(self.events(), before)
+        original, now = audit.readiness, self.now
+
+        def change(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if revoke:
+                self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+            else:
+                self.now += I/1000
+            return result
+
+        with patch.object(audit, "readiness", side_effect=change):
+            revoke = False
+            with self.assertRaisesRegex(ValueError, "AUDIT_STALE"):
+                self.check()
+            self.now = now
+            revoke = True
+            with self.assertRaises(PermissionError):
+                self.check()
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.assertEqual(self.events(), before)
+        self.assertEqual(self.check(), [dict(seq=2, state="DIRECT")])
+
+    def test_direct_chart_must_agree_with_local_boundary_before_its_first_bar(self):
+        self.submit()
+        self.send("research")
+        self.send("review")
+        self.at(255)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        app = Research.__new__(Research)
+        app.public, app.lock, app.history, app.training = True, Lock(), {}, {}
+        app.clock = lambda: datetime.fromisoformat(self.data["asof"])
+        rows = deepcopy(self.bars[:255])
+        app.observations = {"bybit": dict(checked=self.data["asof"], close_ms=self.data["market"]["close_ms"],
+                                         incident=None, _daily_rows=(PROVIDERS["bybit"], rows, {}))}
+        self.store = DeskStore(self.accounts, history=app.paper_history, reconcile=app.audit_prices_match)
+        rows[54]["volume"] += 1
+        before = self.events()
+        self.assertEqual(self.check(), [dict(seq=n, state="CONFLICT") for n in (2, 3, 4)])
+        with self.assertRaises(audit.AuditConflict):
+            self.send("audit")
+        self.assertEqual(self.events(), before)
+        rows[54] = self.bars[54]
+        self.assertEqual(self.check(), [dict(seq=n, state="DIRECT") for n in (2, 3, 4)])
+        self.assertEqual(self.send("audit")["audit"]["scored"], 3)
+        self.assertEqual(self.check(), [])
+
     def test_closed_boundary_retry_concurrency_and_restart(self):
         initial = self.submit()
         self.assertNotIn("audit_bars", initial["events"][-1]["data"])
@@ -151,6 +214,7 @@ class AuditSessionTests(unittest.TestCase):
         _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
         self.submit()
         self.at(260)
+        self.assertEqual(self.check(), [dict(seq=2, state="GAP"), dict(seq=4, state="DIRECT")])
         result = self.send("audit")["audit"]
         self.assertEqual(result["items"][0]["seq"], 4)
         self.assertEqual((result["scored"], result["pending"]), (1, 1))
@@ -163,6 +227,7 @@ class AuditSessionTests(unittest.TestCase):
         app.observations = {"bybit": view}
         view["_daily_rows"] = (PROVIDERS["bybit"], self.bars, {})
         self.store = DeskStore(self.accounts, history=app.paper_history)
+        self.assertEqual(self.check(), [dict(seq=2, state="BRIDGE")])
         old = self.send("audit")["audit"]["items"][1]
         self.assertEqual((old["seq"], old["bridged"], old["indirect"]), (2, 5, 5))
         self.assertEqual((old["open"], old["close"]), (self.bars[56]["open"], self.bars[61]["close"]))
@@ -186,10 +251,13 @@ class AuditSessionTests(unittest.TestCase):
                     _daily_rows=(PROVIDERS["bybit"], rows, {}))
         app.observations = {"bybit": view}
         self.store = DeskStore(self.accounts, history=app.paper_history, reconcile=app.audit_prices_match)
-        result = self.send("audit")
-        self.assertEqual(result["audit_queue"], dict(scored=1, missing=0, remaining=0, conflicts=1))
-        with self.assertRaises(audit.AuditConflict):
+        # This candle is in BOTH the submission's forward window and the
+        # later research's frozen inputs. Neither may be graded yet.
+        self.assertEqual(self.check(), [dict(seq=n, state="CONFLICT") for n in (2, 3)])
+        with self.assertRaises(audit.AuditConflict) as error:
             self.send("audit")
+        self.assertEqual(error.exception.counts, dict(scored=0, missing=0, remaining=0, conflicts=2))
+        self.assertEqual(self.view()["audit"]["scored"], 0)
         app.history[rows[0]["timestamp_ms"]] = rows[0]
         rows[0] = self.bars[56]
         with self.assertRaises(audit.AuditConflict):
@@ -198,6 +266,7 @@ class AuditSessionTests(unittest.TestCase):
         with self.assertRaises(audit.AuditConflict):
             self.send("audit")
         app.training.clear()
+        self.assertEqual(self.check(), [dict(seq=2, state="WITNESS"), dict(seq=3, state="DIRECT")])
         before = self.view()
         graded = self.send("audit")
         self.assertEqual(graded["audit"]["items"][-1]["witness_seq"], 3)

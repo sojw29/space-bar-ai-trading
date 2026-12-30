@@ -396,7 +396,7 @@ class DeskHTTPTests(unittest.TestCase):
             saving = pool.submit(self.request, 409, body)
             try:
                 self.assertTrue(started.wait(2))
-                for task in ("order_review", "trade_review", "archive", "audit_history", "outcomes", "library"):
+                for task in ("order_review", "trade_review", "archive", "audit_history", "audit_check", "outcomes", "library"):
                     self.assertEqual(self.request(409, dict(fields, action=task))[0], {"reason": "RESEARCH_BUSY"})
                 recall = dict(fields, action="recall", round_seq=1)
                 self.assertEqual(self.request(409, recall)[0], {"reason": "RESEARCH_BUSY"})
@@ -484,12 +484,23 @@ class DeskHTTPTests(unittest.TestCase):
             self.request(403, body, headers=change)
         for field in ("agent", "source", "close_ms", "records", "bars", "hit", "used_for_book"):
             self.request(400, dict(body, **{field: True}))
+        check = dict(action="audit_check", owner=self.owner, expected=2)
+        for change in (headers, {"Cookie": None}, {"Origin": "https://other.example"}):
+            self.request(403, check, headers=change)
+        for field in ("request_id", "seq", "items", "source", "close_ms", "bars", "state"):
+            self.request(400, dict(check, **{field: 1}))
+        self.request(409, dict(check, expected=1))
+        self.assertEqual(self.request(200, check)[0]["audit_check"]["items"], [])
         self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_NOT_DUE"))
         self.market = market_view(candles(207)[-200:])
         self.now = self.market["close_ms"]/1000 + 2
         self.status = "DELAYED"
         self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_STALE"))
+        self.assertEqual(self.request(400, check)[0], dict(reason="AUDIT_STALE"))
         self.status = "CURRENT"
+        self.assertEqual(self.request(200, check)[0], dict(owner=self.owner, version=2, paper_only=True,
+                         orders_enabled=False, audit_check=dict(asof_ms=int(self.now*1000),
+                         close_ms=self.market["close_ms"], items=[dict(seq=2, state="DIRECT")])))
         saved, _ = self.request(200, body)
         self.assertEqual((saved["version"], saved["audit"]["scored"]), (3, 1))
         inquiry = dict(action="audit_history", owner=self.owner, expected=3)

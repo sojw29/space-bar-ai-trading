@@ -419,6 +419,17 @@
         <button id="audit-history" type="button" aria-describedby="history-guide" disabled>전체 감사 조회</button>
         <p id="history-status" role="status"></p>
         <button id="history-refresh" type="button" hidden>개인 기록 새로고침</button>
+        <div id="history-controls" hidden>
+          <div id="history-summary"></div>
+          <button id="history-check" type="button" aria-describedby="history-check-status" disabled>미평가 사유 확인</button>
+          <p id="history-check-status" role="status"></p>
+          <div id="history-filters">
+            <label>기록 유형<select id="history-kind" aria-controls="history-items" autocomplete="off"><option value="all">전체 유형</option></select></label>
+            <label>평가 상태<select id="history-state" aria-controls="history-items" autocomplete="off"><option value="all">전체 상태</option></select></label>
+            <label>평가 시세 출처<select id="history-origin" aria-controls="history-items" autocomplete="off"><option value="all">전체 출처</option></select></label>
+          </div>
+          <small>특정 출처를 고르면 완료된 평가만 표시합니다. JSON은 조건과 관계없이 전체 기록을 저장합니다.</small>
+        </div>
         <button id="history-export" type="button" hidden disabled>전체 감사 JSON 저장</button>
         <div id="history-nav" hidden>
           <button id="history-prev" type="button" aria-controls="history-items" disabled>이전 쪽</button>

@@ -4,7 +4,7 @@ A reference names the reporting specialist's frozen opinion. Private paper
 history and audited prices are separate evidence, never input to a new vote.
 """
 from datetime import timedelta
-from math import fsum
+from math import fsum, isclose
 
 from agents.analysis_audit import recorded
 from agents.analysis_audit_score import _chair, _round
@@ -97,6 +97,32 @@ def _brief(key, rows, bars, verdict):
     return ("READY" if row["status"] == "OBSERVED" else "PARTIAL"), lines
 
 
+def _partial_sale(orders, settled, book):
+    """One active cycle, including previous expiries of its protective sale."""
+    submission = orders[0]["submission"]
+    active = [o for o in orders if o["submission"] == submission]
+    buy, *sales = reversed(active)
+    _require(buy["side"] == "BUY" and all(s["side"] == "SELL" for s in sales)
+             and all(o["settled_seq"] is None for o in active))
+    exits = [h for order in sales for h in order["history"] if h["quantity"]]
+    if not exits:
+        return None
+    entries = [h for h in buy["history"] if h["quantity"]]
+    bought = fsum(h["quantity"] for h in entries)
+    sold = fsum(h["quantity"] for h in exits)
+    _require(0 < sold < bought and isclose(bought - sold, book["quantity"], abs_tol=1e-12))
+    # V147 already deducted both the allocated entry fee and each exit fee.
+    # Reconcile the active portion of the ledger against the actual fills.
+    # Spread and slippage are in those prices, so neither is charged again.
+    realized = book["realized"] - fsum(row["net"] for row in settled)
+    entry_fee = fsum(h["fee"] for h in entries) * (sold / bought)
+    proceeds = fsum((h["price"] - book["average_entry"]) * h["quantity"] - h["fee"] for h in exits)
+    _require(isclose(realized, proceeds - entry_fee, rel_tol=1e-12, abs_tol=1e-8))
+    return (f'미종결 · 7인 제출 #{submission} · 부분 매도 {sold:.9g} BTC · '
+            f'실현 순손익 {realized:+.9g} USDT (수수료 반영) · 전량 청산 통계에서 제외 · '
+            f'{_kst(book["close_ms"]):%Y-%m-%d %H:%M} KST 정산 기준')
+
+
 def _history(events, cutoff, *, position):
     # A later replay must not use a same-close sync, settlement or assessment.
     prefix = []
@@ -115,10 +141,13 @@ def _history(events, cutoff, *, position):
         _require(order["seq"] == book["pending"]["seq"] and
                  order["status"] in ("OPEN", "PARTIAL", "SETTLE_FIRST"))
         book = dict(book, pending=order)
+        if order["side"] == "SELL":
+            book["partial_sale"] = _partial_sale(orders, settled, book)
     return records, settled, book
 
 
 def _personal(key, cutoff, records, settled, book):
+    partial_sale = book.get("partial_sale")
     if key == "POSITION":
         order = book["pending"]
         if not book["quantity"] and not order:
@@ -140,19 +169,26 @@ def _personal(key, cutoff, records, settled, book):
             else:
                 partial = "부분 체결 후 " if order["status"] == "PARTIAL" else ""
                 lines.append(f'{ref} · {partial}{side} 대기 · {remaining}')
+        if partial_sale:
+            lines.append(partial_sale)
         return "PARTIAL", lines
     if key == "LOSS":
         losses = [s for s in settled if s["net"] < 0]
         if not losses:
+            if partial_sale:
+                return "PARTIAL", [f"개인 모의 전량 청산 {len(settled)}건 · 손실 0건", partial_sale]
             return "INSUFFICIENT", [f"개인 모의 청산 {len(settled)}건 중 비용 차감 후 손실 사례가 없습니다."]
         last = losses[0]
         driver = ("가격 변동 손실에 거래 비용이 더해졌습니다." if last["gross"] < 0 and not flat_before_cost(last)
                   else "비용 전 손익이 거래 비용을 충당하지 못했습니다.")
-        return "READY", [f'개인 모의 청산 {len(settled)}건 중 손실 {len(losses)}건 · 최근 손실 기록 #{last["sync_seq"]}',
-                         f'7인 제출 #{last["submission"]} · {_kst(last["closed_ms"]):%Y-%m-%d %H:%M} KST 청산',
-                         f'비용 전 {last["gross"]:+.9g} USDT · 비용 후 {last["net"]:+.9g} USDT',
-                         f'수수료 {last["fees"]:.7g} · 스프레드 {last["spread"]:.7g} · 슬리피지 {last["slippage"]:.7g} USDT',
-                         driver]
+        lines = [f'개인 모의 청산 {len(settled)}건 중 손실 {len(losses)}건 · 최근 손실 기록 #{last["sync_seq"]}',
+                 f'7인 제출 #{last["submission"]} · {_kst(last["closed_ms"]):%Y-%m-%d %H:%M} KST 청산',
+                 f'비용 전 {last["gross"]:+.9g} USDT · 비용 후 {last["net"]:+.9g} USDT',
+                 f'수수료 {last["fees"]:.7g} · 스프레드 {last["spread"]:.7g} · 슬리피지 {last["slippage"]:.7g} USDT']
+        if partial_sale:
+            lines[-1] += " · " + driver
+            return "PARTIAL", [*lines, partial_sale]
+        return "READY", [*lines, driver]
     now = _kst(cutoff)
     today = now.replace(hour=0, minute=0)
     if key == "WEEKLY":
@@ -202,7 +238,7 @@ def briefing(purposes, data, review, events):
         history = None
         if frame["status"] == "CURRENT" and _PRIVATE.intersection(purposes):
             try:
-                history = _history(events, close, position="POSITION" in purposes)
+                history = _history(events, close, position=bool({"POSITION", "LOSS"}.intersection(purposes)))
             except _ERRORS:
                 pass  # Corrupt private inputs cannot invalidate unrelated market observations.
         output = []

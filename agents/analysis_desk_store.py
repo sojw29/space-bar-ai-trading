@@ -21,6 +21,7 @@ from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
 from agents.analysis_team_store import REQUEST_ID, TeamStore, scheduled_links
 from agents.analysis_team_session import project_agenda, research, summary
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK
 from agents.paper_room_timing import slot_ms
 
@@ -31,7 +32,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "recall", "outcomes", "library")
+EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check", "recall", "outcomes", "library")
 
 
 def _validate(body):
@@ -263,7 +264,14 @@ class DeskStore:
                           "order_review": trades.order_review, "audit_history": audit.audit_history,
                           "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"])}
                 try:
-                    result = render[key](events, now)
+                    if key == "audit_check":
+                        snapshot = report()
+                        now = int(self.accounts.clock() * 1000)
+                        result = audit.readiness(events, snapshot, now, self.history, reconcile=self.reconcile)
+                        if int(self.accounts.clock() * 1000) >= result["close_ms"] + INTERVAL_MS:
+                            raise ValueError("AUDIT_STALE")
+                    else:
+                        result = render[key](events, now)
                 finally:
                     # Even availability errors must not disclose a round after revocation.
                     self.journal.check_snapshot(cookie, owner, events, now)

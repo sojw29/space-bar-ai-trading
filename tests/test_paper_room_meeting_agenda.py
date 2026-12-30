@@ -198,6 +198,119 @@ class AgendaTests(TestCase):
         self.assertEqual((position["status"], asset["status"]), ("INSUFFICIENT", "READY"))
         self.assertNotIn("모의 주문", text(position))
 
+    def test_partial_exit_loss_survives_reissue_and_later_close_is_not_backdated(self):
+        t = _Tape()
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_sell")
+        for bar in t.bars[58:61]:
+            bar["volume"] = 25.
+        t.bars[58].update(close=105., low=104.8)
+        t.at(59)
+        t.command("paper_sync")
+        t.at(61)
+        first = publish(t.market, t.events)
+        position, loss = briefing(["POSITION", "LOSS"], *first, t.events)
+        initial = t.personal.book.snapshot()
+        self.assertLess(initial["realized"], 0)
+        self.assertIn("부분 매도 0.25 BTC", text(loss))
+        self.assertIn(f'실현 순손익 {initial["realized"]:+.9g} USDT', text(position))
+        self.assertIn("모의 주문 #4", text(position))
+        reissued = t.command("paper_sync")
+        # Although the fills predate the meeting, the new sync was posted
+        # after its cutoff. It cannot alter the prior briefing.
+        self.assertEqual(briefing(["POSITION", "LOSS"], *first, t.events), [position, loss])
+
+        t.at(62)
+        current = publish(t.market, t.events)
+        before = canonical([t.events, current, t.personal.book.snapshot()])
+        position, loss, weekly = briefing(["POSITION", "LOSS", "WEEKLY"], *current, t.events)
+        self.assertEqual(canonical([t.events, current, t.personal.book.snapshot()]), before)
+        self.assertEqual((position["status"], loss["status"]), ("PARTIAL", "PARTIAL"))
+        self.assertIn(f"모의 주문 #{reissued}", text(position))
+        self.assertIn("전량 청산 0건 · 손실 0건", text(loss))
+        self.assertIn("개인 모의 청산 기록 없음", text(weekly))
+        self.assertNotIn("부분 매도", text(weekly))
+        entry = t.bars[56]["close"] * 1.0004 * 1.00055
+        net = sum(.25*(r["close"]*.9996*.99945 - entry) for r in t.bars[58:61])
+        book = t.personal.book.snapshot()
+        self.assertAlmostEqual(book["realized"], net)
+        self.assertLess(net, 0)
+        self.assertGreater(book["unrealized"], 0)
+        self.assertIn(f'미실현 손익 {book["unrealized"]:+.9g}', text(position))
+        for section in (position, loss):
+            self.assertIn("미종결 · 7인 제출 #1 · 부분 매도 0.75 BTC", text(section))
+            self.assertIn(f"실현 순손익 {net:+.9g} USDT (수수료 반영)", text(section))
+            self.assertIn("전량 청산 통계에서 제외", text(section))
+            self.assertIn("KST 정산 기준", text(section))
+        self.assertEqual(briefing(["LOSS"], *current, t.events), [loss])
+        self.assertFalse(t.items())
+
+        t.at(63)
+        t.command("paper_sync")
+        self.assertEqual(briefing(["POSITION", "LOSS"], *current, t.events), [position, loss])
+        t.at(64)
+        finished = publish(t.market, t.events)
+        closed = briefing(["POSITION", "LOSS", "WEEKLY"], *finished, t.events)
+        self.assertNotIn("부분 매도", canonical(closed))
+        self.assertIn("개인 모의 청산 1건", text(closed[-1]))
+        self.assertIn(f'순손익 {t.items()[0]["net"]:+.9g}', text(closed[-1]))
+
+    def test_previous_settlement_and_multiple_entry_fees_never_enter_the_new_partial_result_twice(self):
+        t = _Tape()
+        t.bars[58].update(close=105., low=104.8)
+        t.buy()
+        t.exit()
+        closed, = t.items()
+        self.assertLess(closed["net"], 0)
+        # A different non-overlapping market window for the same flat book.
+        t.bars = candles(65)
+        for bar in t.bars:
+            bar["timestamp_ms"] += 100*I
+        t.at(55)
+        t.buy()
+        for bar in t.bars[56:59]:
+            bar["volume"] = 25.
+        t.at(59)
+        t.command("paper_sync")
+        self.assertEqual(t.personal.book.snapshot()["quantity"], .75)
+        t.command("paper_sell")
+        t.at(60)
+        untouched, = briefing(["LOSS"], *publish(t.market, t.events), t.events)
+        self.assertEqual(untouched["status"], "READY")
+        self.assertNotIn("미종결", text(untouched))
+        t.bars[60]["volume"] = 20.
+        t.at(61)
+        t.command("paper_sync")
+        t.at(62)
+        current = publish(t.market, t.events)
+        position, loss = briefing(["POSITION", "LOSS"], *current, t.events)
+        paid = sum(r["close"] * 1.0004 * 1.00055 for r in t.bars[56:59]) / 3
+        partial = .20*(t.bars[60]["close"] * .9996 * .99945 - paid)
+        cumulative = t.personal.book.snapshot()["realized"]
+        self.assertGreater(partial, 0)
+        self.assertAlmostEqual(closed["net"] + partial, cumulative)
+        self.assertEqual((position["status"], loss["status"]), ("PARTIAL", "PARTIAL"))
+        self.assertEqual(len(loss["lines"]), 5)
+        self.assertIn("개인 모의 청산 1건 중 손실 1건 · 최근 손실 기록 #5", text(loss))
+        self.assertIn(f'비용 후 {closed["net"]:+.9g} USDT', text(loss))
+        self.assertIn("가격 변동 손실", text(loss))
+        for section in (position, loss):
+            self.assertIn("미종결 · 7인 제출 #6 · 부분 매도 0.2 BTC", text(section))
+            self.assertIn(f"실현 순손익 {partial:+.9g} USDT", text(section))
+            self.assertNotIn(f"{cumulative:+.9g}", text(section))
+        # Only the independent six-bar assessment has since matured.
+        self.assertEqual(closed["grade"], "PENDING")
+        self.assertEqual(t.items(), [dict(closed, grade="READY")])
+
+        corrupt = deepcopy(t.events)
+        corrupt[-1]["data"]["settlement_id"] = "bad"
+        position, loss, asset = briefing(["POSITION", "LOSS", "ASSET"], *current, corrupt)
+        self.assertEqual((position["status"], loss["status"], asset["status"]),
+                         ("INSUFFICIENT", "INSUFFICIENT", "READY"))
+        self.assertNotIn("부분 매도", text(loss))
+
     def test_six_bar_audit_uses_kst_period_end_and_strict_commit_cutoff(self):
         t = _Tape()
         end = int(datetime.fromisoformat("2024-02-29T23:55:00+09:00").timestamp()*1000)
