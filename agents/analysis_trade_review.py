@@ -144,8 +144,15 @@ def _check_paper(event, prefix, paper):
     elif kind == "PAPER_SYNC":
         _require((pending or snapshot["quantity"] > 0)
                  and data.get("guard") in (None, "DAILY_STOP", "DRAWDOWN_HALT")
-                 and (not data.get("guard") or (pending and pending["side"] == "BUY"))
-                 and data["bars"][-1]["timestamp_ms"] + I == close)
+                 and (not data.get("guard") or (pending and pending["side"] == "BUY")))
+        # A delayed sync can close the position before its last bar. The
+        # resulting flat balance alone cannot prove uninterrupted coverage.
+        bars, start = data["bars"], snapshot["close_ms"]
+        bridged, indirect = data.get("bridged", 0), data.get("indirect", 0)
+        _require(type(bars) is list and type(bridged) is int and type(indirect) is int
+                 and 0 <= indirect <= bridged and 1 <= len(bars)-bridged <= 200
+                 and start + len(bars)*I == close
+                 and all(bar["timestamp_ms"] == start+i*I for i, bar in enumerate(bars)))
 
 
 def _replay(events, now, *, include_orders, audit=None, screenings=None):
@@ -207,27 +214,19 @@ def paper_windows(events, now):
     try:
         _replay(events, now, include_orders=False, audit={"items": []})
         result = {}
-        start = window = None
+        window = None
         for event in events:
             data = event["data"]
             if event["kind"] == "PAPER_BUY":
                 buy, submission = event["seq"], data["submission"]
-                start = data["close_ms"]
                 # _entry accepted either ELIGIBLE or a legacy UNPINNED
                 # submission. The latter has no published price boundary.
                 signal = events[submission-1]["data"]
                 window = [] if "audit_bars" in signal else None
             elif event["kind"] == "PAPER_SYNC":
                 bars = data["bars"]
-                # Book may skip time when flat, including after an exit in
-                # this sync. An observation window must never skip a bar.
-                _require(start is not None and type(bars) is list
-                         and all(bar["timestamp_ms"] == start + i*I for i, bar in enumerate(bars)))
-                start = data["close_ms"]
-                counts = [data.get(key, 0) for key in ("bridged", "indirect")]
-                _require(all(type(n) is int and 0 <= n <= len(bars) for n in counts))
-                _require(len(bars) - counts[0] <= 200)  # Maximum chart length in frame().
-                if any(counts):
+                # _check_paper has checked continuity and the recovery counts.
+                if data.get("bridged"):
                     window = None
                 if window is None:
                     continue

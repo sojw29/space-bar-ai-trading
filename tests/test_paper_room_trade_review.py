@@ -14,7 +14,7 @@ from agents.analysis_team_answers import answer
 from agents.analysis_team_dialogue import prepare as brief, summary
 from agents.analysis_team_instructions import route
 from agents.analysis_team_session import research
-from agents.analysis_trade_review import order_review, outcomes, review, submission_cycle
+from agents.analysis_trade_review import order_review, outcomes, paper_windows, review, submission_cycle
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room import INITIAL_EQUITY
 
@@ -215,6 +215,45 @@ class TradeReviewTests(TestCase):
         self.assertEqual(len(result["orders"]), 62)
         self.assertEqual([i["seq"] for i in result["items"]], list(range(151, 0, -5)))
         self.assertEqual({i["state"] for i in result["items"]}, {"CLOSED"})
+
+    def test_delayed_sync_must_reconcile_even_after_the_position_goes_flat(self):
+        t = self.t
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_sell")
+        t.at(63)
+        t.command("paper_sync")
+        original = outcomes(t.events, t.now)
+        self.assertEqual(original["settlements"][0]["closed_ms"], t.close-4*I)
+        self.assertEqual(paper_windows(t.events, t.now)[1]["bars"], t.bars[55:62])
+        for case in ("gap", "bridge_only", "excess_indirect", "boolean"):
+            with self.subTest(case=case):
+                events = deepcopy(t.events)
+                sync = events[-1]["data"]
+                if case == "gap":
+                    # The sale and the final flat mark still reconcile. Neither
+                    # the balance nor its digest proves this candle was present.
+                    del sync["bars"][-2]
+                    self.assertEqual(Personal(events).book.snapshot(), t.personal.book.snapshot())
+                elif case == "bridge_only":
+                    sync.update(bridged=len(sync["bars"]), indirect=0)
+                elif case == "excess_indirect":
+                    sync.update(bridged=1, indirect=2)
+                else:
+                    sync.update(bridged=1, indirect=False)
+                self.invalid(events)
+                with self.assertRaisesRegex(ValueError, "^ORDER_REVIEW_INVALID$"):
+                    order_review(events, t.now)
+                with self.assertRaisesRegex(ValueError, "^TRADE_REVIEW_INVALID$"):
+                    paper_windows(events, t.now)
+        # Optional recovery metadata does not change attribution. It only
+        # precludes using that sync as direct price evidence.
+        for metadata in (dict(bridged=1), dict(bridged=2, indirect=1)):
+            events = deepcopy(t.events)
+            events[-1]["data"].update(metadata)
+            self.assertEqual(outcomes(events, t.now), original)
+            self.assertEqual(paper_windows(events, t.now), {})
 
     def test_damaged_evidence_clocks_costs_and_sequences_fail_closed(self):
         t = self.t
