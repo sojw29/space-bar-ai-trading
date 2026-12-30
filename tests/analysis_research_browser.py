@@ -656,10 +656,10 @@ def exercise(browser, base, samples, mobile, capture):
     latest_answer(asked)
     assert asked["scene"]["entries"][-1]["turns"][0]["target"]=="OWNER"
     screenshot("answer","#floor-position")
-    if not mobile:
+
+    def monitor_text():
         # Observe the text actually written to the Three.js monitor texture.
-        # A private task changes neither the meeting nor its selected turn.
-        monitor=page.evaluate_handle("""()=>{
+        return page.evaluate_handle("""()=>{
             const proto=CanvasRenderingContext2D.prototype, original=proto.fillText
             const probe={frames:[],restore(){proto.fillText=original}}
             proto.fillText=function(label,...args){
@@ -671,6 +671,10 @@ def exercise(browser, base, samples, mobile, capture):
             }
             return probe
         }""")
+
+    if not mobile:
+        # A private task changes neither the meeting nor its selected turn.
+        monitor=monitor_text()
         try:
             surface=canvas.element_handle()
             turn=q("#floor-turn").inner_text()
@@ -689,6 +693,7 @@ def exercise(browser, base, samples, mobile, capture):
             assert receipt in monitor.evaluate("p=>p.frames.at(-1) || []")
             q("#brief-direct").tap()
             q("#floor-agents [data-agent=ATLAS]").tap()
+            expect(q("#research-receipt")).to_have_count(0)
             lines=monitor.evaluate("p=>p.frames.at(-1)")
             assert "ATLAS" in lines and receipt not in lines
             latest_answer(result)
@@ -732,6 +737,7 @@ def exercise(browser, base, samples, mobile, capture):
     expect(q("#desk-team details[data-agent=CHART]")).to_have_attribute("open","")
     q("#desk-tabs [value=detail]").tap()
     expect(q("#private-floor")).to_be_empty()
+    expect(q("#research-receipt")).to_have_count(0)
     page.reload()
     open_team()
     check_agenda()
@@ -874,6 +880,57 @@ def exercise(browser, base, samples, mobile, capture):
         expect(canvas).to_be_visible()
         old_canvas=canvas.element_handle()
     before=posted.value.json()
+    if not mobile:
+        # Same role, same candle, two different rounds. A live verification
+        # of the older one must not displace the current round's saved answer.
+        current_seq, old_seq=before["team"]["seq"], first["team"]["seq"]
+        assert current_seq>old_seq and before["team"]["close_ms"]==first["team"]["close_ms"]
+        q("#floor-agents [data-agent=CHART]").tap()
+        expect(q("#research-receipt,#floor-receipt")).to_have_count(0)
+        turn=q("#floor-turn").inner_text()
+        cursor=q("#floor-index").input_value()
+        q("#brief-open").tap()
+        expect(q("#brief-round")).to_have_value(str(current_seq))
+        q("#brief-agent").select_option("CHART")
+        q("#brief-task").select_option("GAPS")
+        q("#brief-question").fill("이번 회차의 누락 자료는?")
+        recorded=command("#brief-send","brief","PUBLISHED")
+        item=recorded["dialogue"]["items"][-1]
+        assert item["round_seq"]==current_seq and item["agent"]=="CHART"
+        receipt=f'저장된 개인 답변 #{item["seq"]}'
+        caption=f'CHART · {receipt} · 현재 분석 #{current_seq}'
+        expect(q("#research-receipt")).to_have_text(caption)
+        q("#brief-round").select_option(str(old_seq))
+        q("#brief-agent").select_option("CHART")
+        q("#brief-task").select_option("VERIFY")
+        question="직전 회차의 원본으로 다시 계산해줘"
+        q("#brief-question").fill(question)
+        monitor=monitor_text()
+
+        def during_older_verification():
+            prior=f'독립 재계산 · 분석 #{old_seq}'
+            expect(q("#research-work")).to_contain_text(prior,timeout=10000)
+            expect(q("#research-receipt")).to_have_text(caption)
+            expect(q("#floor-agents [data-agent=CHART]")).to_have_attribute("data-work","RUNNING")
+            expect(q("#floor-receipt")).to_have_attribute("data-receipt",str(item["seq"]))
+            lines=monitor.evaluate("p=>p.frames.at(-1) || []")
+            assert f'현재 분석 #{current_seq} · {receipt}' in lines
+            assert any(prior in line and "CHART 재계산 중" in line for line in lines)
+            assert question not in str(lines) and item["question"] not in str(lines)
+            assert q("#floor-turn").inner_text()==turn and q("#floor-index").input_value()==cursor
+
+        try:
+            before=command("#brief-send","brief","PUBLISHED",during_older_verification)
+            expect(q("#research-work")).to_have_count(0)
+            expect(q("#research-receipt")).to_have_text(caption)
+            assert receipt in monitor.evaluate("p=>p.frames.at(-1)")
+            assert before["scene"]==recorded["scene"]
+            assert before["dialogue"]["items"][-1]["round_seq"]==old_seq
+            print("3D current receipt and earlier CHART verification on one monitor OK",flush=True)
+        finally:
+            monitor.evaluate("p=>p.restore()")
+            monitor.dispose()
+        q("#brief-direct").tap()
     old_card=q("#floor-turn").element_handle()
     # Only CHART times out. All other workers, the journal and the authenticated
     # follow response remain real, including the original failed opinion ID.
@@ -907,6 +964,7 @@ def exercise(browser, base, samples, mobile, capture):
         assert updated.value.ok and updated.value.json()["scene"]==after["scene"]
         expect(q("#floor-round")).to_contain_text(f'기록 #{after["team"]["seq"]}')
         assert not old_card.evaluate("n=>n.isConnected")
+        expect(q("#research-receipt,#floor-receipt,#floor-agents [data-receipt]")).to_have_count(0)
         expect(follow).to_be_checked()
         expect(q("#floor-index")).to_have_value("0")
         expect(q("#floor-play")).to_have_text("기록 재생")

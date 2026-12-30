@@ -130,22 +130,27 @@ function monitor(scene,workOnly) {
     if (reviewing) text('검산 제외 '+count('EXCLUDED')+'명','#cf9ff3',48,478)
     map.needsUpdate=true
   }
-  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering,answerRound})=>{
+  return ({seq,phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt,answering,answerRound})=>{
     const assigned=answering?.includes(speaker)
-    const compact=assigned && (work || receipt)
+    // Saved receipt, computation and reply assignment can all be present.
+    // Reserve distinct lines above the chart; never copy a reply to the texture.
+    const lines=[]
+    if (receipt) lines.push([(work || assigned?'현재 분석 #'+seq+' · ':'')+'저장된 개인 답변 #'+receipt,'#b7d5ff'])
+    if (work) lines.push([work,'#ffe394'])
+    if (assigned) lines.push([speaker+' · 답변 담당 · '+(answerRound || '회차 미확인'),'#ffb7e0'])
+    const compact=lines.length>=2, full=lines.length===3
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text('기록 · '+phaseLabel[phase]+'   /   '+recordRole+' · '+speakerState,'#9bbde2',42,46)
-    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',compact?58:72,compact?111:122)
-    text(citation,'#ffdcad',compact?38:43,compact?157:180)
-    if (work) text(work,'#ffe394',37,compact?201:225)
-    else if (receipt) text('저장된 개인 답변 #'+receipt,'#b7d5ff',37,compact?201:225)
-    if (assigned) text(speaker+' · 답변 담당 · '+(answerRound || '회차 미확인'),'#ffb7e0',36,compact?244:225)
+    text('기록 · '+phaseLabel[phase]+'   /   '+recordRole+' · '+speakerState,'#9bbde2',full?34:42,full?36:46)
+    text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',
+      full?47:compact?58:72,full?89:compact?111:122)
+    text(citation,'#ffdcad',full?32:compact?38:43,full?129:compact?157:180)
+    lines.forEach(([label,color],i)=>text(label,color,full?32:36,full?168+38*i:compact?201+43*i:225))
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
       for(const [i,v] of closes.entries()) {
-        const y=lo===hi?265:325-(compact?60:work || receipt || assigned?80:118)*(v-lo)/(hi-lo)
+        const y=lo===hi?265:325-(compact?60:lines.length?80:118)*(v-lo)/(hi-lo)
         line.lineTo(24+i*720/44,y)
       }
       ctx.strokeStyle='#7bbcff'

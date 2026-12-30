@@ -308,7 +308,8 @@ function graphics(parent,listen,live,move) {
       if (ballot) add(caption,'small',null,ballot)
       add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
       add(caption,'small',null,saved)
-      if (frame.receipt) add(caption,'small','research-receipt',speaker+' · 저장된 개인 답변 #'+frame.receipt)
+      if (frame.receipt) add(caption,'small','research-receipt',
+        speaker+' · 저장된 개인 답변 #'+frame.receipt+' · 현재 분석 #'+frame.seq)
     }
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
@@ -681,9 +682,10 @@ export function createResearchFloor(root,options={}) {
         const label=work?'저장 전 · '+work.title+' · '+name+' '+workerLabel(roles.indexOf(name)):''
         const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing,
           verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
-        // Neither a saved answer nor a pending assignment is a floor turn.
+        // Receipts belong to this saved round. A separate, transient job
+        // (possibly on an older round) neither replaces nor owns the receipt.
         office?.update(Object.freeze({...frame,answering,answerRound:plan?.labels[name],
-          receipt:work?null:receipts[name] || null}))
+          receipt:receipts[name] || null}))
         if (!overlayOnly && live()) notify(frame)
       }
       syncReceipts=()=>{
