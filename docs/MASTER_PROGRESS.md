@@ -391,3 +391,11 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 - 7인 제출의 개별 예측을 물으면 COMMANDER의 판단이 인용되던 문제를 수정했다. [담당자별 조회](AGENT_CAPABILITIES.md), [당시 원본 대조](MEETING_ENGINE.md), [방향 평가](DECISION_ENGINE.md)를 연결했다. [위험 정책](RISK_MANAGEMENT.md)과 [모의 거래](PAPER_TRADING.md)는 변경하지 않았다.
 - 첫 회차에 저장된 회의가 없어도 인증된 서버에서 15명의 계산 상태를 받으면 업무석을 볼 수 있다. [모바일 및 PC 사용 경로](MOBILE_QA.md)와 [시세 검산·시험 오류](PERFORMANCE_REPORT.md)를 기록했다.
 - [출시 조건](RELEASE_CHECKLIST.md) 14/20. 다음은 누락 전문 자료, 평가 자료 보존 기간과 전체 업무의 공간 연동 확인이다. 비용 0원이며 실거래·외부 배포·main 병합은 하지 않았다.
+
+### 2026-12-30 · PHASE 9·12·13 · 후속 7인 제출로 사후 평가 복구
+
+`work/research-organization`의 `ad90f2d`에서 다음 제출에 필요한 가격이 모두 있어도 먼저 낸 의견이 미평가로 남았다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `635e3f5`를 누적했다. #1081 기반을 유지한다.
+
+- 같은 작업공간에 나중에 저장된 7인 제출 한 건에서 확정 가격을 검증해 [사후 평가](DECISION_ENGINE.md)에 사용한다. [회의](MEETING_ENGINE.md)와 [담당자 기억](AGENT_CAPABILITIES.md)에서 당시 의견과 이후 평가 자료를 구분한다.
+- [위험 제한](RISK_MANAGEMENT.md)과 [모의 원장](PAPER_TRADING.md)을 유지했다. [검산과 오류](PERFORMANCE_REPORT.md), [화면](MOBILE_QA.md), [출시 조건](RELEASE_CHECKLIST.md)을 갱신했다.
+- 14/20 유지. 다음은 원자료가 없거나 보존 기간을 넘긴 기록의 평가 범위 확인이다. 비용 0원. 외부 배포·실거래·main 병합 없음.
