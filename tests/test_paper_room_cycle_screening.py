@@ -1,0 +1,102 @@
+"""Frozen MEMORY answers distinguish admission checks from actual paper orders."""
+from unittest import TestCase
+from unittest.mock import patch
+
+if __package__:
+    from .test_paper_room_trade_review import _Tape, _append
+else:
+    from test_paper_room_trade_review import _Tape, _append
+
+from agents.analysis_paper_session import Personal
+from agents.analysis_risk_policy import change, state
+from agents.analysis_team import canonical
+from agents.analysis_team_dialogue import prepare, summary
+from agents.analysis_team_instructions import route
+from agents.analysis_team_session import research
+
+
+class ScreeningAnswers(TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
+        self.t = _Tape()
+
+    def ask(self, seq, topic="주문 거부 이유", agent="MEMORY"):
+        t = self.t
+        q = f"7인 제출 #{seq}의 {topic}는?"
+        self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        body = dict(action="consult", agent=agent, source="BYBIT", close_ms=t.close, question=q)
+        return research(body, None, t.events)["answer"]
+
+    def test_cancelled_buy_blocks_same_bar_without_transferring_the_order(self):
+        t = self.t
+        t.buy()
+        t.command("paper_cancel")
+        t.submit()
+        t.at(57)
+        _append(t.events, t.market, "research")
+        prior = canonical(t.events)
+        expected = self.ask(4)
+        for phrase in ("제출 #4", "제출 당시 사전 심사 통과", "같은 마감 봉의 진입 제한 · 선행 매수 #2",
+                       "사용자 의도", "의견 ID"):
+            self.assertIn(phrase, expected)
+        self.assertNotRegex(expected, "USDT|사용자 취소")
+        self.assertEqual(self.ask(4, "주문 심사 결과"), expected)
+        self.assertEqual(self.ask(4, "주문 상태"), expected)
+        self.assertNotIn("선행 매수", self.ask(4, agent="AUDITOR"))
+        actual = self.ask(1)
+        self.assertIn("개인 모의 매수 #2", actual)
+        self.assertIn("사용자 취소", actual)
+        self.assertNotIn("선행 매수", actual)
+        payload = dict(agent="MEMORY", task="ASK", round_seq=5, reply_seq=0,
+                       question="7인 제출 #4의 주문 거부 이유는?")
+        msg = prepare(payload, t.events)
+        self.assertEqual(msg["replies"][0]["answer"], expected)
+        self.assertEqual(canonical(t.events), prior)
+        t.append("BRIEF", msg)
+        t.append("RISK_STOP", {})
+        self.assertEqual(prepare(payload, t.events)["replies"], msg["replies"])
+        self.assertEqual(summary(t.events)["items"][-1]["replies"], msg["replies"])
+
+    def test_later_same_timestamp_veto_cannot_rewrite_prior_submission(self):
+        t = self.t
+        t.submit()
+        _append(t.events, dict(t.market, observations={}), "research", "review", "finish")
+        t.personal = Personal(t.events)
+        t.submit()
+        t.at(57)
+        _append(t.events, t.market, "research")
+        self.assertIn("진입 제한 기록은 없습니다", self.ask(1))
+        self.assertIn("SHIELD 거부 기록 #2", self.ask(5))
+
+    def test_current_candle_submission_cannot_disclose_a_newer_screening(self):
+        t = self.t
+        t.submit()
+        t.bars = t.bars[1:]
+        t.bars[54]["volume"] = 4000.
+        t.at(55)
+        t.append("RISK_STOP", {})
+        t.submit()
+        _append(t.events, t.market, "research")
+        self.assertIn("사전 심사 통과", self.ask(1))
+        self.assertIn("해당 제출을 확인할 수 없습니다", self.ask(3))
+        self.assertNotIn("관리자 긴급 정지", self.ask(3))
+
+    def test_missing_invalid_or_denied_quote_cannot_be_read_as_approval(self):
+        t = self.t
+        t.submit()
+        del t.events[-1]["data"]["paper_check"]
+        t.submit()
+        t.events[-1]["data"]["paper_check"]["reason"] = "PRIVATE_TEXT"
+        limits = dict(state([])["limits"], exposure_bps=1)
+        t.append("RISK_SET", change(dict(action="risk_set", limits=limits), t.events, None, None))
+        t.submit()
+        t.append("RISK_STOP", {})
+        t.submit()
+        t.at(57)
+        _append(t.events, t.market, "research")
+        for seq in (1, 2):
+            reply = self.ask(seq)
+            self.assertIn("근거를 확인할 수 없습니다", reply)
+            self.assertNotRegex(reply, "PRIVATE|통과|거부 기록")
+        self.assertIn("SHIELD 거부 · 진입 비용 한도 초과", self.ask(4))
+        self.assertIn("관리자 긴급 정지", self.ask(6))

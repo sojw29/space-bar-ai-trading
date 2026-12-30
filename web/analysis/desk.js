@@ -2353,6 +2353,13 @@ export function createDesk({time,decision,refresh}) {
       '회의 #'+seq+' 결론·평가 질문 채우기','recall-subject')
     subjectAsk.type='button'
     subjectAsk.setAttribute('aria-controls','brief-form')
+    const screening=seven?add(panel,'button','제출 #'+seq+' 주문 심사 질문 채우기','recall-screening'):null
+    if (screening) {
+      screening.type='button'
+      screening.setAttribute('aria-controls','brief-form')
+      screening.onclick=event=>preparePrediction(event,round,note,
+        ()=>available() && !archiveOnly && source.value==='memory','7인 제출 #'+seq+'의 주문 심사 결과는?')
+    }
     const note=add(panel,'small')
     note.setAttribute('role','status')
     const validSource=()=>source.value==='archive' || (!archiveOnly && source.value==='memory')
@@ -2362,6 +2369,7 @@ export function createDesk({time,decision,refresh}) {
       // The paper lookup requires an actual SUBMIT in the frozen memory.
       // A price-only archive cannot prove which trade the agent knew about.
       subjectAsk.hidden=seven && source.value!=='memory'
+      if (screening) screening.hidden=subjectAsk.hidden
       note.textContent=''
     }
     subjectAsk.onclick=event=>{

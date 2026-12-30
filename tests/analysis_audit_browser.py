@@ -1092,7 +1092,11 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(source).to_have_value("memory")
             profit = card.locator(".recall-subject")
             expect(profit).to_be_visible()
+            screening = card.locator(".recall-screening")
+            expect(screening).to_be_visible()
+            assert screening.bounding_box()["height"] >= 44
             source.select_option("archive")
+            expect(screening).to_be_hidden()
             expect(profit).to_be_hidden()
             chooser.select_option("ALL")
             fill.tap()
@@ -1174,6 +1178,25 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(answer).not_to_contain_text("USDT")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("submission-no-order", answer)
+            q("#brief-direct").tap()
+
+            reopen()
+            card.locator("summary").tap()
+            screening.tap()
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-question")).to_have_value("7인 제출 #2의 주문 심사 결과는?")
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == 7
+            checked = command("brief", "#brief-send")
+            assert checked["version"] == 8
+            assert all(checked[k] == response[k] for k in ("team", "paper", "risk", "audit"))
+            expect(answer).to_contain_text("제출 당시 사전 심사")
+            verified_answer = answer.text_content()
+            reopen()
+            q("#brief-open").tap()
+            expect(answer).to_have_text(verified_answer)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("MEMORY submission screening, frozen cutoff, no order and restored answer OK", flush=True)
             q("#brief-direct").tap()
 
             # Select the original research round while a newer one is paused.

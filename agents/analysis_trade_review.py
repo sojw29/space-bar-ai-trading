@@ -308,17 +308,18 @@ def _cycle(signal, orders, settlement):
                 settlement_seq=settled, bought=bought, sold=sold, held=held, fees=fees)
 
 
-def _outcomes(events, now, *, include_screenings=False):
+def _outcomes(events, now, *, include_screenings=False, screening_seq=None):
     """Reconcile all submissions and fills against one authenticated journal snapshot."""
     try:
         audit = audit_history(events, now)["audit"]
         _require(all(r["status"] != "INVALID" for r in audit["items"]))
         signals = [r for r in audit["items"] if r["kind"] == "SUBMIT"]
         screenings = {}
-        if include_screenings:
+        if include_screenings or screening_seq is not None:
             ordered = {e["data"]["submission"] for e in events if e["kind"] == "PAPER_BUY"}
             screenings = {s["seq"]: None for s in signals
-                          if s["seq"] not in ordered and s["source"] == "BYBIT" and s["decision"] == "LONG"
+                          if (include_screenings or s["seq"] == screening_seq)
+                          and s["seq"] not in ordered and s["source"] == "BYBIT" and s["decision"] == "LONG"
                           and s["status"] in ("PENDING", "READY", "SCORED")}
         orders, settlements, book = _replay(events, now, include_orders=True, audit=audit, screenings=screenings)
         if orders and audit["scored"]:
@@ -453,7 +454,7 @@ def _sale_receipt(sales):
                 total_fees=fsum(h["fee"] for s in sales for h in s["history"] if h["quantity"]))
 
 
-def submission_cycle(events, round_seq, original, number):
+def submission_cycle(events, round_seq, original, number, *, screening=False):
     """Reconcile just the requested MEMORY subject with the strictly prior ledger.
 
     A surviving price assessment cannot restore a missing private order. Only
@@ -473,7 +474,7 @@ def submission_cycle(events, round_seq, original, number):
             return None
         cutoff = min(original["frame"]["close_ms"], original["frame"]["asof_ms"])
         prefix = list(indexed.values())
-        report, book = _outcomes(prefix, cutoff-1)
+        report, book = _outcomes(prefix, cutoff-1, screening_seq=number if screening else None)
         item, = [i for i in report["items"] if i["seq"] == number]
         orders = [o for o in report["orders"] if o["submission"] == number]
         entries = {number: _buy_receipt(orders[-1])} if orders else {}

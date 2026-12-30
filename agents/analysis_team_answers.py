@@ -212,7 +212,8 @@ _CYCLE = re.compile(
     r"(?:memory(?:에게|한테)?)?(?:개인)?(?:모의)?(?:원장(?:에서)?)?(?:7[인명]|v26)?제출"
     r"(?:(?:번호)?#([1-9][0-9]{0,8})번?|(?:번호)?([1-9][0-9]{0,8})번|번호([1-9][0-9]{0,8}))"
     r"(?:의|에서|은|는)?(?:개인)?(?:모의)?(?:매매|거래|매수|매도|체결|청산|실현|순|비용후)?"
-    rf"(?:{_CYCLE_TOPIC}|매도(?:사유|이유|잔량과수수료|수수료와잔량))(?:결과|상태|내역|금액|량)?(?:이|가|은|는|을|를)?"
+    rf"(?:{_CYCLE_TOPIC}|주문(?:거부(?:사유|이유)|(?:사전)?심사)|매도(?:사유|이유|잔량과수수료|수수료와잔량))"
+    r"(?:결과|상태|내역|금액|량)?(?:이|가|은|는|을|를)?"
     r"(?:어때|얼마야?|얼마인가요|뭐야|보여줘|알려줘|확인해줘|보여주세요|알려주세요)?[?？.!。]*"
 )
 
@@ -258,6 +259,30 @@ def _describe_sale(number, sale, sold):
     return text
 
 
+def _screening_answer(screening):
+    from agents.analysis_team_controls import _REASONS
+
+    if not screening:
+        return "제출 당시 사전 심사 근거를 확인할 수 없습니다. 주문 거부로 단정하지 않습니다."
+    reason = screening["reason"]
+    if reason == "READY":
+        message = "제출 당시 사전 심사 통과."
+        block = screening.get("block")
+        if block:
+            cause = "선행 매수" if block["reason"] == "USED" else "SHIELD 거부 기록"
+            message += f' 같은 마감 봉의 진입 제한 · {cause} #{block["seq"]}.'
+        else:
+            message += " 제출 당시 진입 제한 기록은 없습니다."
+    elif reason == "PAPER_STALE":
+        message = "제출 당시 사전 심사에 필요한 시세를 확인할 수 없었습니다."
+    else:
+        labels = dict(_REASONS, ORDER_PENDING="대기 주문 존재")
+        reasons = ", ".join(labels[r] for r in screening["reasons"])
+        veto = "SHIELD 거부 · " if reason == "SHIELD_VETO" else ""
+        message = f"제출 당시 사전 심사에서 진입 제한 · {veto}{reasons}."
+    return message + " 실제 주문 요청 여부나 사용자 의도는 이 심사만으로 알 수 없습니다."
+
+
 def _cycle_answer(data, agent, question, history):
     from agents.analysis_trade_review import submission_cycle
 
@@ -265,14 +290,19 @@ def _cycle_answer(data, agent, question, history):
     if agent != "MEMORY" or number is None:
         return ("개인 모의 원장은 MEMORY에게 ‘7인 제출 #번호의 청산 손익은?’처럼 "
                 "제출 번호 하나만 지정해 직접 질문하세요.")
-    result = submission_cycle(history.events, history.round_seq, data, number) if history else None
+    text = "".join(question.split())
+    screening = "주문" in text and "매도" not in text
+    result = submission_cycle(history.events, history.round_seq, data, number, screening=screening) if history else None
     if not result:
         return "이 회차의 기억과 기준 봉 마감 전 개인 모의 원장에서 해당 제출을 확인할 수 없습니다."
     item, buy = result["item"], result["buy"]
     cutoff = min(data["frame"]["close_ms"], data["frame"]["asof_ms"])
     stamp = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
     intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
-    text = "".join(question.split())
+    if screening and not buy:
+        return intro + f'7인 제출 #{number}에는 연결된 주문이 없습니다. ' + _screening_answer(item.get("screening"))
+    if screening and ("거부" in text or "심사" in text):
+        return intro + "매수 요청이 접수됐습니다. " + entries.describe(dict(buy, submission=number))
     selling = "매도" in text
     if selling:
         if not result["sale"]:

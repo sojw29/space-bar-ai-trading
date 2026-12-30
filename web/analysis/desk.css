@@ -404,8 +404,8 @@
 #team-audit :is(.recall-agent,.recall-source,.recall-revision-agent){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
 #team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
 #team-audit .recall-revision-agent{background:#0c192b}
-#team-audit :is(.recall-ask,.recall-revision-ask,.recall-subject){width:100%;margin:4px 0;font-size:13px}
-#team-audit .recall-subject{min-height:44px;overflow-wrap:anywhere;white-space:normal}
+#team-audit :is(.recall-ask,.recall-revision-ask,.recall-subject,.recall-screening){width:100%;margin:4px 0;font-size:13px}
+#team-audit :is(.recall-subject,.recall-screening){min-height:44px;overflow-wrap:anywhere;white-space:normal}
 #team-audit :is(.recall-ask,.recall-revision-ask):enabled{color:var(--signal)}
 #team-audit :is(.recall-ask,.recall-revision-ask):disabled{cursor:default}
 #recall-items [role=status]{color:#ffce87}
