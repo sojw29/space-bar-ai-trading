@@ -9,6 +9,7 @@ from threading import BoundedSemaphore
 from agents import analysis_committee_direction as direction
 from agents.analysis_risk_policy import state as risk_state, trip
 from agents.analysis_team import Agent, _ms, canonical, identity
+from agents.analysis_team_activity import record_work
 from agents.analysis_peer_frame import calculate, frame, first_round
 from agents.analysis_meeting_purposes import meeting_purposes
 from agents.analysis_team_answers import answer as _answer
@@ -236,7 +237,8 @@ def _review(initial, report):
             raise ValueError("RESEARCH_LEDGER_CHANGED")
     originals = initial["opinions"]
     valid = [o for o in originals if o["status"] != "ERROR"]
-    replayed = first_round(frozen, calculate, [o["agent"] for o in valid]) if valid else []
+    names = [o["agent"] for o in valid]
+    replayed = record_work(frozen, calculate, names, first_round, review=True) if valid else []
     if canonical(replayed) != canonical(valid):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
     return review(originals)

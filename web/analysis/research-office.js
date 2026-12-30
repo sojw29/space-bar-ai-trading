@@ -9,7 +9,7 @@ const palette=[0x51e7c7,0x68adff,0x788eff,0x63c8e3,0xd1a1ff,
   0x55bbed,0x9d98ff,0xa5d27e,0xffaf88]
 const active=0x63ffe0, destination=0xffc17d
 const phaseLabel={PUBLISHED:'의견 제출',REVIEWED:'검토 완료',PAUSED:'정지',FINISHED:'종료'}
-const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277}
+const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277,EXCLUDED:0xcf9ff3}
 const TWO_PI=2*Math.PI
 
 function structure(scene) {
@@ -116,16 +116,17 @@ function monitor(scene,workOnly) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
-  if (workOnly) return ({workers})=>{
+  if (workOnly) return ({workers,reviewing})=>{
     const codes=Object.values(workers)
     const count=state=>codes.filter(code=>code===state).length
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text('저장 전 · 첫 분석','#ffe394',60,84)
-    text('분석 중 '+count('RUNNING')+'명','#58ffb8',93,214)
-    text('대기 '+count('WAITING')+'명','#dbe8fb',62,318)
-    text('계산 종료 '+count('RETURNED')+'명','#84c8ff',52,402)
-    text('계산 오류 '+count('ERROR')+'명',count('ERROR')?'#ff8277':'#9bbde2',48,474)
+    text(reviewing?'저장 전 · 의견 검산':'저장 전 · 첫 분석','#ffe394',60,reviewing?68:84)
+    text((reviewing?'검산 중 ':'분석 중 ')+count('RUNNING')+'명','#58ffb8',93,reviewing?174:214)
+    text('대기 '+count('WAITING')+'명','#dbe8fb',62,reviewing?255:318)
+    text('계산 종료 '+count('RETURNED')+'명','#84c8ff',52,reviewing?330:402)
+    text('계산 오류 '+count('ERROR')+'명',count('ERROR')?'#ff8277':'#9bbde2',48,reviewing?404:474)
+    if (reviewing) text('검산 제외 '+count('EXCLUDED')+'명','#cf9ff3',48,478)
     map.needsUpdate=true
   }
   return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt})=>{
@@ -157,7 +158,7 @@ function monitor(scene,workOnly) {
 
 export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'low-power'})
-  const canvas=renderer.domElement
+  const canvas=renderer.domElement, gl=renderer.getContext()
   const scene=new THREE.Scene(), camera=new THREE.OrthographicCamera(-10,10,10,-10,.1,100)
   scene.background=new THREE.Color(0x091726)
   scene.add(new THREE.HemisphereLight(0xdff4ff,0x98b0cf,1.72))
@@ -172,6 +173,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   root.append(canvas)
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
+  let fence=null
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -197,6 +199,8 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     canvas.removeEventListener('click',select)
     cancelAnimationFrame(task)
     current=null
+    if (fence && !gl.isContextLost()) gl.deleteSync(fence)
+    fence=null
     const resources=new Set()
     scene.traverse(node=>{
       if(node.isInstancedMesh) resources.add(node)
@@ -256,6 +260,16 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     task=0
     if (!current || stopped || !visible || document.hidden || !canvas.isConnected) return
     try {
+      // Allow at most one unfinished draw. On a slow device the next
+      // animation frame uses the latest selection and elapsed time. Never
+      // synchronously wait for the GPU on the input or rendering thread.
+      if (fence) {
+        const status=gl.clientWaitSync(fence,0,0)
+        if (status===gl.TIMEOUT_EXPIRED) return schedule()
+        gl.deleteSync(fence)
+        fence=null
+        if (status===gl.WAIT_FAILED) return fail()
+      }
       const {phase,speaker,target}=current
       // Movement illustrates a recorded transition. Paused records never
       // advance. A finished session returns to desks, including after reload.
@@ -290,6 +304,8 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         ring.material.color.setHex(selected?(target?active:0x8bbcff):destination)
       }
       renderer.render(scene,camera)
+      fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
+      gl.flush()
       if (progress!==goal) schedule()
     } catch {fail()}
   }
@@ -320,11 +336,14 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     update(frame) {
       if (stopped) return
       try {
-        if (workOnly) {
+        if (workOnly || frame.workers) {
           validateRoster(Object.keys(frame.workers))
-          if (!Object.values(frame.workers).every(code=>Object.hasOwn(workColors,code))) throw Error()
+          if (!Object.values(frame.workers).every(code=>typeof code==='string' && Object.hasOwn(workColors,code) &&
+              (code!=='EXCLUDED' || frame.reviewing===true))) throw Error()
+        }
+        if (workOnly) {
           // No chair, ballot, price or recorded movement exists yet.
-          current={workers:frame.workers}
+          current={workers:frame.workers,reviewing:frame.reviewing===true}
           lights(current.workers)
           paint(current)
           schedule()

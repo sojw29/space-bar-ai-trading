@@ -16,7 +16,32 @@ assert.equal(validateRoster([...roles].reverse()), true);
 // exchange changes the accompanying role, never the vote or turn index.
 {
   const floor=readFileSync(new URL("../web/analysis/research-floor.js", import.meta.url),"utf8");
-  const {participation}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  const {participation,workState}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(floor));
+  // A scheduled first round can enter review without an intervening journal
+  // change. Identical worker codes still describe different calculations.
+  const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>
+    [name,["RUNNING","RETURNED","ERROR","EXCLUDED"][i] ?? "WAITING"])));
+  const review={action:"review",source:"BYBIT",close_ms:1798596000000,roles:workers};
+  const pending=workState({...review,answer:"not_a_worker_receipt"});
+  assert.equal(pending.counts,"대기 11 · 검산 중 1 · 계산 종료 1 · 계산 오류 1 · 검산 제외 1");
+  assert.equal(pending.labels.EXCLUDED,"검산 제외");
+  assert.match(pending.text,/저장 전 · 의견 검산/);
+  assert.ok(!JSON.stringify(pending).includes("not_a_worker_receipt"));
+  const ordinary={...workers,WHALE:"WAITING"};
+  const recheck=workState({...review,roles:ordinary});
+  assert.equal(recheck.labels.RUNNING,"검산 중");
+  for (const action of ["research","revise"]) {
+    assert.equal(workState({...review,action}),null);
+    const analysis=workState({...review,action,roles:ordinary});
+    assert.equal(analysis.labels.RUNNING,"분석 중");
+    assert.equal(analysis.labels.EXCLUDED,undefined);
+    assert.notEqual(analysis.key,recheck.key);
+  }
+  for (const invalid of [{...workers,QUANT:"VOTED"},{...workers,OWNER:"EXCLUDED"},
+                          {...workers,QUANT:["RUNNING"]},Object.fromEntries(Object.entries(workers).slice(1))]) {
+    assert.equal(workState({...review,roles:invalid}),null);
+  }
+  assert.equal(workState({...review,action:"vote"}),null);
   const agents=roles.map((agent,i)=>Object.freeze({agent,reference:i.toString(16).repeat(64),
     verifiable:agent!=="WHALE",vote:agent==="CHART"?"LONG":null}));
   const written=agents.map(({agent,reference})=>({entry:{kind:"RESEARCH"},turn:{speaker:agent,reference}}));

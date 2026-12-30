@@ -1,6 +1,6 @@
 """Transient worker states for an authenticated, same-version desk watch.
 
-Only the request that acquired a full first round can publish activity.
+Only a first round or the committee's own replay can publish activity.
 No worker observations, answers, request IDs or credentials are retained.
 """
 from contextlib import contextmanager
@@ -19,17 +19,17 @@ class Activity:
         self._active = {}
 
     @contextmanager
-    def track(self, owner, body):
+    def track(self, owner, body, *, scheduled=False):
         """Bind the request locally. Admission and data checks may still fail."""
         action, source = body["action"], body["source"]
         version, close = body["expected"], body["close_ms"]
-        if (action not in ("research", "revise") or source not in ("BYBIT", "CSV")
+        if (action not in ("research", "revise", "review") or source not in ("BYBIT", "CSV")
                 or type(version) is not int or version < 0
                 or type(close) is not int or not 0 < close < 2**53):
             raise ValueError("DESK_REQUEST_INVALID")
         key = owner, version
         item = dict(action=action, source=source, close_ms=close)
-        token = _request.set((self, key, item, get_ident()))
+        token = _request.set((self, key, item, get_ident(), scheduled))
         try:
             yield
         finally:
@@ -52,20 +52,30 @@ class Activity:
         return None
 
 
-def record_work(frozen, compute, names, dispatch):
+def record_work(frozen, compute, names, dispatch, *, review=False):
     """Observe the real compute boundary for both pinned and extended rosters."""
     context = _request.get()
-    # Explicit rosters belong to saved-opinion verification and review.
-    if context is None or names is not None:
+    # An explicit roster alone (e.g. VERIFY) never starts a review hint.
+    if context is None or (names is not None) != review:
         return dispatch(frozen, compute, names)
-    activity, key, item, thread = context
+    activity, key, item, thread, scheduled = context
     if (get_ident() != thread or not item or frozen["source"] != item["source"]
             or frozen["close_ms"] != item["close_ms"]):
         return dispatch(frozen, compute, names)
+    # A scheduled research/review batch has just one committed journal head.
+    # Replace the first phase's states together, keeping that owner/version.
+    transition = review and scheduled and item["action"] == "research"
+    if not transition and (item["action"] == "review") != review:
+        return dispatch(frozen, compute, names)
+    if review and (not names or len(set(names)) != len(names) or not set(names) <= ROLES.keys()):
+        raise ValueError("INVALID_ROSTER")
     with activity._lock:
-        if key in activity._active:
+        active = activity._active.get(key)
+        if active is not None and not (transition and active is item):
             raise OverflowError("RESEARCH_BUSY")
-        roles = dict.fromkeys(ROLES, "WAITING")
+        roles = {name: "WAITING" if not review or name in names else "EXCLUDED" for name in ROLES}
+        if review:
+            item["action"] = "review"
         item["roles"] = roles
         activity._active[key] = item
 

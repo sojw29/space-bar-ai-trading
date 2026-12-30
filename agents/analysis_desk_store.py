@@ -336,10 +336,10 @@ class DeskStore:
                 check = book.validate_commit
             elif body["action"] in risk.ACTIONS:
                 data = risk.change(body, events, report, self.accounts.clock)
-            elif body["action"] in ("research", "revise"):
+            elif body["action"] in RESEARCH:
                 with self.activity.track(owner, body):
                     data = research(body, snapshot, events)
-            elif body["action"] in ("review", *RECORDED):
+            elif body["action"] in RECORDED:
                 data = research(body, snapshot, events)
             else:
                 data = _analyze(body, snapshot, _active(events))

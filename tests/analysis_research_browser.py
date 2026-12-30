@@ -16,6 +16,7 @@ from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_schedule import Scheduler
 from agents.analysis_team import isolated
+from agents.analysis_team_session import calculate
 from agents.historical_ohlcv_quality_v244 import read_history
 from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_team_scene import scene
@@ -145,17 +146,19 @@ def check_watch(page, base, saved, mobile):
 
 
 @contextmanager
-def hold_workers():
+def hold_workers(*, review=False):
     # Keep the first four real jobs at the calculator boundary until the
     # browser observes them. Never substitute opinions or worker states.
     release=Event()
+    target="agents.analysis_team_session.calculate" if review else "agents.analysis_team.isolated"
+    compute=calculate if review else isolated
 
     def gated(observation):
         if not release.wait(18):
             raise TimeoutError
-        return isolated(observation)
+        return compute(observation)
 
-    with patch("agents.analysis_team.isolated",new=gated):
+    with patch(target,new=gated):
         try:
             yield
         finally:
@@ -187,7 +190,7 @@ def exercise(browser, base, samples, mobile, capture):
         with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                   r.request.post_data_json["action"]==action,timeout=32000) as response:
             if while_running:
-                with hold_workers():
+                with hold_workers(review=action=="review"):
                     q(button).tap()
                     while_running()
             else:
@@ -270,6 +273,61 @@ def exercise(browser, base, samples, mobile, capture):
             expect(canvas).to_have_count(0)
         else:
             assert first_canvas.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
+
+    def review_while_watching(saved):
+        team=saved["team"]
+        failed={row["agent"] for row in team["opinions"] if row["status"]=="ERROR"}
+        selected=q("#floor-index").input_value()
+        original=q("#floor-turn").inner_text()
+
+        def pending():
+            expect(q("#work-title")).to_contain_text("의견 검산",timeout=10000)
+            expect(q("#desk-state")).to_have_text("검산 중")
+            expect(q("#work-note")).to_contain_text("검토 결과는 저장 후 공개")
+            expect(q("#team-work [data-state=RUNNING]")).to_have_count(4)
+            expect(q("#team-work [data-state=WAITING]")).to_have_count(11-len(failed))
+            expect(q("#floor-work")).to_contain_text("저장 전 · 의견 검산")
+            expect(q("#floor-phase")).to_have_text("의견 제출 완료")
+            expect(q("#floor-votes")).to_be_empty()
+            expect(q("#team-conclusion")).to_have_count(0)
+            expect(q("#floor-index option")).to_have_count(15)
+            expect(q("#floor-index")).to_have_value(selected)
+            assert q("#floor-turn").inner_text()==original
+            expect(q("#desk-review")).to_be_disabled()
+            if failed:
+                expect(q("#floor-agents [data-agent=CHART][data-work=EXCLUDED]")).to_contain_text("검산 제외")
+                expect(q("#team-work [data-agent=CHART][data-state=EXCLUDED]")).to_contain_text("검산 제외")
+            if not mobile:
+                expect(q("#research-work")).to_contain_text("저장 전 · 의견 검산")
+                expect(q("#research-work [data-work=RUNNING]")).to_have_text("검산 중")
+                expect(q("#research-work [data-work=EXCLUDED]")).to_have_text("검산 제외")
+            with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                      r.request.post_data_json["action"]=="watch",timeout=6000) as poll:
+                screenshot("review-exclusion" if failed else "review-workers",
+                           "#team-work" if mobile else "#research-graphics")
+            head=poll.value.json()
+            assert poll.value.ok and head["version"]==saved["version"]
+            assert set(head)=={"version","owner","paper_only","orders_enabled","session_expires",
+                               "session_remaining_ms","activity"}
+            roles=head["activity"]["roles"]
+            assert head["activity"]==dict(action="review",source=team["source"],close_ms=team["close_ms"],roles=roles)
+            assert set(roles)=={r["agent"] for r in team["opinions"]}
+            assert {k for k,v in roles.items() if v=="EXCLUDED"}==failed
+            for selector,attr in (("#work-roles","state"),("#floor-agents","work")):
+                rendered=q(selector+" [data-agent]").evaluate_all(
+                    "(nodes,key)=>nodes.map(n=>[n.dataset.agent,n.dataset[key]])",attr)
+                assert dict(rendered)==roles
+
+        result=command("#desk-review","review","REVIEWED",pending)
+        assert result["version"]==saved["version"]+1
+        assert result["team"]["opinions"]==team["opinions"]
+        expect(q("#team-work")).to_be_hidden()
+        expect(q("#work-roles [data-state],#floor-agents [data-work],#research-work")).to_have_count(0)
+        expect(q("#floor-work")).to_be_hidden()
+        expect(q("#floor-votes")).to_contain_text("저장된 투표")
+        expect(q("#team-conclusion")).to_have_count(1)
+        expect(q("#desk-state")).to_have_text("검토 완료")
+        return result
 
     def check_reviewers(team):
         opinions={op["agent"]:op["opinion_id"] for op in team["opinions"]}
@@ -422,9 +480,7 @@ def exercise(browser, base, samples, mobile, capture):
         q("#research-3d").tap()
         expect(canvas).to_be_visible()
         expect(q("#research-caption")).to_contain_text("ATLAS")
-    reviewed=command("#desk-review","review","REVIEWED")
-    assert reviewed["version"]==first["version"]+1
-    assert reviewed["team"]["opinions"]==first["team"]["opinions"]
+    reviewed=review_while_watching(first)
     assert reviewed["team"]["agenda"]==[focus]
     check_agenda()
     screenshot("purpose","#team-agenda")
@@ -807,9 +863,17 @@ def exercise(browser, base, samples, mobile, capture):
     command("#team-pause","pause","PAUSED")
     expect(jump).to_have_attribute("aria-controls","team-resume")
     expect(q("#desk-research")).to_be_disabled()
-    command("#team-resume","resume","PUBLISHED")
-    checked=command("#desk-review","review","REVIEWED")
+    resumed=command("#team-resume","resume","PUBLISHED")
+    q("#research-floor>summary").tap()
+    q("#floor-agents [data-agent=CHART]").tap()
+    if not mobile:
+        q("#research-3d").tap()
+        expect(canvas).to_be_visible()
+    checked=review_while_watching(resumed)
     assert next(a for a in checked["scene"]["agents"] if a["agent"]=="CHART")["vote"] is None
+    q("#research-floor>summary").tap()
+    expect(canvas).to_have_count(0)
+    print(width,"review watch / stored opinions only / prior CHART timeout excluded / cleared",flush=True)
     command("#team-finish","finish","FINISHED")
     expect(failures).to_contain_text("종료된 회의")
     expect(jump).to_have_attribute("aria-controls","desk-research")

@@ -15,6 +15,7 @@ from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
+from analysis_research_browser import hold_workers
 
 
 def exercise(browser, mobile, folder, capture=None):
@@ -273,9 +274,31 @@ def exercise(browser, mobile, folder, capture=None):
                 for step in (8, 9):
                     advance(step)
                 clock[0] += timedelta(seconds=20)
+                # The scheduler batches research, review and finish. During the
+                # recalculation only the earlier committee is public to this desk.
+                prior = q("#team-conclusion").inner_text()
                 with page.expect_response(lambda r: r.url.endswith("/api/desk")
-                                          and r.request.post_data_json["action"] == "view", timeout=20000) as synced:
-                    workspace.scheduler.tick()
+                                          and r.request.post_data_json["action"] == "view", timeout=32000) as synced:
+                    worker = Thread(target=workspace.scheduler.tick)
+                    with hold_workers(review=True):
+                        worker.start()
+                        expect(q("#work-title")).to_contain_text("의견 검산", timeout=16000)
+                        expect(q("#desk-state")).to_have_text("검산 중")
+                        expect(q("#team-work [data-state=RUNNING]")).to_have_count(4)
+                        expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
+                        with page.expect_response(lambda r: r.url.endswith("/api/desk")
+                                                  and r.request.post_data_json["action"] == "watch") as poll:
+                            screenshot("scheduled-review", q("#team-work"))
+                        head = poll.value.json()
+                        assert poll.value.ok and head["version"] == enabled["version"]
+                        assert not {"team", "scene", "votes", "events", "schedule"}.intersection(head)
+                        work = head["activity"]
+                        assert work["action"] == "review" and work["source"] == "BYBIT"
+                        assert work["close_ms"] == app.report()["market"]["close_ms"]
+                        assert q("#team-conclusion").inner_text() == prior
+                        expect(q("#schedule-history")).not_to_contain_text("회의 #6")
+                    worker.join(timeout=10)
+                    assert not worker.is_alive()
                     workspace.scheduler.tick()
                 latest = synced.value.json()
                 assert latest["version"] == 7 and latest["team"]["seq"] == 5
@@ -284,6 +307,9 @@ def exercise(browser, mobile, folder, capture=None):
                 assert latest["schedule"]["history"][0]["review_seq"] == 6
                 meeting(0, 5, "대기")
                 expect(q("#floor-phase")).to_contain_text("회의 종료")
+                expect(q("#team-work")).to_be_hidden()
+                expect(q("#work-roles")).to_be_empty()
+                expect(q("#desk-state")).to_have_text("회의 종료")
                 assert set(requests) == {"watch", "view"} and requests.count("view") == 1, requests
                 print("Visible tab followed analysis #5 and meeting #6 without writing", flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")

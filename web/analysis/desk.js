@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {analysisErrors,citedAnswer,createResearchFloor,failureReason,speechText,workLabels,workState} from './research-floor.js'
+import {analysisErrors,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
@@ -1257,7 +1257,7 @@ export function createDesk({time,decision,refresh}) {
   const row=()=>data?.desk?.rows[select.value]
   const display=value=>typeof value==='number'?
     value.toLocaleString('ko-KR',{maximumSignificantDigits:9}):value
-  function displayState() {
+  function displayState(heading=false) {
     if (health.fault) return ['분석 오류',health.fault+' · 차트를 다시 확인하세요.']
     if (health.lost || access==='offline') return ['서버 연결 실패','네트워크를 확인하고 다시 연결하세요. 기존 기록만 표시합니다.']
     if (health.checking || (data.status==='HISTORY' && data.pending.includes('market')))
@@ -1268,6 +1268,8 @@ export function createDesk({time,decision,refresh}) {
     if (data.desk.status!=='READY' || !row() || access==='error')
       return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
     if (op?.scheduling) return ['예약 저장 중','']
+    if (heading && tab==='team' && workHeading) return [workHeading,'']
+    if (op?.observing?.action==='review') return ['검토 요청 중','저장된 의견의 검산과 검토 결과를 기다립니다.']
     if (op?.writing) return ['분석 진행 중','서버에서 같은 기준 봉으로 계산하고 있습니다.']
     if (op) return ['분석 대기','개인 기록을 확인하고 있습니다.']
     if (tab==='team') {
@@ -3418,7 +3420,7 @@ export function createDesk({time,decision,refresh}) {
   function draw() {
     if (!dialog.open || !data) return
     const [status,why]=displayState(), name=select.value
-    text('state',status)
+    text('state',workHeading?displayState(true)[0]:status)
     const locked=!canWrite(status), team=tab==='team', saved=study()
     const latest=recent().find(e=>matches(e.data) && e.data.rows?.[name])
     select.hidden=team
@@ -3693,16 +3695,24 @@ export function createDesk({time,decision,refresh}) {
     if (result.dialogue!=null && !validDialogue(result.dialogue,result.team,result.version)) throw Error('503')
     return auditFailed
   }
-  // Only a verified view can change the saved meeting. While a new round is
-  // computing, watch may also return transient states without any opinions.
+  // Only a verified view can change the saved meeting. A live calculation
+  // or review supplies transient worker states, never a provisional vote.
   const work=$('team-work'), workRoles=$('work-roles')
-  let workExpiry=null
+  let workExpiry=null, workHeading=''
+  // Keep the last submitted phase on the recording. The header follows
+  // fresh work on this desk, without changing action permissions or errors.
+  function setWorkHeading(value) {
+    if (workHeading===value) return
+    workHeading=value
+    if (dialog.open && data) text('state',displayState(true)[0])
+  }
   function showWork(info) {
     clearTimeout(workExpiry)
     if (!info) {
+      setWorkHeading('')
       if (!work.hidden) {
         work.hidden=true
-        $('work-title').textContent=$('work-progress').textContent=''
+        $('work-title').textContent=$('work-progress').textContent=$('work-note').textContent=''
         workRoles.replaceChildren()
         if (firstWorkJournal) hideRoom()
         else room.activity(null)
@@ -3711,6 +3721,9 @@ export function createDesk({time,decision,refresh}) {
     }
     const state=workState(info)
     if (!state) throw Error('503')
+    const action=state.reviewing?'검산':'분석'
+    setWorkHeading(state.codes.includes('RUNNING')?action+' 중':
+      state.codes.includes('WAITING')?action+' 대기':action+' 종료 · 저장 전')
     const first=work.hidden
     if (first) {
       for (const name of researchers) {
@@ -3721,13 +3734,19 @@ export function createDesk({time,decision,refresh}) {
       }
     }
     for (const item of workRoles.children) {
-      const code=info.roles[item.dataset.agent]
-      if (item.dataset.state===code) continue
+      const code=state.workers[item.dataset.agent], label=state.labels[code]
+      // A scheduled first round and its review can report the same RUNNING
+      // code for a different calculation, before either has been saved.
+      if (item.dataset.state===code && item.lastElementChild.textContent===label) continue
       item.dataset.state=code
-      item.lastElementChild.textContent=workLabels[code]
+      item.lastElementChild.textContent=label
     }
-    $('work-title').textContent=actions[info.action.toUpperCase()]+' · '+info.source+' BTC/USDT · '+stamp(info.close_ms)+' 마감'
-    if ($('work-progress').textContent!==state.counts) $('work-progress').textContent=state.counts
+    const title=state.reviewing?state.title:actions[info.action.toUpperCase()]
+    $('work-title').textContent=title+' · '+info.source+' BTC/USDT · '+stamp(info.close_ms)+' 마감'
+    $('work-note').textContent=state.reviewing?state.note:'서버에서 확인한 계산 상태입니다. 의견과 근거는 저장 후 공개됩니다.'
+    // Keep each count next to its label on narrow screens.
+    const counts=state.counts.split(' · ').map(item=>item.replaceAll(' ','\u00a0')).join(' · ')
+    if ($('work-progress').textContent!==counts) $('work-progress').textContent=counts
     work.hidden=false
     // A suspended or lost request must not leave a stale "running" status.
     workExpiry=setTimeout(()=>showWork(null),2500)
@@ -3809,7 +3828,10 @@ export function createDesk({time,decision,refresh}) {
       const started=performance.now()
       const head=await read({action:'watch',owner:current.owner})
       if (!active()) return
-      const info=head.version===current.version && performance.now()-started<2500?head.activity:null
+      const requested=operation?.observing
+      const matchesRequest=!requested || (head.activity?.action===requested.action &&
+        head.activity.source===requested.source && head.activity.close_ms===requested.close_ms)
+      const info=matchesRequest && head.version===current.version && performance.now()-started<2500?head.activity:null
       showWork(info)
       syncDelay=operation || info?500:5000
       // A simultaneous watch cannot supersede, retry or complete a write.
@@ -3877,7 +3899,8 @@ export function createDesk({time,decision,refresh}) {
       if (action==='consult') payload.question=$('team-question').value.trim()
     }
     const controller=new AbortController()
-    op={controller,writing,scheduling,observing:newRound}
+    const observing=newRound || action==='review'?{action,source:payload.source,close_ms:payload.close_ms}:null
+    op={controller,writing,scheduling,observing}
     access=message=''
     draw()
     const started=performance.now()

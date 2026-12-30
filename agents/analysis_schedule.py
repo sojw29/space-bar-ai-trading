@@ -345,10 +345,9 @@ class Scheduler:
         now = self._now()
         topics, message, batch = [], "", []
         if meetings:
-            # The scheduler publishes an atomic batch. Expose only the
-            # worker states during its independent first round.
+            # Both worker phases belong to one unpublished atomic batch.
             task = dict(action="research", expected=len(events), source="BYBIT", close_ms=job.close)
-            with self.desk.activity.track(job.owner, task):
+            with self.desk.activity.track(job.owner, task, scheduled=True):
                 topics, message, batch = prepare(job.config, meetings, report, events, now)
         if batch or catchup:
             # Only prior matured observations. Today's results never enter the

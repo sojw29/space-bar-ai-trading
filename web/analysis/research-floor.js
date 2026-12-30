@@ -24,18 +24,24 @@ const check=condition=>{if (!condition) throw Error('INVALID_RESEARCH_FLOOR')}
 // Transient worker receipts are independent of the currently selected recording.
 // Project only role states. A returned calculation is not a verified opinion.
 export const workLabels=Object.freeze({WAITING:'대기',RUNNING:'분석 중',RETURNED:'계산 종료',ERROR:'계산 오류'})
+const reviewLabels=Object.freeze({...workLabels,RUNNING:'검산 중',EXCLUDED:'검산 제외'})
 export function workState(info) {
-  if (!info || !['research','revise'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
-      !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles ||
+  if (!info || !['research','revise','review'].includes(info.action) || !['BYBIT','CSV'].includes(info.source) ||
+      !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles || Array.isArray(info.roles) ||
       Object.keys(info.roles).length!==roles.length) return null
+  const reviewing=info.action==='review', labels=reviewing?reviewLabels:workLabels
   const codes=roles.map(name=>Object.hasOwn(info.roles,name)?info.roles[name]:null)
-  if (!codes.every(code=>typeof code==='string' && Object.hasOwn(workLabels,code))) return null
-  const title=info.action==='research'?'새 분석':'재분석'
-  const counts=Object.entries(workLabels).map(([code,label])=>label+' '+codes.filter(c=>c===code).length).join(' · ')
+  if (!codes.every(code=>typeof code==='string' && Object.hasOwn(labels,code))) return null
+  const title=reviewing?'의견 검산':info.action==='research'?'새 분석':'재분석'
+  const counts=Object.entries(labels).map(([code,label])=>label+' '+codes.filter(c=>c===code).length).join(' · ')
   const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>[name,codes[i]])))
-  return {codes,title,counts,workers,key:[info.action,info.source,info.close_ms,...codes].join('|'),
-    text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+utc(info.close_ms)+'\n'+counts+'\n계산이 끝난 의견은 검증과 저장 후 공개됩니다.'}
+  const note=reviewing?'기존 분석 오류는 검산 제외로 표시합니다. 검토 결과는 저장 후 공개됩니다.':
+    '계산이 끝난 의견은 검증과 저장 후 공개됩니다.'
+  return {codes,title,counts,workers,reviewing,labels,note,key:[info.action,info.source,info.close_ms,...codes].join('|'),
+    text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+utc(info.close_ms)+'\n'+counts+'\n'+note}
 }
+
+const liveTitle=state=>'저장 전 · '+(state.reviewing?'의견 검산':'첫 분석')
 
 export function citedAnswer({answer,reference}) {
   const suffix=' 의견 ID '+reference
@@ -244,7 +250,7 @@ function graphics(parent,listen,live,move) {
     frame=next
     if (!viewer || !live()) return
     caption.replaceChildren()
-    if (workOnly) add(caption,'b',null,'저장 전 · 첫 분석')
+    if (workOnly) add(caption,'b',null,liveTitle(frame))
     else {
       const {speaker,target,playing,index,total,phase,speakerState,citation,ballot,saved}=frame
       const who=target==='OWNER'?'사용자':target
@@ -259,7 +265,8 @@ function graphics(parent,listen,live,move) {
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
       add(work,'span',null,'책상 표시')
-      for (const [code,label] of Object.entries(workLabels)) add(work,'span',null,label).dataset.work=code
+      for (const [code,label] of Object.entries(frame.reviewing?reviewLabels:workLabels))
+        add(work,'span',null,label).dataset.work=code
     }
     try {viewer.update(frame)} catch {close(true)}
   }
@@ -339,7 +346,8 @@ export function createResearchFloor(root,options={}) {
   function showWork(info,canRender=false) {
     if (current?.scene) return false
     const next=workState(info)
-    if (!next || info.action!=='research' || document.hidden || root.closest('[hidden]')) {
+    // A scheduled meeting can reach review before the first atomic save.
+    if (!next || info.action==='revise' || document.hidden || root.closest('[hidden]')) {
       clear()
       return false
     }
@@ -350,7 +358,7 @@ export function createResearchFloor(root,options={}) {
     clear()
     const controller=new AbortController()
     const panel=add(root,'details','research-live')
-    add(panel,'summary','research-live-title','저장 전 · 첫 분석')
+    const title=add(panel,'summary','research-live-title',liveTitle(next))
     const body=add(panel,'div','research-live-body')
     let state=next, office=null, controls=null, refresh=null
     const active={canRender,dispose,setWork}
@@ -359,6 +367,7 @@ export function createResearchFloor(root,options={}) {
     function setWork(value) {
       if (state.key===value.key) return
       state=value
+      title.textContent=liveTitle(state)
       if (live()) refresh?.()
     }
     function hide() {
@@ -393,9 +402,9 @@ export function createResearchFloor(root,options={}) {
         label.textContent=state.text
         cards.forEach((value,i)=>{
           value.parentElement.dataset.work=state.codes[i]
-          value.textContent=workLabels[state.codes[i]]
+          value.textContent=state.labels[state.codes[i]]
         })
-        office?.update({workers:state.workers,work:state.text})
+        office?.update({workers:state.workers,work:state.text,reviewing:state.reviewing})
       }
       refresh()
     }
@@ -597,8 +606,8 @@ export function createResearchFloor(root,options={}) {
         if (!selectedFrame) return
         const name=selectedFrame.speaker
         showReceipt(name)
-        const label=work?'저장 전 · '+work.title+' · '+name+' '+workLabels[work.codes[roles.indexOf(name)]]:''
-        const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers})
+        const label=work?'저장 전 · '+work.title+' · '+name+' '+work.labels[work.codes[roles.indexOf(name)]]:''
+        const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers,reviewing:work?.reviewing})
         // Graphics need only the sequence. A saved answer is never a floor turn.
         office?.update(Object.freeze({...frame,receipt:work?null:receipts[name] || null}))
         if (!receiptOnly && live()) notify(frame)
@@ -623,7 +632,7 @@ export function createResearchFloor(root,options={}) {
           if (work) button.dataset.work=work.codes[i]
           else delete button.dataset.work
           seatWork[i].hidden=!work
-          seatWork[i].textContent=work?'저장 전 · '+workLabels[work.codes[i]]:''
+          seatWork[i].textContent=work?'저장 전 · '+work.labels[work.codes[i]]:''
         }
         publish()
       }

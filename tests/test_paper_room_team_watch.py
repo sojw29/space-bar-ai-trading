@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 from pathlib import Path
@@ -17,6 +17,7 @@ from agents import analysis_team_store as journal
 from agents.analysis_accounts import Accounts, ACCOUNT_TTL, SESSION_TTL
 from agents.analysis_app import handler
 from agents.analysis_peer_frame import calculate, first_round, frame
+from agents.analysis_schedule_timing import LAG_MS
 from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
 if __package__:
@@ -165,6 +166,104 @@ class TeamWatchTests(TestCase):
                 db.execute("UPDATE team_events SET data='[]' WHERE seq=18")
             self.request(503)
 
+    def test_manual_and_scheduled_review_at_same_close_and_version_are_private(self):
+        data = report(candles())
+        close = data["market"]["close_ms"]
+        self.now = close/1000 - 1
+        worker = self.scheduler
+        worker.research = SimpleNamespace(public=True, report=lambda: data)
+        self.enterContext(patch("agents.analysis_schedule.POLL_SECONDS", 3600))
+        self.enterContext(worker.running())
+        other, header = self.accounts.handle({"action": "create"}, "", None)
+        cookie = header.split(";")[0]
+        owner = other["id"]
+        watch = dict(self.body, owner=owner)
+        # Start the scheduled batch at version one as well. A review must
+        # never publish its hint against the not-yet-committed initial round.
+        worker.handle(cookie, dict(action="risk_stop", owner=owner, expected=0, request_id="d"*32))
+        morning = datetime.fromtimestamp(close/1000, timezone(timedelta(hours=9))).strftime("%H:%M")
+        config = dict(interval=0, morning=morning, evening="", weekly="", monthly="",
+                      movement_bps=0, positions=False)
+        setup = worker.handle(cookie, dict(action="schedule", owner=owner, expected=0, enabled=True, config=config))
+        self.assertEqual(setup["schedule"]["next_ms"], close + LAG_MS)
+        self.now = (close + LAG_MS)/1000
+        body = dict(action="research", owner=self.owner, expected=0, request_id="a"*32,
+                    source="BYBIT", close_ms=close, agent="ALL")
+
+        def initial(obs):
+            if obs["agent"] == excluded:
+                raise ValueError("private")
+            return calculate(obs)
+
+        excluded = "NOVA"
+        with patch("agents.analysis_peer_frame.team.isolated", initial):
+            worker.handle(self.cookie, body)
+        original = self.store.read(self.cookie, self.owner)
+        before = self.store.read(cookie, owner)
+        entered, release, counted = Event(), Event(), Lock()
+        running = []
+
+        def replay(obs):
+            with counted:
+                running.append(obs["agent"])
+                if len(running) == 8:
+                    entered.set()
+            if not release.wait(15):
+                raise TimeoutError
+            return calculate(obs)
+
+        excluded = "WHALE"
+        review = dict(body, action="review", expected=1, request_id="b"*32)
+        with patch("agents.analysis_peer_frame.team.isolated", initial), \
+                patch("agents.analysis_team_session.calculate", replay), ThreadPoolExecutor(2) as pool:
+            manual = pool.submit(worker.handle, self.cookie, review)
+            scheduled = pool.submit(worker.tick)
+            try:
+                self.assertTrue(entered.wait(5))
+                for result, skipped in ((self.request(200), "NOVA"),
+                                        (self.request(200, body=watch, cookie=cookie), "WHALE")):
+                    self.assertEqual(result["version"], 1)
+                    roles = result["activity"]["roles"]
+                    self.assertEqual(result["activity"], dict(action="review", source="BYBIT",
+                                                              close_ms=close, roles=roles))
+                    self.assertEqual(set(roles), set(ROLES))
+                    self.assertEqual(roles[skipped], "EXCLUDED")
+                    self.assertCountEqual(roles.values(), ["EXCLUDED"]+["RUNNING"]*4+["WAITING"]*10)
+                self.request(403, body=watch)
+                self.assertIsNone(worker.desk.activity.snapshot(owner, 2))
+                self.assertEqual(self.store.read(cookie, owner), before)
+                self.assertEqual(self.store.read(self.cookie, self.owner), original)
+            finally:
+                release.set()
+            manual.result(timeout=10)
+            scheduled.result(timeout=10)
+        self.assertCountEqual(running, [role for role in ROLES for skip in ("WHALE", "NOVA") if role != skip])
+        for who in (self.owner, owner):
+            self.assertIsNone(worker.desk.activity.snapshot(who, 1))
+        self.assertEqual(worker.handle(self.cookie, review)["version"], 2)
+        self.assertEqual(self.store.read(self.cookie, self.owner)[:1], original)
+        batch = self.store.read(cookie, owner)
+        self.assertEqual([e["kind"] for e in batch], ["RISK_STOP", "RESEARCH", "REVIEW", "FINISH"])
+        self.assertEqual(batch[2]["data"]["review"]["decision"], "HALTED")
+        self.assertTrue(all("activity" not in e["data"] for e in batch))
+
+    def test_review_replay_failure_drops_hint_and_keeps_original(self):
+        data = report(candles())
+        self.now = datetime.fromisoformat(data["asof"]).timestamp()
+        desk = self.scheduler.desk
+        body = dict(action="research", owner=self.owner, expected=0, request_id="a"*32,
+                    source="BYBIT", close_ms=data["market"]["close_ms"], agent="ALL")
+        with patch("agents.analysis_peer_frame.team.isolated", calculate):
+            desk.handle(self.cookie, body, lambda: data)
+        original = self.store.read(self.cookie, self.owner)
+        review = dict(body, action="review", expected=1, request_id="b"*32)
+        with patch("agents.analysis_team_session.calculate", side_effect=RuntimeError("private")):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                desk.handle(self.cookie, review, lambda: data)
+        self.assertNotIn("activity", self.request(200))
+        self.assertEqual(self.store.read(self.cookie, self.owner), original)
+        self.assertEqual(desk.handle(self.cookie, review, lambda: data)["version"], 2)
+
     def test_live_watch_does_not_hold_a_writer_or_outlive_an_emergency_stop(self):
         desk = self.scheduler.desk
         data = report(candles())
@@ -281,6 +380,9 @@ class WorkStatusTests(TestCase):
 
     def test_skipped_replay_and_exception_cleanup(self):
         frozen = frame(self.market)
+        with self.activity.track("owner", dict(self.body, action="review")):
+            first_round(frozen, calculate, tuple(ROLES))
+            self.assertIsNone(self.snapshot())
         with self.assertRaisesRegex(RuntimeError, "dispatch failed"):
             with self.activity.track("owner", self.body):
                 copied = copy_context()
