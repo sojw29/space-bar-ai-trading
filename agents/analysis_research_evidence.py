@@ -57,6 +57,10 @@ def _describe(key, frame):
             return _item(0, "호가 자료 검증 실패", "UNAVAILABLE")
         return _item(5, "Bybit BTCUSDT · 매수·매도 각 5단계 호가")
     if key in ("macro", "trades"):
+        if key == "macro":
+            from agents.analysis_rates import gap_label, valid_gap
+            if valid_gap(value, close, asof):
+                return _item(0, gap_label(value), "UNAVAILABLE")
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "금리 자료 검증 실패" if key == "macro" else "체결 표본 검증 실패", "UNAVAILABLE")
         if key == "macro":

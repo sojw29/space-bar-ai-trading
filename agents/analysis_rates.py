@@ -3,7 +3,7 @@
 An effective date is not a publication time. Only an already received pair
 can be included in a frozen meeting. No retrieval or trading occurs here.
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from math import isfinite
 from zoneinfo import ZoneInfo
@@ -16,8 +16,55 @@ URL = "https://markets.newyorkfed.org/api/rates/all/latest.json"
 MAX_AGE_MS = 2 * 60 * 60 * 1000
 _RATES = ("effr_pct", "sofr_pct", "target_low_pct", "target_high_pct")
 _FIELDS = {"source", "effective_date", "received_ms", "effr_revision", "sofr_revision", *_RATES}
+_GAP_FIELDS = {"source", "status", "received_ms", "effr_date", "sofr_date"}
 _LABELS = {"EMPTY": "표시 없음", "FLAGGED": "수정 표시", "UNKNOWN": "확인 불가"}
 _INVALID = (KeyError, TypeError, ValueError, ArithmeticError, OSError)
+
+
+class RateDateGap(ValueError):
+    """Both rows passed validation, but a spread would join different dates."""
+
+    def __init__(self, receipt):
+        super().__init__("INVALID_NYFED_RATES")
+        self.receipt = receipt
+
+
+def _dates(received_ms, asof_ms, *days):
+    effective = [date.fromisoformat(day) for day in days]
+    try:
+        ny = ZoneInfo("America/New_York")
+    except _INVALID:
+        return None
+    return all(day.isoformat() == raw
+               and all(1 <= (datetime.fromtimestamp(ms//1000, ny).date() - day).days <= 5
+                       for ms in (received_ms, asof_ms))
+               for day, raw in zip(effective, days))
+
+
+def valid_gap(receipt, close_ms, asof_ms):
+    """A mismatch explains missing coverage only within the receiving slot."""
+    try:
+        return (type(receipt) is dict and receipt.keys() == _GAP_FIELDS
+                and receipt["source"] == "NYFED" and receipt["status"] == "DATE_MISMATCH"
+                and all(type(t) is int and t > 0 for t in (close_ms, asof_ms, receipt["received_ms"]))
+                and close_ms % INTERVAL_MS == 0
+                and close_ms <= receipt["received_ms"] <= asof_ms < close_ms + INTERVAL_MS
+                and receipt["effr_date"] != receipt["sofr_date"]
+                and _dates(receipt["received_ms"], asof_ms, receipt["effr_date"], receipt["sofr_date"]) is True)
+    except _INVALID:
+        return False
+
+
+def gap_label(receipt):
+    """Format a previously validated date mismatch without quoting either rate."""
+    return f"뉴욕 연은 적용일 불일치 · EFFR {receipt['effr_date']} · SOFR {receipt['sofr_date']}"
+
+
+def _values(receipt):
+    return (all(receipt[k] in _LABELS for k in ("effr_revision", "sofr_revision"))
+            and all(type(receipt[k]) in (int, float) and isfinite(receipt[k])
+                    and -100 < receipt[k] <= 100 for k in _RATES)
+            and receipt["target_low_pct"] <= receipt["target_high_pct"])
 
 
 def valid(receipt, close_ms, asof_ms):
@@ -32,19 +79,9 @@ def _check(receipt, close_ms, asof_ms):
                 or any(type(t) is not int or t <= 0 for t in (close_ms, asof_ms, receipt["received_ms"]))
                 or close_ms % INTERVAL_MS or not close_ms <= asof_ms < close_ms + INTERVAL_MS
                 or not 0 <= asof_ms - receipt["received_ms"] <= MAX_AGE_MS
-                or any(receipt[k] not in _LABELS for k in ("effr_revision", "sofr_revision"))
-                or any(type(receipt[k]) not in (int, float) or not isfinite(receipt[k])
-                       or not -100 < receipt[k] <= 100 for k in _RATES)
-                or receipt["target_low_pct"] > receipt["target_high_pct"]):
+                or not _values(receipt)):
             return False
-        effective = date.fromisoformat(receipt["effective_date"])
-        try:
-            ny = ZoneInfo("America/New_York")
-        except _INVALID:
-            return None
-        return (effective.isoformat() == receipt["effective_date"]
-                and all(1 <= (datetime.fromtimestamp(ms//1000, ny).date() - effective).days <= 5
-                        for ms in (receipt["received_ms"], asof_ms)))
+        return _dates(receipt["received_ms"], asof_ms, receipt["effective_date"])
     except _INVALID:
         return False
 
@@ -65,16 +102,22 @@ def parse(raw, received_ms):
                     raise ValueError()
                 selected[name] = row
         effr, sofr = selected["EFFR"], selected["SOFR"]
-        if effr["effectiveDate"] != sofr["effectiveDate"]:
-            raise ValueError()
         markers = {"": "EMPTY", "*": "FLAGGED", None: "UNKNOWN"}
         receipt = dict(source="NYFED", received_ms=received_ms, effective_date=effr["effectiveDate"],
                        effr_pct=effr["percentRate"], sofr_pct=sofr["percentRate"],
                        target_low_pct=effr["targetRateFrom"], target_high_pct=effr["targetRateTo"],
                        effr_revision=markers[effr.get("revisionIndicator")],
                        sofr_revision=markers[sofr.get("revisionIndicator")])
-        if valid(receipt, received_ms - received_ms % INTERVAL_MS, received_ms):
+        close = received_ms - received_ms % INTERVAL_MS
+        if effr["effectiveDate"] != sofr["effectiveDate"]:
+            gap = dict(source="NYFED", status="DATE_MISMATCH", received_ms=received_ms,
+                       effr_date=effr["effectiveDate"], sofr_date=sofr["effectiveDate"])
+            if _values(receipt) and valid_gap(gap, close, received_ms):
+                raise RateDateGap(gap)
+        elif valid(receipt, close, received_ms):
             return receipt
+    except RateDateGap:
+        raise
     except _INVALID:
         pass
     raise ValueError("INVALID_NYFED_RATES")
@@ -123,3 +166,51 @@ def calculate(obs, base):
                                "정정 또는 적용일 변경 시 두 금리와 목표 범위를 다시 대조합니다."],
                    uncertainty="적용일과 수신 시각만 확인했습니다. 실제 발표 시각과 BTC 가격 영향은 미확인입니다.",
                    missing=missing, family="MACRO", status="PARTIAL")
+
+
+def annotate_gap(obs, base):
+    """After RSS processing, preserve both causes without adding a vote or metric."""
+    gap = obs["inputs"]["macro"]
+    if (type(gap) is not dict or gap.get("status") != "DATE_MISMATCH" or obs["agent"] != "NOVA"
+            or obs["source"] != "BYBIT" or obs["symbol"] != "BTCUSDT"
+            or obs["status"] != "CURRENT" or base["status"] == "ERROR"):
+        return base
+    if not valid_gap(gap, obs["close_ms"], obs["asof_ms"]):
+        return unavailable("뉴욕 연은 금리 적용일을 검증할 수 없습니다.", error=True)
+    received = datetime.fromtimestamp(gap["received_ms"]/1000, timezone(timedelta(hours=9)))
+    stamp = received.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    detail = f"{gap_label(gap)} · 서버 수신 {stamp} KST"
+    retry = "다음 5분봉 마감 후 데이터를 새로고침하고 적용일이 같아지면 새 회의에서 비교하세요."
+    result = dict(base, missing=[detail, *base["missing"], retry])
+    if base["status"] == "INSUFFICIENT":
+        result["summary"] = "두 금리 적용일이 달라 EFFR와 SOFR의 차이를 계산하지 않았습니다."
+    return result
+
+
+def check_saved(frame, nova):
+    """A saved gap can explain a missing result but never substantiate a rate."""
+    from agents.analysis_team import canonical, identity
+    try:
+        inputs = frame["inputs"]
+        if "macro" not in inputs and "macro" not in nova["input_ids"]:
+            return
+        item = inputs["macro"]
+        if identity(item) != nova["input_ids"]["macro"]:
+            raise ValueError()
+        if type(item) is dict and item.keys() == _FIELDS:
+            return  # Preserve the original numeric receipt's replay path.
+        if (not valid_gap(item, frame["close_ms"], frame["asof_ms"]) or frame["status"] != "CURRENT"
+                or frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT"):
+            raise ValueError()
+        if nova["status"] == "ERROR":
+            if nova["verifiable"] or nova["metrics"]:
+                raise ValueError()
+            return
+        from agents.analysis_peer_frame import calculate as compute
+        from agents.analysis_research_roles import ResearchAgent
+        agent = ResearchAgent("NOVA")
+        expected = agent.analyze(agent.observe(frame), compute)
+        if canonical(expected) != canonical(nova):
+            raise ValueError()
+    except _INVALID:
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None

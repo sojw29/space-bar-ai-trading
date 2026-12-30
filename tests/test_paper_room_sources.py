@@ -332,6 +332,62 @@ class SourceCollectorTests(TestCase):
         self.assertEqual(expired["sources"], {})
         self.assertEqual(expired["source_coverage"]["macro"], "EXPIRED")
 
+    def test_staggered_refresh_is_dates_only_until_next_slot_then_retry(self):
+        self.assertIn("macro", self.drain()["sources"])
+        self.at(12)
+        self.raw["macro"]["refRates"][1].update(effectiveDate="2026-12-24", note="untrusted")
+        self.assertEqual(self.poll()["source_coverage"]["macro"], "COLLECTING")
+        self.now += timedelta(seconds=1)
+        result = self.drain()
+        received = self.close + (POLL_OFFSET+1)*1000
+        gap = dict(source="NYFED", status="DATE_MISMATCH", received_ms=received,
+                   effr_date="2026-12-28", sofr_date="2026-12-24")
+        self.assertEqual(set(result["sources"]), {"trades"})
+        self.assertEqual(result["source_coverage"], dict(close_ms=self.close, collecting=False,
+                                                         macro="INVALID", trades="READY", rate_gap=gap))
+        result["source_coverage"]["rate_gap"]["effr_date"] = "changed"
+        self.assertEqual(self.poll()["source_coverage"]["rate_gap"], gap)
+        self.at(12)  # Before the page actually arrived.
+        self.assertNotIn("rate_gap", self.poll()["source_coverage"])
+        self.assertEqual(self.poll()["source_coverage"]["macro"], "EXPIRED")
+        self.at(12, 299)
+        self.assertEqual(self.poll()["source_coverage"]["rate_gap"], gap)
+        self.assertEqual(self.calls.count("macro"), 2)
+        self.at(13, 1)
+        early = self.poll()
+        self.assertNotIn("rate_gap", early["source_coverage"])
+        self.assertNotIn("macro", early["sources"])
+        self.at(13)
+        recovered = self.drain()
+        self.assertNotIn("rate_gap", recovered["source_coverage"])
+        self.assertEqual(recovered["source_coverage"]["macro"], "READY")
+        self.assertGreater(recovered["sources"]["macro"]["received_ms"], received)
+        self.at(14)
+        self.assertEqual(self.drain()["sources"]["macro"], recovered["sources"]["macro"])
+        self.assertEqual(self.calls.count("macro"), 3)
+
+    def test_bad_pair_failure_and_unstarted_worker_never_restore_hour_old_rates(self):
+        for failure in ("malformed", "timeout", "thread"):
+            with self.subTest(failure=failure):
+                self.reset()
+                self.thread.side_effect = self.queue
+                self.assertIn("macro", self.drain()["sources"])
+                self.at(12)
+                if failure == "malformed":
+                    self.raw["macro"]["refRates"][1].update(effectiveDate="2026-12-24", percentRate=True)
+                elif failure == "timeout":
+                    self.errors["macro"] = TimeoutError()
+                else:
+                    self.thread.side_effect = RuntimeError("worker unavailable")
+                failed = self.drain()
+                self.assertNotIn("macro", failed["sources"])
+                self.assertNotIn("rate_gap", failed["source_coverage"])
+                self.assertEqual(failed["source_coverage"]["macro"],
+                                 "INVALID" if failure == "malformed" else "FAILED")
+                self.at(13, 1)
+                self.assertNotIn("macro", self.poll()["sources"])
+                self.assertNotIn("rate_gap", self.poll()["source_coverage"])
+
     def test_blocked_early_late_and_failed_worker_start_do_not_repeatedly_call(self):
         for offset in (POLL_OFFSET-.01, 294, 299):
             self.at(0, offset)

@@ -95,6 +95,7 @@ class Sources:
         self._wait = {}
         self._status = {}
         self._latest = {}
+        self._rate_gap = None
         self._next_trades = None
         self._empty_ms = None
 
@@ -108,6 +109,11 @@ class Sources:
             return self._bybit_wait()
 
     def _start(self, key, close, cutoff):
+        if key == "macro":
+            # Once a refresh starts, even a failed worker launch supersedes
+            # the prior pair. A failed refresh must not resurrect old rates.
+            self._latest.pop(key, None)
+            self._rate_gap = None
         self._attempted[key] = close
         self._busy.add(key)
         try:
@@ -136,6 +142,7 @@ class Sources:
 
     def _read(self, key, close, start):
         status, receipt, delay, reason = "FAILED", None, 0, None
+        gap = None
         provisional, empty_ms, missed_prime = None, None, False
         try:
             before = _ms(self.clock())
@@ -172,6 +179,8 @@ class Sources:
                 reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
                 if exc.code == 429:
                     status = "RATE_LIMIT"
+        except analysis_rates.RateDateGap as exc:
+            status, gap = "INVALID", exc.receipt
         except ValueError as exc:
             if str(exc) == "MARKET_RATE_LIMITED":
                 delay, reason, status = I//1000, "MARKET_RATE_LIMITED", "RATE_LIMIT"
@@ -189,6 +198,8 @@ class Sources:
                     self._attempted.pop(key, None)
                 elif key == "trades":
                     self._next_trades, self._empty_ms = provisional, empty_ms
+                elif key == "macro":
+                    self._rate_gap = gap
                 if receipt is not None:
                     self._latest[key] = receipt
                 self._status[key] = status
@@ -206,6 +217,8 @@ class Sources:
             self._blocked = blocked is not False
             for key in self._keys:
                 attempt = self._attempted.get(key, 0)
+                if key == "macro" and attempt < close:
+                    self._rate_gap = None
                 old = self._latest.get(key)
                 available = old.get("confirm_received_ms", old["received_ms"]) if old else None
                 if close < attempt or (old and available > cutoff):
@@ -232,6 +245,11 @@ class Sources:
                     state = self._status[key]
                     if key == "trades" and state == "EMPTY" and (self._empty_ms is None or self._empty_ms > cutoff):
                         state = "EXPIRED"
+                    if key == "macro" and state == "INVALID" and self._rate_gap is not None:
+                        if analysis_rates.valid_gap(self._rate_gap, close, cutoff):
+                            states["rate_gap"] = deepcopy(self._rate_gap)
+                        else:
+                            state = "EXPIRED"
                     states[key] = state
                 elif not old:
                     states[key] = "WAITING"

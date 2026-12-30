@@ -905,6 +905,32 @@ const oiChangeKeys=['previous_seq','close_ms','asof_ms','created_ms','provider_m
 const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
   FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
 
+// Current feed diagnostic only. A saved NOVA result and its answers must
+// always come from the selected round, never from this dashboard receipt.
+function rateDateGap({macro,close_ms:close,rate_gap:gap},asof) {
+  if (macro!=='INVALID' || !exact(gap,['source','status','received_ms','effr_date','sofr_date']) ||
+      gap.source!=='NYFED' || gap.status!=='DATE_MISMATCH' || gap.effr_date===gap.sofr_date ||
+      typeof asof!=='string' || !/(?:Z|[+-]\d\d:\d\d)$/.test(asof)) return null
+  const cutoff=Date.parse(asof), received=gap.received_ms
+  if (![close,received,cutoff].every(flowTime) || close%300000 || received<close ||
+      received>cutoff || cutoff>=close+300000) return null
+  try {
+    const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})
+    // Compare civil days, not elapsed hours across a daylight saving change.
+    const dates=[received,cutoff].map(ms=>{
+      const fields=Object.fromEntries(ny.formatToParts(ms).map(p=>[p.type,p.value]))
+      return Date.UTC(+fields.year,+fields.month-1,+fields.day)
+    })
+    for (const day of [gap.effr_date,gap.sofr_date]) {
+      if (typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+      const stamp=Date.parse(day)
+      if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0,10)!==day ||
+          !dates.every(date=>date-stamp>=86400000 && date-stamp<=5*86400000)) return null
+    }
+    return gap
+  } catch {return null} // A missing time-zone database cannot establish either date.
+}
+
 // Only signed-off aggregate fields belong in a report. Keep the provider's
 // rows, trade identifiers and any additional payload out of the UI and JSON.
 function sourceMetrics(team,opinion) {
@@ -2638,12 +2664,19 @@ export function createDesk({time,decision,refresh}) {
     const box=add(meta,'div')
     box.id='team-sources'
     add(box,'span','새 회의 자료')
+    const gap=rateDateGap(coverage,data.asof)
     for (const key of feeds) {
       const status=coverage[key]
-      const text=key==='trades' && status==='READY'?'일부 수신':feedLabels[status]
+      const text=key==='macro' && gap?'적용일 불일치':key==='trades' && status==='READY'?'일부 수신':feedLabels[status]
       const label=add(box,'span',names[key]+' · '+text)
       label.dataset.feed=key
       label.dataset.status=status
+    }
+    if (gap) {
+      const note=add(box,'small','뉴욕 기준 적용일 · EFFR '+gap.effr_date+' / SOFR '+gap.sofr_date+
+        '. 두 적용일이 달라 금리 비교를 보류합니다.')
+      note.id='team-rate-gap'
+      add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
     }
     if (coverage.trades==='READY' && coverage.trades_origin==='PRE_CLOSE')
       add(box,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 수신한 일부 표본을 이번 봉에서만 사용합니다.')
@@ -2655,7 +2688,7 @@ export function createDesk({time,decision,refresh}) {
     if (feeds.some(k=>coverage[k]==='RATE_LIMIT'))
       add(box,'small','요청 제한이 풀리고 새 자료가 도착한 뒤 회의를 시작하세요. 저장된 근거는 유지됩니다.')
     else if (coverage.collecting) add(box,'small','수집 중인 자료는 수신 후 새 회의에서 확인할 수 있습니다.')
-    else if (feeds.some(k=>!['READY','EMPTY'].includes(coverage[k])))
+    else if (feeds.some(k=>!(k==='macro' && gap) && !['READY','EMPTY'].includes(coverage[k])))
       add(box,'small','새 자료가 도착하면 새 회의를 시작하세요. 저장된 근거는 유지됩니다.')
   }
   function snapshotPanel(parent,feed,d,title,timeLabel,ms) {

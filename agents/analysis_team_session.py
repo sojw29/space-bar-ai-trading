@@ -145,6 +145,9 @@ def _stored_frame(data):
             or any(o["frame_id"] != frozen["id"] for o in data["opinions"])):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
     confirmed_receipt(frozen)
+    if "macro" in frozen["inputs"] or any("macro" in o["input_ids"] for o in data["opinions"]):
+        from agents.analysis_rates import check_saved
+        check_saved(frozen, {o["agent"]: o for o in data["opinions"]}["NOVA"])
     if "paired" in frozen["inputs"] or any("paired" in o["input_ids"] for o in data["opinions"]):
         from agents.analysis_correlations import check
         check(frozen, {o["agent"]: o for o in data["opinions"]})

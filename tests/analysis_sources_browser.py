@@ -88,14 +88,24 @@ def confirmed_sample(close, price):
     return sample
 
 
-def sources(close, price, count=100):
+def rates_at(close, effr="2024-12-30", sofr="2024-12-30"):
     rates = {"refRates": [
-        dict(type="EFFR", effectiveDate="2024-12-30", percentRate=4.14,
+        dict(type="EFFR", effectiveDate=effr, percentRate=4.14,
              targetRateFrom=4.0, targetRateTo=4.25, revisionIndicator=""),
-        dict(type="SOFR", effectiveDate="2024-12-30", percentRate=4.22, revisionIndicator="*"),
+        dict(type="SOFR", effectiveDate=sofr, percentRate=4.22, revisionIndicator="*"),
     ]}
+    try:
+        result = analysis_rates.parse(rates, close+9000)
+    except analysis_rates.RateDateGap as exc:
+        assert effr != sofr and analysis_rates.valid_gap(exc.receipt, close, close+10000)
+        return exc.receipt
+    assert effr == sofr
+    return result
+
+
+def sources(close, price, count=100):
     raw = trade_page(close, price, count)
-    return dict(macro=analysis_rates.parse(rates, close+9000), trades=analysis_prints.parse(raw, close+2000))
+    return dict(macro=rates_at(close), trades=analysis_prints.parse(raw, close+2000))
 
 
 def exercise(browser, mobile, folder):
@@ -311,13 +321,13 @@ def exercise(browser, mobile, folder):
             if mobile:
                 assert not graphics
 
-        def ask(row):
+        def ask(row, round_seq=None):
             name = row["agent"]
             q("#brief-agent").select_option(name)
             q("#brief-question").fill(questions[name])
             data = command("#brief-send", "brief")
             item = data["dialogue"]["items"][-1]
-            assert item["question"] == questions[name] and item["round_seq"] == data["team"]["seq"]
+            assert item["question"] == questions[name] and item["round_seq"] == (round_seq or data["team"]["seq"])
             reply, = item["replies"]
             assert reply["reference"] == row["opinion_id"] and reply["agent"] == name
             expect(latest).to_have_attribute("data-seq", str(item["seq"]))
@@ -749,6 +759,71 @@ def exercise(browser, mobile, folder):
                     expect(q("#risk-stop")).to_be_visible()
                     assert export_prints() == {}, corruption
             assert early["paper"] == updated["paper"] and not errors, errors
+            # A rejected rate pair may explain a gap. Its rates must never
+            # become a spread or overwrite a different meeting's evidence.
+            macro = q("#team-sources [data-feed=macro]")
+            notice = q("#team-rate-gap")
+            dates = ("2024-12-31", "2024-12-30")
+            gap = rates_at(close2, *dates)
+            report["source_coverage"] = dict(close_ms=close2, collecting=False, macro="INVALID",
+                                             rate_gap=dict(gap, spread_bps=8))
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            expect(macro).to_contain_text("검증 실패")
+            expect(notice).to_have_count(0)
+            for date in dates:
+                expect(q("#team-sources")).not_to_contain_text(date)
+            expect(q("#risk-stop")).to_be_visible()
+            report["source_coverage"]["rate_gap"] = gap
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            expect(macro).to_contain_text("적용일 불일치")
+            for phrase in ("뉴욕 기준", "EFFR "+dates[0], "SOFR "+dates[1], "다음 5분봉 마감 15초", "데이터 새로고침"):
+                expect(notice).to_contain_text(phrase)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            mismatch = command("#desk-research", "research")
+            saved = mismatch["team"]
+            row = next(o for o in saved["opinions"] if o["agent"] == "NOVA")
+            proof = evidence(mismatch)["macro"]
+            assert proof["id"] == row["input_ids"]["macro"] and proof["status"] == "UNAVAILABLE"
+            assert all("macro" not in o["input_ids"] for o in saved["opinions"] if o["agent"] != "NOVA")
+            assert not {"effr_pct", "sofr_pct", "spread_bps"}.intersection(row["metrics"])
+            for date in dates:
+                expect(q("#evidence-rows [data-agent=NOVA]")).to_contain_text(date)
+            panel.locator("summary").tap()
+            # Another live receipt appears before the direct question.
+            changed = ("2024-12-28", "2024-12-27")
+            report["source_coverage"]["rate_gap"] = rates_at(close2, *changed)
+            page.reload()
+            assert command(opener, "view")["team"] == saved
+            team.tap()
+            nova.locator("summary").tap()
+            expect(nova.locator(".desk-verdict")).to_contain_text("금리 적용일")
+            expect(nova.locator(".source-rates")).to_have_count(0)
+            for date in changed:
+                expect(notice).to_contain_text(date)
+                expect(nova).not_to_contain_text(date)
+            q("#team-agent").select_option("NOVA")
+            q("#team-question").fill(questions["NOVA"])
+            direct = command("#team-ask button", "consult")["team"]["questions"][-1]
+            assert direct["reference"] == row["opinion_id"]
+            for date in dates:
+                expect(nova).to_contain_text(date)
+                expect(q("#team-questions")).to_contain_text(date)
+            newer = command("#desk-research", "research")
+            assert newer["team"]["seq"] > saved["seq"]
+            q("#brief-open").tap()
+            q("#brief-round").select_option(str(saved["seq"]))
+            previous = ask(row, saved["seq"])
+            for date in dates:
+                expect(latest).to_contain_text(date)
+            for phrase in (*changed, "4.14%", "4.22%", "8 bp", "8bp"):
+                assert phrase not in direct["answer"]
+                expect(latest).not_to_contain_text(phrase)
+            assert previous["paper"] == early["paper"] and not errors, errors
+            print("NOVA separate NY Fed dates, malformed receipt, frozen direct and older questions OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",

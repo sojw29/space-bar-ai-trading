@@ -207,12 +207,23 @@ def frame(report, *, events=(), policy=None):
         frozen["inputs"]["flow"] = deepcopy(flow)
     if type(sources) is dict:
         coverage = report.get("source_coverage")
+        if type(coverage) is dict and coverage.get("macro") == "INVALID" and "macro" not in sources:
+            # Bind the date-only diagnostic to NOVA's original observation.
+            # Never treat it as a usable rate pair, or search older meetings.
+            from agents.analysis_rates import valid_gap
+            gap = coverage.get("rate_gap")
+            if (type(coverage.get("close_ms")) is int and coverage["close_ms"] == close
+                    and valid_gap(gap, close, asof)):
+                frozen["inputs"]["macro"] = deepcopy(gap)
         empty = type(coverage) is dict and coverage.get("trades") == "EMPTY"
         if empty and "trades" in previous and "trades" not in sources:
             saved = _saved_trades(report, frozen, events)
             if saved is not None:
                 frozen["inputs"]["trades"] = saved
         for key in ("macro", "trades", "depth", "perp"):
+            if key == "macro" and type(coverage) is dict and (
+                    "rate_gap" in coverage or coverage.get("macro", "READY") != "READY"):
+                continue
             # Never splice two overlapping Bybit pages into a larger sample.
             # Use the first saved sample again for a same-close reconvening.
             if key == "trades" and empty:
@@ -242,11 +253,13 @@ def calculate(obs):
         from agents.analysis_correlations import calculate as correlations
         return correlations(obs, base)
     if "macro" in obs["inputs"]:
-        from agents.analysis_rates import calculate as rates
-        base = rates(obs, base)
+        from agents import analysis_rates
+        base = analysis_rates.calculate(obs, base)
     if "rss" in obs["inputs"]:
         from agents.analysis_research_news import calculate as news
-        return news(obs, base)
+        base = news(obs, base)
+    if "macro" in obs["inputs"]:
+        return analysis_rates.annotate_gap(obs, base)
     if "trades" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         base = prints(obs, base)

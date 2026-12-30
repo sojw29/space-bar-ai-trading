@@ -425,6 +425,9 @@ def _opinions(data, review):
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
+            if "macro" in frame["inputs"] or "macro" in rows["NOVA"]["input_ids"]:
+                from agents.analysis_rates import check_saved
+                check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
                 raise ValueError()
             for key in ("perp", "depth", "oi_change"):
@@ -608,6 +611,8 @@ def _ask(data, agent, row, text, review, request):
         if row["verifiable"] and "spread_bps" in row["metrics"]:
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
+        elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
+            yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")

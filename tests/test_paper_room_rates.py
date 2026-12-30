@@ -84,6 +84,56 @@ class RateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "INVALID_NYFED_RATES"):
                 rates.parse(sample(day), RECEIVED)
 
+    def test_only_valid_staggered_rates_explain_missing_coverage_without_values(self):
+        for day1, day2 in (("2026-12-24", "2026-12-28"), ("2026-12-28", "2026-12-24")):
+            effr, sofr = sample(day1)["refRates"]
+            sofr.update(effectiveDate=day2, revisionIndicator="*", note="provider text")
+            with self.assertRaisesRegex(rates.RateDateGap, "^INVALID_NYFED_RATES$") as raised:
+                rates.parse(dict(refRates=[sofr, effr]), RECEIVED)
+            gap = raised.exception.receipt
+            self.assertEqual(gap, dict(source="NYFED", status="DATE_MISMATCH", received_ms=RECEIVED,
+                                       effr_date=day1, sofr_date=day2))
+            self.assertEqual(rates.gap_label(gap), f"뉴욕 연은 적용일 불일치 · EFFR {day1} · SOFR {day2}")
+            self.assertTrue(rates.valid_gap(gap, CLOSE, RECEIVED))
+            self.assertTrue(rates.valid_gap(gap, CLOSE, CLOSE+I-1))
+            self.assertFalse(rates.valid(gap, CLOSE, RECEIVED))
+            self.assertFalse(rates.valid_gap(rates.parse(sample(), RECEIVED), CLOSE, RECEIVED))
+            obs = observation(macro=gap)
+            self.assertEqual(supplement(obs), calculate(obs))
+
+    def test_bad_rows_are_not_classified_as_date_only_problems(self):
+        effr, sofr = sample()["refRates"]
+        sofr["effectiveDate"] = "2026-12-24"
+        for rows in ([effr, sofr, sofr], [effr, dict(sofr, revisionIndicator="changed")],
+                     [dict(effr, targetRateTo=0), sofr], [dict(effr, percentRate=True), sofr],
+                     [effr, dict(sofr, percentRate=float("inf"))], [effr, dict(sofr, percentRate="4.2")],
+                     [dict(effr, effectiveDate="2026-12-29"), sofr], [effr, dict(sofr, effectiveDate="2026-12-23")],
+                     [effr, dict(sofr, effectiveDate=None)], [effr, dict(sofr, effectiveDate="20261224")]):
+            with self.subTest(rows=rows):
+                with self.assertRaisesRegex(ValueError, "^INVALID_NYFED_RATES$") as raised:
+                    rates.parse(dict(refRates=rows), RECEIVED)
+                self.assertIs(type(raised.exception), ValueError)
+
+    def test_gap_has_strict_dates_and_a_single_receipt_slot(self):
+        # New York summer midnight is 04:00 UTC. One date is five days old.
+        close = ms("2026-07-01T04:00:00+00:00")
+        gap = dict(source="NYFED", status="DATE_MISMATCH", received_ms=close,
+                   effr_date="2026-06-30", sofr_date="2026-06-26")
+        self.assertTrue(rates.valid_gap(gap, close, close))
+        for invalid in (None, {}, list(gap), dict(gap, source="BYBIT"), dict(gap, status="INVALID"),
+                        dict(gap, received_ms=True), dict(gap, received_ms=close-1),
+                        dict(gap, received_ms=close+1), dict(gap, effr_date="2026-06-26"),
+                        dict(gap, effr_date="2026-07-01"), dict(gap, sofr_date="2026-06-25"),
+                        dict(gap, effr_date="2026-06-31"), dict(gap, sofr_date="20260626"),
+                        dict(gap, effr_date=[]), dict(gap, sofr_pct=4.22)):
+            self.assertFalse(rates.valid_gap(invalid, close, close))
+        for end, cutoff in ((close, close+I), (close+I, close+I), (close+1, close+1),
+                            (close, True), (float(close), close), (close, float(close))):
+            self.assertFalse(rates.valid_gap(gap, end, cutoff))
+        self.assertFalse(rates.valid_gap(dict(gap, received_ms=close-1), close-I, close-1))
+        with patch.object(rates, "ZoneInfo", side_effect=ZoneInfoNotFoundError()):
+            self.assertFalse(rates.valid_gap(gap, close, close))
+
     def test_replay_rechecks_scope_age_slot_and_receipt_fields(self):
         receipt = rates.parse(sample(), RECEIVED)
         self.assertTrue(rates.valid(receipt, CLOSE, RECEIVED))

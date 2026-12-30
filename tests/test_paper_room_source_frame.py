@@ -35,6 +35,7 @@ if __package__:
     from .test_paper_room_rule_evidence import flat
     from .test_paper_room_seed import okx
     from .test_paper_room_sources import prints
+    from .test_paper_room_team_context import article
     from .test_paper_room_team_controls import report
     from .test_paper_room_workspace import history, workspace_seed
 else:
@@ -45,6 +46,7 @@ else:
     from test_paper_room_rule_evidence import flat
     from test_paper_room_seed import okx
     from test_paper_room_sources import prints
+    from test_paper_room_team_context import article
     from test_paper_room_team_controls import report
     from test_paper_room_workspace import history, workspace_seed
 
@@ -244,6 +246,88 @@ class DashboardSample(TestCase):
                 self.assertIsNone(self.dashboard(1000).get("source_refresh_ms"))
                 self.dashboard(3000)
         self.worker.assert_not_called()
+
+
+class StaggeredDates(TestCase):
+    def setUp(self):
+        self.current = report(candles(200))
+        self.close = self.current["market"]["close_ms"]
+        self.pair = sample(self.current)["macro"]
+        earlier = datetime.fromtimestamp(self.close / 1000, timezone.utc) - timedelta(days=3)
+        self.gap = dict(source="NYFED", status="DATE_MISMATCH", received_ms=self.close+8000,
+                        effr_date=earlier.date().isoformat(), sofr_date=self.pair["effective_date"])
+        self.coverage = dict(close_ms=self.close, macro="INVALID", rate_gap=self.gap, collecting=False)
+        self.current.update(sources={}, source_coverage=self.coverage, news_health=dict(status="PENDING"))
+
+    def test_only_receive_diagnostic_at_matching_close_without_conflicting_pair(self):
+        before = session.frame(dict(self.current, sources={}, source_coverage={}))
+        for edit in (dict(macro="READY"), dict(macro="FAILED"), dict(close_ms=self.close-300000),
+                     dict(close_ms=float(self.close)), dict(rate_gap=dict(self.gap, received_ms=self.close+10001)),
+                     dict(rate_gap=dict(self.gap, orders_enabled=True)), dict(rate_gap=self.pair)):
+            with self.subTest(edit=edit):
+                data = dict(self.current, source_coverage=dict(self.coverage, **edit))
+                self.assertEqual(session.frame(data), before)
+        for item in (self.gap, self.pair):
+            self.assertEqual(session.frame(dict(self.current, sources=dict(macro=item))), before)
+        for state in ("DELAYED", "HISTORY"):
+            self.assertNotIn("macro", session.frame(dict(self.current, status=state))["inputs"])
+        public = json.loads(_analysis_response(self.current, None)[0])
+        self.assertNotIn("sources", public)
+        self.assertEqual(public["source_coverage"]["rate_gap"], self.gap)
+
+    def test_isolated_wait_keeps_rss_failure_and_dates_after_recovery(self):
+        body = dict(action="research", agent="ALL", source="BYBIT", close_ms=self.close)
+        baseline = review(session.first_round(session.frame(dict(self.current, source_coverage={})), session.calculate))
+        initial = session.research(body, self.current, [])
+        saved = btc.canonical(initial)
+        self.assertEqual([o["agent"] for o in initial["opinions"] if "macro" in o["input_ids"]], ["NOVA"])
+        nova = next(o for o in initial["opinions"] if o["agent"] == "NOVA")
+        self.assertEqual(nova["input_ids"]["macro"], btc.identity(self.gap))
+        self.assertEqual((nova["status"], nova["direction"], nova["verifiable"]), ("INSUFFICIENT", "WAIT", False))
+        self.assertEqual((nova["metrics"], nova["evidence"]), ({}, []))
+        self.assertIn("RSS 수신 대기", btc.canonical(nova["missing"]))
+        events = [dict(seq=1, kind="RESEARCH", created_ms=self.close+11000, data=json.loads(saved))]
+        proof = project(events, session.summary(events))["evidence"]["inputs"]["macro"]
+        self.assertEqual((proof["count"], proof["status"]), (0, "UNAVAILABLE"))
+        self.current.update(sources=dict(macro=self.pair), source_coverage=dict(macro="READY"))
+        refreshed = session.frame(self.current, events=events)
+        recovered, = session.first_round(refreshed, session.calculate, ["NOVA"])
+        self.assertEqual(recovered["metrics"]["spread_bps"], 8)
+        self.assertNotIn("적용일 불일치", btc.canonical(recovered))
+        reply = session.research(dict(body, action="consult", agent="NOVA", question="EFFR SOFR 금리 차이?"),
+                                 None, events)
+        self.assertEqual(reply["reference"], nova["opinion_id"])
+        self.assertNotIn("bp", reply["answer"])
+        for day in ("effr_date", "sofr_date"):
+            self.assertIn(self.gap[day], reply["answer"])
+            self.assertIn(self.gap[day], proof["label"])
+        self.assertIn("다음 5분봉", reply["answer"])
+        self.assertIn("KST", reply["answer"])
+        self.assertEqual(session.verify_saved(initial, ["NOVA"]), {"NOVA":"UNAVAILABLE"})
+        verdict = session._review(initial, self.current)
+        for key in ("votes", "decision", "entry_blocked", "shield_veto", "families", "orders_enabled"):
+            self.assertEqual(verdict[key], baseline[key])
+        self.assertEqual(verdict["missing"]["NOVA"], nova["missing"])
+        self.assertEqual(btc.canonical(initial), saved)
+
+    def test_rss_only_evidence_cannot_be_relabelled_as_a_spread(self):
+        seen = datetime.fromisoformat(self.current["asof"])
+        self.current.update(news_health=dict(status="OK"),
+                            news=dict(articles=[article("Federal Reserve CPI", "policy", seen=seen)]))
+        frozen = session.frame(self.current)
+        opinions = session.first_round(frozen, session.calculate)
+        nova = next(o for o in opinions if o["agent"] == "NOVA")
+        data = dict(frame=frozen, opinions=opinions, source="BYBIT", close_ms=self.close, asof=self.current["asof"])
+        self.assertEqual((nova["family"], nova["status"], nova["metrics"]["macro_clusters"]), ("NEWS", "PARTIAL", 1))
+        self.assertNotIn("spread_bps", nova["metrics"])
+        self.assertEqual(session.verify_saved(data, ["NOVA"]), {"NOVA":"MATCH"})
+        self.assertIn("적용일 불일치", answer(data, "NOVA", "금리")["answer"])
+        nova["metrics"]["spread_bps"] = 100
+        nova["opinion_id"] = btc.identity({k:v for k,v in nova.items() if k != "opinion_id"})
+        with self.assertRaises(ValueError):
+            answer(data, "NOVA", "금리")
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            session.verify_saved(data, ["NOVA"])
 
 
 class SupplementaryRound(TestCase):
