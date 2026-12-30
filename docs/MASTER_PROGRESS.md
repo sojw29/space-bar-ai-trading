@@ -375,3 +375,11 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 - 같은 공개 입력으로 [수정 전후](PERFORMANCE_REPORT.md)를 비교했다. 정상 빈 응답일 때만 마감 전 표본 하나를 확정봉과 맞추고 [연구 회의 및 재소집](MEETING_ENGINE.md)에 연결했다. 7인의 ID와 전략, 15인의 입력 권한을 유지했다.
 - [모바일 확인 경로](MOBILE_QA.md)는 분석가 데스크 → 연구 → 최초 의견 → WHALE 또는 FLOW다. 시각과 가격·수량이 맞지 않으면 해당 근거를 보류한다. 다른 계정으로 복구되지 않음을 별도 프로세스에서 확인했다.
 - 유료 API·추가 비용 없이 기존 조회를 사용한다. 다음 검증은 [열린 출시 조건](RELEASE_CHECKLIST.md)과 여러 마감에서의 실제 가용성이다. 실폰·상시 가동·수익성은 검증하지 않았다.
+
+### 2026-12-30 · PHASE 4·5·8·9·11·13 · 일부 분석이 실패한 회의와 기록 조회
+
+`work/research-organization`의 `bd869ed` 이후 `a5f0595`와 `b1542b3`를 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 누적한다. 기반은 #1081이다. 지난 공개 체결 검증에서 낮은 우선순위로 실행한 한 역할이 5초를 넘겼다. 실패한 역할이 일부 화면에서 관망으로 보이거나 질문에 표본 부족으로 설명되던 문제를 고쳤다.
+
+- [15명](AGENT_CAPABILITIES.md)의 격리 계산과 7인의 전략은 유지했다. [회의 오류와 검산](MEETING_ENGINE.md), [투표](DECISION_ENGINE.md), [위험 제한](RISK_MANAGEMENT.md), [모의 원장](PAPER_TRADING.md)을 구분해 검사했다.
+- MEMORY가 잘못된 제출 번호나 미지원 날짜를 무시하고 최근 평가를 인용하는 사례도 재현해 수정했다. [화면 경로](MOBILE_QA.md)와 [측정 결과](PERFORMANCE_REPORT.md)를 기록했다.
+- [출시 확인](RELEASE_CHECKLIST.md)은 14/20이다. 전문 원자료, 전체 사후평가와 장기 기억, 독립 전략 검증, 업무별 3D 연동 및 실폰 검증이 남았다. 추가 비용 0원. 실거래·외부 배포·main 병합은 하지 않았다.
