@@ -105,25 +105,53 @@ async function checksum(text) {
   const hash=await crypto.subtle.digest('SHA-256',bytes)
   return [...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('')
 }
-export async function encodeLibrary(doc) {
-  if (!validLibrary(doc)) throw Error()
+async function envelope(format,doc,limit) {
   const content=JSON.stringify(doc)
   const sha256=await checksum(content)
-  const file='{"format":"SPACE_BAR_LIBRARY_FILE_V1","sha256":"'+sha256+'","document":'+content+'}'
+  const file='{"format":"'+format+'","sha256":"'+sha256+'","document":'+content+'}'
   // The entire whitelist is ASCII.
-  if (file.length>maxBytes) throw Error()
+  if (file.length>limit) throw Error()
   return file
 }
 
-export async function readLibrary(file) {
-  if (!(file instanceof Blob) || file.size<1 || file.size>maxBytes) throw Error()
+async function readEnvelope(file,limit,format,encode) {
+  if (!(file instanceof Blob) || file.size<1 || file.size>limit) throw Error()
   const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer())
   const data=JSON.parse(text)
   // Reject duplicate keys, trailing data, alternate encodings and extra fields.
-  if (!exact(data,['format','sha256','document']) || data.format!=='SPACE_BAR_LIBRARY_FILE_V1' ||
+  if (!exact(data,['format','sha256','document']) || data.format!==format ||
       typeof data.sha256!=='string' || !/^[0-9a-f]{64}$/.test(data.sha256) ||
-      !data.document?.archive?.items?.length || await encodeLibrary(data.document)!==text) throw Error()
+      await encode(data.document)!==text) throw Error()
   return data.document
+}
+
+const fileFormat='SPACE_BAR_LIBRARY_FILE_V1'
+export async function encodeLibrary(doc) {
+  if (!validLibrary(doc)) throw Error()
+  return envelope(fileFormat,doc,maxBytes)
+}
+
+export async function readLibrary(file) {
+  const doc=await readEnvelope(file,maxBytes,fileFormat,encodeLibrary)
+  if (!doc.archive.items.length) throw Error()
+  return doc
+}
+
+// The older file remains the sole source of opinions and prices. A second
+// trial can supply a search key, never a journal key, score or instruction.
+const referenceFormat='SPACE_BAR_REFERENCE_FILE_V1', referenceBytes=512
+function checkReference(cutoff,regime) {
+  if (!Number.isSafeInteger(cutoff) || cutoff<=0 || cutoff%300000 ||
+      cutoff>8640000000000000-32400000 || !code(regimes,regime)) throw Error()
+}
+
+export async function encodeMemoryReference(cutoff_ms,regime) {
+  checkReference(cutoff_ms,regime)
+  return envelope(referenceFormat,{source:'BYBIT',symbol:'BTCUSDT',interval_ms:300000,cutoff_ms,regime},referenceBytes)
+}
+
+export async function readMemoryReference(file) {
+  return readEnvelope(file,referenceBytes,referenceFormat,doc=>encodeMemoryReference(doc.cutoff_ms,doc.regime))
 }
 
 export function libraryGrade(row,opinion) {
@@ -148,4 +176,35 @@ export function libraryAt(doc,atMs=doc.archive.asof_ms) {
     rows.push({...row,state:archiveState(row,atMs)})
   }
   return rows
+}
+
+// Mirror the server's exclusive MEMORY cutoff. Neither the count of later
+// meetings nor results filed at the boundary are part of this projection.
+export function memoryBefore(library,{cutoff_ms,regime},agent) {
+  checkReference(cutoff_ms,regime)
+  if (!researchers.includes(agent) || !validLibrary(library)) throw Error()
+  const asof_ms=Math.min(library.archive.asof_ms,cutoff_ms-1)
+  const repeated={LONG:[],SHORT:[]}, rows=[]
+  let vetoes=0, hits=0, misses=0, nextStart=Infinity
+  for (const row of libraryAt(library,asof_ms)) {
+    if (row.regime!==regime) continue
+    if (row.shield_veto) vetoes++
+    const opinion=row.opinions.find(o=>o.agent===agent)
+    // Newest eligible observation wins, irrespective of outcome. Windows
+    // have equal duration, so comparing the nearest selected start suffices.
+    const reason=opinion.status!=='OBSERVED'?'UNOBSERVED':
+      opinion.direction==='WAIT'?'WAIT':!row.assessment?'UNSCORED':
+      row.assessment.end_ms>nextStart?'OVERLAP':'INCLUDED'
+    const grade=reason==='INCLUDED'?libraryGrade(row,opinion):null
+    if (grade!==null) {
+      nextStart=row.assessment.start_ms
+      if (grade) hits++
+      else {
+        misses++
+        repeated[opinion.direction].push(row.seq)
+      }
+    }
+    rows.push({...row,opinion,reason,grade})
+  }
+  return {asof_ms,cutoff_ms,regime,agent,vetoes,hits,misses,repeated,rows}
 }

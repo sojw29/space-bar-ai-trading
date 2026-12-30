@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 const source=readFileSync(new URL('../web/analysis/library.js',import.meta.url),'utf8')
-const {libraryRoles,libraryAt,readLibrary,encodeLibrary}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
+const {libraryRoles,libraryAt,readLibrary,encodeLibrary,encodeMemoryReference,readMemoryReference,memoryBefore}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
 const t=1800000000000, step=300000
 const opening=60100.7, closing=60890.1
 const review={seq:2,initial_seq:1,finish_seq:3,created_ms:t+10,finished_ms:t+20,close_ms:t,
@@ -64,3 +64,81 @@ for (const change of changes) {
   await assert.rejects(decode(envelope(invalid)),change.toString())
 }
 console.log('Committee library: time cutoffs, shared receipt and',changes.length,'invalid documents rejected')
+
+// One authenticated analysis supplies only a cutoff and a market regime.
+const later=t+60*step
+const key=(cutoff_ms,regime='UP')=>({cutoff_ms,regime})
+const readKey=s=>readMemoryReference(new Blob([s]))
+const refText=await encodeMemoryReference(later,'UP')
+const reference=await readKey(refText)
+assert.deepEqual(reference,{source:'BYBIT',symbol:'BTCUSDT',interval_ms:step,...key(later)})
+for (const bad of [null,0,t-1,t+1,Infinity,8640000000000000,NaN,String(t)])
+  await assert.rejects(encodeMemoryReference(bad,'UP'))
+for (const invalid of ['constructor','UP ',null,'LONG'])
+  await assert.rejects(encodeMemoryReference(t,invalid))
+for (const corrupt of [text,new Uint8Array(513),refText+' ',refText.replace('UP','DOWN'),
+  refText.replace('"document":','"document":null,"document":')])
+  await assert.rejects(readKey(corrupt))
+await assert.rejects(decode(refText))
+// A checksum is not authority. Rehashing still cannot add an owner, change
+// markets or carry a probability, decision or trade into the older archive.
+for (const extra of [{owner:'private'},{symbol:'ETHUSDT'},{source:'OKX'},{interval_ms:1},
+  {probability:0.8},{decision:'WAIT'},{orders_enabled:true},key(t+1),key(t,'NEUTRAL')]) {
+  const altered=envelope({...reference,...extra}).replace('LIBRARY_FILE','REFERENCE_FILE')
+  await assert.rejects(readKey(altered))
+}
+assert.throws(()=>memoryBefore(doc,reference,'UNKNOWN'))
+assert.throws(()=>memoryBefore(doc,key(t+1),'CHART'))
+assert.throws(()=>memoryBefore(doc,key(t,'INVALID'),'CHART'))
+assert.equal(memoryBefore(doc,key(t),'CHART').rows.length,0)
+assert.equal(memoryBefore(doc,reference,'CHART').asof_ms,doc.archive.asof_ms)
+const shared=memoryBefore(doc,reference,'CHART')
+assert.deepEqual(shared.rows.map(r=>[r.seq,r.reason,r.grade]),[[5,'INCLUDED',true],[2,'OVERLAP',null]])
+assert.equal(shared.hits,1)
+assert.equal(shared.vetoes,2)
+assert.equal(memoryBefore(doc,reference,'MEMORY').rows[0].reason,'WAIT')
+const atClose=structuredClone(doc)
+atClose.archive.items[0].finished_ms=t+step
+assert.deepEqual(memoryBefore(atClose,key(t+step),'CHART').rows.map(r=>r.seq),[2])
+const beforeGrade=memoryBefore(doc,key(t+7*step),'CHART')
+assert.ok(beforeGrade.rows.every(r=>r.reason==='UNSCORED' && r.opening===null &&
+  r.closing===null && r.assessment===null && r.grade===null))
+assert.equal(beforeGrade.asof_ms,t+7*step-1)
+
+// Include a publication gap, overlapping and adjacent windows, both directions,
+// unchanged prices, missing observations and another regime in the same file.
+const series=structuredClone(doc)
+const points=[0,6,8,12,18,24,30,36,42,48]
+series.archive={...doc.archive,total:points.length,asof_ms:later+step,items:[]}
+series.details=[]
+for (const [i,n] of points.entries()) {
+  const close=t+n*step, seq=i*3+2, end=close+7*step, recorded=later
+  const price=n===18?100:[12,24].includes(n)?105:95
+  const assessment={audit_seq:31,start_ms:close+step,end_ms:end,recorded_ms:recorded,change_pct:100*(price/100-1)}
+  const row={...review,seq,initial_seq:seq-1,finish_seq:seq+1,close_ms:close,
+    created_ms:close+10,finished_ms:close+20,regime:n===30?'DOWN':'UP',assessment}
+  const votes=structuredClone(opinions)
+  Object.assign(votes[2],{status:n===42?'PARTIAL':'OBSERVED',
+    direction:n>=42?'WAIT':[6,24].includes(n)?'SHORT':'LONG'})
+  series.archive.items.unshift(row)
+  series.details.unshift({seq,opening:100,closing:price,opinions:votes})
+}
+const archive=await decode(await encodeLibrary(series))
+const then=memoryBefore(archive,reference,'CHART')
+assert.equal(then.hits+then.misses,0)
+assert.ok(then.rows.every(r=>!r.assessment && r.closing===null && r.opening===null))
+// Later prices must not change any field of the earlier result.
+const rewrite=structuredClone(archive)
+rewrite.details[0].closing=200
+rewrite.archive.items[0].assessment.change_pct=100
+assert.deepEqual(memoryBefore(rewrite,reference,'CHART'),then)
+const current=memoryBefore(archive,key(later+step),'CHART')
+assert.deepEqual(current.rows.map(r=>[r.seq,r.reason,r.grade]),[
+  [29,'WAIT',null],[26,'UNOBSERVED',null],[23,'INCLUDED',false],[17,'INCLUDED',false],
+  [14,'INCLUDED',false],[11,'INCLUDED',true],[8,'OVERLAP',null],[5,'INCLUDED',true],[2,'INCLUDED',false]])
+assert.deepEqual(current.repeated,{LONG:[23,14,2],SHORT:[17]})
+assert.deepEqual([current.vetoes,current.hits,current.misses],[9,2,4])
+assert.equal(memoryBefore(archive,key(later+step,'DOWN'),'CHART').rows[0].seq,20)
+assert.equal(memoryBefore(archive,key(later+step,'RANGE'),'CHART').rows.length,0)
+assert.deepEqual(archive,series)
+console.log('Local MEMORY: reference scope, strict cutoff, later prices, regimes, overlaps and repeated misses OK')

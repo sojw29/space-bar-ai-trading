@@ -31,12 +31,17 @@ KST = timezone(timedelta(hours=9))
 START = NOW.replace(hour=14, minute=50)  # 23:50:10 KST. The assessment lands the following day.
 
 
+def market_bars(start):
+    bars = candles(74)
+    for i, row in enumerate(bars):
+        row["timestamp_ms"] = int(start.timestamp()-10)*1000 + (i-65)*300000
+    return bars
+
+
 def seed(accounts, owner, cookie, clock):
     """Use the actual desk, audit and session checks. Only worker spawning is replaced."""
     store = DeskStore(accounts)
-    bars = candles(74)
-    for i, row in enumerate(bars):
-        row["timestamp_ms"] = int(START.timestamp()-10)*1000 + (i-65)*300000
+    bars = market_bars(START)
     with patch.object(session, "first_round", _local):
         for seq, (n, action) in enumerate(((65, "research"), (65, "consult"), (65, "review"), (65, "finish"),
                                            (72, "audit"), (72, "research"), (72, "review"),
@@ -122,6 +127,58 @@ def envelope(raw, doc):
     return source
 
 
+def open_audit(page):
+    q = page.locator
+    q("#ballots [data-inspect=COMMANDER]").tap()
+    q("#desk-tabs [value=team]").tap()
+    q("#team-audit > summary").tap()
+
+
+def reference(page, base, owner, version, seq, folder, secrets, *, stale=False):
+    """The authenticated re-read must reproduce the selected round before downloading."""
+    q = page.locator
+    field, status, button = q("#recall-round"), q("#recall-status"), q("#recall-reference")
+    if not q("#recall-panel").evaluate("el=>el.open"):
+        q("#recall-panel > summary").tap()
+
+    def read(control, code=200):
+        with page.expect_response(lambda r: r.url == base+"/api/desk" and
+                                  r.request.post_data_json["action"] == "recall") as reply:
+            control.tap()
+        res = reply.value
+        assert res.request.post_data_json == dict(action="recall", owner=owner, expected=version, round_seq=seq)
+        assert res.status == code and res.headers["cache-control"] == "no-store"
+        if code == 200:
+            return res.json()["recall"]
+
+    field.fill(str(seq))
+    doc = read(q("#recall-read"))
+    expect(button).to_be_enabled()
+    with page.expect_download() as saving:
+        assert read(button) == doc
+    expect(status).to_contain_text("분석 기준 파일 저장 요청 완료")
+    assert saving.value.suggested_filename == "space-bar-reference.json"
+    path = folder / f"ref-{version}-{seq}.json"
+    saving.value.save_as(path)
+    raw = path.read_bytes()
+    assert_private(raw, secrets)
+    key = dict(source="BYBIT", symbol="BTCUSDT", interval_ms=300000, cutoff_ms=doc["cutoff_ms"],
+               regime=doc["regime"])
+    assert doc["round_seq"] == seq and key["cutoff_ms"] == doc["archive"]["asof_ms"]+1
+    digest = sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+    expected = dict(format="SPACE_BAR_REFERENCE_FILE_V1", sha256=digest, document=key)
+    assert len(raw) <= 512 and raw == json.dumps(expected, separators=(",", ":")).encode()
+    if stale:
+        with patch.object(committees, "recall", return_value=dict(doc, regime="DOWN")):
+            assert read(button) != doc
+            expect(status).to_contain_text("저장 실패")
+        assert read(q("#recall-read")) == doc
+        with patch.object(committees, "recall", side_effect=OverflowError("TEAM_VERSION_CONFLICT")):
+            read(button, 409)
+            expect(status).to_contain_text("저장 중단")
+    return path
+
+
 def download(page, base, owner, events, expected, folder, secrets):
     q = page.locator
     save, note = q("#library-save"), q("#archive-status")
@@ -131,9 +188,7 @@ def download(page, base, owner, events, expected, folder, secrets):
 
     def load():
         page.reload()
-        q("#ballots [data-inspect=COMMANDER]").tap()
-        q("#desk-tabs [value=team]").tap()
-        q("#team-audit > summary").tap()
+        open_audit(page)
         expect(save).to_be_enabled()
         assert q("#desk-body").evaluate("el => el.scrollWidth<=el.clientWidth")
 
@@ -193,10 +248,15 @@ def download(page, base, owner, events, expected, folder, secrets):
         assert click().status == 409
         expect(note).to_contain_text("저장 중단")
     assert downloads == [html.name, saved.name]
-    return html, saved, source
+    # Three real cutoffs. #6 precedes the recording of the grade by ten seconds.
+    load()
+    refs = {seq: reference(page, base, owner, len(events), seq, folder, secrets, stale=seq == 8)
+            for seq in (1, 6, 8)}
+    assert downloads[2:] == ["space-bar-reference.json"]*3
+    return html, saved, source, refs
 
 
-def public_reader(page, base, html, saved):
+def public_reader(page, base, html, saved, refs):
     """The standalone reader still works after the trial and its journal have been deleted."""
     entry = base+"/reader"
     attempted = []
@@ -220,6 +280,11 @@ def public_reader(page, base, html, saved):
     rows = page.locator("#reader-items > li")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("평가 #5")
+    page.locator("#reader-reference").set_input_files(refs["later"])
+    expect(page.locator("#reader-memory-items > li")).to_have_count(2)
+    page.locator("#reader-back").tap()
+    expect(page.locator("#reader-number")).to_have_value("3")
+    expect(rows).to_have_count(1)
     page.locator("#reader-clear").tap()
     expect(rows).to_have_count(0)
     assert not attempted
@@ -257,20 +322,119 @@ def online(browser, options, folder):
             assert post(dict(body, expected=0)).status == 409
             assert post(dict(body, owner=owner+"x")).status == 403
             assert post(dict(body, document={})).status == 400
-            html, saved, source = download(page, base, owner, events, doc, folder, (owner, token, account["code"]))
+            secrets = (owner, token, account["code"])
+            html, saved, source, refs = download(page, base, owner, events, doc, folder, secrets)
             assert store.journal.read(cookie, owner) == events
             page.goto("about:blank")
             expire(accounts, clock, post, body, account["code"])
-            public_reader(page, base, html, saved)
+            # Another trial supplies a later search key, never another opinion or price.
+            second = post(dict(action="create"), "sandbox").json()
+            assert second["id"] != owner and post(body).status == 403
+            cookie, = [c["value"] for c in page.context.cookies(base) if c["name"] == accounts.name]
+            snapshot = report(market_bars(clock[0])[:65])
+            request = dict(action="research", owner=second["id"], expected=0, request_id="1"*32,
+                           source="BYBIT", agent="ALL", close_ms=snapshot["market"]["close_ms"])
+            with patch.object(session, "first_round", _local):
+                assert store.handle(accounts.name+"="+cookie, request, lambda: snapshot)["version"] == 1
+            page.goto(base+"/dashboard")
+            open_audit(page)
+            refs["later"] = reference(page, base, second["id"], 1, 1, folder,
+                                      (*secrets, second["id"], second["code"], cookie))
+            assert json.loads(refs["later"].read_bytes())["document"]["cutoff_ms"] > doc["archive"]["asof_ms"]
+            page.goto("about:blank")
+            assert post(dict(action="delete", account=second["id"]), "sandbox").ok
+            public_reader(page, base, html, saved, refs)
             assert not errors, errors
-            return html, saved, source, doc
+            return html, saved, source, doc, refs
         finally:
             page.close()
             server.shutdown()
             worker.join()
 
 
-def offline(browser, options, html, saved, source, doc, capture):
+def compare_references(page, refs, read, cleared, shot):
+    q = page.locator
+    picker, summary = q("#reader-reference"), q("#reader-memory-summary")
+    rows, cases = q("#reader-items > li"), q("#reader-memory-items > li")
+
+    def compare(key, expected):
+        if key in refs:
+            picker.set_input_files(refs[key])
+        else:
+            rows.locator("button.reader-before").first.tap()
+        expect(q("#reader-memory")).to_be_visible()
+        expect(summary).to_contain_text(f"동일 국면 종료 {len(expected)}건")
+        expect(q("#reader-result")).to_be_hidden()
+        expect(q("#reader-summary")).to_be_empty()
+        expect(rows).to_have_count(0)
+        assert cases.evaluate_all("xs=>xs.map(x=>[Number(x.dataset.seq),x.dataset.reason])") == expected
+        if key != "later":
+            expect(q("body")).not_to_contain_text("검토 #9")
+        if key in (1, 6):
+            expect(q("body")).not_to_contain_text("평가 #5")
+            expect(q(".amount,.change")).to_have_count(0)
+        else:
+            expect(summary).to_contain_text("방향 일치 1건")
+            expect(cases.last).to_contain_text("평가 #5")
+        assert page.evaluate("document.documentElement.scrollWidth<=window.innerWidth")
+
+    read()
+    compare(1, [])
+    q("#reader-back").tap()
+    compare(6, [[3, "UNSCORED"]])
+    expect(cases.first).to_contain_text("당시 평가 기록 없음")
+    shot("before-grade")
+    q("#reader-back").tap()
+    compare(8, [[3, "INCLUDED"]])
+    expect(summary).to_contain_text("SHIELD 거부권 발동 1건")
+    shot("comparison")
+    q("#reader-memory-agent").select_option("WHALE")
+    expect(cases.first).to_have_attribute("data-reason", "UNOBSERVED")
+    expect(summary).to_contain_text("방향 일치 0건")
+    q("#reader-back").tap()
+    compare("row", [[3, "INCLUDED"]])  # The revision behind review #9 uses cutoff #8.
+    q("#reader-back").tap()
+    compare("later", [[9, "UNSCORED"], [3, "INCLUDED"]])
+    q("#reader-memory-clear").tap()
+    cleared()
+
+    # Even a correctly checksummed file cannot add an instruction or account ID.
+    raw = refs[8].read_bytes()
+    extra = json.loads(raw)
+    extra["document"]["owner"] = "forbidden"
+    extra["sha256"] = sha256(json.dumps(extra["document"], separators=(",", ":")).encode()).hexdigest()
+    for bad in (raw.replace(b'"UP"', b'"DOWN"'), json.dumps(extra, separators=(",", ":")).encode()):
+        read()
+        picker.set_input_files(dict(name="invalid.json", mimeType="application/json", buffer=bad))
+        expect(q("#reader-status")).to_contain_text("열 수 없습니다")
+        cleared()
+
+    # Hold a genuine file's last asynchronous step across pagehide and a later selection.
+    read()
+    page.evaluate("""() => {
+        const proto = Object.getPrototypeOf(crypto.subtle), digest = proto.digest
+        proto.digest = async function(...args) {
+            proto.digest = digest
+            const hash = await digest.apply(this, args)
+            await new Promise(resolve => { window.releaseDigest = resolve })
+            return hash
+        }
+    }""")
+    picker.set_input_files(refs["later"])
+    page.wait_for_function("typeof window.releaseDigest==='function'")
+    expect(rows).to_have_count(0)
+    page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+    cleared()
+    read()
+    compare(1, [])
+    page.evaluate("() => { window.releaseDigest(); delete window.releaseDigest }")
+    expect(summary).to_contain_text("동일 국면 종료 0건")
+    expect(cases).to_have_count(0)
+    page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+    cleared()
+
+
+def offline(browser, options, html, saved, source, doc, refs, capture):
     # This new context has neither the trial cookie nor a running server.
     # Managed Chromium may disallow file: navigation. Only replay the actual
     # downloaded document bytes in memory, without serving or fetching assets.
@@ -318,6 +482,10 @@ def offline(browser, options, html, saved, source, doc, capture):
 
     def cleared():
         expect(q("#reader-result")).to_be_hidden()
+        expect(q("#reader-memory")).to_be_hidden()
+        expect(q("#reader-memory-summary")).to_be_empty()
+        expect(q("#reader-memory-items")).to_be_empty()
+        expect(q("#reader-reference")).to_have_value("")
         expect(rows).to_have_count(0)
         expect(q("#reader-summary")).to_be_empty()
         expect(q("#reader-number")).to_have_value("")
@@ -401,6 +569,7 @@ def offline(browser, options, html, saved, source, doc, capture):
         q("#reader-number").fill("3")
         page.evaluate("window.dispatchEvent(new Event('pagehide'))")
         cleared()
+        compare_references(page, refs, read, cleared, shot)
         assert not requests and not errors, (requests, errors)
     finally:
         page.close()

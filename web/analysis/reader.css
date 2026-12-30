@@ -79,7 +79,7 @@ details[open]>summary::after {transform:rotate(225deg);margin-bottom:-3px}
 .stats div:first-child dd,[data-state=scored] .state,.match {color:var(--accent)}
 #reader-summary p {font-size:13px;line-height:1.6}
 #reader-summary .outlook {margin-top:10px}
-#reader-count {margin:15px 0 10px;font-size:14px;color:#cde3ff;scroll-margin-top:16px}
+#reader-count,#reader-memory-count {margin:15px 0 10px;font-size:14px;color:#cde3ff;scroll-margin-top:16px}
 ol {list-style:none;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:0}
 li {padding-top:14px}
 .card-head h3 {color:#f3f7ff}
@@ -110,6 +110,27 @@ nav {margin:16px 0}
 nav button {flex:1;max-width:140px}
 nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
 .note {font-size:13px;margin:18px 0 0}
+.memory-entry,.memory-head {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.memory-entry {grid-column:1/-1;border-block:1px solid var(--line);padding:14px 0}
+.memory-entry>div {flex:1 1 360px}
+.memory-entry h2,.memory-head h2 {color:var(--accent)}
+.memory-entry .meta {margin-bottom:0}
+.memory-entry .picker,.reader-before {color:var(--accent);background:#0c2a35;border-color:#295961}
+.memory-entry .picker {flex:1 1 166px}
+.reader-before,#reader-memory-clear {width:100%;margin:4px 0 14px}
+#reader-memory {scroll-margin-top:14px}
+.memory-head {justify-content:space-between;margin-bottom:14px}
+.memory-head h2 {width:100%;order:-1}
+.memory-head label {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.memory-head select {width:119px;font-size:16px}
+#reader-memory-summary .outlook {font-size:18px;font-weight:700}
+#reader-memory-summary .stats {margin-top:12px}
+.pattern {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px;color:var(--warn);font-size:14px}
+.pattern button {padding:5px 12px;background:#2b2a30;border-color:#71604b;color:var(--warn);white-space:nowrap}
+#reader-memory-items li {padding-bottom:6px;scroll-margin-top:16px}
+#reader-memory-items li:focus {outline:2px solid var(--warn);outline-offset:2px}
+#reader-memory-items .opinion {margin-top:12px}
+#reader-memory-clear {margin-top:16px}
 @media (min-width:560px) {
   body {padding-inline:max(24px,env(safe-area-inset-left)) max(24px,env(safe-area-inset-right))}
   .actions {width:272px}
@@ -120,6 +141,10 @@ nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
   .opinion span:nth-child(2) {text-align:left}
   .stats dt {font-size:14px}
   #reader-filters,li {padding-inline:20px}
+  .memory-entry .picker {max-width:205px}
+  .memory-head h2 {width:auto;order:0}
+  .memory-head select {width:146px}
+  .reader-before,#reader-memory-clear {width:auto;padding-inline:18px}
 }
 @media (min-width:840px) {
   body {padding-top:max(24px,env(safe-area-inset-top))}
@@ -131,6 +156,12 @@ nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
   #reader-status {margin-bottom:26px}
   li {padding-top:18px}
   .stats dd {font-size:24px}
+  #reader-memory-summary {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:24px}
+  #reader-memory-summary .stats {grid-column:2;grid-row:1/5;align-self:center;margin-top:0}
+  #reader-memory-summary .stats div {padding:19px 6px}
+  #reader-memory-summary p {grid-column:1}
+  #reader-memory-summary .pattern {grid-column:1/-1}
+  #reader-memory-items {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (min-width:840px) and (min-height:690px) {
   #reader-filters {position:sticky;top:16px}

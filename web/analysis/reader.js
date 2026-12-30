@@ -4,9 +4,12 @@
   const states={scored:'평가 완료',due:'평가 확인 필요',pending:'마감 대기'}
   const findings={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
   const directions={LONG:'상승',SHORT:'하락',WAIT:'관망'}
+  const exclusions={OVERLAP:'평가 구간 중복',UNSCORED:'당시 평가 기록 없음',UNOBSERVED:'관측 미완료',WAIT:'관망'}
   const filters=['asof','number','purpose','regime','state','veto','agent','finding'].map($)
   const size=10
+  const opened='파일을 열었습니다. 모든 시각은 한국 시간입니다.'
   let library=null, ticket=0, page=0
+  let search=null, reference=null, memoryPage=0
 
   function add(parent,tag,text,cls) {
     const node=document.createElement(tag)
@@ -17,15 +20,26 @@
   }
   for (const [key,options] of [['purpose',libraryPurposes],['regime',libraryRegimes],['state',states],['finding',findings]])
     for (const [value,label] of Object.entries(options)) add($(key),'option',label).value=value
-  for (const agent of libraryRoles) add($('agent'),'option',agent).value=agent
+  for (const agent of libraryRoles) {
+    add($('agent'),'option',agent).value=agent
+    add($('memory-agent'),'option',agent).value=agent
+  }
 
-  function clearRows() {
-    $('items').replaceChildren()
-    $('summary').replaceChildren()
-    $('count').textContent=$('page').textContent=''
-    $('count').removeAttribute('data-error')
-    $('pages').hidden=true
-    $('prev').disabled=$('next').disabled=true
+  function clearRows(prefix='') {
+    $(prefix+'items').replaceChildren()
+    $(prefix+'summary').replaceChildren()
+    $(prefix+'count').textContent=$(prefix+'page').textContent=''
+    $(prefix+'count').removeAttribute('data-error')
+    $(prefix+'pages').hidden=true
+    $(prefix+'prev').disabled=$(prefix+'next').disabled=true
+  }
+  function clearMemory() {
+    search=reference=null
+    memoryPage=0
+    $('memory').hidden=true
+    $('memory-agent').value='CHART'
+    $('reference').value=''
+    clearRows('memory-')
   }
   function reset() {
     for (const field of filters) field.value=field.tagName==='SELECT'?'all':''
@@ -41,10 +55,12 @@
     $('status').removeAttribute('data-error')
     reset()
     clearRows()
+    clearMemory()
   }
-  function invalid(error) {
+  function invalid(error,comparison=false) {
     const hint=error?.name==='NotReadableError'?'기기에 파일을 내려받은 뒤 다시 선택하세요.':
       !globalThis.crypto?.subtle?'개인 프리뷰의 HTTPS 열람기에서 다시 시도하세요.':
+      comparison?'결과 파일을 다시 연 뒤 원래 분석 기준 JSON 파일을 선택하세요.':
       '2 MiB 이하의 원래 회의 결과 JSON 파일인지 확인하세요.'
     clear('파일을 열 수 없습니다. '+hint)
     $('status').setAttribute('data-error','')
@@ -80,8 +96,16 @@
       add(parent,'p','평가가 있는 상승·하락 의견만 비교합니다. 같은 구간도 검토별로 따로 셉니다.','meta')
     }
   }
-  function renderItem(row) {
-    const item=add($('items'),'li')
+  function renderOpinion(parent,opinion,hit) {
+    const line=add(parent,'div',null,'opinion')
+    line.dataset.agent=opinion.agent
+    add(line,'b',opinion.agent)
+    add(line,'span',findings[opinion.status],'basis').dataset.status=opinion.status
+    add(line,'span',opinion.status==='OBSERVED'?directions[opinion.direction]:'판단 보류')
+    add(line,'span',hit===null?'비교 제외':hit?'방향 일치':'방향 불일치',hit?'match':null)
+  }
+  function renderItem(row,comparison=false) {
+    const item=add($(comparison?'memory-items':'items'),'li')
     item.dataset.seq=row.seq
     item.dataset.state=row.state
     const heading=add(item,'div',null,'card-head')
@@ -92,6 +116,7 @@
     add(labels,'strong',libraryDecisions[row.decision])
     add(labels,'span',libraryRegimes[row.regime])
     add(labels,'span','SHIELD 거부권 '+(row.shield_veto?'발동':'미발동'),row.shield_veto?'warn':null)
+    if (comparison) when(item,'기준 봉 마감',row.close_ms)
     when(item,'종료',row.finished_ms)
     const score=row.assessment
     if (score) {
@@ -104,6 +129,13 @@
       add(range,'span',number(row.closing)+' USDT','amount')
       when(item,'평가 기록',score.recorded_ms)
     } else add(item,'p',row.state==='due'?'평가 구간 종료 · 저장된 평가 없음':'평가 구간 마감 전','meta')
+    if (comparison) {
+      item.dataset.reason=row.reason
+      item.tabIndex=-1
+      renderOpinion(item,row.opinion,row.grade)
+      if (row.grade===null) add(item,'p','비교 제외 · '+exclusions[row.reason],'meta')
+      return
+    }
     const opinions=row.opinions.filter(matching)
     const details=add(item,'details')
     details.open=$('agent').value!=='all'
@@ -115,14 +147,14 @@
       when(details,'평가 시작',score.start_ms)
       when(details,'평가 종료',score.end_ms)
     }
-    for (const opinion of opinions) {
-      const line=add(details,'div',null,'opinion')
-      line.dataset.agent=opinion.agent
-      add(line,'b',opinion.agent)
-      add(line,'span',findings[opinion.status],'basis').dataset.status=opinion.status
-      const hit=libraryGrade(row,opinion)
-      add(line,'span',opinion.status==='OBSERVED'?directions[opinion.direction]:'판단 보류')
-      add(line,'span',hit===null?'비교 제외':hit?'방향 일치':'방향 불일치',hit?'match':null)
+    for (const opinion of opinions) renderOpinion(details,opinion,libraryGrade(row,opinion))
+    const before=add(item,'button','이 시점의 이전 회의','reader-before')
+    before.type='button'
+    before.setAttribute('aria-label','이 시점의 이전 회의 · 검토 #'+row.seq+' 기준')
+    before.onclick=()=>{
+      if (!before.isConnected || !library || search) return
+      beginComparison(row.seq)
+      compare({cutoff_ms:row.close_ms,regime:row.regime})
     }
   }
   function filterRows(asof,seq) {
@@ -136,7 +168,7 @@
       row.opinions.some(matching))
   }
   function render(index=0) {
-    if (!library) return
+    if (!library || search) return
     clearRows()
     const date=$('asof'), query=$('number').value.trim()
     // The datetime-local value is a civil Korean time even on a device abroad.
@@ -151,31 +183,121 @@
     try {
       const asof=Math.min(limit,at)
       const rows=filterRows(asof,Number(query))
-      const pages=Math.ceil(rows.length/size)
-      page=Math.max(0,Math.min(index,pages-1))
       renderSummary(rows,asof)
-      const position=(page+1)+' / '+pages+'쪽'
-      $('count').textContent='조건 일치 '+rows.length+'건 · '+(pages?position:'이 시점과 조건에 맞는 회의가 없습니다.')
-      for (const row of rows.slice(page*size,(page+1)*size)) renderItem(row)
-      $('pages').hidden=pages<2
-      $('page').textContent=pages?position:''
-      $('prev').disabled=!page
-      $('next').disabled=page+1>=pages
+      page=renderPage(rows,index,false)
     } catch {invalid()}
+  }
+  function renderPage(rows,index,comparison) {
+    const prefix=comparison?'memory-':''
+    const pages=Math.ceil(rows.length/size)
+    const current=Math.max(0,Math.min(index,pages-1))
+    const position=(current+1)+' / '+pages+'쪽'
+    const emptyText=comparison?'같은 국면의 이전 회의가 없습니다.':'이 시점과 조건에 맞는 회의가 없습니다.'
+    $(prefix+'count').textContent=(comparison?'비교 근거 ':'조건 일치 ')+rows.length+'건 · '+(pages?position:emptyText)
+    for (const row of rows.slice(current*size,(current+1)*size)) renderItem(row,comparison)
+    $(prefix+'pages').hidden=pages<2
+    $(prefix+'page').textContent=pages?position:''
+    $(prefix+'prev').disabled=!current
+    $(prefix+'next').disabled=current+1>=pages
+    return current
+  }
+  // Search may contain later dates, prices and record numbers. Remove it
+  // from the DOM before reading a reference, including while a read is pending.
+  function beginComparison(seq) {
+    ticket++
+    search={seq,page,values:filters.map(field=>field.value)}
+    $('result').hidden=true
+    reset()
+    clearRows()
+  }
+  function compare({cutoff_ms,regime}) {
+    reference={cutoff_ms,regime}
+    $('status').textContent='결과 파일 한 개를 기기에서 비교합니다. 모든 시각은 한국 시간입니다.'
+    $('memory').hidden=false
+    renderMemory()
+    if (reference) {
+      $('memory-title').focus({preventScroll:true})
+      $('memory').scrollIntoView({block:'start'})
+    }
+  }
+  function renderMemory(index=0) {
+    if (!reference || !library) return
+    clearRows('memory-')
+    try {
+      const data=memoryBefore(library,reference,$('memory-agent').value)
+      const parent=$('memory-summary')
+      add(parent,'p',libraryRegimes[data.regime]+' · '+data.agent,'outlook')
+      when(parent,'분석 기준 · KST',data.cutoff_ms)
+      when(parent,'조회 기준 · KST',data.asof_ms)
+      add(parent,'p','동일 국면 종료 '+data.rows.length+'건 · SHIELD 거부권 발동 '+data.vetoes+'건','meta')
+      const stats=add(parent,'dl',null,'stats')
+      for (const [label,count] of [['방향 일치',data.hits],['방향 불일치',data.misses],
+                                   ['비교 제외',data.rows.length-data.hits-data.misses]]) {
+        const block=add(stats,'div')
+        add(block,'dt',label+' ')
+        add(block,'dd',count+'건')
+      }
+      for (const [direction,ids] of Object.entries(data.repeated)) {
+        if (ids.length<2) continue
+        const pattern=add(parent,'p',directions[direction]+' 예상 반복 불일치 '+ids.length+'건','pattern')
+        for (const id of ids) {
+          const jump=add(pattern,'button','검토 #'+id)
+          jump.type='button'
+          jump.setAttribute('aria-label','검토 #'+id+'의 불일치 근거 보기')
+          jump.onclick=()=>{
+            if (!jump.isConnected || !reference) return
+            const position=data.rows.findIndex(row=>row.seq===id)
+            $('memory-items').replaceChildren()
+            memoryPage=renderPage(data.rows,Math.floor(position/size),true)
+            const card=$('memory-items').querySelector('[data-seq="'+id+'"]')
+            card.focus({preventScroll:true})
+            card.scrollIntoView({block:'start'})
+          }
+        }
+      }
+      memoryPage=renderPage(data.rows,index,true)
+    } catch (error) {invalid(error,true)}
+  }
+  $('memory-agent').onchange=()=>renderMemory()
+  $('reference').onchange=async event=>{
+    const file=event.target.files[0]
+    event.target.value=''
+    if (!file || !library || search) return
+    beginComparison(null)
+    const current=ticket
+    $('status').textContent='분석 기준 파일을 확인하고 있습니다.'
+    try {
+      const key=await readMemoryReference(file)
+      if (current===ticket) compare(key)
+    } catch (error) {if (current===ticket) invalid(error,true)}
+  }
+  $('back').onclick=()=>{
+    if (!search || !library) return
+    ticket++
+    const saved=search
+    clearMemory()
+    filters.forEach((field,i)=>{field.value=saved.values[i]})
+    $('status').textContent=opened
+    $('result').hidden=false
+    render(saved.page)
+    const target=$('items').querySelector('[data-seq="'+saved.seq+'"] .reader-before') || $('reference')
+    target.focus()
   }
   for (const field of filters) {
     const update=()=>render()
     field.addEventListener('input',update)
     field.addEventListener('change',update)
   }
-  for (const [button,delta] of [['prev',-1],['next',1]])
-    $(button).onclick=()=>{
-      render(page+delta)
-      $('count').focus({preventScroll:true})
-      $('count').scrollIntoView({block:'start'})
+  for (const [button,delta] of [['prev',-1],['next',1]]) {
+    for (const prefix of ['','memory-']) $(prefix+button).onclick=()=>{
+      if (prefix) renderMemory(memoryPage+delta)
+      else render(page+delta)
+      $(prefix+'count').focus({preventScroll:true})
+      $(prefix+'count').scrollIntoView({block:'start'})
     }
+  }
   $('reset').onclick=()=>{reset();render()}
-  $('clear').onclick=()=>{clear('화면에서 자료를 지웠습니다.');$('file').focus()}
+  $('memory-clear').onclick=$('clear').onclick=()=>{clear('화면에서 자료를 지웠습니다.');$('file').focus()}
   // A delayed read, including a rejection, must never overwrite a later file.
   const empty='저장한 회의 결과 파일을 선택하세요.'
   $('file').onclick=()=>clear(empty)
@@ -189,7 +311,7 @@
       const doc=await readLibrary(file)
       if (current!==ticket) return
       library=doc
-      $('status').textContent='파일을 열었습니다. 모든 시각은 한국 시간입니다.'
+      $('status').textContent=opened
       $('result').hidden=false
       render()
     } catch (error) {if (current===ticket) invalid(error)}
