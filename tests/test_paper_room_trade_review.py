@@ -1019,3 +1019,48 @@ class SubmissionAnswerTests(TestCase):
         self.assertIn("매도 주문이 없습니다", self.ask("7인 제출 #102 매도 잔량"))
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             submission_cycle(t.events, len(t.events), deepcopy(frozen), 102)
+
+        q = "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘."
+        self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        before = canonical(t.events)
+        row, = t.items()
+        result = self.ask(q)
+        for part in ("당시 개인 원장 기준", "최근 기억 밖 1건", "개인 모의 전량 청산 1건",
+                     f'실현 순손익 {row["net"]:+.9g} USDT', "7인 제출 #1 · 청산 기록 #105",
+                     "상승 적중 1/1건", "평가 #106"):
+            self.assertIn(part, result)
+        self.assertEqual(result, self.ask("MEMORY에게 당시 개인 원장 기준 이번달 개인 모의 수수료는?"))
+        self.assertNotIn("USDT", self.ask("당시 개인 원장 기준 지난달 손익"))
+        self.assertNotIn("USDT", answer(frozen, "MEMORY", q)["answer"])
+        for agent in ("MEMORY", "AUDITOR", "ORG"):
+            message = brief(dict(agent=agent, task="ASK", question=q, round_seq=len(t.events), reply_seq=0), t.events)
+            for reply in message["replies"]:
+                if agent == "MEMORY":
+                    self.assertEqual(reply["answer"], result)
+                else:
+                    self.assertNotRegex(reply["answer"], "USDT|청산 기록|최근 기억 밖")
+        self.assertEqual(canonical(t.events), before)
+        t.events[104]["data"]["outcome"]["net"] += 1
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            self.ask(q)
+
+    def test_ledger_period_has_strict_time_and_topic_boundaries(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(60)
+        _append(t.events, t.market, "research")
+        q = "당시 개인 원장 기준 오늘 청산"
+        first = self.ask(q)
+        self.assertIn("최근 기억 밖 0건", first)
+        self.assertIn("평가 전 1건", first)
+        self.assertNotRegex(first, "적중|평가 #")
+        for extra in ("이번 달과 지난 달 비용 비교", "작년 청산", "이번 달 주문해", "오늘 BTC와 ETH 손실",
+                      "오늘 제출 #1 손익", "이번 달 매도해", "이번 주 통계", "당시 개인 원장 기준 오늘 손익"):
+            self.assertNotIn("USDT", self.ask("당시 개인 원장 기준 " + extra))
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        self.assertIn("평가 #7", self.ask(q))
+        past = brief(dict(agent="MEMORY", task="ASK", question=q, round_seq=6, reply_seq=0), t.events)
+        self.assertEqual(first, past["replies"][0]["answer"])

@@ -769,6 +769,21 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(node).to_contain_text(reply["answer"].removesuffix("의견 ID "+reply["reference"]).strip())
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY monthly KST settlement, costs, citations and reload PASS", flush=True)
+                    # The latest journal already has a price grade. This earlier
+                    # round knows the settlement but cannot know that grade.
+                    full, receipt, node = ask_memory(research, saved, "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.")
+                    for text in ("당시 개인 원장 기준", "최근 기억 밖 0건", "평가 전 1건",
+                                 f'실현 순손익 {settlement["net"]:+.9g} USDT'):
+                        expect(node).to_contain_text(text)
+                    expect(node).not_to_contain_text("평가 #")
+                    expect(node).not_to_contain_text(full["owner"])
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("ledger-period",node)
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(node).to_contain_text(receipt["answer"].removesuffix("의견 ID "+receipt["reference"]).strip())
+                    print("WebKit 320" if mobile else "Chromium 1320",
+                          "MEMORY ledger period draft, verified settlement, later grade excluded and reload OK", flush=True)
 
                 def review_entry(research, reference):
                     reviewed = request("review",full=True)
@@ -992,6 +1007,19 @@ def exercise(browser, mobile, folder, capture=None):
                     reopen()
                     expect(result).to_be_visible()
                     research = request("research",full=True)
+                    q("#team-agent").select_option("MEMORY")
+                    chips = q("#memory-prompts input")
+                    expect(chips).to_have_count(2)
+                    for index, prompt in enumerate(("당시 개인 원장 기준 이번 주 손익은?",
+                                                    "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.")):
+                        chip = chips.nth(index)
+                        assert chip.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+                        chip.tap()
+                        expect(q("#team-question")).to_have_value(prompt)
+                        expect(q("#memory-prompts")).to_be_hidden()
+                        q("#team-question").fill("")
+                    q("#team-agent").select_option("ATLAS")
+                    expect(q("#memory-prompts")).to_be_hidden()
                     memory = q('#desk-team details[data-agent="MEMORY"]')
                     memory.locator("summary").tap()
                     for text in ("유효한 개인 모의 성과 수", "최근 모의 성과", "손익 원인", "전량 매도 요청", "총비용"):

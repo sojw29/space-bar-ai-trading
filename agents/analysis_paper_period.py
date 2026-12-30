@@ -7,7 +7,7 @@ from agents.analysis_entry_memory import flat_before_cost
 from agents.analysis_schedule_timing import _kst
 
 _REQUEST = re.compile(
-    r"(?:memory(?:에게|한테)?)?(오늘|어제|이번주|지난주|이번달|지난달)(?:의)?"
+    r"(?:memory(?:에게|한테)?)?(당시개인원장기준)?(오늘|어제|이번주|지난주|이번달|지난달)(?:의)?"
     r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:전량)?"
     r"(?:청산(?:원인|이유|내역)?|(?:청산|실현)?(?:순손익|손익|수익|손실(?:원인|이유|내역)?|비용|수수료|슬리피지|스프레드))"
     r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
@@ -24,7 +24,7 @@ def requested_period(question):
     if "스프레드" in text and not re.search("개인|모의|매매|거래|원장|청산|실현", text):
         return None
     match = _REQUEST.fullmatch(text)
-    return match[1] if match else None
+    return (match[2], bool(match[1])) if match else None
 
 
 def scoped(text):
@@ -72,11 +72,32 @@ def _describe(rows):
     return details + "미체결·보유·부분 매도는 제외합니다."
 
 
-def answer(period, agent, data, history):
-    """Do not promote the full journal into the agent's bounded memory.
+def _attribution(rows, outside):
+    """A full exit belongs to exactly one authenticated LONG entry.
 
-    Confirm membership and the settlement replay independently. An evicted
-    submission, even with a surviving price audit, cannot supply private P&L.
+    Count the price result once per exit, even when the same candle has
+    several ballots. Never infer a pending grade from the execution prices.
+    """
+    scored = [r for r in rows if r["grade"] == "SCORED"]
+    pending = sum(r["grade"] in ("PENDING", "READY") for r in rows)
+    old = len(rows) - len(scored) - pending
+    text = f"제출 원본이 최근 기억 밖 {outside}건 · 평가 전 {pending}건 · 평가 기준 미확인 {old}건."
+    if scored:
+        hits = [r for r in scored if r["change_pct"] > 0]
+        losses = sum(r["net"] < 0 for r in hits)
+        example = min(hits or scored, key=lambda r: (r["net"], r["sync_seq"]))
+        text += (f" 청산한 거래의 6봉 상승 적중 {len(hits)}/{len(scored)}건 · 적중 후 순손실 {losses}건."
+                 f' 대조 사례 · 제출 #{example["submission"]} · 평가 #{example["audit_seq"]} '
+                 f'({example["change_pct"]:+.7g}%) · 청산 기록 #{example["sync_seq"]} '
+                 f'({example["net"]:+.9g} USDT). 가격 평가 구간과 보유 기간은 다를 수 있습니다.')
+    return text
+
+
+def answer(request, agent, data, history):
+    """Only an explicit ledger query can go beyond retained MEMORY inputs.
+
+    The authenticated owner and selected round still bound the read. Never
+    use a surviving price receipt to stand in for a missing private order.
     """
     from agents.analysis_committee_archive import recall
     from agents.analysis_submission_memory import _scope
@@ -88,6 +109,7 @@ def answer(period, agent, data, history):
     if history is None:
         return unavailable
     try:
+        period, ledger = request
         seq, events = history.round_seq, history.events
         memory, indexed = _scope(events, seq, data)
         if not memory:
@@ -101,10 +123,16 @@ def answer(period, agent, data, history):
                 if start <= _kst(r["closed_ms"]) < end]
         retained = {r["seq"]: r["outcome"]["sync_seq"] for r in memory
                     if r["kind"] == "SUBMIT" and "outcome" in r}
-        if any(retained.get(r["submission"]) != r["sync_seq"] for r in rows):
-            return unavailable
+        outside = sum(retained.get(r["submission"]) != r["sync_seq"] for r in rows)
+        if outside and not ledger:
+            return unavailable + " ‘당시 개인 원장 기준’을 질문 앞에 붙이면 같은 마감 전 원장을 대조합니다."
         label = period[:2] + " " + period[2:] if period.startswith("이번") else period
-        return (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
-                f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 청산 기준. ' + _describe(rows))
+        result = (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+                  f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 청산 기준. ' + _describe(rows))
+        if ledger:
+            result = "당시 개인 원장 기준 · " + result
+            if rows:
+                result += " " + _attribution(rows, outside)
+        return result
     except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, OSError):
         raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
