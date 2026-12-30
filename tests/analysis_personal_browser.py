@@ -20,6 +20,20 @@ from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, END, market
+from test_paper_room_review_memory import _local
+
+
+def check_ready_screen(card, block=None):
+    expect(card).to_contain_text("제출 당시 사전 심사")
+    expect(card).to_contain_text("사전 심사 통과")
+    expect(card).not_to_contain_text("진입 검토 가능")
+    if not block:
+        expect(card).not_to_contain_text("같은 마감 봉의 진입 제한")
+        return
+    label = {"USED":"선행 매수", "SHIELD_VETO":"SHIELD 거부 기록"}[block["reason"]]
+    text = f'같은 마감 봉의 진입 제한 · {label} #{block["seq"]}'
+    expect(card).to_contain_text(text)
+    return text
 
 
 def paper_reader(browser, mobile, base, files, capture):
@@ -57,7 +71,8 @@ def paper_reader(browser, mobile, base, files, capture):
         assert not page.context.cookies(base)
         if not mobile:  # WebKit offline mode blocks File.arrayBuffer(). Keep the route guard there.
             page.context.set_offline(True)
-        assert len(files)==7
+        assert len(files)==9
+        blocks = []
         for raw in files:
             load(raw)
             rows = json.loads(raw)["document"]["items"]
@@ -74,10 +89,13 @@ def paper_reader(browser, mobile, base, files, capture):
                 expect(card).to_have_attribute("data-state",row["state"])
                 expect(card.locator(".paper-order")).to_have_count(len(row["orders"]))
                 signal = row["signal"]
-                if row.get("screening"):
+                if row.get("screening",{}).get("reason")=="READY":
+                    block = row["screening"].get("block")
+                    check_ready_screen(card,block)
+                    if block:
+                        blocks.append((block["reason"],block["seq"]))
+                elif row.get("screening"):
                     expect(card).to_contain_text("제출 당시 사전 심사")
-                    if row["screening"]["reason"] == "READY":
-                        expect(card).to_contain_text("진입 검토 가능")
                 direction = card.locator(".paper-direction")
                 expect(direction).to_have_attribute("data-grade",signal["status"])
                 if signal["status"]=="SCORED":
@@ -96,6 +114,7 @@ def paper_reader(browser, mobile, base, files, capture):
             expect(status).to_contain_text("파일을 열었습니다")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
 
+        assert blocks==[("USED",3),("SHIELD_VETO",1)]
         q("#paper-filter").select_option("NO_ORDER")
         expect(cards).to_have_count(1)
         expect(totals).not_to_contain_text("순손익")
@@ -285,8 +304,7 @@ def exercise(browser, mobile, folder, capture=None):
                         assert ("순손익" in card.inner_text())==(row["state"]=="CLOSED")
                         if state=="NO_ORDER":
                             assert row["screening"]=={"reason":"READY","reasons":[]}
-                            expect(card).to_contain_text("제출 당시 사전 심사")
-                            expect(card).to_contain_text("진입 검토 가능")
+                            check_ready_screen(card)
                         elif row["state"]!="NO_ORDER":
                             assert "screening" not in row
                         signal=submissions[i]
@@ -321,6 +339,58 @@ def exercise(browser, mobile, folder, capture=None):
                         screenshot("outcome-"+state.lower(),outcome_cards.last)
                         save_library(current)
                     return current
+
+                def check_same_close(latest, reason, seq):
+                    # The observer can pass a fresh preflight without clearing
+                    # either the earlier buy or the first control veto.
+                    proposal = latest["paper"]["proposal"]
+                    assert proposal["reason"]==reason and not proposal["eligible"]
+                    assert proposal["decision"]=="LONG" and proposal["seq"]==latest["version"]
+                    reopen()
+                    expect(q("#paper-buy")).to_be_disabled()
+                    q("#team-audit > summary").tap()
+                    current = review(kind="outcome")
+                    assert (current["owner"],current["version"])==(latest["owner"],latest["version"])
+                    doc = current["outcomes"]
+                    row = doc["items"][0]
+                    assert row["state"]=="NO_ORDER" and row["seq"]==latest["version"]
+                    block = dict(reason=reason,seq=seq)
+                    assert row["screening"]==dict(reason="READY",reasons=[],block=block)
+                    assert not doc["settlements"]
+                    if reason=="USED":
+                        prior, = doc["orders"]
+                        assert prior["seq"]==seq and prior["status"]=="CANCELLED"
+                    else:
+                        assert not doc["orders"]
+                    card = outcome_cards.first
+                    expect(card).to_have_attribute("data-seq",str(row["seq"]))
+                    text = check_ready_screen(card,block)
+                    assert card.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+                    if mobile:
+                        screenshot("outcome-"+reason.lower(),card)
+                    with page.expect_download() as file:
+                        assert review("export",kind="outcome")==current
+                    transcript = file.value.path().read_text(encoding="utf-8")
+                    assert text in transcript and "진입 검토 가능" not in transcript
+                    save_library(current)
+
+                def vetoed_submission():
+                    # Separate session. Record the missing observer during
+                    # research, then restore it for the seven-person meeting.
+                    account, header = accounts.handle({"action":"create"},"",None)
+                    cookie = header.split(";",1)[0]
+                    store = DeskStore(accounts)
+                    missing = dict(app.report(),observations={})
+                    with patch("agents.analysis_team_session.first_round",new=_local):
+                        for i,action in enumerate(("research","review","finish","convene","submit")):
+                            body = dict(action=action,owner=account["id"],expected=i,request_id=f"{i+1:032x}",
+                                        agent="ALL",source="BYBIT",close_ms=missing["market"]["close_ms"])
+                            latest = store.handle(cookie,body,(lambda:missing) if i<3 else app.report)
+                            if action=="review":
+                                assert latest["team"]["review"]["shield_veto"] is True
+                    page.context.add_cookies([dict(name=accounts.name,value=cookie.split("=",1)[1],
+                                                   url=base,httpOnly=True,sameSite="Strict")])
+                    return latest
 
                 def check_comparison(latest, settlement):
                     # A newer, orderless submission must never inherit the older settlement.
@@ -746,6 +816,11 @@ def exercise(browser, mobile, folder, capture=None):
                     check_outcome("UNFILLED",cancelled,buy)
                     q("#outcome-filter").select_option("unfilled")
                     expect(outcome_cards).to_have_attribute("data-state","UNFILLED")
+                    q("#desk-tabs [value=meeting]").tap()
+                    request("convene")
+                    check_same_close(request("submit",full=True),"USED",buy["seq"])
+                    check_same_close(vetoed_submission(),"SHIELD_VETO",1)
+                    print("Same-close screening, cancelled buy, SHIELD veto, TXT and JSON PASS",flush=True)
                 else:
                     advance(1)
                     advance(2)

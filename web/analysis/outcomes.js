@@ -1,4 +1,4 @@
-import {validScreening,screeningText} from './library.js'
+import {validScreening,validScreeningLinks,screeningText} from './library.js'
 
 // Private BTC submission history. Only the seven-person final ballot can own a
 // personal order. Fifteen-person reviews may share a window but never a fill.
@@ -88,7 +88,7 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
     const duplicate=signal.status==='SCORED' && first.get(signal.start_ms)!==signal.seq
     rows.push({...r,signal,orders,settlement,duplicate:duplicate?first.get(signal.start_ms):null})
   }
-  return rows
+  return validScreeningLinks(rows,doc.audit.items)?rows:null
 }
 
 // Both the visible page and the full plain-text report use the same values.
@@ -144,7 +144,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
         '이 제출에 연결된 매수 요청이 없습니다.'
       const none=['개인 모의 원장','주문 없음',reason]
       if (e.source==='BYBIT' && e.decision==='LONG')
-        none.push(['제출 당시 사전 심사',screeningText(r)],'당시의 심사 결과만 표시합니다. 현재 진입 가능 여부와 주문하지 않은 이유는 확인할 수 없습니다.')
+        none.push(['제출 당시 사전 심사',screeningText(r)],'제출 당시의 기록입니다. 현재 진입 가능 여부와 주문하지 않은 이유는 확인할 수 없습니다.')
       parts.push(none)
     } else {
       const fills=['개인 모의 원장','보유 '+btc(r.held),['매수 체결',btc(r.bought)],['매도 체결',btc(r.sold)]]

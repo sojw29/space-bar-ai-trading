@@ -523,7 +523,8 @@ function paperFile(doc) {
     seq=r.seq
   }
   const ordered=[...events.keys()].sort((a,b)=>a-b)
-  if (ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time)) throw Error()
+  if (ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time) ||
+      !validScreeningLinks(doc.items)) throw Error()
   return envelope(paperFormat,doc,maxBytes)
 }
 
@@ -546,7 +547,7 @@ export async function readPaperLibrary(file) {
 // Optional submission-time evidence. A successful screen is not an order,
 // and an absent order does not tell us why the user did not request one.
 const screenReasons={
-  READY:'진입 검토 가능',PAPER_STALE:'시세 확인 불가',SHIELD_VETO:'SHIELD 거부',
+  READY:'사전 심사 통과',PAPER_STALE:'시세 확인 불가',SHIELD_VETO:'SHIELD 거부',
   ADMIN_STOP:'관리자 긴급 정지',CALCULATION_FAILED:'계산 오류',CAPACITY_REJECTED:'거래량 한도 초과',
   DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'낙폭 정지',EXPOSURE_REJECTED:'노출 한도 초과',
   INVALID_BARS:'시세 검증 실패',INVALID_LEDGER:'원장 검증 실패',INVALID_POLICY:'위험 정책 검증 실패',
@@ -559,21 +560,72 @@ const shieldChecks=['ADMIN_STOP','DAILY_STOP','DRAWDOWN_HALT','POSITION_OPEN','V
   'INVALID_BARS','MISSING_LEDGER','INVALID_LEDGER','MISSING_RISK','INVALID_POLICY','INVALID_RISK']
 export function validScreening(row,signal) {
   if (!Object.hasOwn(row,'screening')) return true
+  const hasBlock=row.screening && Object.hasOwn(row.screening,'block')
   if (row.state!=='NO_ORDER' || signal.source!=='BYBIT' || signal.decision!=='LONG' ||
       !['PENDING','READY','SCORED'].includes(signal.status) ||
       signal.published_ms>=signal.close_ms+300000 ||
-      !exact(row.screening,['reason','reasons'])) return false
-  const {reason,reasons}=row.screening
+      !exact(row.screening,hasBlock?['reason','reasons','block']:['reason','reasons'])) return false
+  const {reason,reasons,block}=row.screening
   if (!code(screenReasons,reason) || !Array.isArray(reasons)) return false
+  if (hasBlock && (reason!=='READY' || !exact(block,['reason','seq']) ||
+      !['USED','SHIELD_VETO'].includes(block.reason) ||
+      !Number.isSafeInteger(block.seq) || block.seq<=0 || block.seq>=row.seq)) return false
   if (reason==='READY' || reason==='PAPER_STALE') return !reasons.length
   if (reason==='SHIELD_VETO') return reasons.length>0 && reasons.length<=shieldChecks.length &&
     new Set(reasons).size===reasons.length && reasons.every(s=>shieldChecks.includes(s))
   return !['VOLATILITY_VETO','MISSING_BARS','MISSING_RISK','INVALID_RISK'].includes(reason) &&
     reasons.length===1 && reasons[0]===reason
 }
+
+// Only the complete, linked collection can establish which BUY owns a candle.
+// A cancellation never frees that candle. Older V1 files have no block field.
+export function validScreeningLinks(rows,audit=null) {
+  if (!rows.some(r=>r.screening?.block)) return true
+  const buys=new Map(), occupied=new Set(), vetoes=new Map(), firstVeto=new Map()
+  const subjects=audit && new Map(audit.map(s=>[s.seq,s]))
+  for (const {seq,signal,orders,settlement} of rows) {
+    occupied.add(seq)
+    if (signal.audit_seq) occupied.add(signal.audit_seq)
+    if (settlement) occupied.add(settlement.sync_seq)
+    for (const o of orders) {
+      occupied.add(o.seq)
+      if (o.side!=='BUY') continue
+      if (buys.has(signal.close_ms)) return false
+      buys.set(signal.close_ms,o)
+    }
+  }
+  for (const {signal,screening} of rows) {
+    if (!screening?.block) continue
+    const {reason,seq}=screening.block, {close_ms,published_ms}=signal
+    const buy=buys.get(close_ms)
+    if (reason==='USED') {
+      // READY requires an empty book. No same-candle order can have
+      // reached its first fill yet, so it must already have been cancelled.
+      if (buy?.seq!==seq || buy.created_ms>published_ms || buy.status!=='CANCELLED' ||
+          buy.history.length!==1 || buy.history[0].at_ms>published_ms) return false
+      continue
+    }
+    // A V1 paper file does not contain the underlying 15-person meetings.
+    // Reject impossible references there; also require the actual same-candle
+    // publication when the authenticated full audit is available.
+    if (buy || occupied.has(seq) || (vetoes.has(seq) && vetoes.get(seq)!==close_ms) ||
+        (firstVeto.has(close_ms) && firstVeto.get(close_ms)!==seq)) return false
+    vetoes.set(seq,close_ms)
+    firstVeto.set(close_ms,seq)
+    if (subjects) {
+      const prior=subjects.get(seq)
+      if (prior?.source!=='BYBIT' || prior.close_ms!==close_ms || prior.published_ms>published_ms ||
+          !['RESEARCH','REVISE','REVIEW'].includes(prior.kind) ||
+          (prior.kind==='REVIEW' && !['RISK_LIMIT','HALTED','INSUFFICIENT'].includes(prior.decision))) return false
+    }
+  }
+  return true
+}
 export function screeningText(row) {
   if (!row.screening) return '확인할 수 있는 기록 없음'
-  const {reason,reasons}=row.screening
+  const {reason,reasons,block}=row.screening
   const detail=reason==='SHIELD_VETO'?' · '+reasons.map(s=>screenReasons[s]).join(' · '):''
-  return screenReasons[reason]+detail
+  const limit=block?' · 같은 마감 봉의 진입 제한 · '+
+    (block.reason==='USED'?'선행 매수':'SHIELD 거부 기록')+' #'+block.seq:''
+  return screenReasons[reason]+detail+limit
 }

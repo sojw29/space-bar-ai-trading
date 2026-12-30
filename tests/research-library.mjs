@@ -232,4 +232,70 @@ console.log('Committee library: 24-per-receipt boundary and simultaneous batches
 await import('./submission-library.mjs')
 
 await import('./paper-library.mjs')
+// A passing preflight may still have an independent same-candle entry block.
+// Test the live join, its TXT label and the exact V1 projection the reader uses.
+{
+  const {encodePaperLibrary,readPaperLibrary,screeningText,activeOrder,near,totalOf}=await import('../web/analysis/library.js')
+  const {linkOutcomes}=await import('../web/analysis/outcomes.js')
+  const exact=(o,keys)=>Object.keys(o).length===keys.length && keys.every(k=>Object.hasOwn(o,k))
+  const linked=doc=>linkOutcomes(doc,{exact,activeOrder,near,totalOf})
+  const signal={kind:'SUBMIT',source:'BYBIT',seq:6,close_ms:t,published_ms:t+3,
+    decision:'LONG',status:'PENDING',start_ms:t+step,end_ms:t+7*step}
+  const none={seq:6,state:'NO_ORDER',buy_seq:null,sell_seqs:[],settlement_seq:null,bought:0,sold:0,held:0,fees:0}
+  const ready={reason:'READY',reasons:[]}
+  const buy={seq:3,submission:2,signal_ms:t,grade:'PENDING',settled_seq:null,exit_reason:null,side:'BUY',
+    status:'CANCELLED',quantity:1,remaining:1,limit:null,created_ms:t+2,first_close_ms:t+2*step,expires_ms:t+4*step,
+    history:[{seq:3,side:'BUY',status:'CANCELLED',reason:'USER_CANCEL',at_ms:t+3,price:0,quantity:0,fee:0}]}
+  const used={audit:{items:[signal,{...signal,seq:2,published_ms:t+1}]},orders:[buy],settlements:[],
+    items:[{...none,screening:{...ready,block:{reason:'USED',seq:3}}},{...none,seq:2,state:'UNFILLED',buy_seq:3}]}
+  const control={...signal,seq:4,kind:'RESEARCH',decision:'OPINIONS'}
+  const veto={audit:{items:[signal,control]},orders:[],settlements:[],
+    items:[{...none,screening:{...ready,block:{reason:'SHIELD_VETO',seq:4}}}]}
+  const file=rows=>encodePaperLibrary(rows,t+4,6)
+  const load=raw=>readPaperLibrary(new Blob([raw]))
+  for (const [doc,label] of [[used,'선행 매수 #3'],[veto,'SHIELD 거부 기록 #4']]) {
+    const rows=linked(doc)
+    const expected='사전 심사 통과 · 같은 마감 봉의 진입 제한 · '+label
+    assert.equal(screeningText(rows[0]),expected)
+    assert.equal(screeningText((await load(await file(rows))).items[0]),expected)
+    // Historical exports did not carry the block. Never fabricate one.
+    rows[0].screening=ready
+    assert.equal(screeningText((await load(await file(rows))).items[0]),'사전 심사 통과')
+  }
+  for (const kind of ['RESEARCH','REVISE','REVIEW']) {
+    const doc=structuredClone(veto)
+    Object.assign(doc.audit.items[1],{kind,decision:kind==='REVIEW'?'RISK_LIMIT':'OPINIONS'})
+    assert.ok(linked(doc))
+  }
+  for (const invalid of [null,{}, {seq:4,reason:'ADMIN_STOP'}, {seq:4,reason:'USED',raw:'redacted'},
+    ...[0,-1,1.1,'4',false,6,7].map(seq=>({seq,reason:'SHIELD_VETO'}))]) {
+    const doc=structuredClone(veto)
+    doc.items[0].screening.block=invalid
+    assert.equal(linked(doc),null)
+  }
+  for (const patch of [{seq:5},{source:'CSV'},{kind:'REVIEW',decision:'WAIT'},{close_ms:t-step},
+      {published_ms:t+4}]) {
+    const doc=structuredClone(veto)
+    Object.assign(doc.audit.items[1],patch)
+    assert.equal(linked(doc),null)
+  }
+  // Rebuild each checksum so an internally contradictory receipt is still rejected.
+  for (const mutate of [
+    (s)=>s.block.seq=2, (s)=>s.block.seq=5, (s)=>s.block.seq=6, (s)=>s.block=null,
+    (s)=>s.block.note='private', (s)=>s.block.reason='SHIELD_VETO', (s)=>s.reason='PAPER_STALE',
+    (s)=>s.reasons.push('ADMIN_STOP'), (s,b)=>b.history[0].at_ms=t+4,
+    (s,b)=>Object.assign(b,{status:'OPEN',history:[]})
+  ]) {
+    const changed=structuredClone(used)
+    mutate(changed.items[0].screening,changed.orders[0])
+    assert.equal(linked(changed),null)
+    const packet=JSON.parse(await file(linked(used)))
+    const [row,prior]=packet.document.items
+    mutate(row.screening,prior.orders[0])
+    if (prior.orders[0].status==='OPEN') prior.state='PENDING'
+    packet.sha256=createHash('sha256').update(JSON.stringify(packet.document)).digest('hex')
+    await assert.rejects(load(JSON.stringify(packet)),mutate.toString())
+  }
+  console.log('Screening: earlier cancelled BUY, 15-person veto, older READY, invalid references and checksummed mutations OK')
+}
 await import('./analysis_trade_history.mjs')
