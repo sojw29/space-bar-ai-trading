@@ -560,10 +560,10 @@ def exercise(browser, base, samples, mobile, capture):
             release.wait(1 if first else 12)
         return result
 
-    def track_reply_dot():
-        # Arm the probe before the consultation to avoid camera or media
-        # changes during the subsequent timed verification.
-        return canvas.evaluate_handle("""async canvas=>{
+    def track_indicator(*, desk=False):
+        # Observe the actual concurrent response dot and, optionally, the
+        # running calculation lamp. Never inject a marker or a role index.
+        return canvas.evaluate_handle("""async (canvas,desk)=>{
             const T=await import('/three/three.module.min.js')
             const proto=T.Scene.prototype, old=proto.onAfterRender, own=Object.hasOwn(proto,'onAfterRender')
             const state={point:null,clicks:0,restore(){
@@ -578,14 +578,30 @@ def exercise(browser, base, samples, mobile, capture):
                 const dots=scene.children.find(m=>m.visible && m.isInstancedMesh &&
                     m.geometry.type==='SphereGeometry' && m.count===1)
                 if (!dots) return
+                let marker=dots,slot=0
+                if (desk) {
+                    const key=document.querySelector('#research-work [data-work=RUNNING]')
+                    marker=scene.children.find(m=>m.visible && m.isInstancedMesh &&
+                        m.geometry.type==='BoxGeometry' && m.count===15 && m.instanceColor)
+                    if (!marker || !key) return
+                    const running=new T.Color(getComputedStyle(key,'::before').backgroundColor).getHex()
+                    const color=new T.Color(), matches=[]
+                    for (let i=0;i<marker.count;i++) {
+                        marker.getColorAt(i,color)
+                        if (color.getHex()===running) matches.push(i)
+                    }
+                    if (matches.length!==1) return
+                    slot=matches[0]
+                }
                 const matrix=new T.Matrix4()
-                dots.getMatrixAt(0,matrix)
-                const p=new T.Vector3().setFromMatrixPosition(matrix).applyMatrix4(dots.matrixWorld).project(camera)
+                marker.getMatrixAt(slot,matrix)
+                const p=new T.Vector3().setFromMatrixPosition(matrix).applyMatrix4(marker.matrixWorld).project(camera)
+                if (Math.abs(p.x)>=1 || Math.abs(p.y)>=1) return
                 const r=canvas.getBoundingClientRect()
                 state.point={x:(p.x+1)*r.width/2,y:(1-p.y)*r.height/2}
             }
             return state
-        }""")
+        }""",desk)
 
     def tap_reply_dot():
         page.wait_for_function("probe=>!!probe.point",arg=probe,timeout=6000)
@@ -654,7 +670,7 @@ def exercise(browser, base, samples, mobile, capture):
 
     if not mobile:
         page.emulate_media(reduced_motion="reduce")
-        probe=track_reply_dot()
+        probe=track_indicator()
     # Only the consultation may commit. Keep the second client's calculation
     # gated until the journal version changes, then verify the conflict.
     try:
@@ -814,13 +830,28 @@ def exercise(browser, base, samples, mobile, capture):
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
             expect(q("#risk-stop")).to_be_enabled()
             screenshot("table-assignments","#research-scope")
-            q("#research-overview").tap()
+            lamp=track_indicator(desk=True)
+            try:
+                q("#research-overview").tap()
+                page.wait_for_function("p=>!!p.point",arg=lamp,timeout=6000)
+                desk_point=lamp.evaluate("p=>p.point")
+            finally:
+                lamp.evaluate("p=>p.restore()")
+                lamp.dispose()
             expect(q("#research-wide")).to_have_attribute("aria-pressed","true")
             expect(scope).to_be_hidden()
             expect(q("#research-scope-answers")).to_be_empty()
             expect(q("#research-answering")).to_contain_text("1명")
             expect(q("#floor-index")).to_have_value(cursor)
             assert q("#floor-turn").inner_text()==original
+            canvas.tap(position=desk_point)
+            expect(q("#floor-turn b")).to_have_text("CHART")
+            expect(q("#research-work")).to_contain_text("CHART 재계산 중")
+            expect(q("#floor-agents [data-answering]")).to_have_attribute("data-agent","MEMORY")
+            expect(q("#floor-phase")).to_have_text("회의 종료")
+            q("#floor-index").select_option(value=cursor)
+            assert q("#floor-turn").inner_text()==original
+            print("WebGL desk lamp tap selected CHART during concurrent MEMORY answer OK",flush=True)
             q("#research-table").tap()
             expect(q("#research-scope-answers")).to_contain_text("MEMORY")
 

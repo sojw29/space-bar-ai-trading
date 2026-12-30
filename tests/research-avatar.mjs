@@ -110,9 +110,17 @@ assert.deepEqual([...disposals.values()], [1,1,1,1,1]);
 const office=readFileSync(new URL("../web/analysis/research-office.js",import.meta.url),"utf8")
   .replace("/three/three.module.min.js", threeURL.href)
   .replace("./research-layout.js",layoutURL).replace("./research-avatar.js",avatarURL);
-const {pickResearchSeat,bindSeatSelection}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
+const {pickResearchSeat,bindSeatSelection,deskLights}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
+const {assignmentSummary,answerPlan,workState}=await import(moduleURL("research-floor.js"));
 const roster=stations.map(s=>s.name);
 const dots=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),new THREE.MeshBasicMaterial(),roster.length);
+const scene=new THREE.Scene(), lamps=deskLights(scene), [strip]=scene.children;
+const states=["RUNNING","WAITING","RETURNED","ERROR","EXCLUDED"];
+const review=workState({action:"review",source:"CSV",close_ms:1800000000000,
+  roles:Object.fromEntries(roster.map((name,i)=>[name,states[i%states.length]]))});
+const roles=Object.fromEntries(roster.map(n=>[n,n==="CHART"?"RUNNING":"UNASSIGNED"]));
+const verify=workState({action:"verify",round_seq:1,source:"CSV",close_ms:1800000000000,roles});
+let lightChecks=0;
 let checked=0;
 for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[720,false,0],[720,false,.5]]) {
   const rect={left:21,top:75,width,height:width/1.2};
@@ -137,6 +145,40 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
     assert.equal(pick(point(dots,i)),name);
     assert.equal(pick(people.get(name).person.group.position.clone().setY(.82)),name);
     checked++;
+  }
+  // Analysis is anchored to desks, even while all 15 reply markers are at
+  // the table. Use the actual mesh transforms, including rotated bar ends.
+  if (!zoom) {
+    const pickDesk=event=>pickResearchSeat(people,dots,roster,camera,rect,event,lamps);
+    lamps.update(review.workers);
+    for (const [i,name] of roster.entries()) {
+      strip.getMatrixAt(i,mat);
+      for (const offset of [-.49,0,.49]) {
+        const desk=new THREE.Vector3(offset*strip.geometry.parameters.width,0,0).applyMatrix4(mat);
+        assert.equal(pickDesk(pointer(desk)),name);
+        lightChecks++;
+      }
+      assert.equal(pickDesk(pointer(point(dots,i))),name);
+      assert.equal(pickDesk(pointer(people.get(name).person.group.position.clone().setY(.82))),name);
+    }
+    lamps.update(verify.workers);
+    if (progress===1) {
+      for (const [i,name] of roster.entries()) {
+        const location=pointer(point(strip,i));
+        assert.equal(pickDesk(location),name==="CHART"?"CHART":undefined);
+      }
+      const canvas=new EventTarget(), selected=[], at=pointer(point(strip,roster.indexOf("CHART")));
+      const unbind=bindSeatSelection(canvas,pickDesk,name=>selected.push(name));
+      const send=type=>canvas.dispatchEvent(Object.assign(new Event(type),at,
+        {pointerId:1,pointerType:"touch",button:0,isPrimary:true,detail:type==="click"?1:0}));
+      send("pointerdown"); send("pointerup"); send("click");
+      send("pointerdown"); lamps.update(null); send("pointerup"); send("click");
+      assert.deepEqual(selected,["CHART"]);
+      assert.equal(pickDesk(at),undefined);
+      unbind();
+    }
+    lamps.update(null);
+    assert.equal(strip.visible,false);
   }
   dots.visible=false;
   if (progress===1) assert.equal(pick(point(dots,roster.indexOf("WHALE"))),width===240?"CHART":undefined);
@@ -178,15 +220,16 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
 dots.dispose();
 dots.geometry.dispose();
 dots.material.dispose();
+strip.dispose();
+strip.geometry.dispose();
+strip.material.dispose();
 console.log("Projected response dots and body targets checked:",checked);
+console.log("Active desk bar projections with 15 concurrent reply dots checked:",lightChecks);
 
 // A zoomed table cannot show the desk lights or all markers after a meeting.
 // Ensure the compact alternative covers even roles outside the camera and
 // never assigns old replies to the currently selected recording.
-const {assignmentSummary,answerPlan,workState}=await import(moduleURL("research-floor.js"));
 const rounds=Array.from({length:12},(_,i)=>({seq:12-i,remaining:1}));
-const roles=Object.fromEntries(roster.map(n=>[n,n==="CHART"?"RUNNING":"UNASSIGNED"]));
-const verify=workState({action:"verify",round_seq:1,source:"CSV",close_ms:1800000000000,roles});
 const mixed=assignmentSummary(verify,answerPlan(["MEMORY"],[{round_seq:12,roles:["MEMORY"]}],rounds));
 assert.equal(mixed.calculation,"독립 재계산 · 분석 #1 · CHART 재계산 중");
 assert.equal(mixed.replies,"답변 · 현재 분석 #12 · 담당 MEMORY");

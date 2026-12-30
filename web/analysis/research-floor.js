@@ -382,7 +382,8 @@ function graphics(parent,listen,live,move,assignments) {
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
       if (frame.verifying) add(work,'span',null,frame.workClose+' 마감 · 열어 둔 기록은 분석 #'+frame.seq)
-      add(work,'span',null,'책상 표시')
+      add(work,'span',null,workOnly?'책상 표시':
+        '전체 보기에서 켜진 책상 표시등을 누르면 열어 둔 회차의 담당자 서면 의견을 볼 수 있습니다.')
       for (const [code,label] of Object.entries(frame.verifying?verifyLabels:frame.reviewing?reviewLabels:workLabels))
         add(work,'span',null,code==='UNASSIGNED' && frame.answering?.length?'재계산 대상 아님':label).dataset.work=code
     }

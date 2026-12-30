@@ -16,7 +16,7 @@ const replyRadius=.15
 
 // The reply dot sits above its owner. On a phone it can project closer to
 // the next person's chest, so test the rendered dots before the body targets.
-export function pickResearchSeat(people,markers,drawn,camera,rect,pointer) {
+export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights) {
   if (!rect.width || !rect.height) return
   const scale=rect.width/(2*camera.right)
   const point=new THREE.Vector3()
@@ -40,6 +40,8 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer) {
     }
     if (picked) return picked
   }
+  const desk=lights?.pick(camera,rect,pointer)
+  if (desk) return desk
   for (const [name,{person}] of people) {
     point.copy(person.group.position)
     point.y+=.82
@@ -151,7 +153,7 @@ function structure(scene) {
 
 // Fixed to each desk, independent of a recorded speaker's seat or pose.
 // A single instanced mesh is hidden when no calculation is being observed.
-function deskLights(scene) {
+export function deskLights(scene) {
   const strip=new THREE.InstancedMesh(new THREE.BoxGeometry(1.32,.12,.19),
     new THREE.MeshBasicMaterial(),stations.length)
   const part=new THREE.Object3D(), color=new THREE.Color()
@@ -163,12 +165,42 @@ function deskLights(scene) {
   })
   strip.visible=false
   scene.add(strip)
-  return workers=>{
+  let workers
+  function update(next) {
+    workers=next
     strip.visible=!!workers
     if (!workers) return
     stations.forEach(({name},i)=>strip.setColorAt(i,color.setHex(workColors[workers[name]])))
     strip.instanceColor.needsUpdate=true
   }
+  // The avatars can all be at the table while a separate computation lights
+  // the desks. Hit the rendered bars along their local axes, even at an angle.
+  function pick(camera,rect,pointer) {
+    if (!strip.visible || !workers) return
+    const cast=new THREE.Raycaster()
+    cast.setFromCamera({x:2*(pointer.clientX-rect.left)/rect.width-1,
+      y:1-2*(pointer.clientY-rect.top)/rect.height},camera)
+    const {width,height,depth}=strip.geometry.parameters
+    const scale=rect.width/(2*camera.right)
+    const a=new THREE.Vector3(), b=new THREE.Vector3(), matrix=new THREE.Matrix4()
+    // Extend the narrow strip slightly for touch. Prefer the nearest desk
+    // and ignore unassigned lights, which are only a dark background.
+    let best=Math.max(6/scale,Math.hypot(height,depth)/2+1/scale)**2, picked
+    for (const [i,{name}] of stations.entries()) {
+      if (workers[name]==='UNASSIGNED') continue
+      strip.getMatrixAt(i,matrix)
+      matrix.premultiply(strip.matrixWorld)
+      a.set(-width/2,0,0).applyMatrix4(matrix)
+      b.set(width/2,0,0).applyMatrix4(matrix)
+      const distance=cast.ray.distanceSqToSegment(a,b)
+      if (distance<best) {
+        best=distance
+        picked=name
+      }
+    }
+    return picked
+  }
+  return {update,pick}
 }
 
 function monitor(scene,workOnly) {
@@ -254,7 +286,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
-  let fence=null, drawnAssignments=null, unbindSelection
+  let fence=null, drawnAssignments=null, drawnWorkers=null, unbindSelection
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -281,6 +313,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     cancelAnimationFrame(task)
     current=null
     drawnAssignments=null
+    drawnWorkers=null
     if (fence && !gl.isContextLost()) gl.deleteSync(fence)
     fence=null
     const resources=new Set()
@@ -305,10 +338,10 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   }
   function pick(event) {
     // An assignment poll may have advanced while the renderer waits on its
-    // GPU fence. Never interpret an old instance index using a new roster.
+    // GPU fence. Neither the markers nor the desk lights may be stale.
     if (!current || stopped || document.hidden || !canvas.isConnected || gl.isContextLost() ||
-        drawnAssignments!==current.answering) return
-    return pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event)
+        drawnAssignments!==current.answering || drawnWorkers!==current.workers) return
+    return pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event,lights)
   }
   function schedule() {
     if (!task && !stopped && visible && current) task=requestAnimationFrame(draw)
@@ -388,6 +421,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       }
       renderer.render(scene,camera)
       drawnAssignments=current.answering
+      drawnWorkers=current.workers
       fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
       gl.flush()
       if (progress!==goal) schedule()
@@ -437,7 +471,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         if (workOnly) {
           // No chair, ballot, price or recorded movement exists yet.
           current={workers:frame.workers,reviewing:frame.reviewing===true}
-          lights(current.workers)
+          lights.update(current.workers)
           paint(current)
           schedule()
           return
@@ -457,7 +491,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         if (!repaint && !relight) return
         if (!current || current.seq!==frame.seq) progress=0
         current=frame
-        if (relight) lights(frame.workers)
+        if (relight) lights.update(frame.workers)
         if (repaint) paint(frame)
         last=performance.now()
         schedule()
