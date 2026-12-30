@@ -407,7 +407,7 @@ def has_due(events, close):
     return next(_due(by_seq, done, close), None) is not None
 
 
-def _batch(events, report, now, history, reconcile):
+def _batch(events, report, now, history, reconcile, audit_bridge):
     """Keep damaged receipts fatal and quarantine only ambiguous observations.
 
     Index all published inputs before selecting up to 24 scores. A later subject
@@ -423,6 +423,9 @@ def _batch(events, report, now, history, reconcile):
         _pin_orders(by_seq.values(), prices)
         frames = [] if ((history is None or reconcile is not None)
                         and _can_recover(report, close, stamp)) else None
+        # A chart-only observer must have matched at the report cutoff, and
+        # must still agree when the exact prices are checked for this batch.
+        bridge = audit_bridge if frames is not None and reconcile is not None and audit_bridge else history
         quotes = [] if frames is not None else None
         due = list(_due(by_seq, done, close, prices=prices, frames=frames, quotes=quotes))
         selected = {}
@@ -442,7 +445,7 @@ def _batch(events, report, now, history, reconcile):
             if any(prices[bar["timestamp_ms"]] is None for bar in prior):
                 item["state"] = "CONFLICT"
                 continue
-            joined = _join(prior, chart, history)
+            joined = _join(prior, chart, bridge)
             origin = {}
             if joined is None and frames is not None:
                 start = meta["close_ms"]
@@ -505,7 +508,11 @@ def _batch(events, report, now, history, reconcile):
                     if joined is None and item["state"] == "CONFLICT":
                         continue
             if joined is None:
-                item["state"] = "GAP"
+                # A missing bridge can also mean its overlap with the
+                # published bars failed. Do not advise waiting for a gap
+                # to fill if the original boundary is already disputed.
+                mismatch = frames is not None and reconcile is not None and reconcile(close, prior) is not True
+                item["state"] = "CONFLICT" if mismatch else "GAP"
                 continue
             bars, bridged, indirect = joined
             # A recent chart may start exactly one candle after the decision.
@@ -536,14 +543,14 @@ def _batch(events, report, now, history, reconcile):
     return receipt, checks
 
 
-def readiness(events, report, now, history=None, *, reconcile=None):
+def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None):
     """Read-only, same rules and limit as the next audit. No quotes or receipts leave the server."""
-    receipt, checks = _batch(events, report, now, history, reconcile)
+    receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
     return dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
 
 
-def plan(events, report, now, history=None, *, reconcile=None):
-    receipt, checks = _batch(events, report, now, history, reconcile)
+def plan(events, report, now, history=None, *, reconcile=None, audit_bridge=None):
+    receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
     states = [item["state"] for item in checks]
     missing, conflicts = states.count("GAP"), states.count("CONFLICT")
     if not receipt["records"]:

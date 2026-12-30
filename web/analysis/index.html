@@ -421,8 +421,9 @@
         <button id="history-refresh" type="button" hidden>개인 기록 새로고침</button>
         <div id="history-controls" hidden>
           <div id="history-summary"></div>
-          <button id="history-check" type="button" aria-describedby="history-check-status" disabled>미평가 사유 확인</button>
+          <button id="history-check" type="button" aria-describedby="history-check-status" aria-controls="history-diagnosis" disabled>미평가 사유 확인</button>
           <p id="history-check-status" role="status"></p>
+          <div id="history-diagnosis" role="region" aria-label="평가에 필요한 시세 구간" hidden></div>
           <div id="history-filters">
             <label>기록 유형<select id="history-kind" aria-controls="history-items" autocomplete="off"><option value="all">전체 유형</option></select></label>
             <label>평가 상태<select id="history-state" aria-controls="history-items" autocomplete="off"><option value="all">전체 상태</option></select></label>

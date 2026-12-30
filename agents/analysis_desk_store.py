@@ -218,14 +218,19 @@ def _analyze(body, report, active):
 
 
 class DeskStore:
-    def __init__(self, accounts, *, history=None, reconcile=None, classifier=None):
+    def __init__(self, accounts, *, history=None, audit_bridge=None, reconcile=None, classifier=None):
         self.classifier = classifier
         self.history = history
+        self.audit_bridge = audit_bridge
         self.reconcile = reconcile
         self.accounts = accounts
         self.journal = TeamStore(accounts)
         self.activity = Activity()
         self._export_slot = Lock()
+
+    @property
+    def audit_sources(self):
+        return dict(history=self.history, audit_bridge=self.audit_bridge, reconcile=self.reconcile)
 
     def _session(self, cookie):
         # Resolve the owner for a cookie-only view. Never create a session,
@@ -281,7 +286,7 @@ class DeskStore:
                     if key == "audit_check":
                         snapshot = report()
                         now = int(self.accounts.clock() * 1000)
-                        result = audit.readiness(events, snapshot, now, self.history, reconcile=self.reconcile)
+                        result = audit.readiness(events, snapshot, now, **self.audit_sources)
                         if int(self.accounts.clock() * 1000) >= result["close_ms"] + INTERVAL_MS:
                             raise ValueError("AUDIT_STALE")
                     else:
@@ -313,7 +318,7 @@ class DeskStore:
             if body["action"] == "audit":
                 now = int(self.accounts.clock()*1000)
                 try:
-                    plan = audit.plan(events, snapshot, now, self.history, reconcile=self.reconcile)
+                    plan = audit.plan(events, snapshot, now, **self.audit_sources)
                 except audit.AuditConflict:
                     self.journal.check_snapshot(cookie, owner, events, now)
                     raise

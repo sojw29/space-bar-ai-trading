@@ -32,6 +32,51 @@ class AuditQueueTests(TestCase):
         self.close = self.market["market"]["close_ms"]
         self.now = self.close + 10_000
 
+    def test_chart_only_bridge_requires_independent_observer_at_the_snapshot_cutoff(self):
+        bars = candles(260)
+        market = report(bars[-200:])
+        now = market["market"]["close_ms"] + 10_000
+        bridge = Mock(return_value=(bars[55:60], 4))
+        verify = Mock(return_value=True)
+        original = deepcopy(self.events)
+        view = market["observations"]["bybit"]
+        for observations in ({}, {"bybit": dict(view, status="DELAYED")},
+                             {"bybit": dict(view, checked="2500-01-01T00:00:00+00:00")},
+                             {"bybit": {k:v for k, v in view.items() if k != "chart_check"}}):
+            snap = dict(market, observations=observations)
+            with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+                audit.plan(self.events, snap, now, audit_bridge=bridge, reconcile=verify)
+        with self.assertRaisesRegex(ValueError, "AUDIT_MISMATCH"):
+            disputed = dict(market, observations={"bybit": dict(view, chart_check={})})
+            audit.plan(self.events, disputed, now, audit_bridge=bridge, reconcile=verify)
+        with self.assertRaisesRegex(ValueError, "AUDIT_GAP"):
+            audit.plan(self.events, market, now, audit_bridge=bridge)
+        bridge.assert_not_called()
+        verify.assert_not_called()
+        args = dict(audit_bridge=bridge, reconcile=verify)
+        self.assertEqual(audit.readiness(self.events, market, now, **args)["items"],
+                         [dict(seq=k, state="BRIDGE") for k in (1, 2, 3)])
+        # The second check must still see an amendment after the read-only check.
+        verify.return_value = False
+        with self.assertRaises(audit.AuditConflict):
+            audit.plan(self.events, market, now, **args)
+        verify.return_value = True
+        receipt = audit.plan(self.events, market, now, **args).receipt
+        self.assertEqual(self.events, original)
+        self.assertTrue(all(r["bars"] == bars[55:62] and r["indirect"] == 4 for r in receipt["records"]))
+        _commit(self.events, receipt, now)
+        self.assertEqual([row["open"] for row in audit.recorded(self.events)], [bars[56]["open"]]*3)
+
+    def test_missing_bridge_does_not_mask_an_observed_publication_price_conflict(self):
+        market = report(candles(260)[-200:])
+        now = market["market"]["close_ms"] + 10_000
+        no_bridge = lambda *_: None
+        with self.assertRaises(audit.AuditConflict) as failure:
+            audit.plan(self.events, market, now, no_bridge, reconcile=lambda *_: False)
+        self.assertEqual(failure.exception.counts, dict(scored=0, missing=0, conflicts=3, remaining=0))
+        checks = audit.readiness(self.events, market, now, no_bridge, reconcile=lambda *_: True)
+        self.assertEqual(checks["items"], [dict(seq=k, state="GAP") for k in (1, 2, 3)])
+
     def test_only_mature_ungraded_and_recheck_even_after_manual_audit(self):
         self.assertFalse(audit.has_due([], self.close))
         self.assertFalse(audit.has_due(self.events, self.close-I))

@@ -371,12 +371,29 @@ class Research:
 
     def paper_history(self, prior, bars):
         """Only the reconciled local Bybit journal may bridge a private paper gap."""
+        return self._observer_bridge(prior, bars, audit_only=False)
+
+    def audit_bridge(self, prior, bars):
+        """Retrospective scores may also use a reconciled, chart-only observer."""
+        return self._observer_bridge(prior, bars, audit_only=True)
+
+    def _observer_bridge(self, prior, bars, *, audit_only):
         with self.lock:
             book = self.observations.get("bybit")
             now = self.clock()
         if (not self.public or not book or book.get("close_ms") != bars[-1]["timestamp_ms"] + INTERVAL_MS
                 or observation_status(book, now)["status"] != "CURRENT"):
             return None
+        if audit_only and "_audit_rows" in book:
+            # Reuse all of restore_history's boundary, continuity and archive
+            # checks on a local view. Never grant model or order access.
+            if ("_daily_rows" in book or "_chart" not in book or book.get("paper_only") is not True
+                    or book.get("orders_enabled") is not False or book.get("used_for_decisions") is not False):
+                return None
+            provider, chart, _ = book["_chart"]
+            if provider != PROVIDERS["bybit"] or chart != book["_audit_rows"][1][-len(chart):]:
+                return None
+            book = dict(book, _daily_rows=book["_audit_rows"])
         known = {b["timestamp_ms"]: b for b in prior}
         joined, evidence = restore_history(book, now, known, self.history, bars)
         if not evidence:
@@ -401,7 +418,7 @@ class Research:
         if "_receipt_window" in view and any(
                 known.get(r["timestamp_ms"], r) != r for r in view["_receipt_window"][0]):
             return False
-        for key in ("_daily_rows", "_chart"):
+        for key in ("_daily_rows", "_audit_rows", "_chart"):
             if key in view:
                 source, rows, _ = view[key]
                 if source != PROVIDERS["bybit"] or any(known.get(r["timestamp_ms"], r) != r for r in rows):
@@ -1131,6 +1148,7 @@ def _reader():
 def handler(research, accounts=None, *, three_dir=None, classifier=None):
     three = three_assets(three_dir) if three_dir else {}
     private = DeskStore(accounts, history=getattr(research, "paper_history", None),
+                        audit_bridge=getattr(research, "audit_bridge", None),
                         reconcile=getattr(research, "audit_prices_match", None),
                         classifier=classifier) if accounts else None
     # Freeze both representations together. Only immutable, allowlisted

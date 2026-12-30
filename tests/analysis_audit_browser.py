@@ -17,6 +17,7 @@ from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_desk_store import DeskStore
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
+from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room import candles
 from test_paper_room_advisors import history
@@ -173,6 +174,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
         history_status = q("#history-status")
         history_export = q("#history-export")
         summary_counts = q("#history-summary")
+        diagnosis = q("#history-diagnosis")
 
         def filter_history(name, key):
             with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
@@ -1063,6 +1065,88 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             capture_history("error-answer", entry)
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
+        def check_windows():
+            # Real meeting pairs in a separate journal. The first two windows
+            # precede both the rolling chart and any later 55-bar witnesses.
+            step = (clock[0] - NOW) // timedelta(minutes=5)
+            then = clock[0] - timedelta(minutes=280*5)
+            past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
+            account, cookie = past.handle({"action": "create"}, "", None)
+            store = DeskStore(past)
+            events = []
+            for age, count in ((280, 1), (279, 1), (200, 1), (188, 1), (187, 12)):
+                then = clock[0] - timedelta(minutes=age*5)
+                bars = completed_bars("BTCUSDT", lambda _: market(step-age), now=then, strict=True)
+                snapshot = report(bars[-55:])
+                for _ in range(count):
+                    append_research(events, snapshot, "research", "review", "finish")
+                    for e in events[-3:]:
+                        store.journal.append(cookie, account["id"], expected=e["seq"]-1, request_id=f'{e["seq"]:032x}',
+                                             kind=e["kind"], data=e["data"])
+            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                           url=base, httpOnly=True, sameSite="Strict")])
+            current = dict(owner=account["id"], version=len(events))
+            reopen()
+            expect(diagnosis).to_be_empty()
+            rows = read_history(current, history_button)
+            assert rows["pending"] == rows["total"] == 32
+            states = ["GAP"]*4 + ["DIRECT"]*24 + ["QUEUED"]*4
+            inspect_prices(current, states)
+            expect(diagnosis).to_contain_text("전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST")
+            expect(q("#history-check-status")).to_contain_text("다음 평가 대기 4건")
+            gaps, urgent = q("#history-gaps"), q("#history-urgent")
+            expect(gaps.locator("summary")).to_have_text("시세 공백 2구간 · 4건")
+            expect(urgent.locator("summary")).to_have_text("직접 평가 우선 2구간 · 4건")
+            gaps.locator("summary").tap()
+            urgent.locator("summary").tap()
+            assert diagnosis.evaluate("node=>getComputedStyle(node).backgroundColor") == "rgba(0, 0, 0, 0)"
+            # At 200 bars no direct grace remains. 12 qualifies, 13 does not.
+            expect(diagnosis.locator("article")).to_have_count(4)
+            for seq, remaining in ((1, None), (4, None), (7, 0), (10, 12)):
+                base_ms = events[seq-1]["data"]["close_ms"]
+                if remaining is None:
+                    group = gaps.locator(f'[data-gap="{base_ms}"]')
+                else:
+                    group = urgent.locator(f'[data-direct="{base_ms}"][data-remaining="{remaining}"]')
+                    expect(group).to_contain_text("200봉 기준 " + ("12봉 남음" if remaining else "마지막 봉"))
+                expect(group.locator("li")).to_have_text([f"#{seq} · 15인 독립 분석", f"#{seq+1} · 15인 최종 검토"])
+                expect(group).to_contain_text("필요 7봉")
+                expect(group).to_contain_text("평가 6봉")
+                stamps = [datetime.fromtimestamp((base_ms+n*INTERVAL_MS)/1000, timezone.utc) for n in (0, 7, 1, 7)]
+                times = group.locator("time")
+                expect(times).to_have_text([(t+timedelta(hours=9)).strftime("%Y-%m-%d %H:%M") for t in stamps])
+                assert times.evaluate_all("xs=>xs.map(t=>Date.parse(t.dateTime))") == [int(t.timestamp()*1000) for t in stamps]
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("urgent", urgent)
+            capture_history("gaps", gaps)
+            # Diagnosis always covers the whole validated snapshot, never the
+            # visible subset. Losing access must drop even off-page numbers.
+            text = diagnosis.inner_text()
+            assert account["id"] not in text and "PRIVATE_" not in text
+            q("#history-next").tap()
+            expect(history_items).to_have_count(2)
+            expect(history_items.locator("[data-check=GAP]")).to_have_count(2)
+            assert diagnosis.inner_text() == text
+            filter_history("kind", "submission")
+            expect(history_items).to_have_count(0)
+            assert diagnosis.inner_text() == text
+            q("#history-close").tap()
+            expect(diagnosis).to_be_hidden()
+            expect(diagnosis).to_be_empty()
+            assert read_history(current, history_button) == rows
+            inspect_prices(current, states)
+            accounts.handle(dict(action="logout", account=account["id"]), session, None)
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json.get("action") == "check_session") as denied:
+                q("#history-next").tap()
+            assert denied.value.status == 403
+            expect(q("#research-desk")).to_be_hidden()
+            expect(diagnosis).to_be_empty()
+            expect(history_items).to_have_count(0)
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "two missing windows, direct 0/12/13, queue, KST, filter, paging and logout OK")
+
         def check_submission_prices(committees=None):
             # An isolated owner submitted twice, seven bars apart, without
             # buying or running a 15-person round. The dashboard and local
@@ -1105,6 +1189,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert not premature
             assert inspect_prices(current, ["SUBMISSION", "GAP"]) == [
                 {"seq": 2, "state": "SUBMISSION"}, {"seq": 4, "state": "GAP"}]
+            expect(diagnosis.locator("li")).to_have_text(["#4 · 7인 최종 의견"])
             expect(q("#history-check-status")).to_contain_text("후속 7인 제출 시세 1건")
             expect(history_items.first.locator("[data-check=GAP]")).to_have_count(1)
             expect(history_items.last.locator("[data-check=SUBMISSION]")).to_have_text("평가 가능 · 후속 7인 제출 시세")
@@ -1113,6 +1198,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 "후속 7인 제출에 저장된 Bybit 확정봉")
             capture_history("submission-check", history_items.last)
             graded = command("audit", "#audit-run")
+            expect(diagnosis).to_be_empty()
             assert graded["version"] == 5 and graded["audit_queue"] == dict(scored=1, missing=1, conflicts=0, remaining=0)
             assert graded["risk"] == current["risk"] and graded["team"] is None
             assert all(not {"audit_quote_id", "audit_bars"}.intersection(e["data"]) for e in graded["events"])
@@ -1371,6 +1457,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 capture_history("conflict-held", q("#audit-status"))
                 read_history(partial, history_button)
                 inspect_prices(partial, ["CONFLICT"]*3)
+                expect(diagnosis).to_be_empty()
                 expect(q("#history-check-status")).to_contain_text("시세 대조 실패 3건")
                 expect(history_items.locator("[data-check=CONFLICT]")).to_have_count(3)
                 capture_history("check-held", q("#history-check"))
@@ -1568,6 +1655,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 q("#library-save").tap()
             committee_bytes = committees.value.path().read_bytes()
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
+            check_windows()
             check_paper_prices()
             check_submission_prices(committee_bytes)
             check_submission_questions()

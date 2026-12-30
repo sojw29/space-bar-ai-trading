@@ -386,12 +386,13 @@ const checkLabels={
 function validCheck(result,journal,{asof_ms:since,audit},close) {
   if (!validReport(result,journal,'audit_check') || !exact(result.audit_check,['close_ms','asof_ms','items'])) return false
   const {close_ms,asof_ms:asof,items}=result.audit_check
-  if (close_ms!==close || !reportInstant(asof) || asof<since || asof<close || asof>=close+300000 ||
+  if (close_ms!==close || !reportInstant(close) || close%300000 || !reportInstant(asof) || asof<since || asof<close || asof>=close+300000 ||
       asof>=journal.session_expires*1000 || !Array.isArray(items)) return false
   const due=audit.items.filter(e=>['PENDING','READY'].includes(e.status) && e.end_ms<=close).reverse()
   let available=0
   return due.length===items.length && items.every((item,i)=>{
     if (!exact(item,['seq','state']) || item.seq!==due[i].seq || !code(checkLabels,item.state)) return false
+    if (item.state==='DIRECT' && close-due[i].close_ms>200*300000) return false
     if (item.state==='PAPER' && !paperAuditTarget(due[i])) return false
     if (item.state==='SUBMISSION' && !audit.items.some(r=>coversSubmission(due[i],r,asof))) return false
     if (available===24 || item.state==='QUEUED') return available===24 && item.state==='QUEUED'
@@ -1686,12 +1687,65 @@ export function createDesk({time,decision,refresh}) {
   }
   const historySelection=()=>historyFilters.map(([control])=>control.value)
   const checkButton=$('history-check'), checkStatus=$('history-check-status')
+  const diagnosis=$('history-diagnosis')
   let fullAudit=null, page=0, checkedPrices=null
   function checkNotice(text='',retry=false) {
     checkedPrices=null
+    diagnosis.hidden=true
+    diagnosis.replaceChildren()
     checkStatus.textContent=text
     $('history-refresh').hidden=!retry
     for (const node of historyItems.querySelectorAll('[data-check],[data-check-info]')) node.remove()
+  }
+  // The check supplies states only. Take all dates and kinds from the same
+  // validated, unfiltered owner snapshot, including rows beyond the first page.
+  function checkWindows({close,bySeq}) {
+    const gaps=new Map(), urgent=new Map()
+    for (const e of fullAudit.audit.items) {
+      const state=bySeq.get(e.seq)
+      if (state!=='GAP' && state!=='DIRECT') continue
+      const remaining=200-(close-e.close_ms)/300000
+      if (state==='DIRECT' && (remaining<0 || remaining>12)) continue
+      const groups=state==='GAP'?gaps:urgent
+      const key=[e.source,e.close_ms,e.start_ms,e.end_ms].join('/')
+      if (!groups.has(key)) groups.set(key,{rows:[],remaining})
+      groups.get(key).rows.push(e)
+    }
+    return {gaps,urgent}
+  }
+  function showWindows(groups,direct) {
+    if (!groups.size) return
+    const panel=add(diagnosis,'details')
+    panel.id=direct?'history-urgent':'history-gaps'
+    const windows=[...groups.values()].reverse()
+    const count=windows.reduce((sum,w)=>sum+w.rows.length,0)
+    add(panel,'summary',(direct?'직접 평가 우선 ':'시세 공백 ')+groups.size+'구간 · '+count+'건')
+    add(panel,'small',direct?
+      '현재 차트는 최대 200봉입니다. 실제로는 더 일찍 빠질 수 있으니 위의 ‘성과 평가’로 지금 다시 검증하세요.':
+      '발표 중인 1봉과 다음 6봉을 연속으로 확인하지 못했습니다. 아래는 필요한 전체 구간이며 누락된 봉의 수는 알 수 없습니다.')
+    if (direct) add(panel,'small','발표 중인 1봉은 검증에만 쓰고 다음 6봉의 가격 변화를 평가합니다.')
+    else add(panel,'small','관측 원장 등에서 근거가 확보되면 다시 확인하세요. 복구 여부는 시세 검증 결과에 달려 있습니다.')
+    const range=(parent,label,from,to)=>{
+      const line=add(parent,'div',null,'check-period')
+      add(line,'span',label)
+      for (const t of [from,to]) {
+        if (t===to) add(line,'span','~')
+        add(line,'time',reportClock(t+kstOffset).slice(0,16)).dateTime=new Date(t).toISOString()
+      }
+    }
+    for (const {rows,remaining} of windows) {
+      const group=add(panel,'article')
+      const {close_ms:base,start_ms:start,end_ms:end}=rows[0]
+      if (direct) {
+        group.dataset.direct=base
+        group.dataset.remaining=remaining
+        add(group,'b','200봉 기준 '+(remaining?remaining+'봉 남음':'마지막 봉'))
+      } else group.dataset.gap=base
+      const list=add(group,'ul')
+      for (const row of rows.reverse()) add(list,'li','#'+row.seq+' · '+auditKinds[row.kind])
+      range(group,'필요 7봉',base,end)
+      range(group,'평가 6봉',start,end)
+    }
   }
   function showCheck(doc) {
     const states=doc.items.map(e=>e.state)
@@ -1701,12 +1755,23 @@ export function createDesk({time,decision,refresh}) {
     const lines=[shortReport(doc.asof_ms)+' 대조 · 전체 미평가 중 마감 '+states.length+'건',
       '평가 가능 '+possible+'건 · 미저장']
     if (quoted) lines.push('후속 7인 제출 시세 '+quoted+'건')
-    if (gap) lines.push('확정봉 누락 '+gap+'건 · 관측 원장이 복구되면 다시 확인하세요.')
+    const result={close:doc.close_ms,bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
+    const {gaps,urgent}=checkWindows(result)
+    if (urgent.size) lines.push('직접 평가 우선 '+urgent.size+'구간 · 200봉 한도 임박')
+    if (gap) lines.push('확정봉 누락 '+gap+'건 · 시세 공백 '+gaps.size+'구간')
     if (conflict) lines.push('시세 대조 실패 '+conflict+'건 · Bybit 원본과 관측 기록의 일치를 확인하세요.')
     if (queued) lines.push('다음 평가 대기 '+queued+'건 · 이번 24건을 평가한 뒤 다시 확인하세요.')
     if (possible) lines.push('상단의 성과 평가를 누르면 시세를 다시 검증하고 저장합니다.')
     checkNotice(lines.join(' · '))
-    checkedPrices={close:doc.close_ms,bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
+    checkedPrices=result
+    if (gaps.size || urgent.size) {
+      add(diagnosis,'small','전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST')
+      showWindows(urgent,true)
+      showWindows(gaps,false)
+      if (journal.schedule?.available===true && !$('team-schedule').hidden)
+        add(diagnosis,'small','누락 예방 · 서버 자동 회의에서 ‘5분마다 사후 평가 확인’을 선택할 수 있습니다. 서버 실행과 유효한 로그인 세션, 최신 Bybit 시세가 필요합니다.')
+      diagnosis.hidden=false
+    }
     showPage(page)
   }
   function historyNotice(message='',retry=false) {

@@ -97,6 +97,44 @@ class ObservationLogTests(unittest.TestCase):
             app.update("bybit")
         return app
 
+    def test_chart_only_ledger_can_grade_but_cannot_supply_training_or_order_history(self):
+        # A real replayed observer. No daily model, HTTP fetch or later
+        # committee is needed to prove the two intersections.
+        observation(self.root, "bybit", 145)
+        observation(self.root, "bybit", 288)
+        now = NOW + timedelta(minutes=5*288)
+        app = Research(history(2016), public=True, observers=dict(bybit=self.paths), clock=lambda: now)
+        for key in app.next_attempt:
+            app.next_attempt[key] = float("inf")
+        seed = app.training
+        before = [p.read_bytes() for p in self.paths]
+        app.update("bybit")
+        with patch("agents.analysis_app.fetch_public", side_effect=AssertionError):
+            app.update("market", local_only=True)
+        book = app.observations["bybit"]
+        self.assertNotIn("_daily_rows", book)
+        rows = book["_audit_rows"][1]
+        public = app.report()
+        self.assertNotIn("_audit_rows", json.dumps(public))
+        self.assertEqual(public["observations"]["bybit"]["chart_check"]["status"], "MATCHED")
+        prior, chart = rows[:55], public["market"]["bars"]
+        self.assertEqual(len(chart), 200)
+        self.assertEqual(app.audit_bridge(prior, chart), (rows[55:-200], 88))
+        self.assertIsNone(app.paper_history(prior, chart))
+        self.assertNotIn("_daily_rows", book)
+        self.assertIs(app.training, seed)
+        self.assertEqual(before, [p.read_bytes() for p in self.paths])
+        for changes in (dict(orders_enabled=True), dict(paper_only=False), dict(used_for_decisions=True),
+                        dict(incident={"recovery":"PENDING"}), dict(_audit_rows=("OKX", rows, {})),
+                        dict(_chart=("OKX", *book["_chart"][1:]))):
+            app.observations["bybit"] = dict(book, **changes)
+            self.assertIsNone(app.audit_bridge(prior, chart))
+        app.observations["bybit"] = book
+        self.assertIsNone(app.audit_bridge([*prior[:-1], dict(prior[-1], volume=0)], chart))
+        self.assertIsNone(app.audit_bridge(prior, [dict(chart[0], volume=0), *chart[1:]]))
+        app.clock = lambda: now + timedelta(minutes=5)
+        self.assertIsNone(app.audit_bridge(prior, chart))
+
     def test_late_book_recovers_once_without_replacing_chart_inputs_or_first_report(self):
         app = self.restart(audited=False)
         now = app.clock()

@@ -21,6 +21,38 @@ ONLY = dict(BASE, audit=True)
 
 
 class CatchUpTests(ScheduleFixture):
+    def test_manual_check_and_scheduler_share_audit_only_history_without_filling_orders(self):
+        self.submit()
+        self.advance(208)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        rows = candles(408)
+        check = dict(action="audit_check", owner=self.owner, expected=2)
+        # No evidence yet. This must stay read-only and retryable.
+        self.assertEqual(self.scheduler.handle(self.cookie, check)["audit_check"]["items"],
+                         [dict(seq=2, state="GAP")])
+        bridge = Mock(return_value=(rows[200:208], 6))
+        paper = Mock(side_effect=AssertionError("separate execution history"))
+        self.desk.audit_bridge, self.desk.history = bridge, paper
+        self.desk.reconcile = Mock(return_value=True)
+        self.assertEqual(self.scheduler.handle(self.cookie, check)["audit_check"]["items"],
+                         [dict(seq=2, state="BRIDGE")])
+        self.assertEqual(len(self.events()), 2)
+        with self.running():
+            self.start()
+            before = self.view()
+            self.scheduler.tick()
+            after = self.view()
+            self.assertEqual((after["audit"]["scored"], after["version"]), (1, 3))
+            item, = after["audit"]["items"]
+            self.assertEqual((item["open"], item["close"]), (rows[201]["open"], rows[206]["close"]))
+            self.assertEqual((item["bridged"], item["indirect"]), (8, 6))
+            self.assertEqual(after["paper"], before["paper"])
+            self.assertEqual(after["risk"], before["risk"])
+            self.scheduler.tick()
+            self.assertEqual(self.view()["version"], 3)
+        self.assertEqual(bridge.call_count, 2)
+        paper.assert_not_called()
+
     def post(self, action):
         n = len(self.events())
         body = dict(action=action, owner=self.owner, expected=n, request_id=f"{n+1:032x}")

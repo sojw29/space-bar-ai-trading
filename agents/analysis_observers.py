@@ -849,12 +849,14 @@ class ObservationLog:
                 view["_receipt_window"] = (rows[start:], result["_chart_gaps"])
                 if ballot_window:
                     view["_ballot_window"] = ballot_window
-            if (with_training and self.source == PROVIDERS["bybit"]
+            if ((with_training or (with_chart and "_chart" in result)) and self.source == PROVIDERS["bybit"]
                     and (delayed is None or forecasts["status"] == "VERIFIED")):
-                # Keep the reconciled candles private. Forecasts and the paper
-                # book are never model inputs, including during a restart.
+                # A clock-verified chart can support retrospective grading even
+                # without daily model fitting. Keep those rows private and
+                # unavailable to the fill engine and the training path.
                 rows, _, receipts = result["_evidence"]
-                view["_daily_rows"] = (self.source, rows, dict.fromkeys(receipts))
+                field = "_daily_rows" if with_training else "_audit_rows"
+                view[field] = (self.source, rows, dict.fromkeys(receipts))
             if meeting_key:
                 view["_meeting_key"] = meeting_key
             unchanged()
@@ -913,6 +915,7 @@ def observation_status(view, now, *, primary=None, reference=None):
             if check:
                 result["chart_check"] = check
     result.pop("_daily_rows", None)
+    result.pop("_audit_rows", None)
     window = result.pop("_receipt_window", None)
     ballot_window = result.pop("_ballot_window", None)
     if window and status == "CURRENT" and primary and primary["close_ms"] == view["close_ms"]:
