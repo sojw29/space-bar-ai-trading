@@ -1,4 +1,4 @@
-import {validScreening,validScreeningLinks,screeningText} from './library.js'
+import {validPaperCosts,validScreening,validScreeningLinks,screeningText,renderPaperPeriods,paperPeriodText} from './library.js'
 
 // Private BTC submission history. Only the seven-person final ballot can own a
 // personal order. Fifteen-person reviews may share a window but never a fill.
@@ -69,6 +69,7 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
     const bought=buy?totalOf(buy,'quantity'):0
     const sold=sales.reduce((sum,s)=>sum+totalOf(s,'quantity'),0)
     const fees=orders.reduce((sum,o)=>sum+totalOf(o,'fee'),0)
+    if (!validPaperCosts(orders,settlement)) return null
     const held=settlement?0:bought-sold
     if (!near(r.bought,bought) || !near(r.sold,sold) || !near(r.held,held) || !near(r.fees,fees) ||
         (bought===0)!==(r.bought===0) || (sold===0)!==(r.sold===0) ||
@@ -110,6 +111,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     filter.value='all'
     items.replaceChildren()
     summary.replaceChildren()
+    $('periods').replaceChildren()
   }
   function controls(disabled) {
     review.disabled=download.disabled=library.disabled=filter.disabled=disabled
@@ -176,6 +178,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
   }
   function render(index,selected=null) {
     const {filtered}=records
+    $('periods').replaceChildren()
+    renderPaperPeriods($('periods'),filtered)
     const pages=Math.ceil(filtered.length/pageSize)
     page=Math.max(0,Math.min(index,pages-1))
     $('count').textContent=pages?filtered.length+'건 · '+(page+1)+' / '+pages+'쪽':'이 상태에 해당하는 제출이 없습니다.'
@@ -214,6 +218,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       '같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 이후 중복 제출도 각각의 결과를 표시합니다.',
       '전량 청산한 모의 거래만 손익을 표시합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
       '개인 보관용 평문입니다. 계정이나 원장을 복원할 수 없습니다.']
+    lines.push(...paperPeriodText(rows))
     for (const r of rows) {
       lines.push('',title(r),r.signal.source+' · 제출 '+reportTime(r.signal.published_ms))
       for (const section of sections(r,reportTime,String))

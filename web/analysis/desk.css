@@ -477,3 +477,9 @@
   #desk-tabs{grid-area:2/1/3/-1}
   #desk-body{grid-area:3/1/4/-1;min-width:0}
 }
+#outcome-periods:not(:empty){margin:8px 0 12px;padding:0 12px;border-radius:10px;background:#0c192b;overflow-wrap:anywhere}
+#team-audit #outcome-periods>.paper-periods{border:0}
+#outcome-periods summary{min-height:44px;white-space:normal}
+#outcome-periods p{margin:4px 0 10px;color:var(--soft);line-height:1.6;font-size:13px}
+#outcome-periods details[data-period] p:last-child{color:var(--signal)}
+.paper-periods .period-value{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

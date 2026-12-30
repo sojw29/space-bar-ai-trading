@@ -459,6 +459,7 @@
       const net=sum('net'), cost=sum('fees')+sum('slippage')+sum('spread')
       entry(summary,'검색 결과 중 청산 '+closed.length+'건 · 순손익',usdt(net),net<0?'warn':net>0?'match':'')
       entry(summary,'청산 거래 총비용',usdt(cost))
+      renderPaperPeriods(summary,closed)
       add(summary,'p','여러 쪽에 걸친 검색 결과를 합산합니다. 보유 중인 수량과 미체결 주문은 제외합니다.','meta')
     }
     paperPage=renderList(rows,index,'paper-','조건에 맞는 제출이 없습니다.',renderPaperRow)

@@ -1,5 +1,5 @@
 """Exercise private paper requests with a real local observer and synthetic BTC bars."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -34,6 +34,34 @@ def check_ready_screen(card, block=None):
     text = f'같은 마감 봉의 진입 제한 · {label} #{block["seq"]}'
     expect(card).to_contain_text(text)
     return text
+
+
+def check_periods(target, seq=None, settlement=None):
+    panel = target.locator(".paper-periods")
+    if not settlement:
+        expect(panel).to_have_count(0)
+        return
+    expect(panel).to_have_count(1)
+    panel.locator(":scope > summary").tap()
+    when = datetime.fromtimestamp(settlement["closed_ms"]/1000, timezone(timedelta(hours=9)))
+    monday = when-timedelta(days=when.weekday())
+    for kind,label in (("month",f"월간 {when:%Y-%m}"),("week",f"주간 {monday:%Y-%m-%d} 시작")):
+        card = panel.locator(f'[data-period="{kind}"]')
+        title = card.locator("summary")
+        expect(title).to_contain_text(label+" · 1건 · 순손익")
+        amount = title.locator(".period-value").text_content().removesuffix(" USDT").replace(",","")
+        assert abs(float(amount)-settlement["net"])<1e-7
+        expect(title.locator(".period-value")).to_have_count(1)
+        title.tap()
+        assert card.locator(".period-value").evaluate_all("""ns=>ns.length>=5 && ns.every(n=>{
+          const r=document.createRange()
+          r.selectNodeContents(n)
+          return r.getClientRects().length===1
+        })""")
+        for text in ("수수료", "슬리피지", "스프레드", f'제출 #{seq} · 청산 기록 #{settlement["sync_seq"]}',
+                     f'{when:%Y-%m-%d %H:%M} KST', "최대 손실" if settlement["net"]<0 else "최근 청산"):
+            expect(card).to_contain_text(text)
+        assert card.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
 
 
 def paper_reader(browser, mobile, base, files, capture):
@@ -78,6 +106,7 @@ def paper_reader(browser, mobile, base, files, capture):
             rows = json.loads(raw)["document"]["items"]
             expect(cards).to_have_count(len(rows))
             totals=q("#paper-summary")
+            check_periods(totals,rows[-1]["seq"],rows[-1]["settlement"])
             if any(row["settlement"] for row in rows):
                 expect(totals).to_contain_text("청산 1건 · 순손익")
                 expect(totals).to_contain_text("청산 거래 총비용")
@@ -118,7 +147,13 @@ def paper_reader(browser, mobile, base, files, capture):
         q("#paper-filter").select_option("NO_ORDER")
         expect(cards).to_have_count(1)
         expect(totals).not_to_contain_text("순손익")
+        check_periods(totals)
         q("#paper-filter").select_option("CLOSED")
+        check_periods(totals,rows[-1]["seq"],rows[-1]["settlement"])
+        if capture:
+            totals.locator(".paper-periods").evaluate("n=>n.scrollIntoView({block:'start'})")
+            page.screenshot(path=capture/f"paper-periods-{viewport['width']}.png")
+        print("KST paper periods verified online, TXT and offline",viewport["width"])
         expect(totals).to_contain_text("청산 1건 · 순손익")
         expect(cards).to_have_count(1)
         expect(cards).to_have_attribute("data-state","CLOSED")
@@ -293,6 +328,9 @@ def exercise(browser, mobile, folder, capture=None):
                     labels = {"NO_ORDER":"주문 없음","PENDING":"체결 대기","UNFILLED":"미체결 종료",
                               "HELD":"보유 중","EXITING":"청산 진행","CLOSED":"청산 완료"}
                     expect(outcome_cards).to_have_count(len(ids))
+                    check_periods(q("#outcome-periods"),seq,settlement)
+                    if latest:
+                        screenshot("outcome-periods",q("#outcome-periods"))
                     for i,row in enumerate(doc["items"]):
                         card = outcome_cards.nth(i)
                         expect(card).to_have_attribute("data-state",row["state"])
@@ -408,12 +446,14 @@ def exercise(browser, mobile, folder, capture=None):
                         assert session_check.value.request.post_data_json==dict(action="check_session",account=owner)
                         assert session_check.value.ok and session_check.value.json()["signed_in"] is True
                         expect(outcome_cards).to_have_count(int(state is not None))
+                        expect(q("#outcome-periods .paper-periods")).to_have_count(int(state=="CLOSED"))
                         if state:
                             expect(outcome_cards).to_have_attribute("data-state",state)
                     with page.expect_download() as download:
                         assert review("export",kind="outcome")==current
                     assert download.value.suggested_filename==f"space-bar-outcomes-v{version}.txt"
                     raw = download.value.path().read_text(encoding="utf-8")
+                    assert "주별·월별 청산 손익" in raw and raw.count(f'청산 기록 #{settlement["sync_seq"]} · ')==2
                     seq = settlement["submission"]
                     for value in (f"제출 #{version}",f"제출 #{seq}","주문 없음","청산 완료",str(settlement["net"])+" USDT"):
                         assert value in raw
@@ -641,6 +681,37 @@ def exercise(browser, mobile, folder, capture=None):
                         page.remove_listener("request",monitor)
                     return answer
 
+                def ask_memory(research, latest, question):
+                    q("#desk-tabs [value=detail]").tap()
+                    q("#desk-question").fill(question)
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="assist") as route:
+                        q("#desk-assist").tap()
+                    assert route.value.json()["suggestion"]==dict(view="BRIEF",agent="MEMORY",task="ASK")
+                    expect(q("#brief-round")).to_have_value(str(research["team"]["seq"]))
+                    expect(q("#brief-agent")).to_have_value("MEMORY")
+                    expect(q("#brief-task")).to_have_value("ASK")
+                    expect(q("#brief-question")).to_have_value(question)
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="brief") as response:
+                        q("#brief-send").tap()
+                    assert response.value.ok and response.value.headers["cache-control"]=="no-store"
+                    assert response.value.request.post_data_json["expected"]==latest["version"]
+                    saved = response.value.json()
+                    assert saved["version"]==latest["version"]+1 and not saved["orders_enabled"]
+                    assert saved["paper_only"] and all(saved[k]==latest[k] for k in
+                                                       ("owner","team","events","paper","risk","audit"))
+                    assert saved["dialogue"]["items"][:-1]==latest["dialogue"]["items"]
+                    item = saved["dialogue"]["items"][-1]
+                    assert item["question"]==question and item["round_seq"]==research["team"]["seq"]
+                    assert item["seq"]==saved["version"] and item["agent"]=="MEMORY" and item["task"]=="ASK"
+                    reply, = item["replies"]
+                    assert reply["reference"]==next(o["opinion_id"] for o in research["team"]["opinions"]
+                                                   if o["agent"]=="MEMORY")
+                    node = q(f'#brief-items details[data-seq="{item["seq"]}"] .brief-answer')
+                    expect(node).to_have_attribute("data-agent","MEMORY")
+                    return saved, reply, node
+
                 def ask_about_sale(research, settled, latest):
                     # The market data and a newer submission have moved on.
                     # The reply still has to use the original round's SELL.
@@ -649,26 +720,7 @@ def exercise(browser, mobile, folder, capture=None):
                     quantity = sum(f["quantity"] for f in sale["history"])
                     fees = sum(f["fee"] for f in sale["history"])
                     question = f'7인 제출 #{sale["submission"]} 매도 수수료'
-                    q("#desk-tabs [value=detail]").tap()
-                    q("#desk-question").fill(question)
-                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
-                                              r.request.post_data_json["action"]=="assist") as route:
-                        q("#desk-assist").tap()
-                    assert route.value.json()["suggestion"]==dict(view="BRIEF",agent="MEMORY",task="ASK")
-                    expect(q("#brief-agent")).to_have_value("MEMORY")
-                    expect(q("#brief-question")).to_have_value(question)
-                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
-                                              r.request.post_data_json["action"]=="brief") as response:
-                        q("#brief-send").tap()
-                    saved = response.value.json()
-                    assert saved["version"]==latest["version"]+1 and not saved["orders_enabled"]
-                    assert saved["paper"]==latest["paper"] and saved["risk"]==latest["risk"]
-                    item = saved["dialogue"]["items"][-1]
-                    assert item["question"]==question and item["round_seq"]==research["team"]["seq"]
-                    reply, = item["replies"]
-                    assert reply["reference"]==next(o["opinion_id"] for o in research["team"]["opinions"]
-                                                   if o["agent"]=="MEMORY")
-                    node = q(f'#brief-items details[data-seq="{item["seq"]}"] .brief-answer')
+                    saved, reply, node = ask_memory(research, latest, question)
                     for text in (f'최근 매도 #{sale["seq"]}',f'체결량 {quantity:.10g} BTC',"잔량 0 BTC",
                                  f'매도 수수료 {fees:.10g} USDT',f'전량 청산 기록 #{sale["settled_seq"]}'):
                         expect(node).to_contain_text(text)
@@ -681,6 +733,42 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(node).to_contain_text(reply["answer"].removesuffix("의견 ID "+reply["reference"]).strip())
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY sell fees, remaining quantity, original round and reload OK",flush=True)
+                    return saved
+
+                def ask_about_period(research, settlement, latest):
+                    saved, reply, node = ask_memory(research, latest, "이번 달 손실 원인을 분석해줘.")
+                    # Use the verified paper settlement, never the later six-bar price result.
+                    kst = timezone(timedelta(hours=9))
+                    cutoff = datetime.fromtimestamp(research["team"]["close_ms"]/1000, kst)
+                    closed = datetime.fromtimestamp(settlement["closed_ms"]/1000, kst)
+                    assert closed < cutoff and closed.date().replace(day=1)==cutoff.date().replace(day=1)
+                    loss = settlement["net"]<0
+                    for text in (f"이번 달 · {cutoff:%Y-%m-%d %H:%M} KST 마감 전 기록 기준",
+                                 f"{cutoff:%Y-%m}-01부터 {cutoff:%Y-%m-%d %H:%M} KST 전까지 청산 기준",
+                                 f"개인 모의 전량 청산 1건 중 손실 {int(loss)}건",
+                                 f'비용 전 {settlement["gross"]:+.9g} USDT',
+                                 f'실현 순손익 {settlement["net"]:+.9g} USDT',
+                                 f'수수료 {settlement["fees"]:.9g} · 스프레드 {settlement["spread"]:.9g}',
+                                 f'슬리피지 {settlement["slippage"]:.9g} USDT',
+                                 "최대 손실은" if loss else "최근 청산은",
+                                 f'7인 제출 #{settlement["submission"]} · 청산 기록 #{settlement["sync_seq"]}',
+                                 f"({closed:%Y-%m-%d %H:%M} KST)", "미체결·보유·부분 매도는 제외합니다."):
+                        assert text in reply["answer"]
+                        expect(node).to_contain_text(text)
+                    expect(node).to_contain_text(reply["reference"][:12])
+                    expect(node).not_to_contain_text(saved["owner"])
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    assert f'{settlement["net"]:+.9g} USDT' in node.locator(".answer-citation").all_text_contents()
+                    screenshot("memory-period",node)
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="view") as restored:
+                        reopen()
+                    snapshot = restored.value.json()
+                    assert all(snapshot[k]==saved[k] for k in ("version","dialogue","paper","team","risk","audit"))
+                    q("#brief-open").tap()
+                    expect(node).to_contain_text(reply["answer"].removesuffix("의견 ID "+reply["reference"]).strip())
+                    print("WebKit 320" if mobile else "Chromium 1320",
+                          "MEMORY monthly KST settlement, costs, citations and reload PASS", flush=True)
 
                 def review_entry(research, reference):
                     reviewed = request("review",full=True)
@@ -1031,7 +1119,8 @@ def exercise(browser, mobile, folder, capture=None):
                     q("#desk-tabs [value=team]").tap()
                     q("#team-audit > summary").tap()
                     check_comparison(latest,row)
-                    ask_about_sale(research,settled,latest)
+                    after_sale = ask_about_sale(research,settled,latest)
+                    ask_about_period(research,row,after_sale)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)
@@ -1047,6 +1136,7 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#outcome-items")).to_be_empty()
                 expect(q("#outcome-status")).to_be_empty()
                 expect(q("#outcome-summary")).to_be_empty()
+                expect(q("#outcome-periods")).to_be_empty()
                 expect(q("#outcome-export")).to_be_hidden()
                 expect(q("#outcome-library")).to_be_hidden()
                 expect(q("#outcome-refresh")).to_be_hidden()

@@ -11,6 +11,10 @@ function sample(count,cancelled=false) {
   const audit={...flags,total:count,scored:0,pending:count,used_for_book:false,items:[],
     statistics:{agents:[],windows:0,overlaps:0}}
   const orders=[],items=[],settlements=[],closed=[]
+  // V145 impacts on 100 and 101 reference prices.
+  const buyPrice=100*1.0004, sellPrice=101*.9996
+  const fees=(buyPrice+sellPrice)*.00055, net=sellPrice-buyPrice-fees
+  const spread=.0201, slippage=.0603
   for (let n=count-1;n>=0;n--) {
     const seq=n*events+1, signal_ms=base+n*8*step, opened_ms=signal_ms+2*step, closed_ms=opened_ms+2*step
     const start_ms=signal_ms+step, end_ms=start_ms+6*step
@@ -30,17 +34,18 @@ function sample(count,cancelled=false) {
     const fill=(id,side,at_ms,price)=>({...signal,seq:id,side,status:'FILLED',quantity:1,remaining:0,
       settled_seq:seq+4,limit:null,exit_reason:side==='SELL'?reason:null,
       created_ms:at_ms-2*step+2,first_close_ms:at_ms,expires_ms:at_ms+2*step,
-      history:[{seq:id,side,status:'FILLED',at_ms,reason:'MARKET',quantity:1,price,fee:.5}]})
-    orders.push(fill(seq+3,'SELL',closed_ms,101),fill(seq+1,'BUY',opened_ms,100))
+      history:[{seq:id,side,status:'FILLED',at_ms,reason:'MARKET',quantity:1,price,fee:price*.00055}]})
+    orders.push(fill(seq+3,'SELL',closed_ms,sellPrice),fill(seq+1,'BUY',opened_ms,buyPrice))
     items.push({seq,state:'CLOSED',buy_seq:seq+1,sell_seqs:[seq+3],settlement_seq:seq+4,
-      bought:1,sold:1,held:0,fees:1})
-    const round={submission:seq,signal_ms,opened_ms,closed_ms,reason,gross:2,net:0,fees:1,spread:.25,slippage:.75}
+      bought:1,sold:1,held:0,fees})
+    const round={submission:seq,signal_ms,opened_ms,closed_ms,reason,gross:1,net,fees,spread,slippage}
     closed.push(round)
     settlements.push({...round,...signal,sync_seq:seq+4,created_ms:closed_ms+1})
   }
+  const realized=net*closed.length, cash=10000+realized
   const paper={...flags,closed:closed.slice(0,30),history:orders.slice(0,30).flatMap(r=>r.history),
-    quantity:0,average_entry:0,fees:closed.length,spread:.25*closed.length,slippage:.75*closed.length,realized:0,unrealized:0,
-    cash:10000,equity:10000,day_open:10000,peak:10000,close_ms:closed[0]?.closed_ms??orders[0].signal_ms,price:101,
+    quantity:0,average_entry:0,fees:fees*closed.length,spread:spread*closed.length,slippage:slippage*closed.length,realized,unrealized:0,
+    cash,equity:cash,day_open:10000,peak:cash,close_ms:closed[0]?.closed_ms??orders[0].signal_ms,price:101,
     daily_stopped:false,drawdown_halted:false,pending:null,proposal:null}
   const doc={source:'BYBIT',symbol:'BTCUSDT',asof_ms,items:structuredClone(cancelled?orders:settlements)}
   return {
@@ -91,6 +96,7 @@ for (const change of [
   (_,r)=>r.version++,(_,r)=>r.owner='another',(_,r)=>r.outcomes.asof_ms-=2,
   (_,r)=>r.outcomes.asof_ms=older.journal.session_expires*1000,
   (_,r)=>r.outcomes.orders.pop(),
+  (items,r)=>{for (const a of [items,r.outcomes.settlements]) { a.at(-1).gross+=10; a.at(-1).spread+=10 }},
   (items,r)=>{alter(items);alter(r.outcomes.settlements)}
 ]) assert.deepEqual(await check(older,change),{ok:false,calls:1},change.toString())
 for (const status of [401,403,409,500])

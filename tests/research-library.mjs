@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 const source=readFileSync(new URL('../web/analysis/library.js',import.meta.url),'utf8')
-const {libraryRoles,libraryAt,readLibrary,encodeLibrary,encodeMemoryReference,readMemoryReference,memoryBefore}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
+const {paperPeriods,paperPeriodText,libraryRoles,libraryAt,readLibrary,encodeLibrary,encodeMemoryReference,readMemoryReference,memoryBefore}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
 const t=1800000000000, step=300000
 const opening=60100.7, closing=60890.1
 const review={seq:2,initial_seq:1,finish_seq:3,created_ms:t+10,finished_ms:t+20,close_ms:t,
@@ -299,3 +299,26 @@ await import('./paper-library.mjs')
   console.log('Screening: earlier cancelled BUY, 15-person veto, older READY, invalid references and checksummed mutations OK')
 }
 await import('./analysis_trade_history.mjs')
+
+{
+  // Synthetic terminal fills. All were written to the journal in March.
+  const item=(seq,date,gross,net)=>({seq,state:'CLOSED',settlement:{sync_seq:seq+20,
+    closed_ms:Date.parse(date+'+09:00'),created_ms:Date.parse('2024-03-31T16:00:00Z'),
+    gross,net,fees:(gross-net)/2,slippage:(gross-net)/4,spread:(gross-net)/4}})
+  const rows=[item(8,'2024-03-04T00:00:00',4,3),item(5,'2024-03-03T23:59:59',-1e-10,-1),
+    item(3,'2024-03-01T00:00:00',-.25,-1),item(1,'2024-02-29T23:59:59',.5,-.5),
+    {seq:9,state:'EXITING',settlement:null}]
+  const original=structuredClone(rows)
+  const groups=paperPeriods(rows)
+  assert.deepEqual(groups.map(x=>[x.kind,x.start,x.count,x.net,x.priceLosses,x.costLosses,x.cited.seq]),[
+    ['month','2024-03',3,1,1,1,3],['month','2024-02',1,-.5,0,1,1],
+    ['week','2024-03-04',1,3,0,0,8],['week','2024-02-26',3,-2.5,1,2,3]])
+  assert.deepEqual(groups,paperPeriods(rows.slice().reverse()))
+  for (const g of groups) assert.ok(Math.abs(g.net-(g.gross-g.fees-g.spread-g.slippage))<1e-12)
+  const text=paperPeriodText(rows).join('\n')
+  assert.ok(text.includes('최대 손실 · 제출 #3 · 청산 기록 #23 · 2024-03-01 00:00 KST'))
+  assert.ok(text.includes('최근 청산 · 제출 #8 · 청산 기록 #28 · 2024-03-04 00:00 KST'))
+  assert.deepEqual(paperPeriodText(rows.slice(-1)),[])
+  assert.deepEqual(rows,original)
+  console.log('KST paper periods: leap day, final fill, Monday, costs, citations and filters OK')
+}

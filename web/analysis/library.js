@@ -447,6 +447,24 @@ function checkPaperWindow(r,asof,windows,record) {
   if (!first) windows.set(s.start_ms,r)
 }
 
+// BTC paper V1 uses the fixed V145 policy from analysis_paper_book._COSTS.
+// Reconstruct reference notionals from impacted fills. A matching net alone
+// cannot detect a gross loss shifted into the spread by a rewritten file.
+export function validPaperCosts(orders,settlement) {
+  const halfSpread=1/10000, slippage=3/10000, fee=5.5/10000
+  let turnover=0
+  for (const order of orders) {
+    const impact=(order.side==='BUY'?1:-1)*(halfSpread+slippage)
+    for (const fill of order.history) {
+      const notional=fill.quantity*fill.price
+      if (!near(fill.fee,notional*fee)) return false
+      turnover+=notional/(1+impact)
+    }
+  }
+  return !settlement || (near(settlement.spread,turnover*halfSpread) &&
+    near(settlement.slippage,turnover*slippage))
+}
+
 // Replay buys, partial fills and exits in journal order. Never represent an
 // unfinished position by a zero-valued settlement.
 function checkPaperCycle(r,asof,previous,record) {
@@ -477,6 +495,7 @@ function checkPaperCycle(r,asof,previous,record) {
     seq=o.seq
     at=o.history.at(-1)?.at_ms??o.created_ms
   }
+  if (!validPaperCosts(orders,t)) throw Error()
   const held=t?0:bought-sold
   const state=!buy?'NO_ORDER':!bought?(activeOrder(buy)?'PENDING':'UNFILLED'):
     t?'CLOSED':sales.length && activeOrder(last)?'EXITING':'HELD'
@@ -628,4 +647,92 @@ export function screeningText(row) {
   const limit=block?' · 같은 마감 봉의 진입 제한 · '+
     (block.reason==='USED'?'선행 매수':'SHIELD 거부 기록')+' #'+block.seq:''
   return screenReasons[reason]+detail+limit
+}
+
+// Both callers have reconciled the final sell fill with its submission.
+// A delayed journal write can fall in a different week or month.
+const periodNote='검색한 모든 쪽의 전량 청산만 집계합니다. 마지막 매도 체결일 기준이며 한국 시간으로 월요일에 한 주가 시작됩니다. 주간과 월간은 같은 거래를 포함합니다.'
+const paperDate=ms=>new Date(ms+9*3600000)
+const paperDay=date=>date.toISOString().slice(0,10)
+export function paperPeriods(rows) {
+  const buckets=new Map()
+  for (const row of rows) {
+    if (row.state!=='CLOSED' || !row.settlement) continue
+    const date=paperDate(row.settlement.closed_ms)
+    const month=paperDay(date).slice(0,7)
+    date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7)
+    for (const key of [month,paperDay(date)]) {
+      if (!buckets.has(key)) buckets.set(key,[])
+      buckets.get(key).push(row)
+    }
+  }
+  return [...buckets.keys()].sort((a,b)=>a.length-b.length || b.localeCompare(a)).map(start=>{
+    const group=buckets.get(start)
+    const losses=group.filter(r=>r.settlement.net<0)
+    const priceLosses=losses.filter(({settlement:t})=>t.gross<0 && !(Math.abs(t.gross)<=1e-8 && t.net< -1e-8))
+    const cited=losses.length?losses.sort(({settlement:a},{settlement:b})=>a.net-b.net || a.sync_seq-b.sync_seq)[0]:
+      group.sort(({settlement:a},{settlement:b})=>b.closed_ms-a.closed_ms || b.sync_seq-a.sync_seq)[0]
+    const result={start,kind:start.length===7?'month':'week',count:group.length,losses:losses.length,
+      priceLosses:priceLosses.length,costLosses:losses.length-priceLosses.length,cited}
+    for (const key of ['gross','net','fees','spread','slippage']) {
+      // Sum mixed signs without dropping small results between large ones.
+      let sum=0, correction=0
+      for (const {settlement} of group) {
+        const x=settlement[key], next=sum+x
+        correction+=Math.abs(sum)>=Math.abs(x)?(sum-next)+x:(x-next)+sum
+        sum=next
+      }
+      result[key]=sum+correction
+      if (!Number.isFinite(result[key])) throw Error()
+    }
+    return result
+  })
+}
+
+const periodValue=x=>x.toLocaleString('ko-KR',{maximumSignificantDigits:9})
+const signedPeriod=x=>(x>0?'+':'')+periodValue(x)+' USDT'
+function periodLines(r) {
+  const t=r.cited.settlement
+  const date=paperDate(t.closed_ms).toISOString().slice(0,16).replace('T',' ')
+  return [
+    (r.kind==='month'?'월간 ':'주간 ')+r.start+(r.kind==='week'?' 시작':'')+' · '+r.count+'건 · 순손익 '+signedPeriod(r.net),
+    '비용 전 '+signedPeriod(r.gross)+' · 수수료 '+periodValue(r.fees)+' · 스프레드 '+periodValue(r.spread)+' · 슬리피지 '+periodValue(r.slippage)+' USDT',
+    '손실 '+r.losses+'건 · 비용 전부터 손실 '+r.priceLosses+'건 · 비용 반영 후 손실 전환 '+r.costLosses+'건',
+    (r.losses?'최대 손실':'최근 청산')+' · 제출 #'+r.cited.seq+' · 청산 기록 #'+t.sync_seq+' · '+date+' KST · '+signedPeriod(t.net)
+  ]
+}
+export function paperPeriodText(rows) {
+  const groups=paperPeriods(rows)
+  return groups.length?['','주별·월별 청산 손익',periodNote,...groups.flatMap(periodLines)]:[]
+}
+export function renderPaperPeriods(parent,rows) {
+  const groups=paperPeriods(rows)
+  if (!groups.length) return
+  function add(node,tag,text) {
+    const item=document.createElement(tag)
+    if (text) item.textContent=text
+    node.append(item)
+    return item
+  }
+  // Keep each decimal intact, including WebKit's Korean line breaks.
+  function amountLine(node,line) {
+    let offset=0
+    for (const match of line.matchAll(/[+-]?[\d,]+(?:\.\d+)? USDT|[+-]?[\d,]+\.\d+/g)) {
+      node.append(line.slice(offset,match.index))
+      add(node,'span',match[0]).className='period-value'
+      offset=match.index+match[0].length
+    }
+    node.append(line.slice(offset))
+  }
+  const panel=add(parent,'details')
+  panel.className='paper-periods'
+  add(panel,'summary','주별·월별 청산 손익 · KST')
+  add(panel,'p',periodNote)
+  for (const group of groups) {
+    const card=add(panel,'details')
+    card.dataset.period=group.kind
+    const [title,...lines]=periodLines(group)
+    amountLine(add(add(card,'summary'),'span'),title)
+    for (const line of lines) amountLine(add(card,'p'),line)
+  }
 }

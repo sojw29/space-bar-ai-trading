@@ -11,19 +11,20 @@ const signal={source:'BYBIT',decision:'LONG',close_ms:t,published_ms:t+1,status:
   audit_seq:9,recorded_ms:asof,owner:'private'}
 const noOrder={seq:1,state:'NO_ORDER',signal,orders:[],settlement:null,bought:0,sold:0,held:0,
   fees:0,duplicate:null,question:'private'}
-const fill=(seq,side,at_ms,price)=>({seq,side,at_ms,price,quantity:1,fee:.5,status:'FILLED',reason:'MARKET'})
+const fill=(seq,side,at_ms,price)=>({seq,side,at_ms,price,quantity:1,fee:price*.00055,status:'FILLED',reason:'MARKET'})
 const order=(h,exit_reason)=>({seq:h.seq,side:h.side,exit_reason,status:'FILLED',quantity:1,remaining:0,
   limit:null,first_close_ms:h.at_ms,expires_ms:h.at_ms+2*step,created_ms:h.at_ms-2*step+2,
   history:[h],request_id:'private'})
-const orders=[order(fill(3,'BUY',t+2*step,100),null),order(fill(5,'SELL',t+4*step,99),'STOP')]
+const orders=[order(fill(3,'BUY',t+2*step,100.04),null),order(fill(5,'SELL',t+4*step,98.9604),'STOP')]
+const fees=(100.04+98.9604)*.00055
 const settlement={sync_seq:6,created_ms:t+4*step+1,opened_ms:t+2*step,closed_ms:t+4*step,reason:'STOP',
-  gross:-.5,net:-2,fees:1,spread:.25,slippage:.25}
-const closed={...noOrder,seq:2,state:'CLOSED',bought:1,sold:1,fees:1,orders,settlement,duplicate:1}
+  gross:-1,net:-1-.0796-fees,fees,spread:.0199,slippage:.0597}
+const closed={...noOrder,seq:2,state:'CLOSED',bought:1,sold:1,fees,orders,settlement,duplicate:1}
 const raw=await encode([closed,noOrder],asof,9)
 const blob=new Blob([raw])
 assert(!raw.includes('private'))
 const doc=await read(blob)
-assert.equal(doc.items[0].settlement.net,-2)
+assert.equal(doc.items[0].settlement.net,settlement.net)
 assert.equal(doc.items[0].duplicate,1)
 assert.equal(doc.items[1].settlement,null)
 await assert.rejects(readSubmissionLibrary(blob))
@@ -43,6 +44,11 @@ const changes=[
   r=>r.settlement.opened_ms++,r=>r.settlement.closed_ms++,r=>r.settlement.created_ms=asof+1,
   r=>r.settlement.sync_seq=5,r=>r.settlement.reason='TAKE',r=>r.settlement.slippage=-1,
   r=>r.settlement.spread++,r=>{r.settlement.net--;r.settlement.gross--},
+  // Rewriting the checksum and both sides of the same net equation
+  // must not change a price loss to a cost-only loss.
+  r=>{r.settlement.gross+=10;r.settlement.spread+=10},
+  r=>{r.settlement.slippage+=.01;r.settlement.spread-=.01},
+  r=>{r.orders[1].history[0].fee+=.01;r.fees+=.01;r.settlement.fees+=.01;r.settlement.net-=.01},
   r=>r.orders[0].history[0].key='private',r=>r.signal.uid='private'
 ]
 for (const change of changes) {
@@ -99,3 +105,35 @@ const ready={reason:'READY',reasons:[]}
 await assert.rejects(encode([{...closed,screening:ready},noOrder],asof,9))
 await assert.rejects(encode([{...ungraded,signal:{...ungraded.signal,decision:'WAIT'},screening:ready}],t+1,1))
 console.log('Paper library: optional submission-time checks, veto reasons, no retroactive attribution OK')
+
+{
+  const {paperPeriods,paperPeriodText}=await import('../web/analysis/library.js')
+  // Sunday 23:55 KST final fill, Monday 00:00 journal sync, 00:10 price window end.
+  // The second of two identical signals owns the trade, not the first ballot.
+  const monday=Date.parse('2024-04-01T00:00:00+09:00'), close=monday-5*step, end=close+7*step
+  const opened=close+2*step, sold=close+4*step
+  const cycle=structuredClone(closed)
+  const shift=close-cycle.signal.close_ms
+  for (const order of cycle.orders) {
+    for (const key of ['created_ms','first_close_ms','expires_ms']) order[key]+=shift
+    for (const fill of order.history) fill.at_ms+=shift
+  }
+  Object.assign(cycle.settlement,{opened_ms:opened,closed_ms:sold,created_ms:monday+1})
+  let baseline
+  for (const [status,at] of [['PENDING',end-1],['READY',end],['SCORED',end+1]]) {
+    const graded=status==='SCORED'
+    const quote={...(graded?signal:ungraded.signal),status,close_ms:close,published_ms:close+1,
+      start_ms:close+step,end_ms:end,recorded_ms:graded?at:null}
+    const rows=[{...cycle,signal:quote,duplicate:graded?1:null},{...noOrder,signal:{...quote,published_ms:close}}]
+    const saved=await read(new Blob([await encode(rows,at,graded?9:6)]))
+    assert.equal(saved.items[0].signal.status,status)
+    assert.equal(saved.items[0].duplicate,graded?1:null)
+    assert.deepEqual(paperPeriods(saved.items).map(g=>[g.kind,g.start,g.count,g.net,g.cited.seq]),[
+      ['month','2024-03',1,cycle.settlement.net,2],['week','2024-03-25',1,cycle.settlement.net,2]])
+    const text=paperPeriodText(saved.items)
+    baseline??=text
+    assert.deepEqual(text,baseline)
+    assert.ok(text.some(line=>line.includes('제출 #2 · 청산 기록 #6 · 2024-03-31 23:55 KST')))
+  }
+  console.log('KST final fill: same March settlement across PENDING, READY and SCORED in April OK')
+}

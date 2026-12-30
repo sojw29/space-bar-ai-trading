@@ -1284,7 +1284,10 @@ function answerText(parent,reply) {
       paragraph.append(body.slice(offset))
     }
   }
-  if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
+  if (reply.agent==='MEMORY' && body.includes('KST 전까지 청산 기준.')) {
+    groupAnswer(/ (?=개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
+      /(?:7인 제출|청산 기록) #\d+|\d{4}-\d\d-\d\d(?: \d\d:\d\d KST)?|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
+  } else if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
     groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|(?:잔여|보유량) [\d.])/,
       /(?:7인 제출|매수|전량 청산 기록) #\d+|\d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
   } else if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
