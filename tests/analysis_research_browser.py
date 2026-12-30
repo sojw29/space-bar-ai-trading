@@ -545,6 +545,21 @@ def exercise(browser, base, samples, mobile, capture):
     q("#team-agent").select_option("CHART")
     question="추세 판단의 반대 근거는?"
     q("#team-question").fill(question)
+    verify=dict(action="brief",owner=reviewed["owner"],expected=reviewed["version"],request_id=os.urandom(16).hex(),
+                agent="CHART",task="VERIFY",round_seq=reviewed["team"]["seq"],reply_seq=0,question="다시 계산해 줘")
+    handle=Scheduler.handle
+    delayed,release=Event(),Event()
+
+    def slow_watch(self,cookie,body):
+        result=handle(self,cookie,body)
+        if (body["action"]=="watch" and result.get("activity",{}).get("action")=="verify"
+                and result.get("answering")==["CHART"]):
+            # Deliver one real snapshot late, then withhold the next poll.
+            first=not delayed.is_set()
+            delayed.set()
+            release.wait(1 if first else 12)
+        return result
+
     def during_consult():
         expect(q("#desk-state")).to_have_text("답변 요청 중")
         expect(q("#risk-stop")).to_be_enabled()
@@ -558,8 +573,42 @@ def exercise(browser, base, samples, mobile, capture):
             expect(q("#research-answering")).to_contain_text("1명")
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
         screenshot("answering","#research-floor" if mobile else "#research-graphics")
+        # Observe DOM commits rather than racing two real-time assertions.
+        # If work gets a fresh 2.5 s on arrival, the answering marker will
+        # disappear a full second before the stale recalculation clears.
+        result=page.evaluate("""body=>new Promise(resolve=>{
+            const work=document.querySelector('#team-work'), answer=document.querySelector('#team-answering')
+            const seat=document.querySelector('#floor-agents [data-agent=CHART]')
+            let together=false
+            const observer=new MutationObserver(()=>{
+                if (!work.hidden && !answer.hidden) {
+                    together=seat.dataset.work==='RUNNING' && seat.dataset.answering==='true'
+                } else if (together) {
+                    done(work.hidden && answer.hidden && !seat.dataset.work && !seat.dataset.answering &&
+                         !document.querySelector('#research-work,#research-answering'))
+                }
+            })
+            const done=ok=>{clearTimeout(timer);observer.disconnect();resolve(ok)}
+            const timer=setTimeout(()=>done(false),10000)
+            for (const node of [work,answer]) observer.observe(node,{attributeFilter:['hidden']})
+            fetch('/api/desk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        })""",verify)
+        assert delayed.is_set() and result, "Both indications must expire in one UI update"
+        expect(q("#floor-index")).to_have_value(selected)
+        assert q("#floor-turn").inner_text()==prior
+        expect(q("#risk-stop")).to_be_enabled()
 
-    asked=command("#team-ask button","consult","REVIEWED",during_consult)
+    # Only the consultation may commit. Keep the second client's calculation
+    # gated until the journal version changes, then verify the conflict.
+    try:
+        with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                  r.request.post_data_json.get("task")=="VERIFY",timeout=32000) as stale:
+            with patch.object(Scheduler,"handle",new=slow_watch), hold_workers():
+                asked=command("#team-ask button","consult","REVIEWED",during_consult)
+    finally:
+        release.set()
+    assert stale.value.status==409 and asked["version"]==reviewed["version"]+1
+    print(width,"delayed VERIFY + CONSULT watch expires together without changing replay OK",flush=True)
     expect(q("#team-answering")).to_be_empty()
     expect(q("#floor-agents [data-answering], #research-answering")).to_have_count(0)
     print(width,"consultation recipients, live desk, unchanged floor and stop available OK",flush=True)

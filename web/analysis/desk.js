@@ -3833,7 +3833,7 @@ export function createDesk({time,decision,refresh}) {
   // Only a verified view can change the saved meeting. A live calculation,
   // saved task or review supplies worker states, never a provisional vote.
   const work=$('team-work'), workRoles=$('work-roles')
-  let workExpiry=null, workHeading=''
+  let hintExpiry=null, workHeading=''
   // Keep the last submitted phase on the recording. The header follows
   // fresh work on this desk, without changing action permissions or errors.
   function setWorkHeading(value) {
@@ -3842,7 +3842,6 @@ export function createDesk({time,decision,refresh}) {
     if (dialog.open && data) text('state',displayState(true)[0])
   }
   function showWork(info) {
-    clearTimeout(workExpiry)
     if (!info) {
       setWorkHeading('')
       if (!work.hidden) {
@@ -3884,19 +3883,15 @@ export function createDesk({time,decision,refresh}) {
     const counts=state.counts.split(' · ').map(item=>item.replaceAll(' ','\u00a0')).join(' · ')
     if ($('work-progress').textContent!==counts) $('work-progress').textContent=counts
     work.hidden=false
-    // A suspended or lost request must not leave a stale "running" status.
-    workExpiry=setTimeout(()=>showWork(null),2500)
     if (journal.team) room.activity(info)
     else drawRoom(info)
     if (first && op?.observing && !study()) work.scrollIntoView({block:'nearest'})
   }
   const sync=$('team-sync'), syncStatus=$('team-sync-status'), syncCheck=$('team-sync-check')
   const answering=$('team-answering')
-  let answerExpiry=null
   // Replies can overlap a calculation or target a different saved round.
   // Don't label a question as a vote, a new opinion or a recorded speech.
-  function showAnswering(names,remaining) {
-    clearTimeout(answerExpiry)
+  function showAnswering(names) {
     if (names===undefined) {
       if (!answering.hidden) {
         answering.hidden=true
@@ -3911,7 +3906,14 @@ export function createDesk({time,decision,refresh}) {
     if (answering.textContent!==label) answering.textContent=label
     answering.hidden=false
     room.answering(names)
-    answerExpiry=setTimeout(()=>showAnswering(),remaining)
+  }
+  function showHints(info,names,remaining) {
+    // Both signals came from the same watch. Transit time counts against
+    // their shared lifetime, even when the next poll never returns.
+    clearTimeout(hintExpiry)
+    hintExpiry=info || names?setTimeout(()=>showHints(),remaining):null
+    showWork(info)
+    showAnswering(names)
   }
   function watchable() {
     return !op || !!op.observing || !!op.reply
@@ -3921,7 +3923,7 @@ export function createDesk({time,decision,refresh}) {
     return dialog.open && !document.hidden && tab==='team' && journal && data?.sandbox && !access
   }
   function cancelSync() {
-    showAnswering()
+    showHints()
     clearTimeout(syncTimer)
     syncTimer=null
     syncTask?.abort()
@@ -3929,7 +3931,6 @@ export function createDesk({time,decision,refresh}) {
   }
   function resetSync() {
     cancelSync()
-    showWork(null)
     sync.hidden=true
     syncJournal=syncOperation=null
     syncStatus.textContent=''
@@ -3945,7 +3946,6 @@ export function createDesk({time,decision,refresh}) {
     sync.hidden=false
     if (syncJournal!==journal || syncOperation!==op) {
       cancelSync()
-      showWork(null)
       syncJournal=journal
       syncOperation=op
       syncDelay=op && watchable()?180:5000
@@ -3998,8 +3998,7 @@ export function createDesk({time,decision,refresh}) {
       const remaining=2500-(performance.now()-started)
       const fresh=head.version===current.version && remaining>0
       const info=matchesRequest && fresh?head.activity:null
-      showWork(info)
-      showAnswering(fresh?head.answering:undefined,remaining)
+      showHints(info,fresh?head.answering:undefined,remaining)
       syncDelay=operation || info || !answering.hidden?500:5000
       // A simultaneous watch cannot supersede, retry or complete a write.
       if (operation) return
@@ -4019,8 +4018,7 @@ export function createDesk({time,decision,refresh}) {
     } catch (error) {
       if (!active()) return
       if (error.message==='403') return close()
-      showWork(null)
-      showAnswering()
+      showHints()
       syncDelay=Math.min(30000,Math.max(1000,syncDelay*2))
       syncLabel('기록 확인 실패 · 이전 기록 표시 중 · '+syncDelay/1000+'초 후 재시도',true)
     } finally {
