@@ -405,3 +405,7 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 `work/research-organization`의 `a9dffcd`에서 평가가 남은 검토 #2와 #5가 기억 한도로 제외되자 담당자 조회도 실패했다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) 누적 코드 `495ca40`는 당시 열람 가능했던 원본과 해당 회의의 평가가 일치할 때만 복구한다. #1081 의존 관계를 유지한다. [조회 방법](MOBILE_QA.md)과 [재현한 오답 및 시험](PERFORMANCE_REPORT.md)을 기록했다.
 
 14/20 유지. 다음은 작업공간 보존 기한과 한도 밖에서 근거를 보존하는 범위의 검증이다. 비용 0원, 실거래·외부 배포·main 병합 없음.
+
+### 2026-12-30 · PHASE 8·11·13 · 당시 회의에서 MEMORY 질문 준비
+
+`work/research-organization`의 `7de52c7`에서는 보관함 원본과 평가를 대조하는 서버를 직접 대화에서만 사용할 수 있었다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `32a59a0`을 누적했다. 평가만 남은 회의도 [연구 탭에서 질문을 준비](MOBILE_QA.md)할 수 있다. 번호를 직접 입력하는 기능은 유지한다. 추가 비용, 실거래, 외부 배포 및 main 병합은 없다. 출시 조건 14/20을 유지한다.
