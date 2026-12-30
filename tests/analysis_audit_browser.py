@@ -15,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from agents import analysis_audit, analysis_committee_archive, analysis_trade_review
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents import analysis_desk_store
 from agents.analysis_desk_store import DeskStore
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import completed_bars
@@ -287,7 +288,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             result = reply.value
             assert result.ok and result.headers["cache-control"] == "no-store"
             owner, version = current["owner"], current["version"]
-            assert result.request.post_data_json == dict(action="audit_history", owner=owner, expected=version)
+            assert result.request.post_data_json == dict(action="audit_history", owner=owner, expected=version, calls=True)
             body = result.json()
             assert body["owner"] == owner and body["version"] == version
             assert body["paper_only"] and not body["orders_enabled"]
@@ -341,6 +342,30 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             all_records = read_history(current, history_button)
             assert all_records == expected
             assert len({e["seq"] for e in all_records["items"]}) == 36
+            calls = q("#history-calls")
+            expect(calls).to_contain_text("7인 소집 31건 · 제출 31건 · 미제출 0건")
+            calls.locator("summary").tap()
+            calls.locator("select").select_option(index=30)
+            first_submit = all_records["items"][-1]["seq"]
+            expect(calls.locator("button")).to_contain_text(f"제출 #{first_submit} 보기")
+            calls.locator("button").tap()
+            expect(history_status).to_contain_text("2 / 2")
+            expect(q(f'#history-items details[open][data-seq="{first_submit}"]')).to_be_visible()
+            coverage = analysis_desk_store.meeting_coverage
+
+            def broken_link(events, now):
+                trace = coverage(events, now)
+                trace[-1]["submit_seq"] = trace[-2]["submit_seq"]
+                return trace
+
+            with patch.object(analysis_desk_store, "meeting_coverage", side_effect=broken_link):
+                history_button.tap()
+                expect(history_status).to_contain_text("조회 실패")
+                expect(calls).to_be_empty()
+                expect(history_export).to_be_hidden()
+            assert read_history(current, history_button) == expected
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "7-seat open, oldest call jump and broken submission link blocked OK", flush=True)
             expect(history_status).to_contain_text("전체 36건")
             expect(history_status).to_contain_text("1 / 2")
             expect(history_items).to_have_count(30)
@@ -1549,8 +1574,14 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             q("#team-audit > summary").tap()
             assert not read_history(opened, history_button)["items"]
             expect(history_status).to_contain_text("감사 기록이 없습니다")
+            expect(q("#history-calls > summary")).to_contain_text("7인 소집 1건 · 제출 0건 · 미제출 1건")
+            q("#history-calls > summary").tap()
+            expect(q("#history-calls div")).to_contain_text("미제출 · 진행 중")
+            expect(q("#history-calls div")).to_contain_text("평가와 모의 주문 대상에서 제외")
+            expect(q("#history-calls button")).to_have_count(0)
             expect(history_export).to_be_hidden()
             q("#desk-tabs [value=meeting]").tap()
+            expect(q("#history-calls")).to_be_empty()
             initial = command("submit")
             assert initial["team"] is None and initial["audit"]["pending"] == 1
             team.tap()

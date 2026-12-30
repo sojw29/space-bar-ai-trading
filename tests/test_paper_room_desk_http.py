@@ -15,6 +15,7 @@ from unittest.mock import patch
 from agents.analysis_accounts import Accounts, SESSION_TTL
 from agents import analysis_audit as audit
 from agents import analysis_committee_archive as committees
+from agents import analysis_desk_store as desk
 from agents import analysis_trade_review as trades
 from agents.analysis_app import SAFETY, WorkspaceServer, handler, market_view
 from agents.analysis_desk_evidence import NAMES
@@ -195,6 +196,37 @@ class DeskHTTPTests(unittest.TestCase):
 
     def test_order_review_cannot_request_another_owner_or_supply_fills(self):
         self.check_report_access("order_review", "order_review", "ORDER_REVIEW_INVALID")
+
+    def test_call_history_is_optional_owned_read_only_and_rechecked_after_projection(self):
+        self.status, self.source = "CURRENT", "BYBIT"
+        opened, _ = self.request(200, dict(action="convene", owner=self.owner, expected=0, agent="ALL",
+                                          request_id="a"*32, source="BYBIT", close_ms=self.market["close_ms"]))
+        request = dict(action="audit_history", owner=self.owner, expected=1)
+        body = dict(request, calls=True)
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        for fields in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://invalid.example"},
+                       {"Sec-Fetch-Site": "cross-site"}):
+            self.request(403, body, headers=fields)
+        self.request(409, dict(body, expected=0))
+        self.request(400, dict(body, calls=1))
+        self.request(400, dict(body, action="archive"))
+        self.request(400, dict(body, request_id="b"*32))
+        with patch.object(self, "report", side_effect=AssertionError):
+            baseline = self.request(200, request)[0]
+            self.assertNotIn("calls", baseline)
+            event = opened["events"][0]
+            self.assertEqual(self.request(200, body)[0], dict(baseline, calls=[
+                dict(seq=1, created_ms=event["created_ms"], source="BYBIT", close_ms=self.market["close_ms"],
+                     state="OPEN", initial=event["data"]["rows"]["COMMANDER"]["decision"],
+                     submit_seq=None, runs=0, questions=0)]))
+        original = desk.meeting_coverage
+
+        def expire(events, stamp):
+            self.now += SESSION_TTL
+            return original(events, stamp)
+
+        with patch.object(desk, "meeting_coverage", side_effect=expire):
+            self.request(403, body)
 
     def test_audit_history_is_a_read_only_owner_snapshot_without_raw_questions(self):
         self.check_report_access("audit_history", "audit_history", "AUDIT_MISMATCH", audit)

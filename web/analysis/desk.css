@@ -337,7 +337,12 @@
 #team-audit #audit-breakdown{border-top:0;margin-bottom:6px}
 #audit-items{margin:6px 0}
 #history-panel{word-break:keep-all;font-variant-numeric:tabular-nums}
-#history-status small{display:block}
+#history-status small,#history-calls :is(b,span,small){display:block}
+#history-calls{margin:10px 0;padding:8px 10px;background:#0c192b;border-radius:8px}
+#history-calls summary{color:#9fdfec;cursor:pointer;padding:10px 0}
+#history-calls select{margin:10px 0;width:100%;min-height:44px;font-size:16px}
+#history-calls div{line-height:1.65;overflow-wrap:anywhere}
+#history-calls div b{color:#ffce87}
 #history-summary{margin:8px 0;background:#0c192b;padding:10px;border-radius:8px}
 #history-summary div{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:13px}
 #history-summary div+div{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}

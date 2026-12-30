@@ -400,6 +400,58 @@ function validCheck(result,journal,{asof_ms:since,audit},close) {
     return true
   })
 }
+export function validCallReport(result,journal) {
+  if (!result) return false
+  const {calls,...report}=result
+  if (!validHistory(report,journal)) return false
+  if (calls===null) return true // Unlinkable legacy records do not erase the audit.
+  if (!Array.isArray(calls) || calls.length>journal.version) return false
+  const {audit,asof_ms:asof}=report.audit_history
+  const submitted=audit.items.filter(e=>e.kind==='SUBMIT')
+  const occupied=new Set(audit.items.flatMap(e=>[e.seq,e.audit_seq]))
+  const visible=new Map(journal.events.map(e=>[e.seq,e]))
+  const count=n=>Number.isSafeInteger(n) && n>=0
+  const standalone=journal.events.filter(e=>['RUN','ASK'].includes(e.kind) && !e.data.meeting_id).length
+  let actions=calls.length+submitted.length+standalone
+  const firstVisible=visible.size===journal.total?1:Math.min(...visible.keys())
+  let limit=journal.version+1, before=asof, index=0
+  for (const c of calls) {
+    if (!exact(c,['seq','created_ms','source','close_ms','state','initial','submit_seq','runs','questions']) ||
+        !Number.isSafeInteger(c.seq) || c.seq<=0 || c.seq>=limit || occupied.has(c.seq) ||
+        !reportInstant(c.created_ms) || c.created_ms>before || !reportInstant(c.close_ms) ||
+        c.close_ms%300000 || c.close_ms>c.created_ms || !['BYBIT','CSV'].includes(c.source) ||
+        !['LONG','SHORT','WAIT'].includes(c.initial) || !count(c.runs) || !count(c.questions)) return false
+    const local=visible.get(c.seq)
+    // If the opening is still visible then all of its subsequent actions
+    // are visible too. Recount by meeting ID, never by the shared close.
+    if (c.seq>=firstVisible) {
+      if (local?.kind!=='CONVENE' || local.created_ms!==c.created_ms || local.data.source!==c.source ||
+          local.data.close_ms!==c.close_ms || local.data.rows?.COMMANDER?.decision!==c.initial) return false
+      const linked=journal.events.filter(e=>e.data.meeting_id===local.data.meeting_id)
+      if (linked.filter(e=>e.kind==='RUN').length!==c.runs || linked.filter(e=>e.kind==='ASK').length!==c.questions ||
+          (linked.find(e=>e.kind==='SUBMIT')?.seq??null)!==c.submit_seq) return false
+    }
+    actions+=c.runs+c.questions
+    if (actions>journal.total) return false
+    let end=limit
+    if (c.state==='SUBMITTED') {
+      const item=submitted[index++]
+      if (!item || item.seq!==c.submit_seq || item.seq>=limit || item.published_ms<c.created_ms ||
+          item.published_ms>before || item.source!==c.source || item.close_ms!==c.close_ms) return false
+      end=item.seq
+    } else {
+      const expired=c.source==='BYBIT' && asof>=c.close_ms+300000
+      if (c.submit_seq!==null || c.state!==(limit<=journal.version?'REPLACED':expired?'EXPIRED':'OPEN')) return false
+    }
+    if (c.runs+c.questions>=end-c.seq) return false
+    limit=c.seq
+    before=c.created_ms
+  }
+  const active=calls[0]?.submit_seq===null?calls[0]:null
+  return index===submitted.length && (active?journal.active?.source===active.source &&
+    journal.active.close_ms===active.close_ms:journal.active===null) &&
+    journal.events.filter(e=>e.kind==='CONVENE').every(e=>calls.some(c=>c.seq===e.seq))
+}
 function validHistory(result,journal) {
   if (!validReport(result,journal,'audit_history') || !exact(result.audit_history,['audit','asof_ms'])) return false
   const {audit,asof_ms:asof}=result.audit_history, recent=journal.audit
@@ -1944,6 +1996,9 @@ export function createDesk({time,decision,refresh}) {
   function historyNotice(message='',retry=false) {
     if (fullAudit) schedule.historyRows(journal)
     fullAudit=null
+    $('history-calls').replaceChildren()
+    $('history-calls').hidden=true
+    $('history-calls').open=false
     checkNotice()
     page=0
     historyMessage(message,retry)
@@ -2005,8 +2060,63 @@ export function createDesk({time,decision,refresh}) {
     detail.querySelector('summary').focus({preventScroll:true})
     detail.scrollIntoView({block:'start'})
   }
-  function showHistory(doc,download,version,index,choices) {
-    if (!doc.audit.total) return historyNotice('감사 기록이 없습니다.')
+  function showCalls(calls,doc) {
+    const box=$('history-calls')
+    if (calls?.length===0) return
+    box.hidden=historyClose.hidden=false
+    if (!calls) {
+      add(box,'summary','7인 소집 기록 연결 불가')
+      add(box,'small','회의 번호나 기준 봉을 확인할 수 없습니다. 개인 기록을 새로고침하세요. 제출 감사는 별도로 확인할 수 있습니다.')
+      return
+    }
+    const labels={SUBMITTED:'제출 완료',OPEN:'미제출 · 진행 중',EXPIRED:'미제출 · 기준 봉 만료',REPLACED:'미제출 · 재소집'}
+    const submitted=new Map(doc.audit.items.filter(e=>e.kind==='SUBMIT').map(e=>[e.seq,e]))
+    add(box,'summary','7인 소집 '+calls.length+'건 · 제출 '+submitted.size+'건 · 미제출 '+(calls.length-submitted.size)+'건')
+    add(box,'small',shortReport(doc.asof_ms)+' 조회 기준 · 소집 당시 COMMANDER 의견은 평가 대상이 아닙니다. 소집 내역은 감사 JSON에서 제외됩니다.')
+    const select=add(box,'select'), card=add(box,'div')
+    select.setAttribute('aria-label','7인 소집 기록')
+    card.setAttribute('aria-live','polite')
+    for (const c of calls) add(select,'option','소집 #'+c.seq+' · '+labels[c.state]).value=String(c.seq)
+    const ready=c=>select.isConnected && !archiveTask && archiveAllowed() && select.value===String(c.seq)
+    function show(c) {
+      card.replaceChildren()
+      add(card,'b','소집 #'+c.seq+' · '+labels[c.state])
+      add(card,'small',shortReport(c.created_ms)+' 소집')
+      add(card,'small',c.source+' · '+shortReport(c.close_ms)+' 마감')
+      add(card,'span','소집 당시 '+decision[c.initial]+' · 추가 분석 '+c.runs+'회 · 질문 '+c.questions+'회')
+      const item=submitted.get(c.submit_seq)
+      if (!item) {
+        const guide={OPEN:'7인 회의에서 의견을 검토하고 제출하세요.',EXPIRED:'최신 봉을 확인한 뒤 다시 소집하세요.',
+          REPLACED:'다음 소집 기록을 확인하세요.'}
+        add(card,'small','최종 제출이 없어 평가와 모의 주문 대상에서 제외됩니다. '+guide[c.state])
+        return
+      }
+      add(card,'span','최종 #'+item.seq+' · '+(decision[item.decision] || '확인 불가')+' · '+auditStatuses[item.status])
+      const jump=add(card,'button','필터 초기화 후 제출 #'+item.seq+' 보기')
+      jump.type='button'
+      jump.onclick=async event=>{
+        if (!event.isTrusted || !ready(c) || !await signedIn() || !ready(c) || fullAudit!==doc) return
+        for (const [control] of historyFilters) control.value='all'
+        showPage(Math.floor(doc.audit.items.indexOf(item)/pageSize))
+        const detail=historyItems.querySelector('details[data-seq="'+item.seq+'"]')
+        detail.open=true
+        detail.querySelector('summary').focus({preventScroll:true})
+        detail.scrollIntoView({block:'start'})
+      }
+    }
+    select.onchange=async()=>{
+      const c=calls[select.selectedIndex]
+      if (!c || !ready(c) || !await signedIn() || !ready(c)) return
+      show(c)
+    }
+    show(calls[0])
+  }
+  function showHistory(doc,download,version,index,choices,calls) {
+    if (!doc.audit.total) {
+      historyNotice('감사 기록이 없습니다.')
+      return showCalls(calls,doc)
+    }
+    showCalls(calls,doc)
     fullAudit=doc
     schedule.historyRows(journal,doc.audit)
     if (choices) historyFilters.forEach(([control],i)=>{control.value=choices[i]})
@@ -2016,7 +2126,7 @@ export function createDesk({time,decision,refresh}) {
     if (download) saveJson(doc.audit,'space-bar-audit-all-v'+version+'.json')
   }
   historyClose.onclick=event=>{
-    if (!event.isTrusted || !fullAudit || archiveTask || !archiveAllowed()) return
+    if (!event.isTrusted || (!fullAudit && $('history-calls').hidden) || archiveTask || !archiveAllowed()) return
     historyNotice()
     historyButton.focus()
   }
@@ -2490,6 +2600,7 @@ export function createDesk({time,decision,refresh}) {
     libraryButton.disabled=archiveRead.disabled=disabled
     archiveFilter.disabled=archivePurpose.disabled=archiveClose.disabled=archiveFiltered.disabled=disabled || !archiveView
     historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
+    for (const control of $('history-calls').querySelectorAll('select,button')) control.disabled=disabled
     submissionLibrary.disabled=disabled || !fullAudit
     if (checkedPrices && (!health.current || health.lost || health.fault || data.status!=='CURRENT' ||
         data.source!=='BYBIT' || data.market?.close_ms!==checkedPrices.close))
@@ -4433,6 +4544,7 @@ export function createDesk({time,decision,refresh}) {
     const current=journal, task=new AbortController()
     const request={action,owner:current.owner,expected:current.version}
     if (action==='archive') request.coverage=true
+    if (action==='audit_history') request.calls=true
     const filter=recall && (download || compareRoles)?recallFilter.value:'all'
     const purpose=recall && (download || compareRoles)?recallPurpose.value:'all'
     if (recall) {
@@ -4487,7 +4599,7 @@ export function createDesk({time,decision,refresh}) {
         if (task.signal.aborted || !paperCurrent() || !validCheck(result,current,inspected,data.market.close_ms)) throw Error()
         return showCheck(result.audit_check)
       }
-      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validHistory:
+      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validCallReport:
         compareRoles?validBallots:recall?validRecall:validArchive
       const verified=orders || trades?await verifiedPaperHistory(result,current,{orders,signal:task.signal,active,close}):
         validate(result,current,request.round_seq)
@@ -4521,14 +4633,14 @@ export function createDesk({time,decision,refresh}) {
       }
       if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
       if (submissions) {
-        showHistory(result.audit_history,false,current.version,index,choices)
+        showHistory(result.audit_history,false,current.version,index,choices,result.calls)
         const status=$('history-status')
         if (!file) return add(status,'small','저장할 7인 평가가 없습니다. Bybit 7인 제출의 30분 평가가 완료된 뒤 다시 확인하세요.')
         saveFile(file,'application/json','space-bar-submissions-v'+current.version+'.json')
         add(status,'small','7인 평가 파일 저장 요청 완료 · 회의 열람기의 7인 항목에서 여세요.')
         return
       }
-      if (history) return showHistory(result.audit_history,download,current.version,index,choices)
+      if (history) return showHistory(result.audit_history,download,current.version,index,choices,result.calls)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)
       showArchive(result,button,current.version,previousArchive)

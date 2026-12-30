@@ -54,6 +54,8 @@ def _validate(body):
         instructions.validate_text(body["question"])
     if action in ("assist", *EXPORTS):
         fields = {"action", "owner", "expected"}
+        if action == "audit_history" and body.get("calls") is True:
+            fields.add("calls")
         if action == "archive" and body.get("coverage") is True:
             fields.add("coverage")
         if action == "assist":
@@ -117,6 +119,54 @@ def _active(events):
         if event["kind"] == "CONVENE":
             return {key: event["data"][key] for key in ("meeting_id", "source", "close_ms")}
     return None
+
+
+def meeting_coverage(events, now):
+    """Trace every 7-seat call in a verified owner journal, never infer a missing submission.
+
+    The stored opening opinion is descriptive. Only SUBMIT can get a score or
+    paper order. Older journals without provable links can still export audits.
+    """
+    calls, seen = [], set()
+    current = token = None
+    for event in events:
+        kind = event["kind"]
+        if kind not in KINDS:
+            continue
+        data = event["data"]
+        link = data.get("meeting_id")
+        source, close = data.get("source"), data.get("close_ms")
+        same = current is not None and current["source"] == source and current["close_ms"] == close
+        if kind == "CONVENE":
+            if (same or type(link) is not str or link != event.get("request_id")
+                    or not REQUEST_ID.fullmatch(link) or link in seen or source not in ("CSV", "BYBIT")
+                    or type(close) is not int or not 0 < close <= event["created_ms"] or close % INTERVAL_MS):
+                return None
+            rows = data.get("rows")
+            chair = rows.get("COMMANDER") if isinstance(rows, dict) else None
+            if (not isinstance(chair, dict) or chair.get("agent") != "COMMANDER"
+                    or chair.get("decision") not in ("LONG", "SHORT", "WAIT")):
+                return None
+            if current is not None:
+                current["state"] = "REPLACED"
+            token = link
+            seen.add(token)
+            current = dict(seq=event["seq"], created_ms=event["created_ms"], source=source, close_ms=close,
+                           state="OPEN", initial=chair["decision"], submit_seq=None, runs=0, questions=0)
+            calls.append(current)
+        elif not same:
+            if link is not None or kind == "SUBMIT":
+                return None
+        elif link != token or type(close) is not int:
+            return None
+        elif kind == "SUBMIT":
+            current.update(state="SUBMITTED", submit_seq=event["seq"])
+            current = token = None
+        else:
+            current["runs" if kind == "RUN" else "questions"] += 1
+    if current and current["source"] == "BYBIT" and now >= current["close_ms"] + INTERVAL_MS:
+        current["state"] = "EXPIRED"
+    return calls[::-1]
 
 
 def _retry(body, events):
@@ -300,6 +350,8 @@ class DeskStore:
                             raise ValueError("AUDIT_STALE")
                     else:
                         result = render[key](events, now)
+                        if key == "audit_history" and body.get("calls") is True:
+                            extra["calls"] = meeting_coverage(events, now)
                 finally:
                     # Even availability errors must not disclose a round after revocation.
                     self.journal.check_snapshot(cookie, owner, events, now)

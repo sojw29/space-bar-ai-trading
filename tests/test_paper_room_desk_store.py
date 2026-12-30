@@ -99,6 +99,67 @@ class DeskTests(unittest.TestCase):
             self.execute("submit", 4)
         self.assertEqual(self.view()["version"], 4)
 
+    def test_full_history_distinguishes_unsubmitted_expired_and_superseded_calls(self):
+        from agents.analysis_desk_store import meeting_coverage
+
+        def fetch(n, **extra):
+            body = dict(action="audit_history", expected=n, owner=self.owner, **extra)
+            return self.store.handle(self.cookie, body, Mock(side_effect=AssertionError))
+
+        def live(action, version, **args):
+            return self.store.handle(self.cookie, self.command(action, version, source="BYBIT", **args),
+                                     lambda: self.report(source="BYBIT", status="CURRENT"))
+
+        self.assertNotIn("calls", fetch(0))
+        self.assertEqual(fetch(0, calls=True)["calls"], [])
+        with self.assertRaisesRegex(ValueError, "DESK_REQUEST_INVALID"):
+            fetch(0, calls=1)
+        start = live("convene", 0)
+        self.assertEqual(start["version"], 1)
+        self.assertEqual(live("run", 1, agent="ATLAS")["version"], 2)
+        live("ask", 2, agent="ATLAS", question="판단 근거는?")
+        open_call, = fetch(3, calls=True)["calls"]
+        self.assertEqual(open_call, dict(seq=1, source="BYBIT", close_ms=self.close,
+                         created_ms=start["events"][0]["created_ms"], state="OPEN", runs=1, questions=1,
+                         initial=start["events"][0]["data"]["rows"]["COMMANDER"]["decision"], submit_seq=None))
+        self.now = (self.close+INTERVAL_MS)/1000
+        self.assertEqual(fetch(3, calls=True)["calls"], [dict(open_call, state="EXPIRED")])
+        self.execute("convene", 3)
+        self.execute("submit", 4)
+        self.execute("convene", 5)
+        self.store = DeskStore(self.accounts)
+        report = fetch(6, calls=True)
+        self.assertEqual(report["audit_history"], fetch(6)["audit_history"])
+        self.assertEqual(report["audit_history"]["audit"]["total"], 1)
+        newest, submitted, first = report["calls"]
+        self.assertEqual(first, dict(open_call, state="REPLACED"))
+        self.assertEqual((newest["seq"], newest["state"], newest["submit_seq"]), (6, "OPEN", None))
+        self.assertEqual((submitted["seq"], submitted["state"], submitted["submit_seq"]), (4, "SUBMITTED", 5))
+        self.assertEqual(self.view()["version"], 6)
+        for text in ("판단 근거는?", self.owner, "meeting_id", "request_id", "rows", "bars"):
+            self.assertNotIn(text, json.dumps(report["calls"], ensure_ascii=False))
+        with self.assertRaisesRegex(OverflowError, "TEAM_VERSION_CONFLICT"):
+            fetch(5, calls=True)
+        events = self.store.journal.read(self.cookie, self.owner)
+        for index, key, value in [(1, "meeting_id", "f"*32), (4, "close_ms", self.close+INTERVAL_MS),
+                                  (4, "meeting_id", events[0]["request_id"]), (0, "source", "OTHER")]:
+            with self.subTest(index=index, key=key):
+                original = events[index]["data"]
+                events[index]["data"] = dict(original, **{key:value})
+                self.assertIsNone(meeting_coverage(events, int(self.now*1000)))
+                events[index]["data"] = original
+
+    def test_full_history_reconciles_same_close_resubmissions_outside_recent_events(self):
+        for i in range(17):
+            self.execute("convene", 2*i)
+            self.execute("submit", 2*i+1)
+        self.assertEqual(len(self.view()["events"]), 30)
+        report = self.store.handle(self.cookie, dict(action="audit_history", owner=self.owner,
+                                   expected=34, calls=True), Mock(side_effect=AssertionError))
+        self.assertEqual([(r["seq"], r["submit_seq"]) for r in report["calls"]],
+                         [(2*i+1, 2*i+2) for i in reversed(range(17))])
+        self.assertTrue(all(e["status"] == "ARCHIVE" for e in report["audit_history"]["audit"]["items"]))
+
     def test_single_and_organization_runs_are_separate_from_meetings(self):
         first = self.execute(agent="ATLAS")["events"][0]["data"]
         self.assertEqual(set(first["rows"]), {"ATLAS"})

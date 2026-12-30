@@ -1,7 +1,7 @@
 // Read and TXT share this gate. Synthetic trades mirror the five events per
 // round trip or three per cancelled buy and the two different 30-row caps.
 import assert from 'node:assert/strict'
-import {verifiedPaperHistory} from '../web/analysis/desk.js'
+import {verifiedPaperHistory,validCallReport} from '../web/analysis/desk.js'
 
 function sample(count,cancelled=false) {
   const step=300000, base=1800000000000, asof_ms=base+count*8*step
@@ -138,3 +138,28 @@ for (const cancelled of [false,true]) for (const count of [30,31]) {
   ]) assert.equal((await check(state,change)).ok,false,change.toString())
 }
 console.log('Order and settlement history: PENDING to READY only at the window close')
+
+// A draft call can have linked questions and unrelated actions on another
+// candle. Only the server's last 30 private actions are visible in the desk.
+{
+  const close_ms=1800000000000, source='BYBIT', meeting_id='a'.repeat(32)
+  const active={source,close_ms,meeting_id}
+  const meta={owner:'fixture',version:5,paper_only:true,orders_enabled:false}
+  const audit={paper_only:true,orders_enabled:false,total:0,scored:0,pending:0,used_for_book:false,
+    items:[],statistics:{agents:[],windows:0,overlaps:0}}
+  const events=[
+    {seq:2,created_ms:close_ms+1,kind:'CONVENE',data:{...active,rows:{COMMANDER:{decision:'WAIT'}}}},
+    {seq:3,created_ms:close_ms+2,kind:'ASK',data:active},
+    {seq:5,created_ms:close_ms+4,kind:'RUN',data:{source:'CSV',close_ms,meeting_id:null}}
+  ]
+  const journal={...meta,total:3,session_expires:close_ms/1000+60,events,active,audit}
+  const call={seq:2,created_ms:close_ms+1,source,close_ms,initial:'WAIT',runs:0,questions:1,state:'OPEN',submit_seq:null}
+  const valid=calls=>validCallReport({...meta,audit_history:{asof_ms:close_ms+5,audit},calls},journal)
+  assert.ok(valid([call]))
+  assert.ok(valid(null))
+  assert.ok(!valid([{...call,questions:0,runs:1}]))
+  assert.ok(!valid([{...call,questions:0}]))
+  assert.ok(!valid([{...call,runs:1}]))
+  assert.ok(!valid([call,{...call,seq:1,created_ms:close_ms,questions:0,state:'REPLACED'}]))
+  assert.ok(!valid([]))
+}
