@@ -276,10 +276,19 @@ def _screening_answer(screening):
     elif reason == "PAPER_STALE":
         message = "제출 당시 사전 심사에 필요한 시세를 확인할 수 없었습니다."
     else:
-        labels = dict(_REASONS, ORDER_PENDING="대기 주문 존재")
+        labels = dict(_REASONS, ORDER_PENDING="대기 주문 존재", POSITION_OPEN="기존 포지션 보유로 추가 매수 금지")
         reasons = ", ".join(labels[r] for r in screening["reasons"])
-        veto = "SHIELD 거부 · " if reason == "SHIELD_VETO" else ""
-        message = f"제출 당시 사전 심사에서 진입 제한 · {veto}{reasons}."
+        # check_entry runs the observer controls before the owner's book.
+        # Identical detail codes need not describe the same balance.
+        origin = ""
+        if reason == "SHIELD_VETO":
+            origin = "SHIELD 거부 · 공개 관측 원장 · "
+        elif reason == "MISSING_LEDGER":
+            origin = "공개 관측 원장 · "
+        elif reason in ("POSITION_OPEN", "ORDER_PENDING", "DAILY_STOP", "DRAWDOWN_HALT",
+                        "INVALID_LEDGER", "CAPACITY_REJECTED", "EXPOSURE_REJECTED"):
+            origin = "개인 모의 원장 · "
+        message = f"제출 당시 사전 심사에서 진입 제한 · {origin}{reasons}."
     return message + " 실제 주문 요청 여부나 사용자 의도는 이 심사만으로 알 수 없습니다."
 
 

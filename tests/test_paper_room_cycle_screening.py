@@ -3,11 +3,11 @@ from unittest import TestCase
 from unittest.mock import patch
 
 if __package__:
-    from .test_paper_room_trade_review import _Tape, _append
+    from .test_paper_room_trade_review import _Tape, _append, candles, fixture
 else:
-    from test_paper_room_trade_review import _Tape, _append
+    from test_paper_room_trade_review import _Tape, _append, candles, fixture
 
-from agents.analysis_paper_session import Personal
+from agents.analysis_paper_session import Personal, attach_check
 from agents.analysis_risk_policy import change, state
 from agents.analysis_team import canonical
 from agents.analysis_team_dialogue import prepare, summary
@@ -98,5 +98,40 @@ class ScreeningAnswers(TestCase):
             reply = self.ask(seq)
             self.assertIn("근거를 확인할 수 없습니다", reply)
             self.assertNotRegex(reply, "PRIVATE|통과|거부 기록")
-        self.assertIn("SHIELD 거부 · 진입 비용 한도 초과", self.ask(4))
+        self.assertIn("SHIELD 거부 · 공개 관측 원장 · 진입 비용 한도 초과", self.ask(4))
         self.assertIn("관리자 긴급 정지", self.ask(6))
+        self.assertNotIn("공개 관측 원장", self.ask(6))
+
+    def test_position_open_names_only_the_book_that_blocked_entry(self):
+        # The observer enters automatically and closes on its time limit.
+        # The owner's separate book advances only on an explicit sync.
+        for n, personal in ((57, False), (68, True)):
+            with self.subTest(personal=personal):
+                t = self.t = _Tape()
+                t.bars = candles(70)
+                t.bars[n-1]["volume"] = 4000.
+                if personal:
+                    t.buy()
+                    t.at(57)
+                    t.command("paper_sync")
+                t.at(n)
+                self.assertEqual(t.personal.book.snapshot()["quantity"] > 0, personal)
+                self.assertEqual(t.market["observations"]["bybit"]["ledger"]["quantity"] > 0, not personal)
+                data = fixture(t.bars[:n])[1]["data"]
+                attach_check(data, t.market, t.events, t.now)
+                seq = t.append("SUBMIT", data)
+                self.assertEqual(data["paper_check"]["reasons"], ["POSITION_OPEN"])
+                t.at(n+1)
+                _append(t.events, t.market, "research")
+                reply = self.ask(seq)
+                origin = "개인 모의 원장" if personal else "공개 관측 원장"
+                marker = origin + " · 기존 포지션 보유로 추가 매수 금지"
+                self.assertIn(marker, reply)
+                self.assertEqual("공개 관측 원장" in reply, not personal)
+                # A pre-upgrade stored answer is not recomputed on read.
+                payload = dict(agent="MEMORY", task="ASK", round_seq=len(t.events), reply_seq=0,
+                               question=f"7인 제출 #{seq}의 주문 거부 이유는?")
+                saved = prepare(payload, t.events)
+                saved["replies"][0]["answer"] = reply.replace(marker, "추가 매수 금지")
+                t.append("BRIEF", saved)
+                self.assertEqual(summary(t.events)["items"][-1]["replies"], saved["replies"])

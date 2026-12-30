@@ -2,7 +2,7 @@
 // Deliberately rebuild the checksum after tampering to exercise reconciliation.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {encodePaperLibrary as encode,readPaperLibrary as read,readSubmissionLibrary,readLibrary}
+import {encodePaperLibrary as encode,readPaperLibrary as read,readSubmissionLibrary,readLibrary,screeningText}
   from '../web/analysis/library.js'
 
 const t=1800000000000, step=300000, asof=t+8*step
@@ -146,6 +146,23 @@ console.log('Paper library: order cancellation before the next buy, including ti
 }
 
 const screened=screening=>encode([{...ungraded,screening}],t+1,1)
+// The observer can hold a position while the personal balance is flat and vice versa.
+for (const [reason,reasons,label] of [
+  ['SHIELD_VETO',['POSITION_OPEN'],'SHIELD 거부 · 공개 관측 원장 · 기존 포지션 보유'],
+  ['POSITION_OPEN',['POSITION_OPEN'],'개인 모의 원장 · 기존 포지션 보유'],
+  ['SHIELD_VETO',['DAILY_STOP','DRAWDOWN_HALT'],'SHIELD 거부 · 공개 관측 원장 · 일일 손실 정지 · 낙폭 정지'],
+  ['DAILY_STOP',['DAILY_STOP'],'개인 모의 원장 · 일일 손실 정지'],
+  ['ORDER_PENDING',['ORDER_PENDING'],'개인 모의 원장 · 미체결 주문 있음'],
+  ['MISSING_LEDGER',['MISSING_LEDGER'],'공개 관측 원장 · 원장 자료 부족'],
+  ['ADMIN_STOP',['ADMIN_STOP'],'관리자 긴급 정지'],
+  ['CALCULATION_FAILED',['CALCULATION_FAILED'],'계산 오류']
+]) {
+  const screening={reason,reasons}
+  assert.equal(screeningText({screening}),label)
+  const saved=await read(new Blob([await screened(screening)]))
+  assert.equal(screeningText(saved.items[0]),label)
+  assert.deepEqual(saved.items[0].screening,screening)
+}
 for (const [reason,reasons] of [['READY',[]],['PAPER_STALE',[]],['ADMIN_STOP',['ADMIN_STOP']],
   ['SHIELD_VETO',['EXPOSURE_REJECTED','CAPACITY_REJECTED']]]) {
   const saved=await read(new Blob([await screened({reason,reasons})]))

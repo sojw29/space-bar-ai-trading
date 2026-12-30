@@ -653,10 +653,17 @@ export function validScreeningLinks(rows,audit=null) {
 export function screeningText(row) {
   if (!row.screening) return '확인할 수 있는 기록 없음'
   const {reason,reasons,block}=row.screening
-  const detail=reason==='SHIELD_VETO'?' · '+reasons.map(s=>screenReasons[s]).join(' · '):''
+  // Only the top-level reason identifies the check. Nested SHIELD codes
+  // describe the observer and block references describe earlier meetings.
+  if (reason==='SHIELD_VETO')
+    return screenReasons[reason]+' · 공개 관측 원장 · '+reasons.map(s=>screenReasons[s]).join(' · ')
+  if (reason==='MISSING_LEDGER') return '공개 관측 원장 · '+screenReasons[reason]
+  if (['POSITION_OPEN','ORDER_PENDING','DAILY_STOP','DRAWDOWN_HALT',
+       'INVALID_LEDGER','CAPACITY_REJECTED','EXPOSURE_REJECTED'].includes(reason))
+    return '개인 모의 원장 · '+screenReasons[reason]
   const limit=block?' · 같은 마감 봉의 진입 제한 · '+
     (block.reason==='USED'?'선행 매수':'SHIELD 거부 기록')+' #'+block.seq:''
-  return screenReasons[reason]+detail+limit
+  return screenReasons[reason]+limit
 }
 
 // Both callers have reconciled the final sell fill with its submission.
