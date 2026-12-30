@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 
 from agents.analysis_evaluation import class_errors
+from agents.analysis_rule_direction import rule_direction
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
@@ -840,6 +841,7 @@ class ObservationLog:
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         news_evidence=_news_evidence(result),
+                        rule_direction=rule_direction(result["_evidence"]),
                         ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
