@@ -346,8 +346,9 @@
 :is(#recall-items,#archive-items) li small{margin-top:3px}
 :is(#recall-items,#archive-items) li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
 #recall-items li[data-input=true] strong{color:var(--signal)}
-#team-audit .recall-prediction{margin-top:8px}
-#team-audit .recall-agent{display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
+#team-audit :is(.recall-prediction,.recall-archive-prediction){margin-top:8px}
+#team-audit :is(.recall-agent,.recall-source){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
+#team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
 #team-audit .recall-ask{width:100%;margin:4px 0;font-size:13px}
 #team-audit .recall-ask:enabled{color:var(--signal)}
 #team-audit .recall-ask:disabled{cursor:default}

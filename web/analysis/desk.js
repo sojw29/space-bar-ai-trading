@@ -1796,17 +1796,20 @@ export function createDesk({time,decision,refresh}) {
     readReport(recallRead)
     recallPanel.scrollIntoView({block:'start'})
   }
-  // Use the selected round's frozen memory, never the current archive or the
-  // newest round. The meeting number in the question is the REVIEW sequence.
+  // Both sources are tied to the selected cutoff, never today's archive.
+  // The meeting number in the question is the REVIEW sequence.
   function recallPrediction(item,doc,row) {
-    if (!row.assessment || !doc.assessed.includes(row.seq)) return
+    if (!row.assessment) return
     // A retained assessment can outlive its review at the memory cap.
     // Only the server can verify the original finish against the cutoff.
-    const assessmentOnly=!doc.included.includes(row.seq)
-    if (assessmentOnly && doc.memory_count!==100) return
+    let mode='archive'
+    if (doc.assessed.includes(row.seq)) {
+      if (doc.included.includes(row.seq)) mode='memory'
+      else if (doc.memory_count===100) mode='assessment'
+    }
     const round=briefData?.rounds.find(r=>r.seq===doc.round_seq)
     if (!round) return add(item,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
-    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData,assessmentOnly)
+    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData,mode)
   }
   function submissionPrediction(box,row,audit,archived) {
     // A published evaluation can only be queried in a subsequent research
@@ -1816,16 +1819,30 @@ export function createDesk({time,decision,refresh}) {
     if (!round) return add(box,'small','평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.')
     predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData))
   }
-  function predictionForm(item,round,seq,seven,available,assessmentOnly=false) {
+  function predictionForm(item,round,seq,seven,available,mode='memory') {
     if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
     if (study()?.seq===round.seq && study().paused)
       return add(item,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
-    const panel=add(item,seven?'div':'details',null,'recall-prediction')
-    add(panel,seven?'b':'summary','담당자별 예측 확인')
-    if (assessmentOnly) add(panel,'small','분석 #'+round.seq+'의 기억 100건에는 회의 #'+seq+
-      '의 평가만 남았습니다. 질문을 보내면 서버가 당시 보관함의 회의 원본과 평가를 대조합니다.')
-    else add(panel,'small',seven?'분석 #'+round.seq+' 당시 기억에서 7인 제출 #'+seq+'을 찾습니다. 관망과 기권은 제외합니다.':
-      '분석 #'+round.seq+'의 기억에서 회의 #'+seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.')
+    const archiveOnly=mode==='archive'
+    const panel=add(item,seven?'div':'details',null,archiveOnly?'recall-archive-prediction':'recall-prediction')
+    add(panel,seven?'b':'summary',archiveOnly?'당시 보관함에서 예측 확인':'담당자별 예측 확인')
+    const source=add(add(panel,'label','조회 기준'),'select',null,'recall-source')
+    if (!archiveOnly) add(source,'option','당시 기억').value='memory'
+    add(source,'option','당시 보관함').value='archive'
+    source.value=archiveOnly?'archive':'memory'
+    source.disabled=archiveOnly
+    const hint=add(panel,'small')
+    hint.setAttribute('aria-live','polite')
+    function describeSource() {
+      const analysis='분석 #'+round.seq
+      if (source.value==='archive') hint.textContent=analysis+' 기준 시각 전에 저장된 '+(seven?'7인 제출 #':'회의 #')+
+        seq+'의 원본과 평가를 서버가 보관함에서 대조합니다. 당시 분석에 사용한 기억은 그대로 유지됩니다.'
+      else if (mode==='assessment') hint.textContent=analysis+'의 기억 100건에는 회의 #'+seq+
+        '의 평가만 남았습니다. 질문을 보내면 서버가 당시 보관함의 회의 원본과 평가를 대조합니다.'
+      else hint.textContent=seven?analysis+' 당시 기억에서 7인 제출 #'+seq+'을 찾습니다. 관망과 기권은 제외합니다. 기록이 없으면 당시 보관함을 선택하세요.':
+        analysis+'의 기억에서 회의 #'+seq+'의 예측을 확인합니다. 관망은 적중 판정에서 제외합니다.'
+    }
+    describeSource()
     const options=seven?[...names,'ALL']:researchers
     const agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')
     add(agent,'option','담당자 선택').value=''
@@ -1836,15 +1853,17 @@ export function createDesk({time,decision,refresh}) {
     ask.setAttribute('aria-controls','brief-form')
     const note=add(panel,'small')
     note.setAttribute('role','status')
-    agent.onchange=()=>{
-      ask.disabled=!options.includes(agent.value)
+    const validSource=()=>source.value==='archive' || (!archiveOnly && source.value==='memory')
+    source.onchange=agent.onchange=()=>{
+      describeSource()
+      ask.disabled=!validSource() || !options.includes(agent.value)
       note.textContent=''
     }
     ask.onclick=async event=>{
-      const name=agent.value
+      const name=agent.value, selected=source.value
       const ready=()=>panel.isConnected && (seven || panel.open) && available() &&
         !archiveTask && archiveAllowed() && briefData===journal.dialogue && briefData.rounds.includes(round) &&
-        name===agent.value && options.includes(name)
+        name===agent.value && options.includes(name) && selected===source.value && validSource()
       if (!event.isTrusted || ask.disabled || !ready() || !await signedIn() || !ready()) return
       if (replySeq || question.value || $('team-question').value) {
         note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
@@ -1852,9 +1871,10 @@ export function createDesk({time,decision,refresh}) {
         return
       }
       note.textContent=''
+      const prefix=selected==='archive'?'당시 보관함 기준 ':''
       const subject=seven?'7인 제출 #':'지난 15인 회의 #'
       const target=name==='ALL'?'누가':name+' 예측이'
-      openBrief({agent:'MEMORY',roundSeq:round.seq,question:subject+seq+'에서 '+target+' 맞았어?'})
+      openBrief({agent:'MEMORY',roundSeq:round.seq,question:prefix+subject+seq+'에서 '+target+' 맞았어?'})
     }
   }
   function renderRecall(index) {

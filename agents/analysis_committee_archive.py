@@ -179,7 +179,7 @@ def _membership(memory, prefix, cutoff, regime, reviews, audits):
             [seq for seq in reviews if seq in assessed])
 
 
-def _recall(events, now, round_seq, *, with_details):
+def _recall(events, now, round_seq):
     _require(type(events) in (list, tuple) and _positive(now))
     if not _positive(round_seq) or round_seq > len(events):
         return None
@@ -211,16 +211,13 @@ def _recall(events, now, round_seq, *, with_details):
     doc = dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
                cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
                included=included, assessed=assessed, archive=result)
-    if with_details:
-        # Expose the historical archive separately. Never add these ballots to
-        # the asking round's frozen inputs, even when a receipt is remembered.
-        return dict(recall=doc, details=_details(prefix, result, audits))
-    return doc
+    return doc, prefix, audits
 
 
-def _read_recall(events, now, round_seq, *, with_details):
+def _read_recall(events, now, round_seq):
+    """All projections share the same validated, strictly earlier journal prefix."""
     try:
-        result = _recall(events, now, round_seq, with_details=with_details)
+        result = _recall(events, now, round_seq)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
     if result is None:
@@ -230,9 +227,36 @@ def _read_recall(events, now, round_seq, *, with_details):
 
 def recall(events, now, round_seq):
     """Reconstruct what was available before a saved round's cutoff, not its later results."""
-    return _read_recall(events, now, round_seq, with_details=False)
+    return _read_recall(events, now, round_seq)[0]
 
 
 def recall_library(events, now, round_seq):
     """Read earlier final ballots and only prices verified before the selected cutoff."""
-    return _read_recall(events, now, round_seq, with_details=True)
+    doc, prefix, audits = _read_recall(events, now, round_seq)
+    try:
+        return dict(recall=doc, details=_details(prefix, doc["archive"], audits))
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
+
+
+def recall_submission(events, now, round_seq, number):
+    """Server-only. Resolve an exact V26 publication, not a same-close sibling."""
+    _, prefix, audits = _read_recall(events, now, round_seq)
+    if not _positive(number) or number > len(prefix):
+        return None, None
+    event = prefix[number-1]
+    if event["kind"] != "SUBMIT":
+        return None, None
+    # The direction reader checks eligibility and recomputes all seven
+    # analyst rows via parse() before displaying this publication.
+    return event, audits.get(number)
+
+
+def recall_review(events, now, round_seq, number):
+    """Server-only. Resolve a completed final review and the prices of its own audit."""
+    doc, _, audits = _read_recall(events, now, round_seq)
+    if _positive(number):
+        for item in doc["archive"]["items"]:
+            if item["seq"] == number:
+                return item, audits.get(number)
+    return None, None

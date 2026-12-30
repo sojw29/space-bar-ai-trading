@@ -549,6 +549,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             # for the selected cutoff. Do not overwrite a draft or send it.
             prediction = rows.first.locator(".recall-prediction")
             prediction.locator("summary").tap()
+            source = prediction.locator(".recall-source")
+            expect(source).to_have_value("memory")
             ask = prediction.locator(".recall-ask")
             expect(ask).to_be_disabled()
             role = prediction.locator(".recall-agent")
@@ -568,6 +570,13 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(q("#brief-task")).to_have_value("ASK")
             expect(q("#brief-question")).to_have_value(f"지난 15인 회의 #{reviewed}에서 CHART 예측이 맞았어?")
             expect(q("#brief-send")).to_be_enabled()
+            assert store.journal.read(cookie, owner) == frozen
+            q("#brief-direct").tap()
+            source.select_option("archive")
+            expect(role).to_have_value("CHART")
+            ask.tap()
+            expect(q("#brief-question")).to_have_value(f"당시 보관함 기준 지난 15인 회의 #{reviewed}에서 CHART 예측이 맞았어?")
+            expect(q("#brief-round")).to_have_value(str(latest))
             assert store.journal.read(cookie, owner) == frozen
             q("#brief-direct").tap()
             with page.expect_download() as download:
@@ -594,6 +603,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(rows.first).not_to_contain_text("평가 #")
             expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
+            expect(q("#recall-items .recall-archive-prediction")).to_have_count(0)
             capture_history("recall-cutoff", status)
             detail = directions(first, past)
             assert detail["opening"] is None and detail["closing"] is None
@@ -602,6 +612,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(rows.first).not_to_contain_text("USDT")
             expect(rows.first).not_to_contain_text("평가 #")
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
+            expect(q("#recall-items .recall-archive-prediction")).to_have_count(0)
             capture_history("recall-withheld", chooser)
             # The latest archive already has prices. A response that reveals
             # even just one of them at this earlier cutoff must be rejected.
@@ -638,6 +649,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             # 100-row cutoff and same-close sibling checks use the journal
             # in test_paper_room_committee_direction.
             retained = [n for n in doc["included"] if n != reviewed]
+            archive_only = rows.first.locator(".recall-archive-prediction")
             for size, receipts in ((99, [reviewed]), (100, []), (100, [reviewed])):
                 projection = dict(doc, included=retained, memory_count=size, assessed=receipts)
                 with patch.object(analysis_committee_archive, "recall", return_value=projection):
@@ -648,7 +660,26 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
                 expect(rows.first).to_contain_text("당시 입력 제외")
                 expect(prediction).to_have_count(int(size == 100 and bool(receipts)))
+                expect(archive_only).to_have_count(int(size != 100 or not receipts))
+                if not receipts:
+                    archive_only.locator("summary").tap()
+                    expect(archive_only.locator(".recall-source")).to_have_value("archive")
+                    expect(archive_only.locator(".recall-source")).to_be_disabled()
+                    archive_only.locator(".recall-agent").select_option("CHART")
+                    q("#team-question").fill("작성 중인 질문")
+                    archive_only.locator(".recall-ask").tap()
+                    expect(archive_only.locator("[role=status]")).to_contain_text("작성 중인 질문")
+                    expect(q("#team-question")).to_have_value("작성 중인 질문")
+                    q("#team-question").fill("")
+                    archive_only.locator(".recall-ask").tap()
+                    expect(q("#brief-agent")).to_have_value("MEMORY")
+                    expect(q("#brief-round")).to_have_value(str(latest))
+                    expect(q("#brief-question")).to_have_value(
+                        f"당시 보관함 기준 지난 15인 회의 #{reviewed}에서 CHART 예측이 맞았어?")
+                    assert store.journal.read(cookie, owner) == frozen
+                    q("#brief-direct").tap()
             prediction.locator("summary").tap()
+            expect(source).to_have_value("memory")
             expect(prediction).to_contain_text("서버가 당시 보관함의 회의 원본과 평가를 대조")
             role.select_option("QUANT")
             ask.tap()
@@ -802,9 +833,20 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             card = q('#audit-items > details[data-seq="2"]')
             card.locator("summary").tap()
             chooser = card.locator(".recall-agent")
+            source = card.locator(".recall-source")
             fill = card.locator(".recall-ask")
             expect(fill).to_be_disabled()
             expect(chooser.locator("option")).to_have_count(9)
+            expect(source).to_have_value("memory")
+            source.select_option("archive")
+            chooser.select_option("ALL")
+            fill.tap()
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-question")).to_have_value("당시 보관함 기준 7인 제출 #2에서 누가 맞았어?")
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == 4
+            q("#brief-direct").tap()
+            source.select_option("memory")
             chooser.select_option("QUANT")
             q("#team-question").fill("임시 질문")
             fill.tap()
@@ -832,6 +874,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(answer).to_contain_text("7인 제출 #2 · 평가 #3")
             capture_history("submission-answer", answer)
             card.locator("summary").tap()
+            expect(source).to_have_value("memory")
             chooser.select_option("ALL")
             fill.tap()
             expect(q("#brief-question")).to_have_value("7인 제출 #2에서 누가 맞았어?")

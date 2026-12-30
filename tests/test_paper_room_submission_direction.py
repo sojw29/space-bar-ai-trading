@@ -20,9 +20,9 @@ else:
     from test_paper_room_review_memory import _append, candles, report
 
 
-def _ask(events, role="ALL", *, number=2, selected=None):
+def _ask(events, role="ALL", *, number=2, selected=None, archive=False):
     seq = selected or len(events)
-    return read(events, seq, events[seq-1]["data"], number, role)
+    return read(events, seq, events[seq-1]["data"], number, role, archive=archive)
 
 
 class SubmissionDirectionTests(TestCase):
@@ -97,6 +97,102 @@ class SubmissionDirectionTests(TestCase):
             grade = {None: "방향 평가 제외", True: "방향 일치", False: "방향 불일치"}[row["hit"]]
             self.assertIn(grade, reply)
         self.assertEqual(before, canonical(self.events))
+
+    def test_explicit_archive_can_read_an_evicted_pair_without_changing_ordinary_answers(self):
+        events = deepcopy(self.events[:3])
+        newer = []
+        _committee(newer, report(candles(62)))
+        for _ in range(100):
+            events.append(dict(newer[-1], seq=len(events)+1))
+        _append(events, report(candles(63)), "research")
+        selected = events[-1]
+        memory = selected["data"]["frame"]["inputs"]["memory"]
+        self.assertEqual([r["seq"] for r in memory], list(range(4, 104)))
+        before = canonical(selected)
+        ordinary = _ask(events)
+        self.assertIn("확인할 수 없습니다", ordinary)
+        archived = _ask(events, archive=True)
+        receipt, = recorded(events)
+        for token in ("당시 보관함", "7인 제출 #2 · 평가 #3", f'{receipt["change_pct"]:+.6g}%',
+                      f'시가 {receipt["open"]:.12g}', f'종가 {receipt["close"]:.12g}',
+                      "QUANT · 판단 보류 · 방향 평가 제외", "COMMANDER(최종 판단) · 상승 예상 · 방향 일치"):
+            self.assertIn(token, archived)
+        self.assertTrue(all(archived.count(name) == 1 for name in NAMES))
+        self.assertNotRegex(archived, r"PRIVATE_|[a-f0-9]{64}|paper_check|audit_bars")
+        question = "당시 보관함 기준 7인 제출 #2에서 누가 맞았어?"
+        request = dict(agent="MEMORY", task="ASK", question=question, round_seq=selected["seq"], reply_seq=0)
+        reply, = prepare(request, events)["replies"]
+        self.assertIn(archived, reply["answer"])
+        direct = research(dict(action="consult", agent="MEMORY", question=question, source="BYBIT",
+                               close_ms=selected["data"]["close_ms"]), None, events)
+        self.assertEqual(direct["answer"], reply["answer"])
+        self.assertEqual(_ask(events), ordinary)
+        self.assertEqual(canonical(selected), before)
+
+    def test_archive_independent_of_empty_memory_and_later_events(self):
+        # A historical analysis may have no memory input at all.
+        empty = []
+        _append(empty, report(candles(63)), "research")
+        events = [*self.events[:3], dict(empty[0], seq=4)]
+        self.assertNotIn("memory", events[-1]["data"]["frame"]["inputs"])
+        self.assertIn("확인할 수 없습니다", _ask(events))
+        text = _ask(events, "ATLAS", archive=True)
+        self.assertIn("평가 #3", text)
+        self.assertIn("ATLAS", text)
+        self.assertNotIn("COMMANDER", text)
+        self.assertEqual(_ask([*events, None], "ATLAS", selected=4, archive=True), text)
+        for number in (1, 3, 4, 5):
+            denied = _ask(events, number=number, archive=True)
+            self.assertIn("당시 보관함", denied)
+            self.assertNotRegex(denied, r"평가 #|COMMANDER|%")
+
+    def test_archive_excludes_equal_cutoff_and_does_not_swap_same_close_submissions(self):
+        events = deepcopy(self.events[:2])
+        _committee(events, report(candles(55)))
+        market = report(candles(63))
+        _grade(events, market)
+        audit = events[-1]
+        audit["data"]["records"] = audit["data"]["records"][:1]
+        audit["created_ms"] = audit["data"]["asof_ms"] = market["market"]["close_ms"]
+        _append(events, market, "research")
+        _append(events, report(candles(64)), "research")
+        for text in (_ask(events, selected=6, archive=True), _ask(events, number=4, archive=True)):
+            self.assertIn("당시 보관함", text)
+            self.assertIn("사후 평가가 없어", text)
+            self.assertIn("COMMANDER(최종 판단) · 상승 예상", text)
+            self.assertNotRegex(text, r"방향 (불)?일치|평가 #|시가|종가|%")
+        self.assertIn("7인 제출 #2 · 평가 #5", _ask(events, archive=True))
+
+    def test_archive_never_attributes_a_same_slot_unpinned_or_corrupt_ballot(self):
+        events = deepcopy(self.events[:2])
+        _append(events, report(candles(55)), "research")
+        self.assertIn("확인할 수 없습니다", _ask(events, archive=True))
+        _append(events, report(candles(56)), "research")
+        self.assertIn("사후 평가가 없어", _ask(events, archive=True))
+        events[1]["data"]["rows"]["ATLAS"]["decision"] = "SHORT"
+        with self.assertRaisesRegex(ValueError, "^RESEARCH_REPLAY_MISMATCH$"):
+            _ask(events, archive=True)
+        del events[1]["data"]["audit_bars"]
+        self.assertIn("확인할 수 없습니다", _ask(events, archive=True))
+
+    def test_archive_rejects_corrupt_repeated_or_detached_evidence(self):
+        for field in ("vote", "receipt", "duplicate", "detached", "sequence", "frame"):
+            events = deepcopy(self.events)
+            original = events[-1]["data"]
+            if field == "vote":
+                events[1]["data"]["rows"]["COMMANDER"]["decision"] = "SHORT"
+            elif field == "receipt":
+                events[2]["data"]["records"][0]["bars"][1]["open"] += .01
+            elif field == "duplicate":
+                events[2]["data"]["records"] *= 2
+            elif field == "detached":
+                original = deepcopy(original)
+            elif field == "sequence":
+                events[1]["seq"] = 1
+            else:
+                original["frame"]["inputs"]["memory"].clear()
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "^RESEARCH_REPLAY_MISMATCH$"):
+                read(events, 4, original, 2, "ALL", archive=True)
 
     def test_analyst_can_miss_while_chair_waits_including_unchanged_price(self):
         for move in (-1., 0.):

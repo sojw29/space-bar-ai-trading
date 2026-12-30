@@ -21,6 +21,8 @@ _QUERY = re.compile(
 )
 _GUIDE = "15인 회의 번호와 담당자 한 명을 ‘15인 회의 #2에서 CHART 예측이 맞았어?’처럼 지정하세요."
 _ABSENT = "이 회차의 기억에서 해당 번호로 종료된 15인 회의를 확인할 수 없습니다."
+_ARCHIVE_ABSENT = "당시 보관함에서 해당 번호의 종료된 15인 회의를 확인할 수 없습니다."
+_ARCHIVE_PREFIX = "당시보관함기준"
 _SEPARATE = "BTC 가격 방향만 비교합니다. 개인 모의 매매 손익이나 비용 차감 후 수익률이 아닙니다."
 
 
@@ -45,35 +47,42 @@ class Lookup:
     kind: str
     number: int | None = None
     role: str | None = None
+    archive: bool = False
 
 
 def query(question, *, route=False):
     """Return None for another intent. A missing number requires clarification."""
     upper = question.strip().upper()
     text = "".join(upper.split()).rstrip("?!。？.")
+    # Explicit source only. A generic question must keep the original memory
+    # limits, even when a broader historical export is available.
+    archive = text.startswith(_ARCHIVE_PREFIX)
+    if archive:
+        text = text.removeprefix(_ARCHIVE_PREFIX)
     if (SEVEN_TEAM.search(text)
             and ("제출" in text or ("회의" in text and re.search(r"#|[0-9]번|예측|맞았|적중|지난|어제|결과", text)))
             and (re.search(_TARGET, text) or re.search(r"[A-Z]", text.replace("V26", ""))
                  or re.search(r"예측|전망|방향|적중|담당자|분석가|에이전트|맞혔|틀렸", text))):
         # Keep the original desk shortcut for a meeting without an explicit
         # submission. A legacy desk cannot answer with today's analysis.
-        if route and "제출" not in text and "15인" not in text and "15명" not in text:
+        if route and not archive and "제출" not in text and "15인" not in text and "15명" not in text:
             return None
         match = _SUBMISSION.fullmatch(text)
         if not match or re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper):
             return Lookup("SUBMIT")
-        return Lookup("SUBMIT", int(match[1] or match[2]), match[3] if match[3] in NAMES else "ALL")
-    if (not re.search(r"회의|검토", text) or not re.search(r"15[인명]|#|번|지난|이전|과거|어제", text)
-            or not re.search(r"예측|전망|방향|적중|맞았|맞혔|틀렸|판단결과|의견결과", text)):
-        return None
-    if not re.search(_ROLE, text) and not ("15인" in text and re.search(r"예측|적중", text)):
-        return None
-    if "15인" not in text and "15명" not in text and re.search(r"(?<![#\d])7[인명]|V26", text):
-        return None
+        return Lookup("SUBMIT", int(match[1] or match[2]), match[3] if match[3] in NAMES else "ALL", archive)
+    if not archive:
+        if (not re.search(r"회의|검토", text) or not re.search(r"15[인명]|#|번|지난|이전|과거|어제", text)
+                or not re.search(r"예측|전망|방향|적중|맞았|맞혔|틀렸|판단결과|의견결과", text)):
+            return None
+        if not re.search(_ROLE, text) and not ("15인" in text and re.search(r"예측|적중", text)):
+            return None
+        if "15인" not in text and "15명" not in text and re.search(r"(?<![#\d])7[인명]|V26", text):
+            return None
     match = _QUERY.fullmatch(text)
     if not match or re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper):
         return Lookup("REVIEW")
-    return Lookup("REVIEW", int(match[1] or match[2] or match[3]), match[4])
+    return Lookup("REVIEW", int(match[1] or match[2] or match[3]), match[4], archive)
 
 
 @dataclass(frozen=True, repr=False)
@@ -82,9 +91,9 @@ class History:
     events: list
     round_seq: int
 
-    def submission(self, original, number, role):
+    def submission(self, original, number, role, *, archive=False):
         from agents.analysis_submission_direction import read
-        return read(self.events, self.round_seq, original, number, role)
+        return read(self.events, self.round_seq, original, number, role, archive=archive)
 
     def submissions(self, original, number, day):
         from agents.analysis_review_memory import _LIMIT
@@ -98,49 +107,60 @@ class History:
                 return [], None
         return records, number
 
-    def review(self, original, number, role):
-        from agents.analysis_committee_archive import recall
+    def review(self, original, number, role, *, archive=False):
+        from agents.analysis_committee_archive import recall, recall_review
 
         events, round_seq = self.events, self.round_seq
+        absent = _ARCHIVE_ABSENT if archive else _ABSENT
         try:
             selected = events[round_seq-1]
             if selected["data"] is not original or selected["seq"] != round_seq:
                 raise ValueError()
             if number >= round_seq:
-                return _ABSENT
-            doc = recall(events[:round_seq], selected["created_ms"], round_seq)
-            recovered = number not in doc["included"]
-            if recovered and number not in doc["assessed"]:
-                return _ABSENT
-            item = next(r for r in doc["archive"]["items"] if r["seq"] == number)
-            if recovered:
-                # An assessment can outlive its review at the memory cap.
-                # Only a verified finish strictly before the retained rows
-                # qualifies. Do not insert it into the frozen frame.
-                from agents.analysis_review_memory import _LIMIT
-                if doc["memory_count"] != _LIMIT or item["assessment"] is None:
+                return absent
+            if archive:
+                item, prices = recall_review(events[:round_seq], selected["created_ms"], round_seq, number)
+                if item is None:
+                    return absent
+                score = item["assessment"]
+            else:
+                doc = recall(events[:round_seq], selected["created_ms"], round_seq)
+                recovered = number not in doc["included"]
+                if recovered and number not in doc["assessed"]:
                     return _ABSENT
-                first = original["frame"]["inputs"]["memory"][0]
-                boundary = first.get("finished_ms", first["created_ms"]), first.get("finish_seq", first["seq"])
-                if (item["finished_ms"], item["finish_seq"]) >= boundary:
-                    return _ABSENT
+                item = next(r for r in doc["archive"]["items"] if r["seq"] == number)
+                if recovered:
+                    # An assessment can outlive its review at the memory cap.
+                    # Only a verified finish strictly before the retained rows
+                    # qualifies. Do not insert it into the frozen frame.
+                    from agents.analysis_review_memory import _LIMIT
+                    if doc["memory_count"] != _LIMIT or item["assessment"] is None:
+                        return _ABSENT
+                    first = original["frame"]["inputs"]["memory"][0]
+                    boundary = first.get("finished_ms", first["created_ms"]), first.get("finish_seq", first["seq"])
+                    if (item["finished_ms"], item["finish_seq"]) >= boundary:
+                        return _ABSENT
+                score = item["assessment"] if number in doc["assessed"] else None
             # recall validated the entire roster, the finish and the review
             # against the original or revised opinion which produced this vote.
             origin = events[item["initial_seq"]-1]["data"]
             row = next(r for r in origin["opinions"] if r["agent"] == role)
             vote = Agent(role).vote(row)
-            score = item["assessment"] if number in doc["assessed"] else None
-            text = _describe(item, role, row["status"], vote, score)
+            text = _describe(item, role, row["status"], vote, score, archive=archive)
+            if archive:
+                if prices and vote != "WAIT":
+                    text += f' 시가 {prices["open"]:.12g} → 종가 {prices["close"]:.12g} USDT.'
+                return "당시 보관함 기준 · " + text
             if recovered:
                 text += " 저장된 평가와 당시 보관함의 회의 원본을 대조했습니다."
             return text
         except (LookupError, ValueError, TypeError, StopIteration, AttributeError) as exc:
             if str(exc) == "RECALL_UNAVAILABLE":
-                return _ABSENT
+                return absent
             raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
 
 
-def _describe(item, role, status, vote, score):
+def _describe(item, role, status, vote, score, *, archive=False):
     label = f'15인 회의 #{item["seq"]} · 분석 #{item["initial_seq"]} · {role}'
     if vote == "WAIT":
         reason = {"PARTIAL": "부분 관측", "INSUFFICIENT": "자료 부족", "ERROR": "분석 오류",
@@ -148,7 +168,8 @@ def _describe(item, role, status, vote, score):
         return f"{label} · {reason}. 방향 예측이 없어 방향 적중 여부를 판정하지 않습니다."
     side = "상승" if vote == "LONG" else "하락"
     if score is None:
-        return f"{label} · {side} 예상. 이 회차의 기억에는 해당 검토의 사후 평가가 없어 적중 여부를 확인할 수 없습니다."
+        source = "당시 보관함" if archive else "이 회차의 기억"
+        return f"{label} · {side} 예상. {source}에는 해당 검토의 사후 평가가 없어 적중 여부를 확인할 수 없습니다."
     change = score["change_pct"]
     hit = change > 0 if vote == "LONG" else change < 0
     verdict = "일치했습니다" if hit else "일치하지 않았습니다"
@@ -162,6 +183,8 @@ def respond(request, agent, data, history):
     if request.number is None or agent not in ("MEMORY", request.role):
         return SUBMISSION_GUIDE if submission else _GUIDE
     if history is None:
+        if request.archive:
+            return "당시 보관함 기록을 확인할 수 없습니다."
         return "해당 7인 제출의 개인 기록을 확인할 수 없습니다." if submission else _ABSENT
     read = history.submission if submission else history.review
-    return read(data, request.number, request.role)
+    return read(data, request.number, request.role, archive=request.archive)

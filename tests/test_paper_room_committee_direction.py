@@ -25,6 +25,7 @@ else:
 
 
 ASK = "지난 15인 회의 #2에서 CHART 예측이 맞았어?"
+ARCHIVE = "당시 보관함 기준 " + ASK
 
 
 def brief(events, text=ASK, *, agent="MEMORY", seq=None):
@@ -146,6 +147,91 @@ class CommitteeDirectionTests(unittest.TestCase):
         events[3]["data"]["opinions"][0]["opinion_id"] = "0"*64
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             brief(events, ASK.replace("#2", "#5"))
+
+    def test_explicit_archive_can_retrieve_both_evicted_rows_without_changing_memory(self):
+        events = deepcopy(self.events[:4])
+        fresh = fixture(candles(72))[1]
+        for _ in range(100):
+            events.append(dict(fresh, seq=len(events)+1))
+        _append(events, report(candles(73)), "research")
+        saved = deepcopy(events)
+        memory = events[-1]["data"]["frame"]["inputs"]["memory"]
+        self.assertEqual(len(memory), 100)
+        self.assertTrue(all(r["kind"] == "SUBMIT" for r in memory))
+        self.assertIn("이 회차의 기억에서", brief(events))
+        self.assertEqual(route(ARCHIVE), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        reply = brief(events, ARCHIVE)
+        for part in ("당시 보관함 기준", "15인 회의 #2 · 분석 #1 · CHART", "평가 #4", "시가", "종가",
+                     "일치했습니다", "개인 모의 매매"):
+            self.assertIn(part, reply)
+        self.assertIn("당시 보관함 기준", brief(events, ARCHIVE, agent="CHART"))
+        self.assertIn("이 회차의 기억에서", brief(events))
+        self.assertEqual(events, saved)
+
+    def test_archive_before_cutoff_only_excludes_equal_and_future_audits(self):
+        events = deepcopy(self.events[:3])
+        _append(events, report(candles(72)), "audit", "research")
+        _append(events, report(candles(73)), "research")
+        early = brief(events, ARCHIVE, seq=5)
+        self.assertIn("당시 보관함에는 해당 검토의 사후 평가가 없어", early)
+        self.assertNotRegex(early, r"평가 #|시가 |종가 |%")
+        self.assertIn("평가 #4", brief(events, ARCHIVE))
+        self.assertNotIn("평가 #4", brief(events, ARCHIVE, seq=5))
+        skipped = brief(events, ARCHIVE.replace("CHART", "QUANT"))
+        self.assertIn("방향 적중 여부를 판정하지 않습니다", skipped)
+        self.assertNotRegex(skipped, r"일치했습니다|%")
+
+    def test_prepared_receipt_does_not_share_candles_with_chart_or_other_subjects(self):
+        events = deepcopy(self.events[:3])
+        market = report(candles(72))
+        original = deepcopy(market)
+        _append(events, market, "audit")
+        first, second = events[-1]["data"]["records"]
+        snapshot = deepcopy(second)
+        self.assertEqual(first["bars"], second["bars"])
+        for candle in first["bars"]:
+            candle["volume"] += 1
+        self.assertEqual(market, original)
+        self.assertEqual(second, snapshot)
+
+    def test_archive_only_final_verified_subject_no_sibling_fallback(self):
+        events = deepcopy(self.events[:3])
+        repeat(events, self.events[:3])
+        _append(events, report(candles(72)), "audit")
+        records = events[-1]["data"]["records"]
+        records[:] = [row for row in records if row["seq"] != 5]
+        _append(events, report(candles(73)), "research")
+        self.assertIn("평가 #7", brief(events, ARCHIVE))
+        sibling = brief(events, ARCHIVE.replace("#2", "#5"))
+        self.assertIn("사후 평가가 없어", sibling)
+        self.assertNotIn("평가 #7", sibling)
+        for seq in (1, 3, 4, 6, 7, 8, 999):
+            rejected = brief(events, ARCHIVE.replace("#2", f"#{seq}"))
+            self.assertIn("당시 보관함에서 해당 번호", rejected)
+            self.assertNotRegex(rejected, r"평가 #|시가 |종가 |%")
+        for change in ("opinion", "receipt"):
+            damaged = deepcopy(events)
+            if change == "opinion":
+                damaged[0]["data"]["opinions"][0]["opinion_id"] = "0"*64
+            else:
+                damaged[6]["data"]["records"][0]["bars"][0]["volume"] += 1
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                brief(damaged, ARCHIVE)
+
+    def test_archive_exact_route_and_revised_review_only(self):
+        events = deepcopy(self.events[:2])
+        _append(events, report(candles(66)), "revise", "review", "finish")
+        _append(events, report(candles(73)), "audit")
+        _append(events, report(candles(74)), "research")
+        self.assertIn("확인할 수 없습니다", brief(events, ARCHIVE))
+        self.assertIn("회의 #4 · 분석 #3", brief(events, ARCHIVE.replace("#2", "#4")))
+        for text in (ARCHIVE.replace("#2", "#2 1"), ARCHIVE.replace("CHART", "C HART"),
+                     ARCHIVE.replace("#2", "#2와 #4"), ARCHIVE.replace("CHART", "ATLAS와 CHART"),
+                     ARCHIVE.replace("15인", "7인"), "당시 보관함 기준 " + ARCHIVE):
+            self.assertEqual(route(text)["view"], "CHOOSE", text)
+            self.assertNotIn("평가 #", brief(events, text))
+        self.assertNotIn("평가 #", brief(events, ARCHIVE, agent="PULSE"))
+        self.assertEqual(route(ARCHIVE + " 매수해")["view"], "LOCKED")
 
     def test_wait_and_miss_never_presented_as_profit(self):
         message = brief(self.events, ASK.replace("CHART", "QUANT"))

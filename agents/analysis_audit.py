@@ -500,7 +500,7 @@ def _batch(events, report, now, history, reconcile):
                                 item["state"] = "CONFLICT"
                                 continue
                         origin["quote_submission_seq"] = seq
-                        joined = [dict(bar) for bar in window[1:]], 0, 0
+                        joined = window[1:], 0, 0
                         break
                     if joined is None and item["state"] == "CONFLICT":
                         continue
@@ -520,7 +520,10 @@ def _batch(events, report, now, history, reconcile):
             # A bridge contradicting another bridge in this very read
             # indicates an inconsistent source, not a local amendment.
             _merge(selected, bars)
-            records.append(dict(seq=meta["seq"], bars=bars, digest=_digest(outcome, origin, prior[-1], bars),
+            # A staged receipt must not alias the current chart or another
+            # subject's bars, even when they share the exact same window.
+            records.append(dict(seq=meta["seq"], bars=[dict(bar) for bar in bars],
+                                digest=_digest(outcome, origin, prior[-1], bars),
                                 bridged=bridged, indirect=indirect, **origin))
             item["state"] = ("SUBMISSION" if "quote_submission_seq" in origin else
                              "PAPER" if "paper_sync_seq" in origin else
