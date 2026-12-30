@@ -19,6 +19,21 @@ def _unchanged(peer, old):
     return all(previous.get(b["timestamp_ms"], b) == b for b in peer["bars"])
 
 
+def _coverage(report, close):
+    """Admit a new feed batch only for the chart it explicitly names.
+
+    Legacy reports can omit the header or individual fields. A malformed
+    shared clock or collection flag is not an omission. A true flag describes
+    the batch, so a ready sibling can still be used while another feed waits.
+    Stored rounds replay their frozen inputs without consulting this header.
+    """
+    header = report.get("source_coverage", {})
+    if (type(header) is not dict or type(header.get("collecting", False)) is not bool
+            or type(header.get("close_ms", close)) is not int or header.get("close_ms", close) != close):
+        return None
+    return header
+
+
 def _reproduces(name, frozen, row):
     """Match the actual specialist calculation, including its quoted evidence."""
     agent = ResearchAgent(name)
@@ -203,35 +218,34 @@ def frame(report, *, events=(), policy=None):
     flow = peers.get("flow")
     if valid(flow, "OKX", "BTCUSDT", close, asof) and _unchanged(flow, previous.get("OKX")):
         frozen["inputs"]["flow"] = deepcopy(flow)
-    if type(sources) is dict:
-        coverage = report.get("source_coverage")
-        if type(coverage) is dict and coverage.get("macro") == "INVALID" and "macro" not in sources:
+    coverage = _coverage(report, close)
+    if type(sources) is dict and coverage is not None:
+        if coverage.get("macro") == "INVALID" and "macro" not in sources:
             # Bind the date-only diagnostic to NOVA's original observation.
             # Never treat it as a usable rate pair, or search older meetings.
             from agents.analysis_rates import valid_gap
             gap = coverage.get("rate_gap")
-            if (type(coverage.get("close_ms")) is int and coverage["close_ms"] == close
-                    and valid_gap(gap, close, asof)):
+            if "close_ms" in coverage and valid_gap(gap, close, asof):
                 frozen["inputs"]["macro"] = deepcopy(gap)
-        empty = type(coverage) is dict and coverage.get("trades") == "EMPTY"
-        if empty and "trades" in previous and "trades" not in sources:
+        if coverage.get("trades") == "EMPTY" and "trades" in previous and "trades" not in sources:
             saved = _saved_trades(report, frozen, events)
             if saved is not None:
                 frozen["inputs"]["trades"] = saved
         for key in ("macro", "treasury", "trades", "depth", "perp"):
-            if key == "macro" and type(coverage) is dict and (
-                    "rate_gap" in coverage or coverage.get("macro", "READY") != "READY"):
+            # Explicit failures override even a well-formed cached receipt.
+            # Treasury has always required a full, slot-bound READY marker.
+            if coverage.get(key, "READY") != "READY" or key == "macro" and "rate_gap" in coverage:
                 continue
-            if key == "treasury" and (type(coverage) is not dict or coverage.get("treasury") != "READY"
-                                      or type(coverage.get("close_ms")) is not int or coverage["close_ms"] != close):
-                continue
-            # Never splice two overlapping Bybit pages into a larger sample.
-            # Use the first saved sample again for a same-close reconvening.
-            if key == "trades" and empty:
+            if key == "treasury" and (key not in coverage or "close_ms" not in coverage):
                 continue
             if key in ("trades", "depth", "perp") and chart_conflict(report.get("observations", {})):
                 continue
             if not accepted(key, sources.get(key), close, asof, frozen["inputs"]["bars"][-1]):
+                continue
+            # Validate the incoming page's provenance before preferring the
+            # first same-close sample. Never splice two pages together.
+            if key == "trades" and "trades_origin" in coverage and (
+                    coverage["trades_origin"] != "PRE_CLOSE" or "confirm_received_ms" not in sources[key]):
                 continue
             row = previous.get(key, sources[key])
             if accepted(key, row, close, asof, frozen["inputs"]["bars"][-1]):

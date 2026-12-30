@@ -11,6 +11,7 @@ from agents import analysis_sources as sources, analysis_team as btc, analysis_t
 from agents.analysis_app import _analysis_response
 from agents.analysis_audit_score import target
 from agents.analysis_perp import parse, URL
+from agents.analysis_prints import parse as parse_prints
 from agents.analysis_research_evidence import project
 from agents.analysis_team_answers import answer
 from agents.analysis_team_instructions import route
@@ -24,6 +25,7 @@ if __package__:
     from .test_paper_room_depth import book
     from .test_paper_room_depth_integration import meeting, observation
     from .test_paper_room_perp import ticker
+    from .test_paper_room_prints import page
     from .test_paper_room_sources import CLOSE, prints, response, sample
 else:
     from test_paper_room import candles
@@ -32,6 +34,7 @@ else:
     from test_paper_room_depth import book
     from test_paper_room_depth_integration import meeting, observation
     from test_paper_room_perp import ticker
+    from test_paper_room_prints import page
     from test_paper_room_sources import CLOSE, prints, response, sample
 
 
@@ -132,6 +135,83 @@ class PublicTicker(TestCase):
         self.assertNotIn("perp", later["sources"])
         self.assertEqual(later["source_coverage"]["perp"], "RATE_LIMIT")
         self.assertEqual(self.calls, ["trades", "depth", "perp", "trades", "depth"])
+
+    def test_poll_receipts_enter_the_current_frame_together(self):
+        # Use poll's actual coverage header and the same completed BTC candle.
+        data = self.collect(CLOSE)
+        bars = candles(55)
+        for i, row in enumerate(bars):
+            row.update(timestamp_ms=CLOSE-(55-i)*I, open=100., high=100., low=100., close=100.)
+        bars[-1]["volume"] = .003
+        current = dict(report(bars), asof=self.now.isoformat(), **data)
+        inputs = session.frame(current)["inputs"]
+        self.assertEqual(set(data["sources"]), {"trades", "macro", "depth", "perp"})
+        for key, receipt in data["sources"].items():
+            self.assertEqual(data["source_coverage"][key], "READY")
+            self.assertEqual(inputs[key], receipt)
+
+
+class CoverageAdmission(TestCase):
+    def setUp(self):
+        self.current = paired()
+        self.close = self.current["market"]["close_ms"]
+        feeds = self.current["sources"]
+        feeds["trades"] = parse_prints(page(), self.close+2000)
+        feeds["treasury"] = dict(source="UST", date=feeds["macro"]["effective_date"],
+                                 updated_ms=self.close, received_ms=self.close+3000,
+                                 two_pct=4.85, ten_pct=5.07)
+        self.feeds = set(feeds)
+        self.coverage = dict.fromkeys(feeds, "READY")
+        self.coverage.update(close_ms=self.close, collecting=False)
+
+    def accepted(self, header):
+        return self.feeds.intersection(session.frame(dict(self.current, source_coverage=header))["inputs"])
+
+    def test_missing_optional_header_fields_remain_compatible_but_shared_conflicts_do_not(self):
+        legacy = session.frame(self.current)
+        self.assertEqual(self.feeds.intersection(legacy["inputs"]), self.feeds-{"treasury"})
+        for header in ({}, {"perp": "READY"}, {"close_ms": self.close}, {"treasury": "READY"}):
+            self.assertEqual(session.frame(dict(self.current, source_coverage=header)), legacy)
+        self.assertEqual(self.accepted(self.coverage), self.feeds)
+        for header in (None, [], "READY", dict(self.coverage, collecting=1),
+                       *(dict(self.coverage, close_ms=c) for c in
+                         (None, True, float(self.close), str(self.close), self.close-I, self.close+I))):
+            with self.subTest(header=header):
+                self.assertEqual(self.accepted(header), set())
+        # Separate peers, ledger and BTC calculations survive a source conflict.
+        invalid = dict(self.current, source_coverage=dict(self.coverage, close_ms=self.close-I))
+        self.assertEqual(session.frame(invalid), session.frame(dict(self.current, sources={})))
+
+    def test_only_explicit_non_ready_feeds_are_withheld_during_collection(self):
+        for key in sorted(self.feeds):
+            for value in ("COLLECTING", "WAITING", "FAILED", "EXPIRED", "INVALID", "RATE_LIMIT",
+                          "EMPTY", "ready", None, False, [], {}):
+                with self.subTest(key=key, status=value):
+                    header = dict(self.coverage, collecting=value=="COLLECTING", **{key:value})
+                    self.assertEqual(self.accepted(header), self.feeds-{key})
+        self.assertEqual(self.accepted(dict(depth="WAITING", collecting=True)),
+                         self.feeds-{"treasury", "depth"})
+        for origin in ("PRE_CLOSE", "UNKNOWN", None):
+            self.assertEqual(self.accepted(dict(self.coverage, trades_origin=origin)), self.feeds-{"trades"})
+
+    def test_conflicting_new_snapshot_does_not_reuse_prices_or_rewrite_stored_evidence(self):
+        events = []
+        _append(events, self.current, "research")
+        original = btc.canonical(events)
+        expected = project(events, session.summary(events))["evidence"]["inputs"]
+        for key in ("depth", "trades", "perp"):
+            self.assertIn(key, expected)
+        later = dict(self.current, source_coverage=dict(self.coverage, trades="INVALID",
+                                                       perp="FAILED", depth="RATE_LIMIT"))
+        self.assertEqual(self.feeds.intersection(session.frame(later, events=events)["inputs"]),
+                         {"macro", "treasury"})
+        _append(events, later, "review")
+        self.assertEqual(btc.canonical(events[:1]), original)
+        self.assertEqual(project(events, session.summary(events))["evidence"]["inputs"], expected)
+        _append(events, later, "research")
+        self.assertEqual(self.feeds.intersection(project(events, session.summary(events))["evidence"]["inputs"]),
+                         {"macro", "treasury"})
+        self.assertFalse(events[1]["data"]["review"]["orders_enabled"])
 
 
 class TickerRound(TestCase):
