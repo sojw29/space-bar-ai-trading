@@ -409,3 +409,9 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 ### 2026-12-30 · PHASE 8·11·13 · 당시 회의에서 MEMORY 질문 준비
 
 `work/research-organization`의 `7de52c7`에서는 보관함 원본과 평가를 대조하는 서버를 직접 대화에서만 사용할 수 있었다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `32a59a0`을 누적했다. 평가만 남은 회의도 [연구 탭에서 질문을 준비](MOBILE_QA.md)할 수 있다. 번호를 직접 입력하는 기능은 유지한다. 추가 비용, 실거래, 외부 배포 및 main 병합은 없다. 출시 조건 14/20을 유지한다.
+
+### 2026-12-30 · 7인과 15인의 당시 보관함 조회
+
+PHASE 8·9·13에서 7인 제출과 15인 회의에 대한 별도 보관함 질문을 연결했다. `work/research-organization`의 `2c1b874`에서 재현하고 `455144d`로 수정했다. 기존 [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 누적한다.
+
+일반 질문은 당시 기억을 유지한다. 원본과 평가가 모두 기억 100행을 벗어난 경우에는 [당시 보관함을 선택해 질문](MOBILE_QA.md)할 수 있다. [공개 과거 시세 시험과 오류 수정](PERFORMANCE_REPORT.md)을 확인했다. 출시 조건은 14/20이다. 세션 8시간과 계정 7일 보존 정책은 그대로다. 다음 과제는 만료 후에도 사용자가 직접 보관한 7인 평가를 안전하게 열람할 수 있는지 확인하는 것이다. 추가 비용 0원. 실거래·외부 배포·main 병합은 없다.
