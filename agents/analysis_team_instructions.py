@@ -10,7 +10,8 @@ from typing import Protocol
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_meeting_purposes import invitation
-from agents.analysis_team_answers import CHANNELS, TASKS, personal_fill, meeting_query, seven_query, source_question
+from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, personal_fill,
+                                         meeting_query, seven_query, source_question)
 from agents.analysis_team_roles import ROLES
 
 
@@ -124,8 +125,9 @@ def route(question, *, provider: TopicClassifier | None = None):
              or re.search(r"(?<![A-Z])(?:ETH|SOL)(?:USDT)?(?![A-Z])", q))
     # A saved BTC research round may include peer observations. These are
     # never valid symbols for convening a committee or a simulated order.
+    correlation = correlation_question(text)
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
-                  or not any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER"))):
+                  or not (correlation or any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER")))):
         return dict(view="NO_MARKET")
     lookup = _research_request(q) or _order_lookup(text.rstrip("?？")) or _journal_lookup(q)
     if lookup:
@@ -143,6 +145,8 @@ def route(question, *, provider: TopicClassifier | None = None):
     if name in NAMES and (name not in ROLES or "7인" in text or "V26" in text):
         return dict(view="LEGACY", agent=name)
     peer = "HUNTER" if other or "상대강도" in text else "FLOW" if "OKX" in text else None
+    if correlation:
+        peer = "QUANT"
     if name in (None, "MEMORY") and entries.query(text):
         return _brief("MEMORY", "ASK")
     # Public taker volume cannot establish the user's private order status.

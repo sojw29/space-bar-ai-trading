@@ -76,6 +76,10 @@ def _describe(key, frame):
             return _item(0, "비교 종목 검증 실패", "UNAVAILABLE")
         return _item(len(names), "Bybit 비교 종목 · " + ", ".join(names),
                      "READY" if len(names) == 2 else "PARTIAL")
+    if key == "paired":
+        # _round has rechecked every series against its original peer receipt.
+        return _item(len(value), "Bybit BTCUSDT와 동시점 종가 21개 · " + ", ".join(sorted(value)),
+                     "READY" if len(value) == 2 else "PARTIAL")
     if key == "ledger":
         return _item(1, "Bybit 관찰용 모의 원장")
     if key == "risk":

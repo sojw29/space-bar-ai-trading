@@ -152,6 +152,7 @@ def frame(report, *, events=(), policy=None):
     peers = peers if type(peers) is dict else {}
     close, asof = frozen["close_ms"], frozen["asof_ms"]
     previous = {}
+    consistent_btc = True
     # A fresh collector after restart cannot detect a prior amendment on
     # its own. Check each participant's earlier windows in this journal.
     for event in reversed(events):
@@ -163,6 +164,9 @@ def frame(report, *, events=(), policy=None):
                 or not close - 21*INTERVAL_MS < old["close_ms"] <= close or old["asof_ms"] > asof):
             continue
         inputs = old["inputs"]
+        if ("bars" in inputs and old.get("source") == "BYBIT" and peers.get("universe")
+                and not _unchanged(dict(bars=frozen["inputs"]["bars"][-21:]), inputs)):
+            consistent_btc = False
         if old["close_ms"] == close and "trades" in inputs:
             previous.setdefault("trades", inputs["trades"])
         if "flow" in inputs:
@@ -175,6 +179,10 @@ def frame(report, *, events=(), policy=None):
             row = universe.get(symbol)
             if valid(row, "BYBIT", symbol, close, asof) and _unchanged(row, previous.get(symbol)):
                 frozen["inputs"].setdefault("universe", {})[symbol] = deepcopy(row)
+    if ("universe" in frozen["inputs"] and consistent_btc
+            and not chart_conflict(report.get("observations", {}))):
+        from agents.analysis_correlations import paired
+        frozen["inputs"]["paired"] = paired(frozen["inputs"]["universe"], close, asof)
     flow = peers.get("flow")
     if valid(flow, "OKX", "BTCUSDT", close, asof) and _unchanged(flow, previous.get("OKX")):
         frozen["inputs"]["flow"] = deepcopy(flow)
@@ -211,6 +219,9 @@ def calculate(obs):
         base = supplemental(obs)
     else:
         base = team.calculate(obs)
+    if "paired" in obs["inputs"]:
+        from agents.analysis_correlations import calculate as correlations
+        return correlations(obs, base)
     if "macro" in obs["inputs"]:
         from agents.analysis_rates import calculate as rates
         base = rates(obs, base)
@@ -230,7 +241,7 @@ def calculate(obs):
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "depth", "perp", "rss", "paired"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -249,7 +260,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss"}:
+    if not frozen["inputs"].keys() & {"trades", "depth", "perp", "rss", "paired"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.

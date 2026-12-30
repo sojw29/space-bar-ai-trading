@@ -166,10 +166,14 @@ def _market(report, body, *, clock=None):
 def _answer(row, question):
     """Match bounded topics to evidence fields, without executing the text."""
     past = direction.query(question)
+    if past is not None and past.kind == "REVISION":
+        return direction.REVISION_GUIDE
     if past is not None and past.kind == "PATTERNS":
         return direction.PATTERN_GUIDE
     if past is not None and past.kind == "SUBMIT":
         return "연구 탭에서 MEMORY에게 질문하세요. " + direction.SUBMISSION_GUIDE
+    if instructions.correlation_question("".join(question.split())):
+        return "수익률 상관계수는 연구 탭의 15인 QUANT에게 질문하세요. 기존 7인 예측에는 반영하지 않습니다."
     parts = [f'{row["agent"]} 규칙 기반 답변 · {row["decision"]} · {row["result"]}']
     for words, field in (
         (("근거", "왜", "이유", "판단"), "evidence"),

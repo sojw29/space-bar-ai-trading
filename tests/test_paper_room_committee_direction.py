@@ -26,6 +26,16 @@ else:
 
 ASK = "지난 15인 회의 #2에서 CHART 예측이 맞았어?"
 ARCHIVE = "당시 보관함 기준 " + ASK
+REVISION = "당시 보관함 기준 15인 회의 #4에서 CHART 의견 변경이 맞았어?"
+
+
+def revision_bars():
+    """CHART changes from LONG at bar 55 to SHORT at bar 80."""
+    bars = candles(88)
+    for index, row in enumerate(bars[55:]):
+        price = 106 - index*.4
+        row.update(open=price+.1, high=price+.2, low=price-.2, close=price)
+    return bars
 
 
 def brief(events, text=ASK, *, agent="MEMORY", seq=None):
@@ -301,3 +311,184 @@ class CommitteeDirectionTests(unittest.TestCase):
         for key in ("risk", "paper", "audit"):
             self.assertEqual(restored[key], initial[key])
         self.assertFalse(restored["orders_enabled"])
+
+
+class RevisionEffectTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for name in ("socket.socket", "socket.getaddrinfo", "subprocess.Popen"):
+            cls.enterClassContext(patch(name, side_effect=AssertionError(name)))
+        cls.bars = revision_bars()
+        cls.events = []
+        _append(cls.events, report(cls.bars[:55]), "research", "review")
+        _append(cls.events, report(cls.bars[:80]), "revise", "review", "finish")
+        _append(cls.events, report(cls.bars[:87]), "audit")
+        _append(cls.events, report(cls.bars), "research")
+
+    def test_both_votes_use_only_the_six_bars_after_the_revision(self):
+        before = deepcopy(self.events)
+        for text in (REVISION, "당시 보관함 기준 15명 검토 4번 chart 판단 수정 효과 알려줘",
+                     "당시 보관함 기준 15인 회의 #4 CHART가 의견을 바꾼 게 맞았어?",
+                     "당시 보관함 기준 지난 15인 4번 회의 CHART의 의견 수정 전후 비교해줘"):
+            self.assertEqual(route(text), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            reply = brief(self.events, text)
+            for part in ("15인 회의 #4 · 재분석 #3 · CHART", "직전 분석 #1", "평가 #6",
+                         "수정 전 상승 · 불일치", "수정 후 하락 · 일치", "방향 일치 개선",
+                         "95.7 → 93.6 USDT", "-2.19436%", "개인 모의 매매 손익"):
+                self.assertIn(part, reply)
+            self.assertNotIn("-1.98675%", reply)  # #1 was graded on an earlier window
+            self.assertNotIn("PRIVATE_", reply)
+        old = brief(self.events, ARCHIVE.replace("#2", "#4"))
+        self.assertIn("회의 #4 · 분석 #3", old)
+        self.assertNotIn("수정 전", old)
+        self.assertEqual(before, self.events)
+
+    def test_only_explicit_archive_and_one_named_member_in_a_finished_review(self):
+        for text in (REVISION.removeprefix("당시 보관함 기준 "), REVISION.replace("15인", "7인"),
+                     REVISION.replace("CHART", "CHART와 QUANT"), REVISION.replace("CHART", "CH ART"),
+                     REVISION.replace("#4", "#4와 #2"), REVISION.replace("#4", "#4 5"),
+                     REVISION.replace("#4", "#04"), REVISION.replace("회의 #4", "재분석 #3")):
+            self.assertEqual(route(text)["view"], "CHOOSE", text)
+            self.assertNotRegex(brief(self.events, text), "평가 #|수정 전 상승|USDT", text)
+        self.assertEqual(route(REVISION + " 매수해")["view"], "LOCKED")
+        self.assertNotIn("평가 #", brief(self.events, REVISION, agent="CHART"))
+        for number in (1, 2, 3, 5, 6, 7, 999):
+            self.assertIn("확인할 수 없습니다", brief(self.events, REVISION.replace("#4", f"#{number}")))
+        events = completed(audited=True)
+        _append(events, report(candles(73)), "research")
+        self.assertIn("최종 검토에 연결된 재분석이 없습니다", brief(events, REVISION.replace("#4", "#2")))
+
+    def test_grading_the_review_never_substitutes_for_a_missing_revision_or_vice_versa(self):
+        for omit in (3, 4):
+            events = deepcopy(self.events[:6])
+            records = events[-1]["data"]["records"]
+            records[:] = [r for r in records if r["seq"] != omit]
+            _append(events, report(self.bars), "research")
+            comparison = brief(events, REVISION)
+            ordinary = brief(events, ARCHIVE.replace("#2", "#4"))
+            self.assertEqual("평가 #6" in ordinary, omit == 3)
+            self.assertEqual("평가 #6" in comparison, omit == 4)
+            if omit == 3:
+                self.assertIn("재분석의 사후 평가를 확인할 수 없습니다", comparison)
+                self.assertNotRegex(comparison, "방향 일치 개선|%|USDT")
+            else:
+                self.assertIn("방향 일치 개선", comparison)
+
+    def test_same_close_and_later_audits_are_invisible_even_after_more_rounds(self):
+        events = deepcopy(self.events[:5])
+        _append(events, report(self.bars[:87]), "research", "audit", "research")
+        _append(events, report(self.bars), "research")
+        for seq in (6, 8):
+            self.assertNotRegex(brief(events, REVISION, seq=seq), "평가 #|개선|USDT")
+        self.assertIn("평가 #7", brief(events, REVISION))
+        # Later corruption cannot change the earlier point-in-time answer.
+        events[6]["data"]["records"][2]["digest"] = "0"*64
+        self.assertNotIn("평가 #", brief(events, REVISION, seq=8))
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            brief(events, REVISION)
+
+    def test_worse_flat_and_non_directional_votes(self):
+        # Compare with the exact first open. Rounding it to 95.7 changes
+        # the actually graded direction by one floating point step.
+        opening = self.bars[81]["open"]
+        for close, label in ((98., "방향 일치 악화"), (opening, "방향 일치 여부 동일"), (95.7, "방향 일치 악화")):
+            bars = revision_bars()
+            bars[86].update(high=close, close=close)
+            events = deepcopy(self.events[:5])
+            _append(events, report(bars[:87]), "audit")
+            _append(events, report(bars), "research")
+            result = brief(events, REVISION)
+            self.assertIn(label, result)
+            self.assertIn("수정 후 하락 · 불일치", result)
+            if close == 95.7:
+                self.assertIn(f"{opening} → {close}", result)
+        for role, reason in (("SHIELD", "관망"), ("QUANT", "부분 관측")):
+            reply = brief(self.events, REVISION.replace("CHART", role))
+            self.assertIn(reason, reply)
+            self.assertNotRegex(reply, "개선|악화|불일치|USDT")
+
+    def test_failed_analyst_is_not_a_loss_and_its_exception_is_never_quoted(self):
+        from agents import analysis_team as team
+        compute = team.calculate
+
+        def fail_chart(obs):
+            if obs["agent"] == "CHART":
+                raise RuntimeError("PRIVATE_REASON")
+            return compute(obs)
+
+        events = deepcopy(self.events[:2])
+        with patch.object(team, "calculate", new=fail_chart):
+            _append(events, report(self.bars[:80]), "revise", "review", "finish")
+        _append(events, report(self.bars[:87]), "audit")
+        _append(events, report(self.bars), "research")
+        message = brief(events, REVISION)
+        self.assertIn("수정 후 분석 오류", message)
+        self.assertNotRegex(message, "개선|악화|불일치|USDT|PRIVATE_")
+
+    def test_only_the_immediate_predecessor_and_last_completed_revision_count(self):
+        events = deepcopy(self.events[:4])
+        _append(events, report(self.bars[:81]), "revise", "review", "finish")
+        _append(events, report(self.bars), "audit")
+        extra = candles(89)[-1]
+        _append(events, report([*self.bars, extra]), "research")
+        self.assertIn("확인할 수 없습니다", brief(events, REVISION))
+        result = brief(events, REVISION.replace("#4", "#6"))
+        for part in ("재분석 #5", "직전 분석 #3", "수정 전 하락 · 일치", "수정 후 하락 · 일치", "방향 일치 여부 동일"):
+            self.assertIn(part, result)
+        self.assertNotIn("직전 분석 #1", result)
+
+    def test_changed_votes_broken_links_and_foreign_prices_fail_closed(self):
+        for mutate in (lambda e: e[2]["data"].update(previous_seq=2),
+                       lambda e: e[2]["data"]["revisions"][0].update(previous="0"*64),
+                       lambda e: e[0]["data"]["opinions"][0].update(opinion_id="1"*64),
+                       lambda e: e[3]["data"].update(initial_seq=1),
+                       lambda e: e[5]["data"]["records"][2]["bars"][-1].update(close=93.7)):
+            events = deepcopy(self.events)
+            mutate(events)
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                brief(events, REVISION)
+
+    def test_authenticated_consult_and_brief_restore_and_retry_without_writes_to_book(self):
+        self.enterContext(patch.object(session, "first_round", new=_local))
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        market = report(self.bars[:55])
+
+        def reopen():
+            return DeskStore(Accounts(folder, "https://preview.example",
+                                      clock=lambda: datetime.fromisoformat(market["asof"]).timestamp()))
+
+        desk = reopen()
+        profile, cookie = desk.accounts.handle(dict(action="create"), "", None)
+
+        def send(seq, action, **extra):
+            body = dict(action=action, expected=seq-1, owner=profile["id"], request_id=f"{seq:032x}")
+            if action not in ("audit", "brief"):
+                body.update(agent="ALL", source="BYBIT", close_ms=market["market"]["close_ms"])
+            body.update(extra)
+            return desk.handle(cookie, body, None if action in ("brief", "consult") else lambda: market)
+
+        for seq, (count, action) in enumerate(((55, "research"), (55, "review"), (80, "revise"),
+                                               (80, "review"), (80, "finish"), (87, "audit")), 1):
+            market = report(self.bars[:count])
+            send(seq, action)
+        market = report(self.bars)
+        initial = send(7, "research")
+        params = dict(agent="MEMORY", question=REVISION)
+        saved = send(8, "brief", task="ASK", round_seq=7, reply_seq=0, **params)
+        direct = send(9, "consult", **params)
+        reply = saved["dialogue"]["items"][-1]["replies"][0]
+        self.assertEqual(reply["answer"], direct["team"]["questions"][-1]["answer"])
+        self.assertIn("방향 일치 개선", reply["answer"])
+        self.assertIsNone(direct["scene_error"])
+        desk = reopen()
+        with patch("agents.analysis_committee_archive.recall_revision", side_effect=AssertionError):
+            restored = send(8, "brief", task="ASK", round_seq=7, reply_seq=0, **params)
+            self.assertEqual(send(9, "consult", **params), restored)
+            with self.assertRaisesRegex(OverflowError, "TEAM_REQUEST_CONFLICT"):
+                send(9, "consult", agent="MEMORY", question=ARCHIVE)
+        self.assertEqual(restored["version"], 9)
+        self.assertFalse(restored["orders_enabled"])
+        for key in ("team", "dialogue", "scene"):
+            self.assertEqual(restored[key], direct[key])
+        for key in ("risk", "paper", "audit"):
+            self.assertEqual(restored[key], initial[key])

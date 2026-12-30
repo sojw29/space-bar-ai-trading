@@ -44,6 +44,46 @@ _COMPARISON_WORDS = re.compile(
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
 
 
+def correlation_question(text):
+    """Restrict correlation requests to the saved BTC research observation."""
+    return any(word in text.casefold() for word in ("상관계수", "상관관계", "상관도", "상관성", "correlation"))
+
+
+_PAIR_WORDS = re.compile(
+    r"(?:btc|eth|sol)(?:/?usdt)?|이더리움|비트코인|솔라나|bybit|바이비트|quant|퀀트|피어슨|pearson|"
+    r"상관계수|상관관계|상관도|상관성|correlation|5분봉?|20(?:쌍|개)|100분|단순|수익률|종가|표본|"
+    r"기준|현재|최근|저장된|이번|회차|사이|간의|대비|비교|계산|분석|근거|결과|값|한계|의미|"
+    r"알려|보여|설명|물어봐|확인|주세요|얼마야?|어때|어떻게|뭐야|인가요|있어|나와|해줘|"
+    r"에게|한테|대해|대한|에서|하고|[의과와랑및은는이가을를도만좀줘해돼되나요간]|[^\w]"
+)
+
+
+def _correlations(row, text, wanted):
+    # Never silently substitute BTC for an unsupported pair, venue or horizon.
+    if _PAIR_WORDS.sub("", text) or (len(wanted) == 2 and "btc" not in text and "비트코인" not in text):
+        yield ("요청한 조건의 상관계수는 제공하지 않습니다. "
+               "‘BTC와 ETH의 5분 수익률 상관계수’처럼 Bybit BTC 기준으로 물어보세요.")
+        return
+    saved = {p["symbol"]: p for p in row["metrics"].get("correlations", [])} if row["verifiable"] else {}
+    if not saved:
+        yield "이 회차에 저장된 상관계수가 없습니다. 비교 종목 자료 수신 후 새 연구 분석을 요청하세요."
+        return
+    first = next(iter(saved.values()))
+    start, end = (datetime.fromtimestamp(first[k] / 1000, timezone(timedelta(hours=9)))
+                  for k in ("start_ms", "end_ms"))
+    yield (f"Bybit BTCUSDT 기준 · {start:%Y-%m-%d %H:%M} ~ {end:%Y-%m-%d %H:%M} KST · "
+           f"5분 단순 수익률 {first['samples']}쌍의 피어슨 상관계수입니다.")
+    for symbol in wanted or ("ETHUSDT", "SOLUSDT"):
+        item = saved.get(symbol)
+        if not item:
+            yield f"{symbol} · 같은 시각의 비교 자료가 없습니다."
+        elif item["r"] is None:
+            yield f"{symbol} · 수익률 변동이 부족해 계산할 수 없습니다."
+        else:
+            yield f"{symbol} r = {item['r']:+.4f}."
+    yield "한 구간의 동행 정도만 비교합니다. 인과관계나 다음 가격 방향을 판단할 수 없습니다."
+
+
 def source_question(text):
     """Name requested series separately from similarly worded available figures."""
     # Expand stand-alone acronyms before removing spaces. BTC OI must not
@@ -51,6 +91,8 @@ def source_question(text):
     text = re.sub(r"(?<![a-z])o(?:\s*\.\s*)?i\.?(?![a-z])", "미결제약정", text.casefold())
     text = re.sub(r"(?<![a-z])nfp(?![a-z])", "비농업", text)
     text = "".join(text.split())
+    if correlation_question(text):
+        return "QUANT", "피어슨 상관계수"
     for agent, series in (
         ("FLOW", (
             (_DEPTH_LABEL, r"(?<![신번선암기])호가|오더북|orderbook|bid[/·-]?ask"),
@@ -284,6 +326,9 @@ def _opinions(data, review):
             raise ValueError()
         flow = rows["FLOW"]
         check_confirmed_prints(data.get("frame"), rows)
+        if "paired" in rows["QUANT"]["input_ids"] or "paired" in data.get("frame", {}).get("inputs", {}):
+            from agents.analysis_correlations import check
+            check(data.get("frame"), rows)
         if "frame" in data or "oi_change" in flow["input_ids"]:
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
@@ -386,6 +431,12 @@ def _ask(data, agent, row, text, review, request):
     yield from _question_scope(agent, text)
     wanted = [symbol for symbol, aliases in (("ETHUSDT", ("이더리움", "eth")), ("SOLUSDT", ("솔라나", "sol")))
               if has(*aliases)]
+    if request and request[0] == "QUANT":
+        if name == "QUANT":
+            yield from _correlations(row, text, wanted)
+        else:
+            yield "같은 회차의 BTC 수익률 상관계수는 연구팀 QUANT에게 질문하세요."
+        return
     if name == "HUNTER" and (wanted or has("다른종목", "상대강도", "후보", "순위", "비교")):
         peers = row["metrics"].get("universe", []) if row["verifiable"] else []
         if peers:
@@ -600,7 +651,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss"} else Agent(name)
+    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "depth", "perp", "rss", "paired"} else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if task == "ASK" and name == "MEMORY" and entries.query(text):

@@ -105,7 +105,7 @@ const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],
   trades:['WHALE','FLOW'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
-  statistics:['QUANT','STRATEGY','DEVIL'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
+  statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
 }
 const rssStates={OK:'수신 완료',PARTIAL:'일부 수신',EMPTY:'유효 기사 없음',PENDING:'수신 대기',DELAYED:'수신 지연',UNAVAILABLE:'수신 실패'}
@@ -1066,6 +1066,25 @@ function peerMetrics({agent,source,close_ms,asof_ms,metrics:{universe,peer}}) {
     return {universe:universe.map(p=>pick(p,[...keys,'rank','candidate','reason','change5_pct','previous5_pct','relative_pct']))}
   return {}
 }
+// The receipt and the frozen specialist opinion must cover the same symbols.
+// A zero coefficient is meaningful. A missing coefficient has no position on the scale.
+function correlationMetrics(team,o) {
+  if (o.agent!=='QUANT' || o.source!=='BYBIT' || o.status!=='PARTIAL' || !o.verifiable ||
+      o.direction!=='WAIT' || o.market_status!=='CURRENT' || !Array.isArray(o.metrics.correlations)) return {}
+  const receipt=evidenceFor(team)?.inputs.paired
+  const rows=o.metrics.correlations, close=o.close_ms
+  if (!receipt || receipt.id!==o.input_ids.paired || receipt.count!==rows.length ||
+      ![1,2].includes(rows.length) || receipt.status!==(rows.length===2?'READY':'PARTIAL') ||
+      close%300000 || o.asof_ms>=close+300000) return {}
+  const fields=['symbol','start_ms','end_ms','samples','provider_ms','received_ms','r']
+  const when=n=>reportInstant(n) && n>=close && n<=o.asof_ms
+  if (!rows.every((p,i)=>exact(p,fields) && comparisons.includes(p.symbol) &&
+      (!i || comparisons.indexOf(p.symbol)>comparisons.indexOf(rows[i-1].symbol)) &&
+      p.samples===20 && p.end_ms===close && p.start_ms===close-20*300000 && reportInstant(p.start_ms) &&
+      when(p.provider_ms) && when(p.received_ms) && p.provider_ms<=p.received_ms+1000 &&
+      (p.r===null || Number.isFinite(p.r) && Math.abs(p.r)<=1))) return {}
+  return {correlations:rows.map(p=>pick(p,fields))}
+}
 function briefRecords({rounds,items}) {
   return {paper_only:true,orders_enabled:false,used_for_book:false,
     rounds:rounds.map(r=>pick(r,['seq','source','close_ms','round','remaining'])),
@@ -1091,7 +1110,8 @@ function minutes(team) {
       ...pick(o,['agent','agent_id','title','task','opinion_id','frame_id','asof_ms','symbol','source','close_ms',
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
-      metrics:{...baseMetrics(o),...peerMetrics(o),...sourceMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
+      metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
+        ...sourceMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -1158,15 +1178,25 @@ function answerText(parent,reply) {
       paragraph.append(body.slice(offset))
     }
   }
-  if (reply.agent==='MEMORY' && names.some(name=>body.includes('당시 보관함 기준 · 7인 '+name+' · '))) {
-    // Group only sentences already in the saved answer. Keep decimal
-    // changes and citations intact, including when the card is narrow.
+  if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
+    groupAnswer(/ (?=(?:ETH|SOL)USDT (?:r =|·)|한 구간의|추가 확인 필요)/,
+      /(?:ETH|SOL)USDT r = [+-]\d\.\d{4}|\d{4}-\d\d-\d\d \d\d:\d\d/g)
+  } else if (reply.agent==='MEMORY' && /당시 보관함 기준 · 15인 회의 #\d+ · 재분석 #\d+/.test(body)) {
+    groupAnswer(/ (?=평가 #\d+|수정 전 (?:상승|하락)|이 구간에서만 )/,
+      /(?:15인 회의|직전 분석|재분석|평가) #\d+|수정 [전후] (?:상승|하락) · (?:불일치|일치)|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?: USDT|%)/g)
+  } else if (reply.agent==='MEMORY' && names.some(name=>body.includes('당시 보관함 기준 · 7인 '+name+' · '))) {
+    groupAnswer(/ (?=같은 국면 평가 |방향 일치 \d|(?:상승|하락) 예상 \d|최근 일치 사례|같은 방향의 불일치|비교할 방향 예측)/,
+      /제출 #\d+ · 평가 #\d+ \([+\-\d.e]+%\)/g)
+  }
+  // Preserve the exact saved answer. Keep each citation and decimal value
+  // together on narrow screens without inferring any missing figures.
+  function groupAnswer(split,group) {
     paragraph.replaceChildren()
-    for (const line of body.split(/ (?=같은 국면 평가 |방향 일치 \d|(?:상승|하락) 예상 \d|최근 일치 사례|같은 방향의 불일치|비교할 방향 예측)/)) {
+    for (const line of body.split(split)) {
       if (paragraph.childNodes.length) paragraph.append(' ')
       const row=add(paragraph,'span',null,'answer-pattern')
       let offset=0
-      for (const citation of line.matchAll(/제출 #\d+ · 평가 #\d+ \([+\-\d.e]+%\)/g)) {
+      for (const citation of line.matchAll(group)) {
         row.append(line.slice(offset,citation.index))
         add(row,'span',citation[0],'answer-citation')
         offset=citation.index+citation[0].length
@@ -1819,7 +1849,11 @@ export function createDesk({time,decision,refresh}) {
   // Both sources are tied to the selected cutoff, never today's archive.
   // The meeting number in the question is the REVIEW sequence.
   function recallPrediction(item,doc,row) {
-    if (!row.assessment) return
+    // The REVIEW and the REVISE it approved are evaluated independently.
+    // An older analysis can be outside the latest 30 audit subjects.
+    const analysis=(fullAudit?.audit || journal.audit).items.find(e=>e.seq===row.initial_seq)
+    const compare=analysis?analysis.kind==='REVISE':row.initial_seq>=3
+    if (!row.assessment && !compare) return
     // A retained assessment can outlive its review at the memory cap.
     // Only the server can verify the original finish against the cutoff.
     let mode='archive'
@@ -1829,7 +1863,47 @@ export function createDesk({time,decision,refresh}) {
     }
     const round=briefData?.rounds.find(r=>r.seq===doc.round_seq)
     if (!round) return add(item,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
-    predictionForm(item,round,row.seq,false,()=>recallPanel.open && doc===recallData,mode)
+    const available=()=>recallPanel.open && doc===recallData
+    if (row.assessment) predictionForm(item,round,row.seq,false,available,mode)
+    if (!compare || !round.remaining || (study()?.seq===round.seq && study().paused)) return
+    const panel=add(item,'details',null,'recall-revision')
+    add(panel,'summary',analysis?'의견 수정 전후 비교':'의견 수정 이력 확인')
+    add(panel,'small','분석 #'+round.seq+' 당시 보관함 · 회의 #'+row.seq+' · '+
+      (analysis?'재분석 #':'분석 #')+row.initial_seq)
+    add(panel,'small','재분석 평가가 있으면 수정 전후의 예측을 같은 30분 구간의 BTC 가격 방향과 비교합니다.')
+    const role=add(add(panel,'label','비교할 담당자'),'select',null,'recall-revision-agent')
+    add(role,'option','담당자 선택').value=''
+    for (const name of researchers) add(role,'option',name).value=name
+    if (researchers.includes(recallRole.value)) role.value=recallRole.value
+    const ask=add(panel,'button','MEMORY에 비교 질문 채우기','recall-revision-ask')
+    ask.type='button'
+    ask.setAttribute('aria-controls','brief-form')
+    const note=add(panel,'small')
+    note.setAttribute('role','status')
+    role.onchange=()=>{
+      ask.disabled=!researchers.includes(role.value)
+      note.textContent=''
+    }
+    role.onchange()
+    ask.onclick=event=>{
+      const name=role.value
+      preparePrediction(event,round,note,()=>panel.open && available() && name===role.value &&
+        researchers.includes(name),'당시 보관함 기준 15인 회의 #'+row.seq+'에서 '+name+' 의견 변경이 맞았어?')
+    }
+  }
+  async function preparePrediction(event,round,note,available,prompt) {
+    const button=event.currentTarget
+    const ready=()=>button.isConnected && !button.disabled && available() && !archiveTask &&
+      archiveAllowed() && briefData===journal.dialogue && briefData?.rounds.includes(round) &&
+      round.remaining>0 && !(study()?.seq===round.seq && study().paused)
+    if (!event.isTrusted || !ready() || !await signedIn() || !ready()) return
+    if (draft || replySeq || question.value || $('team-question').value) {
+      note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
+      note.scrollIntoView({block:'nearest'})
+      return
+    }
+    note.textContent=''
+    openBrief({agent:'MEMORY',roundSeq:round.seq,question:prompt})
   }
   function submissionPrediction(box,row,audit,archived) {
     // A published evaluation can only be queried in a subsequent research
@@ -1879,22 +1953,14 @@ export function createDesk({time,decision,refresh}) {
       ask.disabled=!validSource() || !options.includes(agent.value)
       note.textContent=''
     }
-    ask.onclick=async event=>{
+    ask.onclick=event=>{
       const name=agent.value, selected=source.value
-      const ready=()=>panel.isConnected && (seven || panel.open) && available() &&
-        !archiveTask && archiveAllowed() && briefData===journal.dialogue && briefData.rounds.includes(round) &&
+      const ready=()=>(seven || panel.open) && available() &&
         name===agent.value && options.includes(name) && selected===source.value && validSource()
-      if (!event.isTrusted || ask.disabled || !ready() || !await signedIn() || !ready()) return
-      if (replySeq || question.value || $('team-question').value) {
-        note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
-        note.scrollIntoView({block:'nearest'})
-        return
-      }
-      note.textContent=''
       const prefix=selected==='archive'?'당시 보관함 기준 ':''
       const subject=seven?'7인 제출 #':'지난 15인 회의 #'
       const target=name==='ALL'?'누가':name+' 예측이'
-      openBrief({agent:'MEMORY',roundSeq:round.seq,question:prefix+subject+seq+'에서 '+target+' 맞았어?'})
+      preparePrediction(event,round,note,ready,prefix+subject+seq+'에서 '+target+' 맞았어?')
     }
   }
   function renderRecall(index) {
@@ -2375,7 +2441,7 @@ export function createDesk({time,decision,refresh}) {
     }
     const values=Object.hasOwn(baseKeys,agent) || inputRoles.rss.includes(agent)?baseMetrics(opinion):metrics
     for (const [key,value] of Object.entries(values)) {
-      if (['universe','peer','depth','perp','oi_change','entry_last','entry_count'].includes(key)) continue
+      if (['universe','peer','correlations','depth','perp','oi_change','entry_last','entry_count'].includes(key)) continue
       const origin=metrics.peer?'BYBIT · ':metrics.universe && key!=='observed_symbols'?'BTC · ':''
       entry(key,value,origin)
     }
@@ -2565,6 +2631,50 @@ export function createDesk({time,decision,refresh}) {
     } else add(panel,'small','Bybit 수신 · '+precise(p.received_ms))
     add(panel,'small',agent==='WHALE'?'이 표본으로 온체인 이동이나 특정 투자자의 의도를 식별할 수 없습니다.':
       '표본의 체결 방향만 집계합니다. 전체 봉의 매수·매도량이나 호가를 보여주지 않습니다.')
+  }
+  function teamCorrelations(parent,team,opinion) {
+    if (opinion.agent!=='QUANT' || opinion.status==='ERROR' || team.source!=='BYBIT') return
+    const {correlations:rows}=correlationMetrics(team,opinion)
+    if (!rows) {
+      const received=Object.hasOwn(opinion.metrics,'correlations') || Object.hasOwn(opinion.input_ids || {},'paired')
+      return add(parent,'p',received?'상관계수의 저장 근거를 확인할 수 없습니다. 회차를 다시 열어 검산하세요.':
+        '이 회차에는 상관계수가 없습니다. 비교 종목 자료 수신 후 새 연구 분석을 요청하세요.','desk-limit')
+    }
+    const panel=add(parent,'div',null,'peer-report pair-report')
+    add(panel,'b','BTCUSDT와의 수익률 상관계수')
+    add(panel,'small','Bybit · 5분 수익률 20쌍 · 피어슨 r')
+    add(panel,'small',stamp(rows[0].start_ms)+' ~ '+stamp(rows[0].end_ms))
+    for (const p of rows) {
+      const item=add(panel,'div',null,'peer-row')
+      item.dataset.symbol=p.symbol
+      const header=add(item,'div',null,'peer-heading')
+      add(header,'b',p.symbol)
+      add(header,'strong',p.r===null?'계산 보류':'r = '+(p.r>=0?'+':'')+p.r.toFixed(4))
+      if (p.r===null) add(item,'span','한쪽 이상의 수익률이 일정합니다.')
+      else {
+        const scale=add(item,'div',null,'pair-scale')
+        scale.setAttribute('aria-hidden','true')
+        const bar=add(scale,'i')
+        bar.style.left=(50+Math.min(0,p.r)*50)+'%'
+        bar.style.width=(Math.abs(p.r)*50)+'%'
+        const labels=add(item,'small',null,'pair-labels')
+        for (const label of ['−1 반대 방향','0','+1 같은 방향']) add(labels,'span',label)
+      }
+      add(item,'small','거래소 시각 · '+stamp(p.provider_ms))
+      add(item,'small','Bybit 수신 · '+stamp(p.received_ms))
+    }
+    add(panel,'small','짧은 구간의 동행 정도입니다. 인과관계나 다음 가격 방향을 뜻하지 않습니다.')
+    if (!briefData) return
+    const ask=add(panel,'button','QUANT에게 상관계수 묻기','pair-ask')
+    const note=add(panel,'small')
+    note.setAttribute('role','status')
+    ask.type='button'
+    ask.setAttribute('aria-controls','brief-form')
+    ask.disabled=!focusAvailable(team)
+    ask.onclick=event=>{
+      if (event.isTrusted && ask.isConnected)
+        prepareTask(team,'QUANT','ASK',note,'이번 회차 BTC의 5분 수익률 상관계수를 알려줘.')
+    }
   }
   function teamPeers(parent,opinion) {
     if (!Object.hasOwn(opinion.metrics,'universe') && !Object.hasOwn(opinion.metrics,'peer')) return
@@ -2796,15 +2906,15 @@ export function createDesk({time,decision,refresh}) {
     const body=$('desk-body')
     body.scrollTop+=card.getBoundingClientRect().top-body.getBoundingClientRect().top-8
   }
-  function prepareTask(team,agent,task,note) {
+  function prepareTask(team,agent,task,note,prompt='') {
     if (!focusAvailable(team)) return
-    if (replySeq || question.value || $('team-question').value) {
+    if (draft || replySeq || question.value || $('team-question').value) {
       note.textContent='작성 중인 질문을 먼저 보내거나 입력을 지우고 후속 질문을 해제하세요.'
       note.scrollIntoView({block:'nearest'})
       return
     }
     note.textContent=''
-    openBrief({agent,task})
+    openBrief({agent,task,question:prompt})
   }
   const evidencePanel=$('team-evidence'), evidenceRows=$('evidence-rows'), evidenceFilter=$('evidence-filter')
   function filterEvidence() {
@@ -3052,6 +3162,7 @@ export function createDesk({time,decision,refresh}) {
       teamPerp(item,saved,r)
       teamSources(item,saved,r)
       teamPeers(item,r)
+      teamCorrelations(item,saved,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],
         ['재검토 조건',r.invalid_if],['불확실성',[r.uncertainty]],['누락 자료',failure?[]:r.missing]]) {
         if (!lines.length) continue

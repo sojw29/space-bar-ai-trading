@@ -3,6 +3,7 @@ import json
 from math import isclose
 import os
 from pathlib import Path
+from statistics import correlation
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest.mock import patch
@@ -61,6 +62,13 @@ def exercise(browser, mobile, folder):
     okx = peers["flow"]["bars"][-1]["close"]
     spread = (primary["bars"][-1]["close"]/okx - 1) * 10000
 
+    def returns(bars):
+        closes = [b["close"] for b in bars[-21:]]
+        return [b/a-1 for a, b in zip(closes, closes[1:])]
+
+    paired = {s: correlation(returns(primary["bars"]), returns(p["bars"]))
+              for s, p in peers["universe"].items()}
+
     with patch.object(app, "report", return_value=report), WorkspaceServer(("127.0.0.1", 0), handler(app)) as server:
         base = f"http://127.0.0.1:{server.server_port}"
         accounts = Accounts(folder / "private", base, clock=NOW.timestamp)
@@ -75,6 +83,7 @@ def exercise(browser, mobile, folder):
         opener = q("#ballots [data-inspect=COMMANDER]")
         hunter = q("#desk-team details[data-agent=HUNTER]")
         flow = q("#desk-team details[data-agent=FLOW]")
+        quant = q("#desk-team details[data-agent=QUANT]")
         latest = q("#brief-items > details").first
 
         def command(selector, action):
@@ -108,6 +117,14 @@ def exercise(browser, mobile, folder):
             expect(card).to_contain_text("OKX 거래량 1.5배")
             expect(card).to_contain_text("OKX 수신 · 2025-01-01 21:00:08 KST")
             expect(card).not_to_contain_text("거래소 시각")
+            quant.locator("summary").tap()
+            expect(quant.locator(".pair-report")).to_contain_text("5분 수익률 20쌍")
+            for symbol, r in paired.items():
+                card = quant.locator(f'.peer-row[data-symbol="{symbol}"]')
+                expect(card).to_contain_text(f"r = {r:+.4f}")
+                expect(card).to_contain_text("Bybit 수신 · 2025-01-01 21:00:08 KST")
+                expect(card.locator(".pair-scale")).to_be_visible()
+            expect(quant).not_to_contain_text("[object Object]")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
 
         try:
@@ -144,9 +161,14 @@ def exercise(browser, mobile, folder):
             assert ranked[0]["candidate"] and not ranked[-1]["candidate"]
             assert isclose(ranked[0]["change5_pct"], eth) and isclose(ranked[0]["relative_pct"], eth-btc)
             assert isclose(rows["FLOW"]["metrics"]["peer"]["price_diff_bps"], spread)
+            pairs = rows["QUANT"]["metrics"]["correlations"]
+            assert len(pairs) == 2 and all(isclose(p["r"], paired[p["symbol"]], abs_tol=1e-10) for p in pairs)
+            assert first["team"]["evidence"]["inputs"]["paired"]["count"] == 2
             cards(ranked)
             # Withdraw every supplemental input. Replies and reloads must use the saved evidence.
             report.update(peers={}, peer_coverage=dict(symbols=[], okx=False, close_ms=primary["close_ms"]))
+            quant.locator(".pair-ask").tap()
+            expect(quant).to_contain_text("작성 중인 질문")
             expect(q("#brief-agent")).to_have_value("HUNTER")
             expect(q("#brief-question")).to_have_value(prompt)
             answer = command("#brief-send", "brief")
@@ -169,6 +191,22 @@ def exercise(browser, mobile, folder):
             assert flow_reply["reference"] == rows["FLOW"]["opinion_id"]
             for evidence in rows["FLOW"]["evidence"]:
                 expect(latest).to_contain_text(evidence)
+            # A new saved journal entry rebuilds the team's collapsed cards.
+            if not quant.evaluate("n=>n.open"):
+                quant.locator("summary").tap()
+            quant.locator(".pair-ask").tap()
+            expect(q("#brief-agent")).to_have_value("QUANT")
+            expect(q("#brief-question")).to_have_value("이번 회차 BTC의 5분 수익률 상관계수를 알려줘.")
+            quant_data = command("#brief-send", "brief")
+            quant_reply = quant_data["dialogue"]["items"][-1]["replies"][0]
+            assert quant_reply["reference"] == rows["QUANT"]["opinion_id"]
+            assert quant_data["paper"] == first["paper"] and quant_data["team"] == first["team"]
+            for symbol, r in paired.items():
+                number = latest.locator(".answer-citation").filter(has_text=f"{symbol} r = {r:+.4f}")
+                expect(number).to_have_count(1)
+                assert number.evaluate("n=>n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1")
+            expect(latest).to_contain_text("피어슨 상관계수")
+            assert latest.locator(".brief-answer p").text_content() == quant_reply["answer"].split(" 의견 ID ")[0]
             reviewed = command("#desk-review", "review")
             assert any(e["target"] == "HUNTER" for e in reviewed["team"]["review"]["exchanges"])
             assert reviewed["paper"] == first["paper"]
@@ -178,10 +216,14 @@ def exercise(browser, mobile, folder):
             metrics = {o["agent"]:o["metrics"] for o in minutes["opinions"]}
             assert metrics["HUNTER"]["universe"] == ranked
             assert metrics["FLOW"]["peer"] == rows["FLOW"]["metrics"]["peer"]
+            assert metrics["QUANT"]["correlations"] == pairs
+            assert '"closes"' not in json.dumps(minutes) and '"source_id"' not in json.dumps(minutes)
             assert '"bars"' not in json.dumps(metrics)
             no_peers = command("#desk-research", "research")
             plain = {o["agent"]:o["metrics"] for o in no_peers["team"]["opinions"]}
             assert "universe" not in plain["HUNTER"] and "peer" not in plain["FLOW"]
+            assert "correlations" not in plain["QUANT"]
+            expect(quant.locator(".pair-report")).to_have_count(0)
             expect(q("#desk-team .peer-row")).to_have_count(0)
             q("#brief-open").tap()
             expect(q("#brief-round")).to_have_value(str(no_peers["team"]["seq"]))
@@ -191,9 +233,14 @@ def exercise(browser, mobile, folder):
             expect(latest).to_contain_text("검증된 비교 자료")
             expect(latest).to_contain_text("순위에서 제외했습니다")
             expect(latest).not_to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
+            q("#brief-agent").select_option("QUANT")
+            q("#brief-question").fill("BTC와 ETH의 상관관계는?")
+            command("#brief-send", "brief")
+            expect(latest).to_contain_text("저장된 상관계수가 없습니다")
+            expect(latest).not_to_contain_text("r =")
             assert not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop",
-                  "private HUNTER ranking, FLOW venue spread, cutoff replay, export and absent inputs OK")
+                  "private HUNTER ranking, FLOW venue spread, QUANT correlations, cutoff replay, export and absent inputs OK")
         finally:
             page.close()
             server.shutdown()

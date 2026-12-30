@@ -80,6 +80,10 @@ def _validated_round(opinions):
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
         metrics = row["metrics"]
+        if "correlations" in metrics or "paired" in ids:
+            from agents.analysis_correlations import valid_opinion
+            if not valid_opinion(row):
+                raise ValueError("INCONSISTENT_EVIDENCE")
         if "prints" in metrics:
             # Both roles can cite the same sample, with different statistics.
             # A failed worker, a small sample or an older zero-volume baseline

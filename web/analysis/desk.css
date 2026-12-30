@@ -355,13 +355,14 @@
 :is(#recall-items,#archive-items) li small{margin-top:3px}
 :is(#recall-items,#archive-items) li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
 #recall-items li[data-input=true] strong{color:var(--signal)}
-#team-audit :is(.recall-prediction,.recall-archive-prediction){margin-top:8px}
-#team-audit :is(.recall-prediction,.recall-archive-prediction)>label{display:block;margin-top:6px}
-#team-audit :is(.recall-agent,.recall-source){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
+#team-audit :is(.recall-prediction,.recall-archive-prediction,.recall-revision){margin-top:8px}
+#team-audit :is(.recall-prediction,.recall-archive-prediction,.recall-revision)>label{display:block;margin-top:6px}
+#team-audit :is(.recall-agent,.recall-source,.recall-revision-agent){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
 #team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
-#team-audit .recall-ask{width:100%;margin:4px 0;font-size:13px}
-#team-audit .recall-ask:enabled{color:var(--signal)}
-#team-audit .recall-ask:disabled{cursor:default}
+#team-audit .recall-revision-agent{background:#0c192b}
+#team-audit :is(.recall-ask,.recall-revision-ask){width:100%;margin:4px 0;font-size:13px}
+#team-audit :is(.recall-ask,.recall-revision-ask):enabled{color:var(--signal)}
+#team-audit :is(.recall-ask,.recall-revision-ask):disabled{cursor:default}
 #recall-items [role=status]{color:#ffce87}
 #team-audit .recall-link{display:block;width:100%;margin:6px 0;font-size:13px}
 #history-panel #history-close{color:var(--soft);background:transparent}
@@ -419,6 +420,12 @@
 #desk-team .peer-heading strong{color:#b7d5ff}
 #desk-team .peer-row[data-candidate=true] .peer-reason{color:var(--signal)}
 #desk-team .peer-row small:first-of-type{margin-top:4px}
+#desk-team .pair-scale{height:8px;background:#20354c;margin:10px 0 6px;border-radius:3px;position:relative}
+#desk-team .pair-scale i{display:block;position:absolute;height:100%;background:#7ac8fe;border-radius:3px}
+#desk-team .pair-scale::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:#edf5ff}
+#desk-team .peer-row .pair-labels{display:grid;grid-template-columns:1fr auto 1fr;gap:4px}
+#desk-team .pair-labels span:last-child{text-align:right}
+#desk-team .pair-ask{margin-top:10px;min-height:44px;width:100%}
 @media(max-width:540px),(max-height:500px){
   #research-desk .desk-top,#research-desk .desk-tools,#desk-body{padding-left:12px;padding-right:12px}
   #research-desk .desk-top{padding-top:9px}

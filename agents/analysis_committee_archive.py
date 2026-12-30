@@ -268,3 +268,23 @@ def recall_review(events, now, round_seq, number):
             if item["seq"] == number:
                 return item, audits.get(number)
     return None, None
+
+
+def recall_revision(events, now, round_seq, number):
+    """Only the final review names the revision. Only its REVISE audit scores both votes."""
+    doc, prefix, _, scored = _read_recall(events, now, round_seq)
+    if not _positive(number):
+        return None, None
+    item = next((r for r in doc["archive"]["items"] if r["seq"] == number), None)
+    if item is None:
+        return None, None
+    origin = prefix[item["initial_seq"]-1]
+    if origin["kind"] != "REVISE":
+        return item, None
+    # _completed has validated the revision chain. recorded() replayed each
+    # scored ballot. An ungraded revision cannot borrow a same-bar receipt.
+    record = next((r for r in scored if r["seq"] == origin["seq"]), None)
+    if record is not None:
+        _require(record["kind"] == "REVISE" and record["prior_seq"] == origin["data"]["previous_seq"]
+                 and record["close_ms"] == item["close_ms"] and record["published_ms"] == origin["created_ms"])
+    return item, record

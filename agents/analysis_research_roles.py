@@ -5,6 +5,7 @@ from agents import analysis_team as team
 
 
 ROLES = dict(team.ROLES,
+             QUANT=replace(team.ROLES["QUANT"], sources=(*team.ROLES["QUANT"].sources, "paired")),
              WHALE=replace(team.ROLES["WHALE"], sources=("onchain", "trades"),
                            assignment="공개 체결 크기 분포를 계산하고 온체인 이동과 구분한다.",
                            algorithm="마감된 봉의 체결 표본에서 중앙값과 99백분위, 최댓값을 비교한다.",
