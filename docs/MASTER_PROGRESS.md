@@ -521,3 +521,12 @@ PHASE 7~11·13~14 · [누적 초안 #1082](https://github.com/sojw29/space-bar-a
 - 직전 개인 프리뷰에서 14개 파일과 공개 Bybit BTC 시세 200봉을 대조했다. 기존 7명과 전문 역할의 이름·투표 및 주문 권한은 유지했다. 직전 GitHub 워크플로 137개 성공, 작업 143개 성공과 조건부 생략 2개를 확인했다. 분석 시험 913건과 회귀 시험 1,576건에는 중복이 있다.
 - `995be0d` 후속 연구를 가격 근거로 쓰기 전 전체 봉을 대조한다. `3afba32` [MEMORY](AGENT_CAPABILITIES.md)가 개별 매도 수수료와 잔량을 답한다. `4944009` 과거의 [평가 대기와 미저장](DECISION_ENGINE.md)을 구별한다. `a07269e` [회의실](MEETING_ENGINE.md)의 답변 표시가 어느 분석을 대상으로 하는지 밝힌다.
 - [검증 자료와 실패 기록](PERFORMANCE_REPORT.md) · [모바일·PC 경로](MOBILE_QA.md) · [남은 조건](RELEASE_CHECKLIST.md). 장기 거래 귀속과 동시 업무 표시의 검증 범위를 계속 넓힌다. 신규 API 지출 0원. 실거래·외부 배포·main 병합은 하지 않았다.
+
+### 2026-12-31 KST · 모의 손익의 보관과 재검산
+
+PHASE 7·9·11·13·14 · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) · `work/research-organization` · 직접 기준 `50b8c43` · PR 기준 `work/refresh-start-recovery`의 `f12a2db`
+
+- 12월 30일 23시 58분 KST에 개인 프리뷰의 정적 응답 14개가 직전 코드와 일치했다. Bybit BTCUSDT 200봉과 7인 결과가 있었지만 첫 조회의 시세와 뉴스는 지연 상태였다. 해당 스냅샷으로 신규 판단을 만들지 않았다.
+- `b779a2a`로 전체·최근 감사의 읽기 시각을 통일했다. `37a9364`로 최근 30건 밖의 누락·변조를 검사하고 모의 주문, 체결과 비용을 계정 만료 후에도 열 수 있게 했다. 기존 7인·15인 ID, 투표, 위험 제한과 보관 기간은 유지했다.
+- [개인 기록 사용 경로](MOBILE_QA.md) · [사후 평가 결과](PERFORMANCE_REPORT.md) · [통과 기준](RELEASE_CHECKLIST.md). 장기 원장 검증과 실제 업무의 3D 표시 범위를 계속 확장한다. 추가 API 비용 0원. 실거래, 공개 배포, main 병합은 하지 않았다.
+- `a0dfa1e` [제출 당시 위험 심사](RISK_MANAGEMENT.md)와 청산 전 취소 순서를 검증한다. `a34aa13` [3D 모니터](MEETING_ENGINE.md)에 현재 회차의 답변과 이전 회차 작업을 구분한다. `aa58b23` [백테스트](DECISION_ENGINE.md)에서 고정한 등록 원본과 검증 일정을 대조한다. 독립 평가 구간은 아직 시작되지 않았다.
