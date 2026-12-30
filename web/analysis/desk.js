@@ -807,6 +807,8 @@ function validDialogue(dialogue,team,version) {
       !rounds.every((r,i)=>r && seq(r.seq) && (!i || r.seq<rounds[i-1].seq) && market(r) &&
         Number.isInteger(r.round) && r.round>=1 && r.round<=maxRounds &&
         Number.isInteger(r.remaining) && r.remaining>=0 && r.remaining<=12)) return false
+  if (rounds.length && (rounds[0].round!==team.round || rounds[0].source!==team.source ||
+      rounds[0].close_ms!==team.close_ms)) return false
   return items.every((m,i)=>{
     if (!m || !seq(m.seq) || i && m.seq<=items[i-1].seq || !instant(m.created_ms) || !market(m) ||
         !seq(m.round_seq) || m.seq<=m.round_seq || !Object.hasOwn(prompts,m.task) || !string(m.question) ||
@@ -1491,6 +1493,7 @@ export function createDesk({time,decision,refresh}) {
   }
   const room=createResearchFloor(floorRoot,{
     onSelect:openOpinion,
+    onReceipt:openSeatReceipt,
     // Only the validated purpose label and frozen opinion link are needed.
     agenda:team=>agendaFor(team)?.map(({purpose,agent,status,reference})=>
       ({label:purposes[purpose][0],agent,status,reference}))
@@ -2758,9 +2761,40 @@ export function createDesk({time,decision,refresh}) {
       briefData===journal?.dialogue && current?.seq===team.seq && current.remaining>0 && !team.paused
   }
   function taskReceipt(team,agent,reference,task) {
-    // A departmental answer or an older round may cite the same opinion.
-    return briefData?.items.slice().reverse().find(m=>m.round_seq===team.seq && m.agent===agent &&
-      m.task===task && m.replies[0].reference===reference && citedAnswer(m.replies[0]))
+    // A group reply or a different round can cite the very same opinion.
+    // Validate the latest match, never fall back to an older answer on damage.
+    const item=briefData?.items.slice().reverse().find(m=>m.round_seq===team.seq &&
+      m.agent===agent && (!task || m.task===task))
+    const reply=item?.replies[0]
+    return reply && item.replies.length===1 && reply.agent===agent &&
+      reply.reference===reference && citedAnswer(reply)?item:null
+  }
+  function seatReceipts(team) {
+    const numbers={}
+    if (team && briefData && briefData===journal?.dialogue && briefData.rounds[0]?.seq===team.seq) {
+      for (const {agent,opinion_id} of team.opinions) {
+        const item=taskReceipt(team,agent,opinion_id)
+        if (item) numbers[agent]=item.seq
+      }
+    }
+    room.receipts(team,journal?.version,Object.freeze(numbers))
+  }
+  async function openSeatReceipt(agent,seq,selected) {
+    const team=study(), current=journal, version=current?.version
+    const reference=team?.opinions.find(o=>o.agent===agent)?.opinion_id
+    const ready=()=>selected() && dialog.open && tab==='team' && !document.hidden && !op && !access &&
+      reference && team===study() && current===journal && current.version===version &&
+      briefData===current.dialogue && taskReceipt(team,agent,reference)?.seq===seq
+    if (!ready() || !await signedIn() || !ready()) return
+    // Read only. Do not prefill a question, consume a turn or reset either draft.
+    const card=$('brief-items').querySelector(':scope > details[data-seq="'+seq+'"]')
+    if (!card) return
+    briefActive=true
+    drawBrief()
+    card.open=true
+    card.querySelector('summary').focus({preventScroll:true})
+    const body=$('desk-body')
+    body.scrollTop+=card.getBoundingClientRect().top-body.getBoundingClientRect().top-8
   }
   function prepareTask(team,agent,task,note) {
     if (!focusAvailable(team)) return
@@ -3249,6 +3283,7 @@ export function createDesk({time,decision,refresh}) {
       $('team-'+action).disabled=!teamAllowed(action)
     if (team && saved) showFailures(meta,saved)
     drawBrief()
+    seatReceipts(team?saved:null)
     drawAgenda(team && saved && !document.hidden?saved:null)
     for (const input of $('team-ask').elements) input.disabled=!teamAllowed('consult')
     $('team-count').textContent=saved?saved.questions.length+'/'+maxQuestions:''

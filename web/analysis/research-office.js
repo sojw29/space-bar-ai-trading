@@ -128,18 +128,19 @@ function monitor(scene,workOnly) {
     text('계산 오류 '+count('ERROR')+'명',count('ERROR')?'#ff8277':'#9bbde2',48,474)
     map.needsUpdate=true
   }
-  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work})=>{
+  return ({phase,speaker,target,closes,speakerState,recordRole,citation,ballot,saved,work,receipt})=>{
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
     text('기록 · '+phaseLabel[phase]+'   /   '+recordRole+' · '+speakerState,'#9bbde2',42,46)
     text(speaker+(target?' → '+(target==='OWNER'?'사용자':target):''),'#71ffe2',72,122)
     text(citation,'#ffdcad',43,180)
     if (work) text(work,'#ffe394',37,225)
+    else if (receipt) text('저장된 개인 답변 #'+receipt,'#b7d5ff',37,225)
     if (closes?.length===45 && closes.every(v=>Number.isFinite(v) && v>0)) {
       const lo=Math.min(...closes), hi=Math.max(...closes)
       const line=new Path2D()
       for(const [i,v] of closes.entries()) {
-        const y=lo===hi?265:325-(work?80:118)*(v-lo)/(hi-lo)
+        const y=lo===hi?265:325-(work || receipt?80:118)*(v-lo)/(hi-lo)
         line.lineTo(24+i*720/44,y)
       }
       ctx.strokeStyle='#7bbcff'
@@ -331,9 +332,11 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         }
         validateRoster(frame.agents.map(a=>a.agent))
         if (!people.has(frame.speaker) || !Object.hasOwn(phaseLabel,frame.phase)) throw Error()
+        // A receipt is only a saved sequence after this publication.
+        if (frame.receipt!=null && (!Number.isSafeInteger(frame.receipt) || frame.receipt<=frame.seq)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work']
+        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','receipt']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
         if (!repaint && !relight) return

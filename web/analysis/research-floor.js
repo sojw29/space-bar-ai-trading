@@ -254,6 +254,7 @@ function graphics(parent,listen,live,move) {
       if (ballot) add(caption,'small',null,ballot)
       add(caption,'small',null,phases[phase]+' · '+(playing?'기록 재생 중':'기록 선택')+' '+(index+1)+' / '+total)
       add(caption,'small',null,saved)
+      if (frame.receipt) add(caption,'small','research-receipt',speaker+' · 저장된 개인 답변 #'+frame.receipt)
     }
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
@@ -443,11 +444,17 @@ export function createResearchFloor(root,options={}) {
     const phaseLabel=add(summary,'span','floor-phase',phases[scene.phase])
     const body=add(panel,'div','floor-body')
     const controller=new AbortController()
-    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork,
+    const active={get scene(){return scene},get team(){return team},get version(){return version},canRender,replace,dispose,setWork,setReceipts,
       follow(){return live() && follow?.checked?{graphics:office?.enabled===true}:null}}
     current=active
     let timer=null, generation=0, visible=false, controls=null, office=null, refresh=null
     let work=null, syncWork=null, follow=null
+    let receipts=Object.freeze({}), syncReceipts=null
+    function setReceipts(next) {
+      if (roles.every(name=>receipts[name]===next[name])) return
+      receipts=next
+      if (live()) syncReceipts?.()
+    }
     function setWork(next) {
       if (work?.key===next?.key) return
       work=next
@@ -488,7 +495,7 @@ export function createResearchFloor(root,options={}) {
       controls?.abort()
       controls=null
       refresh=null
-      syncWork=null
+      syncWork=syncReceipts=null
       body.replaceChildren()
       if (visible) {
         visible=false
@@ -553,6 +560,7 @@ export function createResearchFloor(root,options={}) {
       const bySpeaker=new Map()
       const detail=add(links,'button','floor-detail')
       const sourceDetail=add(links,'button','floor-source')
+      const receiptHint=add(body,'small','floor-receipt-hint','최근 업무·질문 12건 중 이번 회차의 마지막 개인 답변입니다. 담당자를 선택해 확인하세요.')
       const seats=add(body,'div','floor-agents')
       seats.setAttribute('role','group')
       seats.setAttribute('aria-label','담당자별 서면 의견 선택')
@@ -567,15 +575,46 @@ export function createResearchFloor(root,options={}) {
       const seatVotes=buttons.map(button=>add(button,'small'))
       const seatRoles=buttons.map(button=>add(button,'em'))
       const seatWork=buttons.map(button=>add(button,'span'))
-      let selectedFrame
-      function publish() {
+      const labels=buttons.map(button=>add(button,'b'))
+      let selectedFrame, receiptButton
+      function showReceipt(name) {
+        const seq=receipts[name]
+        if (receiptButton?.dataset.receipt===String(seq)) return
+        receiptButton?.remove()
+        receiptButton=null
+        if (!seq) return
+        const button=add(links,'button','floor-receipt',name+' 개인 답변 #'+seq+' 열기')
+        receiptButton=button
+        button.dataset.receipt=String(seq)
+        button.setAttribute('aria-controls','brief-items')
+        const selected=()=>live() && button===receiptButton && button.isConnected &&
+          selectedFrame.speaker===name && receipts[name]===seq
+        button.onclick=event=>{
+          if (event.isTrusted && selected()) options.onReceipt?.(name,seq,selected)
+        }
+      }
+      function publish(receiptOnly=false) {
         if (!selectedFrame) return
         const name=selectedFrame.speaker
+        showReceipt(name)
         const label=work?'저장 전 · '+work.title+' · '+name+' '+workLabels[work.codes[roles.indexOf(name)]]:''
         const frame=Object.freeze({...selectedFrame,work:label,workers:work?.workers})
-        office?.update(frame)
-        if (live()) notify(frame)
+        // Graphics need only the sequence. A saved answer is never a floor turn.
+        office?.update(Object.freeze({...frame,receipt:work?null:receipts[name] || null}))
+        if (!receiptOnly && live()) notify(frame)
       }
+      syncReceipts=()=>{
+        receiptHint.hidden=!Object.keys(receipts).length
+        for (const [i,button] of buttons.entries()) {
+          const seq=receipts[roles[i]]
+          if (seq) button.dataset.receipt=String(seq)
+          else delete button.dataset.receipt
+          labels[i].hidden=!seq
+          labels[i].textContent=seq?'답변 #'+seq:''
+        }
+        publish(true)
+      }
+      syncReceipts()
       // Never reselect a turn, change focus or restart playback on a status poll.
       syncWork=()=>{
         workLabel.hidden=!work
@@ -731,7 +770,7 @@ export function createResearchFloor(root,options={}) {
         }
       }
       refresh=()=>{
-        // Graphics receive no statements, questions, profile or journal data.
+        // Keep statement text, questions and personal data out of graphics.
         agents=Object.freeze(scene.agents.map(({agent,agent_id,status,reference,verifiable,vote})=>
           Object.freeze({agent,agent_id,status,reference,verifiable,vote})))
         closes=Object.freeze(scene.closes.slice())
@@ -775,7 +814,9 @@ export function createResearchFloor(root,options={}) {
     }
     return true
   }
-  return {show,showWork,clear,activity(info){
+  return {show,showWork,clear,receipts(team,version,numbers){
+    if (current?.scene && current.team===team && current.version===version) current.setReceipts(numbers)
+  },activity(info){
     if (current?.scene) current.setWork(workState(info))
     else if (current) showWork(info,current.canRender)
   }}

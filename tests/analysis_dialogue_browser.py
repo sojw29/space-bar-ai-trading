@@ -23,6 +23,11 @@ def exercise(browser, base, mobile):
     opener = q("#ballots [data-inspect=COMMANDER]")
     team = q("#desk-tabs [value=team]")
     latest = q("#brief-items > details").first
+    seats = q("#floor-agents button[data-receipt]")
+    seat = q("#floor-agents button[data-agent=CHART]")
+    receipt = q("#floor-receipt")
+    actions = []
+    page.on("request", lambda r: actions.append(r.post_data_json["action"]) if r.url.endswith("/api/desk") else None)
 
     def command(selector, action):
         with page.expect_response(lambda r: r.url.endswith("/api/desk") and
@@ -73,6 +78,10 @@ def exercise(browser, base, mobile):
         q("#team-question").fill("추세 판단의 반대 근거는?")
         consulted = command("#team-ask button", "consult")["team"]
         assert consulted["questions"][-1]["reference"] == original["opinion_id"]
+        # A meeting consultation is not an individual saved BRIEF reply.
+        q("#research-floor > summary").tap()
+        expect(seat).to_be_visible()
+        expect(seats).to_have_count(0)
         expect(q("#desk-team .brief-role")).to_have_count(15)
         chart = q("#desk-team details[data-agent=CHART]")
         chart.locator("summary").tap()
@@ -84,6 +93,7 @@ def exercise(browser, base, mobile):
         item = data["dialogue"]["items"][-1]
         assert item["round_seq"] == saved["seq"] and item["depth"] == 0
         assert item["replies"][0]["reference"] == original["opinion_id"]
+        expect(seat).to_have_attribute("data-receipt", str(item["seq"]))
         for depth, task in enumerate(("COUNTER", "CONDITIONS", "VERIFY"), 1):
             latest.locator(".brief-follow").tap()
             expect(q("#brief-agent")).to_be_disabled()
@@ -95,6 +105,8 @@ def exercise(browser, base, mobile):
             assert item["depth"] == depth and item["reply_seq"] == parent["seq"]
             assert item["task"] == task and item["question"]
         assert item["replies"][0]["verification"] == "MATCH"
+        individual = item["seq"]
+        expect(seat).to_have_attribute("data-receipt", str(individual))
         expect(latest.locator(".brief-follow")).to_be_disabled()
         expect(latest).to_contain_text("재계산 일치")
         exact=item["replies"][0]["answer"].removesuffix(" 의견 ID "+original["opinion_id"])
@@ -112,6 +124,59 @@ def exercise(browser, base, mobile):
             members = data["dialogue"]["channels"][target]["members"]
             assert len(members) == count and set(members) == {r["agent"] for r in item["replies"]}
             assert data["team"] == consulted and data["paper"] == first["paper"] and data["risk"] == first["risk"]
+        # Both newer group replies include CHART. Neither can replace the
+        # personal reply or mark other seats as individually answered.
+        expect(seats).to_have_count(1)
+        expect(seat).to_have_attribute("data-receipt", str(individual))
+        target = q(f'#brief-items > details[data-seq="{individual}"]')
+        expect(target).to_have_js_property("open", False)
+        draft = "아직 보내지 않은 질문입니다."
+        q("#brief-agent").select_option("SHIELD")
+        q("#brief-task").select_option("ASK")
+        q("#brief-question").fill(draft)
+        before = len(actions)
+        seat.tap()
+        expect(receipt).to_contain_text(f"답변 #{individual}")
+        # Switch seats while the original link is awaiting a real session
+        # check. Its eventual success may not open the old person's reply.
+        # Hold the actual response at the page boundary. A service worker
+        # can bypass Playwright request routing in mobile WebKit.
+        gate = page.evaluate_handle("""()=>{
+            const original = window.fetch
+            let release
+            const wait = new Promise(done=>{release=done})
+            window.fetch = async (url,options)=>{
+                const response = await original.call(window,url,options)
+                if (url==='/api/sandbox' && JSON.parse(options.body).action==='check_session') await wait
+                return response
+            }
+            return ()=>{window.fetch=original; release()}
+        }""")
+        try:
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json["action"] == "check_session") as check:
+                receipt.tap()
+            assert check.value.ok
+            q("#floor-agents button[data-agent=ATLAS]").tap()
+            expect(receipt).to_be_hidden()
+            expect(q("#floor-turn")).to_contain_text("ATLAS")
+        finally:
+            gate.evaluate("release => release()")
+            gate.dispose()
+        expect(target).to_have_js_property("open", False)
+        seat.tap()
+        stale = receipt.element_handle()
+        receipt.tap()
+        expect(target).to_have_js_property("open", True)
+        expect(target.locator(".brief-answer[data-agent=CHART]")).to_be_visible()
+        expect(target).to_contain_text("재계산 일치")
+        expect(q("#brief-question")).to_have_value(draft)
+        expect(q("#brief-agent")).to_have_value("SHIELD")
+        expect(q("#brief-task")).to_have_value("ASK")
+        expect(q("#brief-round")).to_have_value(str(saved["seq"]))
+        assert set(actions[before:]) <= {"view", "watch"}
+        if not latest.evaluate("n => n.open"):
+            latest.locator("summary").tap()
         latest.locator(".brief-follow").tap()
         q("#brief-clear").tap()
         expect(q("#brief-agent")).to_be_enabled()
@@ -119,7 +184,8 @@ def exercise(browser, base, mobile):
         expect(q("#team-ask")).to_be_visible()
         expect(q("#brief-form")).to_be_hidden()
         q("#brief-open").tap()
-        command("#team-pause", "pause")
+        paused = command("#team-pause", "pause")
+        assert paused["version"] == data["version"] + 1
         expect(q("#brief-send")).to_be_disabled()
         command("#team-resume", "resume")
         expect(q("#brief-send")).to_be_enabled()
@@ -128,6 +194,16 @@ def exercise(browser, base, mobile):
         expect(q("#brief-send")).to_be_enabled()
         next_team = command("#desk-research", "research")["team"]
         assert next_team["seq"] > saved["seq"]
+        expect(q("#team-round")).to_contain_text(f'기록 {next_team["seq"]}번')
+        # Repeating the same CSV can reproduce the same opinion ID. The
+        # round sequence must still invalidate the previous seat's link.
+        assert not stale.evaluate("b => b.isConnected")
+        stale.evaluate("b => b.click()")
+        expect(q("#brief-panel")).to_be_hidden()
+        q("#research-floor > summary").tap()
+        seat.tap()
+        expect(seats).to_have_count(0)
+        expect(receipt).to_be_hidden()
         q("#brief-open").tap()
         expect(q("#brief-round")).to_have_value(str(next_team["seq"]))
         command("#team-pause", "pause")
@@ -137,11 +213,15 @@ def exercise(browser, base, mobile):
         data = command("#brief-send", "brief")
         assert data["dialogue"]["items"][-1]["round_seq"] == saved["seq"]
         assert data["team"]["paused"]
+        expect(seats).to_have_count(0)
         page.reload()
         opener.tap()
         team.tap()
         q("#brief-open").tap()
         expect(latest).to_contain_text(data["dialogue"]["items"][-1]["question"])
+        q("#research-floor > summary").tap()
+        expect(seat).to_be_visible()
+        expect(seats).to_have_count(0)
         with page.expect_download() as download:
             q("#brief-export").tap()
         doc = json.loads(download.value.path().read_bytes())
@@ -152,6 +232,7 @@ def exercise(browser, base, mobile):
         expect(q("#brief-panel")).to_be_hidden()
         expect(q("#brief-items > details")).to_have_count(0)
         expect(q("#brief-round option")).to_have_count(0)
+        expect(q("#floor-receipt, #floor-agents [data-receipt]")).to_have_count(0)
         assert not errors, errors
         print("WebKit 320" if mobile else "Chromium desktop", "private dialogue, follow-ups, replay, archive and export OK")
     finally:

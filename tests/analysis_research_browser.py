@@ -516,6 +516,51 @@ def exercise(browser, base, samples, mobile, capture):
     latest_answer(asked)
     assert asked["scene"]["entries"][-1]["turns"][0]["target"]=="OWNER"
     screenshot("answer","#floor-position")
+    if not mobile:
+        # Observe the text actually written to the Three.js monitor texture.
+        # A private task changes neither the meeting nor its selected turn.
+        monitor=page.evaluate_handle("""()=>{
+            const proto=CanvasRenderingContext2D.prototype, original=proto.fillText
+            const probe={frames:[],restore(){proto.fillText=original}}
+            proto.fillText=function(label,...args){
+                if(this.canvas.width===768 && this.canvas.height===512){
+                    if(String(label).startsWith('기록 · ')) probe.frames.push([])
+                    probe.frames.at(-1)?.push(String(label))
+                }
+                return original.call(this,label,...args)
+            }
+            return probe
+        }""")
+        try:
+            surface=canvas.element_handle()
+            turn=q("#floor-turn").inner_text()
+            cursor=q("#floor-index").input_value()
+            q("#brief-open").tap()
+            q("#brief-agent").select_option("CHART")
+            q("#brief-task").select_option("GAPS")
+            q("#brief-question").fill("이번 서면 분석의 누락 자료를 확인해줘")
+            result=command("#brief-send","brief","REVIEWED")
+            item=result["dialogue"]["items"][-1]
+            assert item["round_seq"]==asked["team"]["seq"] and item["agent"]=="CHART"
+            assert result["scene"]==asked["scene"]
+            expect(q("#floor-index")).to_have_value(cursor)
+            assert q("#floor-turn").inner_text()==turn
+            receipt=f'저장된 개인 답변 #{item["seq"]}'
+            assert receipt in monitor.evaluate("p=>p.frames.at(-1) || []")
+            q("#brief-direct").tap()
+            q("#floor-agents [data-agent=ATLAS]").tap()
+            lines=monitor.evaluate("p=>p.frames.at(-1)")
+            assert "ATLAS" in lines and receipt not in lines
+            latest_answer(result)
+            frames=monitor.evaluate("p=>p.frames")
+            assert receipt in frames[-1] and "CHART → 사용자" in frames[-1]
+            assert surface.evaluate("n=>n.isConnected && n===document.querySelector('#research-view canvas')")
+            answer=item["replies"][0]["answer"].split(" 의견 ID ")[0]
+            assert answer and all(text not in str(frames) for text in (answer,item["question"],question))
+            asked=result
+        finally:
+            monitor.evaluate("p=>p.restore()")
+            monitor.dispose()
     following=check_watch(page, base, asked, mobile)
     command("#team-pause","pause","PAUSED")
     expect(q("#floor-phase")).to_contain_text("일시정지")
