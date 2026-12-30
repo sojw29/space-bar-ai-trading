@@ -251,7 +251,7 @@ class Scheduler:
         self.accounts.session_window(*row[:2])
         return row[:2], row[2]
 
-    def _save(self, job, topics, message, *, batch=None, expected=None, failure=None):
+    def _save(self, job, topics, message, *, batch=None, expected=None, failure=None, checked=None):
         with self.accounts._writer() as (db, _):
             window, session = self._authority(db, job)
             seq, earliest = None, job.start
@@ -262,7 +262,7 @@ class Scheduler:
                         or ("audit" in topics and batch[-1][0] != "AUDIT")):
                     raise ValueError("SCHEDULE_SCOPE")
                 seq, earliest = self.desk.journal._append_scheduled(
-                    db, job.owner, window, session, expected, job.close, batch, audit_only=only)
+                    db, job.owner, window, session, expected, job.close, batch, audit_only=only, checked=checked)
             elif expected is not None:
                 events, previous, _, _ = self.desk.journal._verified(db, job.owner, window)
                 if expected != (len(events), previous):
@@ -374,7 +374,10 @@ class Scheduler:
                 message = " · ".join(filter(None, (message, notice)))
             if catchup and not batch:
                 topics = [*topics, "audit"]
-        self._save(job, topics, message, batch=batch, expected=expected)
+        checked = None
+        if batch and batch[-1][0] == "AUDIT":
+            checked = audit.CheckedAudit(events, batch[-1][1], self._now())
+        self._save(job, topics, message, batch=batch, expected=expected, checked=checked)
 
     def _upcoming(self, db, now):
         # One public page per market close, regardless of the number of

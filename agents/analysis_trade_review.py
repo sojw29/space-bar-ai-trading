@@ -3,6 +3,7 @@
 The caller authenticates the journal. A six-bar price observation and the
 owner's actual close-to-close fills have different clocks and units.
 """
+from copy import deepcopy
 from math import fsum, isclose
 
 from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
@@ -179,6 +180,50 @@ def _replay(events, now, *, include_orders, audit=None):
 
 _ERRORS = (LookupError, ValueError, TypeError, AttributeError, ArithmeticError,
            OSError, RecursionError, StopIteration)
+
+
+def paper_windows(events, now):
+    """Recover direct BYBIT observations from one authenticated paper journal.
+
+    Reconcile the full ledger before extracting any prices. The audit verifier
+    calls this function itself, so never consult a saved score during replay.
+    """
+    try:
+        _replay(events, now, include_orders=False, audit={"items": []})
+        result = {}
+        start = window = None
+        for event in events:
+            data = event["data"]
+            if event["kind"] == "PAPER_BUY":
+                buy, submission = event["seq"], data["submission"]
+                start = data["close_ms"]
+                # _entry accepted either ELIGIBLE or a legacy UNPINNED
+                # submission. The latter has no published price boundary.
+                signal = events[submission-1]["data"]
+                window = [] if "audit_bars" in signal else None
+            elif event["kind"] == "PAPER_SYNC":
+                bars = data["bars"]
+                # Book may skip time when flat, including after an exit in
+                # this sync. An observation window must never skip a bar.
+                _require(start is not None and type(bars) is list
+                         and all(bar["timestamp_ms"] == start + i*I for i, bar in enumerate(bars)))
+                start = data["close_ms"]
+                counts = [data.get(key, 0) for key in ("bridged", "indirect")]
+                _require(all(type(n) is int and 0 <= n <= len(bars) for n in counts))
+                _require(len(bars) - counts[0] <= 200)  # Maximum chart length in frame().
+                if any(counts):
+                    window = None
+                if window is None:
+                    continue
+                # Keep the publication candle and six subsequent closes.
+                window.extend(bars[:7-len(window)])
+                if len(window) == 7:
+                    result[submission] = dict(paper_buy_seq=buy, paper_sync_seq=event["seq"],
+                                              bars=deepcopy(window))
+                    window = None
+        return result
+    except _ERRORS:
+        raise ValueError("TRADE_REVIEW_INVALID") from None
 
 
 def review(events, now):

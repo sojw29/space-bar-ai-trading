@@ -134,15 +134,33 @@ class _Prices:
 
 
 def _digest(outcome, origin, boundary, bars):
-    # Preserve existing direct and witness digests. Bind the entire reused
-    # price path, including volume and the skipped candle, to the NEW score.
+    # Preserve earlier digests. Bind recovered prices, including volume and
+    # the publication candle, to this assessment and its exact source.
     value = {**outcome, **origin}
     if "reused_audit_seq" in origin:
         value["reused_window"] = [boundary, *bars]
+    if "paper_sync_seq" in origin:
+        value["paper_window"] = [boundary, *bars]
     return identity(value)
 
 
-def _receipt(event, by_seq, prices, results, roots):
+def _paper_sources(events, records):
+    """Replay once, only through the last cited sync in this journal prefix."""
+    end = 0
+    for entry in records:
+        if "paper_sync_seq" in entry:
+            seq = entry["paper_sync_seq"]
+            _check(type(seq) is int and 0 < seq <= len(events))
+            end = max(end, seq)
+    if not end:
+        return {}
+    from agents.analysis_trade_review import paper_windows
+
+    _check(events[end-1]["kind"] == "PAPER_SYNC")
+    return paper_windows(events[:end], events[end-1]["created_ms"])
+
+
+def _receipt(event, by_seq, prices, results, roots, paper=None):
     data, stamp = event["data"], event["created_ms"]
     _check(type(stamp) is int and type(event["seq"]) is int
            and data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
@@ -167,6 +185,14 @@ def _receipt(event, by_seq, prices, results, roots):
             _check(type(receipt) is int and type(subject) is int and type(seq) is int
                    and 0 < subject < seq < receipt < event["seq"] and entry["bridged"] == 0)
             origin.update(reused_audit_seq=receipt, reused_subject_seq=subject)
+        elif "paper_sync_seq" in entry:
+            buy, sync = entry["paper_buy_seq"], entry["paper_sync_seq"]
+            _check(type(seq) is int and type(buy) is int and type(sync) is int
+                   and 0 < seq < buy < sync < event["seq"] and entry["bridged"] == 0
+                   and by_seq[seq]["kind"] == "SUBMIT"
+                   and by_seq[sync]["created_ms"] <= data["asof_ms"])
+            origin.update(paper_buy_seq=buy, paper_sync_seq=sync)
+            _check(paper is not None and paper.get(seq) == dict(origin, bars=bars))
         _check(entry.keys() == {"seq", "bars", "digest", "bridged", "indirect", *origin}
                and type(seq) is int and 0 < seq < event["seq"] and seq not in results
                and type(entry["bridged"]) is int and type(entry["indirect"]) is int
@@ -199,15 +225,21 @@ def _receipt(event, by_seq, prices, results, roots):
 
 def _verified(events, *, before=None, roots=None):
     by_seq, prices, results = {}, {}, {}
+    paper = None
     if roots is None:
         roots = {}
+    if not isinstance(events, (list, tuple)):
+        events = list(events)
     for event in events:
         if before is not None and type(event.get("created_ms")) is int and event["created_ms"] >= before:
             raise ValueError("AUDIT_STALE")
         by_seq[event["seq"]] = event
         if event["kind"] == "AUDIT":
             try:
-                _receipt(event, by_seq, prices, results, roots)
+                if paper is None and any("paper_sync_seq" in r for r in event["data"]["records"]):
+                    paper = _paper_sources(events, (r for e in events if e["kind"] == "AUDIT"
+                                                     for r in e["data"]["records"]))
+                _receipt(event, by_seq, prices, results, roots, paper)
             except _ERRORS:
                 raise ValueError("AUDIT_MISMATCH") from None
     return by_seq, prices, results
@@ -340,6 +372,8 @@ def _batch(events, report, now, history, reconcile):
         selected = {}
         recovered = {}
         saved = {}
+        paper = None
+        bought = {e["data"]["submission"] for e in by_seq.values() if e["kind"] == "PAPER_BUY"}
         for root in roots.values():
             saved.setdefault(root.close, []).append(root)
         for parsed in due:
@@ -375,6 +409,23 @@ def _batch(events, report, now, history, reconcile):
                         item["state"] = "CONFLICT"
                         continue
                     joined = window[1:], 0, 0
+                elif meta["kind"] == "SUBMIT" and meta["seq"] in bought:
+                    # Do not stitch partial fills, interpolate or borrow another
+                    # submission's prices, even if its publication time matches.
+                    if paper is None:
+                        from agents.analysis_trade_review import paper_windows
+
+                        try:
+                            paper = paper_windows(list(by_seq.values()), now)
+                        except ValueError:
+                            paper = False
+                    if paper is False:
+                        item["state"] = "CONFLICT"
+                        continue
+                    source = paper.get(meta["seq"])
+                    if source and by_seq[source["paper_sync_seq"]]["created_ms"] <= stamp:
+                        origin.update(paper_buy_seq=source["paper_buy_seq"], paper_sync_seq=source["paper_sync_seq"])
+                        joined = source["bars"], 0, 0
             if joined is None:
                 item["state"] = "GAP"
                 continue
@@ -393,7 +444,8 @@ def _batch(events, report, now, history, reconcile):
             _merge(selected, bars)
             records.append(dict(seq=meta["seq"], bars=bars, digest=_digest(outcome, origin, prior[-1], bars),
                                 bridged=bridged, indirect=indirect, **origin))
-            item["state"] = ("REUSED" if "reused_audit_seq" in origin else
+            item["state"] = ("PAPER" if "paper_sync_seq" in origin else
+                             "REUSED" if "reused_audit_seq" in origin else
                              "WITNESS" if "witness_seq" in origin else
                              "BRIDGE" if bridged else "DIRECT")
     except _ERRORS:
@@ -498,13 +550,31 @@ def verify_pending(events, data, stamp):
             entries = earlier["data"]["records"]
             _check(type(entries) is list and 0 < len(entries) <= _BATCH)
             source, = (r for r in entries if r["seq"] == subject)
-            _check("reused_audit_seq" not in source and "witness_seq" not in source)
+            _check(not {"reused_audit_seq", "witness_seq", "paper_sync_seq"}.intersection(source))
             subset = dict(earlier, data=dict(earlier["data"], records=[source]))
             _receipt(subset, by_seq, {}, {}, roots)
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
-        _receipt(pending, by_seq, prices, done, roots)
+        _receipt(pending, by_seq, prices, done, roots, _paper_sources(events, data["records"]))
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
+
+
+@dataclass(frozen=True)
+class CheckedAudit:
+    """Server-only preflight bound to an authenticated owner prefix and exact receipt."""
+    head: str
+    receipt: str
+
+    def __init__(self, events, data, stamp):
+        # Paper replay may cover many orders. Never run it under the scheduler's
+        # SQLite writer lock, which emergency controls must be able to acquire.
+        verify_pending(events, data, stamp)
+        object.__setattr__(self, "head", events[-1]["digest"])
+        object.__setattr__(self, "receipt", identity(data))
+
+    def confirm(self, events, data, stamp):
+        _check(events and self.head == events[-1]["digest"] and self.receipt == identity(data))
+        validate_commit(dict(data=data, created_ms=stamp))
 
 
 def validate_commit(event):

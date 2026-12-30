@@ -307,7 +307,8 @@ class TeamStore:
                       payload_bytes=excluded.payload_bytes""", (owner, seq, digest, total))
         return digest
 
-    def _append_scheduled(self, db, owner, window, session, expected, close_ms, batch, *, audit_only=False):
+    def _append_scheduled(self, db, owner, window, session, expected, close_ms, batch, *,
+                          audit_only=False, checked=None):
         """Inside the scheduler's authenticated claim transaction, with no raw cookie.
 
         Only a complete research round with optional prior grading, or one
@@ -331,7 +332,12 @@ class TeamStore:
             if kind == "AUDIT":
                 # Check only this bounded receipt against the authorized
                 # prefix. A meeting in this batch cannot grade itself.
-                audit.verify_pending(events, data, now)
+                if checked is None:
+                    audit.verify_pending(events, data, now)
+                elif type(checked) is audit.CheckedAudit:
+                    checked.confirm(events, data, now)
+                else:
+                    raise ValueError("AUDIT_MISMATCH")
             if (data["source"] != "BYBIT" or data["close_ms"] != close_ms
                     or (kind in ("REVIEW", "FINISH") and data["initial_seq"] != len(events)+1)
                     or (kind == "AUDIT" and data["asof_ms"] != asof)):
