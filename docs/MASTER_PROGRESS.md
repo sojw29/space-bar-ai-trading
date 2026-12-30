@@ -383,3 +383,11 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 - [15명](AGENT_CAPABILITIES.md)의 격리 계산과 7인의 전략은 유지했다. [회의 오류와 검산](MEETING_ENGINE.md), [투표](DECISION_ENGINE.md), [위험 제한](RISK_MANAGEMENT.md), [모의 원장](PAPER_TRADING.md)을 구분해 검사했다.
 - MEMORY가 잘못된 제출 번호나 미지원 날짜를 무시하고 최근 평가를 인용하는 사례도 재현해 수정했다. [화면 경로](MOBILE_QA.md)와 [측정 결과](PERFORMANCE_REPORT.md)를 기록했다.
 - [출시 확인](RELEASE_CHECKLIST.md)은 14/20이다. 전문 원자료, 전체 사후평가와 장기 기억, 독립 전략 검증, 업무별 3D 연동 및 실폰 검증이 남았다. 추가 비용 0원. 실거래·외부 배포·main 병합은 하지 않았다.
+
+### 2026-12-30 · PHASE 8~11·13 · 담당자별 제출 평가와 첫 연구 업무석
+
+`work/research-organization`에서 `c7c02ab`의 오류를 확인했다. [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에 `68e15a4`와 `2f3d250`를 누적한다. #1081 의존 관계를 보존했다.
+
+- 7인 제출의 개별 예측을 물으면 COMMANDER의 판단이 인용되던 문제를 수정했다. [담당자별 조회](AGENT_CAPABILITIES.md), [당시 원본 대조](MEETING_ENGINE.md), [방향 평가](DECISION_ENGINE.md)를 연결했다. [위험 정책](RISK_MANAGEMENT.md)과 [모의 거래](PAPER_TRADING.md)는 변경하지 않았다.
+- 첫 회차에 저장된 회의가 없어도 인증된 서버에서 15명의 계산 상태를 받으면 업무석을 볼 수 있다. [모바일 및 PC 사용 경로](MOBILE_QA.md)와 [시세 검산·시험 오류](PERFORMANCE_REPORT.md)를 기록했다.
+- [출시 조건](RELEASE_CHECKLIST.md) 14/20. 다음은 누락 전문 자료, 평가 자료 보존 기간과 전체 업무의 공간 연동 확인이다. 비용 0원이며 실거래·외부 배포·main 병합은 하지 않았다.
