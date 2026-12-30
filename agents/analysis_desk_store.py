@@ -337,6 +337,9 @@ class DeskStore:
                         if audit.conflicts_with_history(events, bars[-LOOKBACK:]):
                             raise ValueError("DESK_PRICE_CONFLICT")
                         data["audit_bars"] = deepcopy(bars[-LOOKBACK:])
+                        quote_id = audit.submission_quote(data, snapshot)
+                        if quote_id:
+                            data["audit_quote_id"] = quote_id
             kind = body["action"].upper()
             if kind == "RISK_RESUME" and data.get("trip"):
                 kind = "RISK_TRIP"
@@ -358,7 +361,7 @@ class DeskStore:
             if committed["kind"] == "RISK_TRIP":
                 raise risk.ReleaseDenied([committed["data"]["trip"]], recorded=True)
         desk = [e for e in events if e["kind"] in KINDS]
-        visible = [dict(e, data={k: v for k, v in e["data"].items() if k != "audit_bars"})
+        visible = [dict(e, data={k: v for k, v in e["data"].items() if k not in ("audit_bars", "audit_quote_id")})
                    for e in desk[-30:]]
         now = int(self.accounts.clock()*1000)
         # A failed audit replay must not hide a committed pause, protective

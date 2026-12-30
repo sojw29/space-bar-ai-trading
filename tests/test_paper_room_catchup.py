@@ -43,6 +43,36 @@ class CatchUpTests(ScheduleFixture):
         self.post("convene")
         self.post("submit")
 
+    def test_later_submission_proves_prices_after_rollover_without_retry_or_new_order(self):
+        self.submit()
+        self.submit(7)
+        # The first 7 measured candles no longer fit in the chart. Log back
+        # in before enabling the schedule, then let the server grade alone.
+        self.advance(208)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        with self.running():
+            self.start()
+            before = self.view()
+            self.scheduler.tick()
+            saved = self.view()
+            job = saved["schedule"]["history"][0]
+            self.assertEqual((job["topics"], job["state"], job["audit_seq"]), (["audit"], "DONE", 5))
+            self.assertIsNone(job["seq"])
+            self.assertEqual(saved["version"], 5)
+            self.assertEqual(saved["paper"], before["paper"])
+            self.assertEqual(saved["risk"], before["risk"])
+            unanswered, recovered = saved["audit"]["items"]
+            self.assertEqual((unanswered["seq"], unanswered["status"]), (4, "READY"))
+            self.assertEqual((recovered["seq"], recovered["quote_submission_seq"]), (2, 4))
+            self.assertEqual(len(recovered["rows"]), 7)
+            self.scheduler.tick()
+            self.assertEqual(self.view()["version"], 5)
+            self.advance(209)
+            self.scheduler.tick()
+            final = self.view()
+            self.assertEqual(final["audit"], saved["audit"])
+            self.assertEqual(final["version"], 5)
+
     def test_legacy_skips_without_a_meeting_explicit_grant_closes_the_gap(self):
         self.submit()
         self.advance(7)
@@ -309,9 +339,37 @@ class CatchUpTests(ScheduleFixture):
             self.assertNotIn("audit_seq", run)
             self.assertEqual(self.events(), original)
 
-    def test_lost_market_and_unavailable_history_then_observer_recovery(self):
+    def test_matched_submission_after_rate_recovery_avoids_wait_for_observer_bridge(self):
         self.submit()
         self.submit(53)
+        self.advance(60)
+        with self.running():
+            self.start()
+            with patch.object(self.source, "report", return_value={"status": "DELAYED"}):
+                self.scheduler.tick()
+            self.assertEqual(self.view()["schedule"]["history"][0]["state"], "RETRY")
+            self.assertEqual(self.view()["version"], 4)
+            self.source.data = report(candles(260)[-55:])
+            self.now += RETRY_MS
+            self.scheduler.tick()
+            saved = self.view()
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (2, 0))
+            latest, earlier = saved["audit"]["items"]
+            self.assertEqual(earlier["quote_submission_seq"], latest["seq"])
+            self.assertNotIn("quote_submission_seq", latest)
+            self.assertEqual(earlier["audit_seq"], latest["audit_seq"])
+            self.assertFalse(saved["paper"]["history"])
+
+    def test_lost_market_and_unavailable_history_then_observer_recovery(self):
+        self.submit()
+        # A matched second submission at +53 would now close the gap
+        # before the observer returns. Keep testing an unverified source.
+        self.advance(53)
+        self.now = self.close + 10_000
+        self.source.data["observations"] = {}
+        self.post("convene")
+        self.post("submit")
+        self.assertNotIn("audit_quote_id", self.events()[-1]["data"])
         self.advance(60)
         with self.running():
             self.start()

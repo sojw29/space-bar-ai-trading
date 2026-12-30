@@ -92,6 +92,56 @@ def _can_recover(report, close, stamp):
         return False
 
 
+def _quote_id(data):
+    # The journal authenticates the event. This ID also binds the observer
+    # match at submission to its precise price series and original ballot.
+    return identity(dict(version=1, observer="MATCHED", meeting_id=data.get("meeting_id"),
+                         **{key: data[key] for key in ("symbol", "source", "status", "close_ms",
+                                                      "asof", "rows", "audit_bars")}))
+
+
+def submission_quote(data, report):
+    """Only mark a fresh, independently matched chart when the server stores it.
+
+    A missing observer never prevents publishing. Do not infer this marker
+    from a later check of a legacy submission or accept it from a client.
+    """
+    try:
+        asof = _ms(data["asof"])
+        close, stamp, bars = validated_market(report, asof)
+        if (data["status"] == "CURRENT" and data["source"] == "BYBIT" and data["symbol"] == "BTCUSDT"
+                and data["close_ms"] == close and asof == stamp
+                and data["audit_bars"] == bars[-LOOKBACK:] and _can_recover(report, close, stamp)):
+            return _quote_id(data)
+    except _ERRORS:
+        pass
+    return None
+
+
+def _quote_window(event, subject, cutoff, prices):
+    """Read one later verified SUBMIT. Its own evaluation never supplies prices."""
+    # The caller already ran parse, including replay of all seven analysts.
+    data = event["data"]
+    if (event["kind"] != "SUBMIT" or event["seq"] <= subject["seq"]
+            or not subject["end_ms"] <= event["created_ms"] <= cutoff
+            or "audit_quote_id" not in data):
+        return None
+    window = _window(data["audit_bars"], subject["close_ms"])
+    # A disputed submission cannot serve as a witness for another ballot,
+    # even when its disputed candle is outside the seven measured bars.
+    if not window or any(prices.get(b["timestamp_ms"], b) != b for b in data["audit_bars"]):
+        return None
+    return window if data["audit_quote_id"] == _quote_id(data) else None
+
+
+def _window(bars, close):
+    offset = (close - bars[0]["timestamp_ms"]) // I
+    if offset < 1 or offset+7 > len(bars):
+        return None
+    # Include the signal's last closed bar as a common boundary.
+    return bars[offset-1:offset+7]
+
+
 def _witness_window(event, subject, cutoff):
     """One authenticated, later research frame, never a splice of unrelated bars.
 
@@ -104,12 +154,9 @@ def _witness_window(event, subject, cutoff):
         return None
     inputs = event["data"]["frame"]["inputs"]
     bars = inputs["bars"]
-    offset = (subject["close_ms"] - bars[0]["timestamp_ms"]) // I
-    if ("ledger" not in inputs or inputs["ledger"]["close"] != bars[-1]["close"]
-            or offset < 1 or offset+7 > len(bars)):
+    if "ledger" not in inputs or inputs["ledger"]["close"] != bars[-1]["close"]:
         return None
-    # Include the signal's last closed bar as a common boundary.
-    return bars[offset-1:offset+7]
+    return _window(bars, subject["close_ms"])
 
 
 @dataclass(frozen=True)
@@ -141,6 +188,8 @@ def _digest(outcome, origin, boundary, bars):
         value["reused_window"] = [boundary, *bars]
     if "paper_sync_seq" in origin:
         value["paper_window"] = [boundary, *bars]
+    if "quote_submission_seq" in origin:
+        value["submission_window"] = [boundary, *bars]
     return identity(value)
 
 
@@ -175,11 +224,12 @@ def _receipt(event, by_seq, prices, results, roots, paper=None):
     for entry in data["records"]:
         seq, bars = entry["seq"], entry["bars"]
         origin = {}
-        if "witness_seq" in entry:
-            witness = entry["witness_seq"]
+        if "witness_seq" in entry or "quote_submission_seq" in entry:
+            field = "witness_seq" if "witness_seq" in entry else "quote_submission_seq"
+            witness = entry[field]
             _check(type(witness) is int and type(seq) is int and seq < witness < event["seq"]
                    and entry["bridged"] == 0)
-            origin["witness_seq"] = witness
+            origin[field] = witness
         elif "reused_audit_seq" in entry:
             receipt, subject = entry["reused_audit_seq"], entry["reused_subject_seq"]
             _check(type(receipt) is int and type(subject) is int and type(seq) is int
@@ -200,12 +250,15 @@ def _receipt(event, by_seq, prices, results, roots, paper=None):
         validate_candles(bars, now=cutoff, min_bars=7)
         parsed = parse(by_seq[seq], by_seq)
         _check(parsed[0]["status"] == "ELIGIBLE")
-        if "witness_seq" in origin:
+        if "witness_seq" in origin or "quote_submission_seq" in origin:
             frame = by_seq[witness]
+            _check(type(frame["seq"]) is int and frame["seq"] == witness)
             if witness not in checked:
                 _check(parse(frame, by_seq)[0]["status"] == "ELIGIBLE")
                 checked.add(witness)
-            _check(_witness_window(frame, parsed[0], data["asof_ms"]) == [parsed[1][-1], *bars])
+            window = (_quote_window(frame, parsed[0], data["asof_ms"], prices)
+                      if "quote_submission_seq" in origin else _witness_window(frame, parsed[0], data["asof_ms"]))
+            _check(window == [parsed[1][-1], *bars])
         elif "reused_audit_seq" in origin:
             root = roots[receipt, subject]
             _check(root.available(parsed[0], data["asof_ms"]) and root.window == [parsed[1][-1], *bars])
@@ -320,7 +373,7 @@ def _join(prior, chart, history):
     return (bridge[:7] + chart[offset:offset+7])[:7], len(bridge), indirect
 
 
-def _due(by_seq, done, close, *, prices=None, frames=None):
+def _due(by_seq, done, close, *, prices=None, frames=None, quotes=None):
     """Yield validated, mature subjects in journal order, without looking up prices."""
     for seq, event in by_seq.items():
         if event["kind"] not in _SUBJECTS:
@@ -334,6 +387,8 @@ def _due(by_seq, done, close, *, prices=None, frames=None):
         # graded in an earlier batch while an older gap was still open.
         if frames is not None and event["kind"] in ("RESEARCH", "REVISE"):
             frames.append(event)
+        if quotes is not None and event["kind"] == "SUBMIT" and "audit_quote_id" in event["data"]:
+            quotes.append(event)
         if seq in done:
             continue
         if prices is not None:
@@ -368,7 +423,8 @@ def _batch(events, report, now, history, reconcile):
         _pin_orders(by_seq.values(), prices)
         frames = [] if ((history is None or reconcile is not None)
                         and _can_recover(report, close, stamp)) else None
-        due = list(_due(by_seq, done, close, prices=prices, frames=frames))
+        quotes = [] if frames is not None else None
+        due = list(_due(by_seq, done, close, prices=prices, frames=frames, quotes=quotes))
         selected = {}
         recovered = {}
         saved = {}
@@ -426,6 +482,15 @@ def _batch(events, report, now, history, reconcile):
                     if source and by_seq[source["paper_sync_seq"]]["created_ms"] <= stamp:
                         origin.update(paper_buy_seq=source["paper_buy_seq"], paper_sync_seq=source["paper_sync_seq"])
                         joined = source["bars"], 0, 0
+                # Last resort only. Preserve every existing price source's
+                # precedence and never work around a detected conflict.
+                if joined is None:
+                    for quote in quotes:
+                        window = _quote_window(quote, meta, stamp, prices)
+                        if window:
+                            origin["quote_submission_seq"] = quote["seq"]
+                            joined = [dict(bar) for bar in window[1:]], 0, 0
+                            break
             if joined is None:
                 item["state"] = "GAP"
                 continue
@@ -444,7 +509,8 @@ def _batch(events, report, now, history, reconcile):
             _merge(selected, bars)
             records.append(dict(seq=meta["seq"], bars=bars, digest=_digest(outcome, origin, prior[-1], bars),
                                 bridged=bridged, indirect=indirect, **origin))
-            item["state"] = ("PAPER" if "paper_sync_seq" in origin else
+            item["state"] = ("SUBMISSION" if "quote_submission_seq" in origin else
+                             "PAPER" if "paper_sync_seq" in origin else
                              "REUSED" if "reused_audit_seq" in origin else
                              "WITNESS" if "witness_seq" in origin else
                              "BRIDGE" if bridged else "DIRECT")
@@ -550,7 +616,8 @@ def verify_pending(events, data, stamp):
             entries = earlier["data"]["records"]
             _check(type(entries) is list and 0 < len(entries) <= _BATCH)
             source, = (r for r in entries if r["seq"] == subject)
-            _check(not {"reused_audit_seq", "witness_seq", "paper_sync_seq"}.intersection(source))
+            _check(not {"reused_audit_seq", "witness_seq", "paper_sync_seq",
+                         "quote_submission_seq"}.intersection(source))
             subset = dict(earlier, data=dict(earlier["data"], records=[source]))
             _receipt(subset, by_seq, {}, {}, roots)
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)

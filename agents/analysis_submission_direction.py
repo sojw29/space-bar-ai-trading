@@ -45,6 +45,12 @@ def read(events, round_seq, original, number, role):
     else:
         title = (f'7인 제출 #{number} · 평가 #{receipt["seq"]} · 발표 다음 봉부터 확정 5분봉 6개에서 '
                  f'BTC 가격이 {receipt["change_pct"]:+.6g}% 변했습니다.')
+        # validated() has replayed this exact receipt inside the selected
+        # round. Cite only the later quote source of this particular subject.
+        records = events[receipt["seq"]-1]["data"]["records"]
+        source = next(r for r in records if r["seq"] == number).get("quote_submission_seq")
+        if source is not None:
+            title += f" 후속 7인 제출 #{source}에 저장된 시세로 확인했습니다."
     names = NAMES if role == "ALL" else (role,)
     if subject not in original["frame"]["inputs"]["memory"]:
         title += " 저장된 평가와 당시 보관함의 원본 제출을 대조했습니다."

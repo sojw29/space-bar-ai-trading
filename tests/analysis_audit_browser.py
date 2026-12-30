@@ -25,7 +25,7 @@ from test_paper_room_review_memory import _append as append_research
 from test_paper_room_team_controls import report
 
 
-def exercise(browser, mobile, folder, capture=None):
+def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
     clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
                    clock=lambda: clock[0])
@@ -117,6 +117,7 @@ def exercise(browser, mobile, folder, capture=None):
             expect(q("#history-check-status")).to_contain_text("미저장")
             expect(q("#risk-stop")).to_be_enabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            return rows
 
         def capture_history(name, node):
             if capture:
@@ -822,6 +823,118 @@ def exercise(browser, mobile, folder, capture=None):
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
+        def check_submission_prices():
+            # An isolated owner submitted twice, seven bars apart, without
+            # buying or running a 15-person round. The dashboard and local
+            # observer now start well after both decision windows.
+            then = clock[0] - timedelta(hours=36)
+            past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
+            store = DeskStore(past)
+            account, cookie = past.handle({"action": "create"}, "", None)
+            bars = candles(62)
+            shift = int(then.timestamp() // 300) * INTERVAL_MS - bars[55]["timestamp_ms"]
+            for bar in bars:
+                bar["timestamp_ms"] += shift
+            chart = app.report()["market"]["bars"]
+            assert len(chart) == 200 and bars[-1]["timestamp_ms"] + 8 * INTERVAL_MS < chart[0]["timestamp_ms"]
+            for count, version in ((55, 0), (62, 2)):
+                snapshot = report(bars[:count])
+                close = snapshot["market"]["close_ms"]
+                then = then.fromtimestamp(close / 1000 + 10, then.tzinfo)
+                for i, action in enumerate(("convene", "submit"), version):
+                    request = dict(action=action, agent="ALL", source="BYBIT", close_ms=close,
+                                   owner=account["id"], expected=i, request_id=f"{i+1:032x}")
+                    current = store.handle(cookie, request, lambda: snapshot)
+            assert current["version"] == 4 and not current["paper"]["history"]
+            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                           url=base, httpOnly=True, sameSite="Strict")])
+            reopen()
+            before = read_history(current, history_button)
+            assert [(r["seq"], r["status"]) for r in before["items"]] == [(4, "READY"), (2, "READY")]
+            assert inspect_prices(current, ["SUBMISSION", "GAP"]) == [
+                {"seq": 2, "state": "SUBMISSION"}, {"seq": 4, "state": "GAP"}]
+            expect(q("#history-check-status")).to_contain_text("후속 7인 제출 시세 1건")
+            expect(history_items.first.locator("[data-check=GAP]")).to_have_count(1)
+            expect(history_items.last.locator("[data-check=SUBMISSION]")).to_have_text("평가 가능 · 후속 7인 제출 시세")
+            history_items.last.locator("summary").tap()
+            expect(history_items.last.locator("[data-check-info=SUBMISSION]")).to_contain_text(
+                "후속 7인 제출에 저장된 Bybit 확정봉")
+            capture_history("submission-check", history_items.last)
+            graded = command("audit", "#audit-run")
+            assert graded["version"] == 5 and graded["audit_queue"] == dict(scored=1, missing=1, conflicts=0, remaining=0)
+            assert graded["risk"] == current["risk"] and graded["team"] is None
+            assert all(not {"audit_quote_id", "audit_bars"}.intersection(e["data"]) for e in graded["events"])
+            assert not any(graded["paper"][key] for key in ("history", "pending", "quantity", "closed", "fees"))
+            audit = graded["audit"]
+            source, target = audit["items"]
+            assert source == before["items"][0] and audit["pending"] == audit["scored"] == 1
+            assert (target["seq"], target["quote_submission_seq"], target["audit_seq"]) == (2, 4, 5)
+            assert target["status"] == "SCORED" and target["end_ms"] == source["close_ms"]
+            assert (target["open"], target["close"]) == (bars[56]["open"], bars[61]["close"])
+            assert not target["bridged"] and not target["indirect"]
+            assert not {"witness_seq", "reused_audit_seq", "paper_buy_seq"}.intersection(target)
+            expect(items.last).to_have_attribute("data-origin", "quote")
+            reopen()
+            assert read_history(graded, history_button) == audit
+            expect(summary_counts.locator("[data-key=quote]")).to_have_text("후속 7인 제출 1건")
+            for key in ("direct", "bridge", "witness", "reused", "paper"):
+                expect(summary_counts.locator(f"[data-key={key}]")).to_contain_text(" 0건")
+            filter_history("origin", "quote")
+            expect(history_items).to_have_count(1)
+            expect(history_items.first).to_have_attribute("data-seq", "2")
+            history_items.first.locator("summary").tap()
+            for text in ("후속 7인 제출 #4", "Bybit 확정봉 7개", "발표 중 1개 제외"):
+                expect(history_items.first).to_contain_text(text)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("submission-prices", history_items.first)
+            with page.expect_download() as download:
+                assert read_history(graded, history_export) == audit
+            raw = download.value.path().read_text(encoding="utf-8")
+            assert json.loads(raw) == audit
+            private = (account["id"], account["code"], "request_id", "meeting_id", "audit_bars",
+                       "audit_quote_id", '"bars"', "paper_check")
+            assert not any(key in raw for key in private)
+            expect(q("#history-origin")).to_have_value("quote")
+            q("#outcome-review").tap()
+            cards = q("#outcome-items > details[data-state=NO_ORDER]")
+            expect(cards).to_have_count(2)
+            expect(cards.last).to_contain_text("후속 7인 제출 #4")
+            expect(cards.first).not_to_contain_text("후속 7인 제출 #4")
+            with page.expect_download() as download:
+                q("#outcome-export").tap()
+            text = download.value.path().read_text(encoding="utf-8")
+            assert text.count("후속 7인 제출 #4") == 1 and not any(key in text for key in private)
+            assert [e["kind"] for e in DeskStore(accounts).journal.read(session, account["id"])] == [
+                "CONVENE", "SUBMIT", "CONVENE", "SUBMIT", "AUDIT"]
+
+            # Isolate the client-side checks on the recent projection itself.
+            # #3 is a convene, and a six-bar separation lacks the last close.
+            original = analysis_audit.summary
+
+            def damaged(events, now):
+                value = original(events, now)
+                later, earlier = value["items"]
+                if wrong_link:
+                    earlier["quote_submission_seq"] = 3
+                else:
+                    for key in ("close_ms", "published_ms", "start_ms", "end_ms"):
+                        later[key] -= INTERVAL_MS
+                return value
+
+            for wrong_link in (True, False):
+                q("#desk-close").tap()
+                with patch.object(analysis_audit, "summary", side_effect=damaged):
+                    opener.tap()
+                    team.tap()
+                    expect(q("#audit-status")).to_have_text("기록 검증 실패")
+                    expect(history_button).to_be_disabled()
+                    expect(q("#audit-export")).to_be_disabled()
+                    expect(items).to_have_count(0)
+                    expect(q("#risk-stop")).to_be_enabled()
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "later submission prices, source isolation, JSON/TXT and damaged references blocked OK", flush=True)
+
         def check_paper_prices():
             # Another temporary owner saved a simulated buy and the following
             # seven bars two days ago. Neither the chart nor the public observer
@@ -904,6 +1017,10 @@ def exercise(browser, mobile, folder, capture=None):
         try:
             page.on("request", monitor)
             page.goto(base + "/dashboard")
+            if submission_only:
+                check_submission_prices()
+                assert not errors, errors
+                return
             opener.tap()
             team.tap()
             expect(panel).to_be_hidden()
@@ -1180,6 +1297,7 @@ def exercise(browser, mobile, folder, capture=None):
             current = check_history(final)
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             check_paper_prices()
+            check_submission_prices()
             check_submission_questions()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")

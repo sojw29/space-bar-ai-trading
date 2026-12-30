@@ -123,6 +123,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       price[1]=(e.change_pct>0?'+':'')+format(e.change_pct)+'% · '+(r.duplicate?'중복 구간':'COMMANDER '+grade)
       if (r.duplicate) price.push('제출 #'+r.duplicate+'와 같은 평가 구간으로 적중률에서 제외')
       price.push(['평가 #'+e.audit_seq,at(e.recorded_ms)])
+      if (e.quote_submission_seq) price.push(['평가 시세','후속 7인 제출 #'+e.quote_submission_seq],
+        'Bybit 확정봉 7개 확인 · 발표 중 1개 제외 · 이후 6개 봉의 가격만 평가합니다.')
     }
     if (['SCORED','PENDING','READY'].includes(e.status))
       price.push(['시작',at(e.start_ms)],['종료',at(e.end_ms)])
