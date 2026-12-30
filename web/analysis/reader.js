@@ -3,6 +3,7 @@
   const $=name=>document.getElementById('reader-'+name)
   const states={scored:'평가 완료',due:'평가 확인 필요',pending:'마감 대기'}
   const findings={OBSERVED:'관측 완료',PARTIAL:'부분 확인',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
+  const submissionStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'자료 부족',ERROR:'분석 오류'}
   const directions={LONG:'상승',SHORT:'하락',WAIT:'관망'}
   const exclusions={OVERLAP:'평가 구간 중복',UNSCORED:'당시 평가 기록 없음',UNOBSERVED:'관측 미완료',WAIT:'관망'}
   const filters=['asof','number','purpose','regime','state','veto','agent','finding'].map($)
@@ -10,6 +11,7 @@
   const opened='파일을 열었습니다. 모든 시각은 한국 시간입니다.'
   let library=null, ticket=0, page=0
   let search=null, reference=null, memoryPage=0
+  let seven=null, sevenPage=0
 
   function add(parent,tag,text,cls) {
     const node=document.createElement(tag)
@@ -48,6 +50,14 @@
   function clear(message) {
     ticket++
     library=null
+    seven=null
+    $('seven-file').value=''
+    $('seven-status').textContent=''
+    $('seven-status').removeAttribute('data-error')
+    $('seven-result').hidden=true
+    $('seven-filters').open=true
+    resetSeven()
+    clearRows('seven-')
     $('file').value=''
     $('result').hidden=true
     $('filters').open=true
@@ -187,19 +197,108 @@
       page=renderPage(rows,index,false)
     } catch {invalid()}
   }
-  function renderPage(rows,index,comparison) {
-    const prefix=comparison?'memory-':''
+  function renderPage(rows,index,comparison,submissions=false) {
+    const prefix=submissions?'seven-':comparison?'memory-':''
     const pages=Math.ceil(rows.length/size)
     const current=Math.max(0,Math.min(index,pages-1))
     const position=(current+1)+' / '+pages+'쪽'
-    const emptyText=comparison?'같은 국면의 이전 회의가 없습니다.':'이 시점과 조건에 맞는 회의가 없습니다.'
+    const emptyText=submissions?'이 시점과 조건에 맞는 제출이 없습니다.':
+      comparison?'같은 국면의 이전 회의가 없습니다.':'이 시점과 조건에 맞는 회의가 없습니다.'
     $(prefix+'count').textContent=(comparison?'비교 근거 ':'조건 일치 ')+rows.length+'건 · '+(pages?position:emptyText)
-    for (const row of rows.slice(current*size,(current+1)*size)) renderItem(row,comparison)
+    for (const row of rows.slice(current*size,(current+1)*size)) {
+      if (submissions) renderSubmission(row)
+      else renderItem(row,comparison)
+    }
     $(prefix+'pages').hidden=pages<2
     $(prefix+'page').textContent=pages?position:''
     $(prefix+'prev').disabled=!current
     $(prefix+'next').disabled=current+1>=pages
     return current
+  }
+  function resetSeven() {
+    $('seven-asof').value=$('seven-number').value=''
+    sevenPage=0
+  }
+  function renderSubmission(row) {
+    const item=add($('seven-items'),'li')
+    item.dataset.seq=row.seq
+    const head=add(item,'div',null,'card-head')
+    add(head,'h3','제출 #'+row.seq)
+    add(head,'span','평가 #'+row.audit_seq,'state')
+    when(item,'평가 기록',row.recorded_ms)
+    const price=add(item,'p','BTC 6봉 ','change')
+    const change=100*((row.close-row.open)/row.open)
+    add(price,'b',change.toLocaleString('ko-KR',{maximumSignificantDigits:6,signDisplay:'exceptZero'})+'%')
+    const range=add(item,'p','시가 ','meta')
+    add(range,'span',row.open.toLocaleString('ko-KR',{maximumSignificantDigits:17}),'amount')
+    range.append(' → 종가 ')
+    add(range,'span',row.close.toLocaleString('ko-KR',{maximumSignificantDigits:17})+' USDT','amount')
+    const times=add(item,'details')
+    add(times,'summary','제출 시각과 평가 구간 · KST')
+    when(times,'신호 봉 마감',row.close_ms)
+    when(times,'제출 게시',row.published_ms)
+    when(times,'평가 시작',row.start_ms)
+    when(times,'평가 종료',row.end_ms)
+    for (const vote of row.rows) {
+      const complete=vote.status==='COMPLETE'
+      const hit=!complete || vote.direction==='WAIT'?null:
+        vote.direction==='LONG'?row.close>row.open:row.close<row.open
+      const line=add(item,'div',null,'opinion reader-seven-vote')
+      line.dataset.agent=vote.agent
+      line.dataset.hit=hit===null?'excluded':hit?'hit':'miss'
+      add(line,'b',vote.agent)
+      add(line,'span',submissionStates[vote.status],'basis').dataset.status=vote.status
+      add(line,'span',complete?directions[vote.direction]:'판단 보류')
+      add(line,'span',hit===null?'방향 평가 제외':hit?'방향 일치':'방향 불일치',hit?'match':null)
+    }
+  }
+  function renderSeven(index=0) {
+    if (!seven) return
+    clearRows('seven-')
+    const date=$('seven-asof'), query=$('seven-number').value.trim()
+    const cutoff=date.value?Date.parse(date.value+'+09:00'):null
+    if (!date.validity.valid || (cutoff!==null && (!Number.isSafeInteger(cutoff) || cutoff<=0)) ||
+        (query && (!/^[1-9][0-9]*$/.test(query) || !Number.isSafeInteger(Number(query))))) {
+      $('seven-count').textContent='한국 시간과 제출 번호를 확인하세요. 제출 번호는 1 이상의 정수입니다.'
+      $('seven-count').setAttribute('data-error','')
+      return
+    }
+    // This is the strict pre-analysis boundary, unlike the inclusive 15-role timeline.
+    const rows=seven.items.filter(row=>(cutoff===null || row.recorded_ms<cutoff) && (!query || row.seq===Number(query)))
+    when($('seven-summary'),cutoff===null?'보관 시각 · KST':'이 시각 직전 · KST',cutoff??seven.asof_ms)
+    sevenPage=renderPage(rows,index,false,true)
+  }
+  const sevenFile=$('seven-file'), sevenStatus=$('seven-status')
+  const clearSeven=()=>clear('')
+  sevenFile.onclick=sevenFile.oncancel=clearSeven
+  sevenFile.onchange=async event=>{
+    const file=event.target.files[0]
+    clearSeven()
+    if (!file) return
+    const current=ticket
+    sevenStatus.textContent='7인 제출 평가를 확인하고 있습니다.'
+    try {
+      const doc=await readSubmissionLibrary(file)
+      if (current!==ticket) return
+      seven=doc
+      sevenStatus.textContent=opened+' 파일의 진본 여부는 확인할 수 없습니다.'
+      $('seven-result').hidden=false
+      renderSeven()
+    } catch {
+      if (current!==ticket) return
+      clearSeven()
+      sevenStatus.textContent='파일을 열 수 없습니다. 기기에 내려받은 원래 7인 제출 평가 JSON을 선택하세요.'
+      sevenStatus.setAttribute('data-error','')
+    }
+  }
+  $('seven-clear').onclick=()=>{
+    clearSeven()
+    sevenStatus.textContent='화면에서 자료를 지웠습니다.'
+    sevenFile.focus()
+  }
+  $('seven-reset').onclick=()=>{resetSeven(); renderSeven()}
+  for (const field of [$('seven-asof'),$('seven-number')]) {
+    field.oninput=field.onchange=()=>renderSeven()
   }
   // Search may contain later dates, prices and record numbers. Remove it
   // from the DOM before reading a reference, including while a read is pending.
@@ -289,8 +388,9 @@
     field.addEventListener('change',update)
   }
   for (const [button,delta] of [['prev',-1],['next',1]]) {
-    for (const prefix of ['','memory-']) $(prefix+button).onclick=()=>{
-      if (prefix) renderMemory(memoryPage+delta)
+    for (const prefix of ['','memory-','seven-']) $(prefix+button).onclick=()=>{
+      if (prefix==='seven-') renderSeven(sevenPage+delta)
+      else if (prefix) renderMemory(memoryPage+delta)
       else render(page+delta)
       $(prefix+'count').focus({preventScroll:true})
       $(prefix+'count').scrollIntoView({block:'start'})

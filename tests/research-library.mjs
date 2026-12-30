@@ -142,3 +142,5 @@ assert.equal(memoryBefore(archive,key(later+step,'DOWN'),'CHART').rows[0].seq,20
 assert.equal(memoryBefore(archive,key(later+step,'RANGE'),'CHART').rows.length,0)
 assert.deepEqual(archive,series)
 console.log('Local MEMORY: reference scope, strict cutoff, later prices, regimes, overlaps and repeated misses OK')
+
+await import('./submission-library.mjs')

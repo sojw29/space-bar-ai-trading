@@ -1,6 +1,7 @@
 """Exercise the private forward audit with a local synthetic Bybit observer."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 import sys
@@ -23,6 +24,111 @@ from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 from test_paper_room_review_memory import _append as append_research
 from test_paper_room_team_controls import report
+
+
+def submission_reader(browser, mobile, base, payload, target, committees, capture):
+    """Only the standalone reader document may load. This context has no account cookie."""
+    viewport = {"width": 320, "height": 688} if mobile else {"width": 1320, "height": 880}
+    page = browser.new_page(viewport=viewport, is_mobile=mobile, has_touch=True, service_workers="block",
+                            timezone_id="America/New_York")
+    q = page.locator
+    entry = base + "/reader"
+    requests, errors = [], []
+
+    def local(route):
+        if not requests and route.request.url == entry and route.request.method == "GET":
+            requests.append("reader")
+            return route.continue_()
+        requests.append("unexpected")
+        route.abort()
+
+    page.route("**/*", local)
+    page.on("websocket", lambda _: requests.append("socket"))
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    picker, status = q("#reader-seven-file"), q("#reader-seven-status")
+    cards, number = q("#reader-seven-items > li"), q("#reader-seven-number")
+
+    def load(data, field=picker):
+        field.set_input_files(dict(name="saved.json", mimeType="application/json", buffer=data))
+
+    def at(delta):
+        ms = target["recorded_ms"] + delta
+        kst = datetime.fromtimestamp(ms/1000, timezone(timedelta(hours=9))).replace(tzinfo=None)
+        q("#reader-seven-asof").evaluate("""(field,value)=>{
+            field.value=value
+            if (!field.value) throw new Error('Invalid datetime-local value')
+            field.dispatchEvent(new Event('input',{bubbles:true}))
+        }""", kst.isoformat(timespec="milliseconds"))
+
+    def cleared():
+        expect(q("#reader-seven-result")).to_be_hidden()
+        expect(cards).to_have_count(0)
+        for node in (picker, number, q("#reader-seven-asof")):
+            expect(node).to_have_value("")
+
+    try:
+        response = page.goto(entry)
+        assert response.ok and "connect-src 'none'" in response.headers["content-security-policy"]
+        assert not page.context.cookies(base)
+        # WebKit offline mode blocks File.arrayBuffer(). Keep its network guard instead.
+        if not mobile:
+            page.context.set_offline(True)
+        load(payload)
+        expect(status).to_contain_text("파일을 열었습니다")
+        expect(cards).to_have_count(1)
+        expect(cards).to_have_attribute("data-seq", str(target["seq"]))
+        votes = cards.locator(".reader-seven-vote")
+        expect(votes).to_have_count(7)
+        actual = votes.evaluate_all("xs=>xs.map(x=>[x.dataset.agent,x.dataset.hit,x.lastElementChild.textContent])")
+        result = {None: ("excluded", "방향 평가 제외"), True: ("hit", "방향 일치"), False: ("miss", "방향 불일치")}
+        assert actual == [[row["agent"], *result[row["hit"]]] for row in target["rows"]]
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        if capture:
+            cards.evaluate("n=>n.scrollIntoView({block:'start'})")
+            page.screenshot(path=capture / f"submission-library-{viewport['width']}.png")
+
+        # Use a non-Korean browser zone and require a strictly later cutoff, down to 1 ms.
+        for delta, count in ((-1, 0), (0, 0), (1, 1)):
+            at(delta)
+            expect(cards).to_have_count(count)
+            expect(q("#reader-seven-count")).to_contain_text(f"조건 일치 {count}건")
+        number.fill("4")
+        expect(cards).to_have_count(0)
+        number.fill(str(target["seq"]))
+        expect(cards).to_have_count(1)
+        q("#reader-seven-clear").tap()
+        expect(status).to_contain_text("화면에서 자료를 지웠습니다")
+        cleared()
+
+        # Without recalculating the digest, a different sequence must fail. A
+        # matching checksum cannot authorize an extra flag or a different file type.
+        envelope = json.loads(payload)
+        content = payload.split(b'"document":', 1)[1][:-1]
+        assert sha256(content).hexdigest() == envelope["sha256"]
+        altered = content[:-1] + b',"orders_enabled":true}'
+        forged = payload.replace(content, altered).replace(envelope["sha256"].encode(),
+                                                           sha256(altered).hexdigest().encode())
+        damaged = payload.replace(b'"seq":2,', b'"seq":1,')
+        assert damaged != payload
+        for invalid in (damaged, forged):
+            load(payload)
+            expect(cards).to_have_count(1)
+            load(invalid)
+            expect(status).to_contain_text("파일을 열 수 없습니다")
+            cleared()
+        load(payload, q("#reader-file"))
+        expect(q("#reader-status")).to_contain_text("파일을 열 수 없습니다")
+        expect(q("#reader-items > li")).to_have_count(0)
+        if committees:
+            load(committees, q("#reader-file"))
+            expect(q("#reader-status")).to_contain_text("파일을 열었습니다")
+            load(committees)
+            expect(status).to_contain_text("파일을 열 수 없습니다")
+            expect(q("#reader-items > li")).to_have_count(0)
+            cleared()
+        assert requests == ["reader"] and not errors, (requests, errors)
+    finally:
+        page.close()
 
 
 def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
@@ -175,6 +281,11 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             with page.expect_download() as complete:
                 assert read_history(current, history_export) == expected
             assert json.loads(complete.value.path().read_text(encoding="utf-8")) == expected
+            # The only graded submission is off page and excluded by the current analysis filter.
+            with page.expect_download() as submissions:
+                assert read_history(current, q("#history-library")) == expected
+            submitted, = json.loads(submissions.value.path().read_bytes())["document"]["items"]
+            assert submitted["seq"] == expected["items"][-1]["seq"]
             expect(history_items).to_have_count(3)
             expect(q("#history-kind")).to_have_value("analysis")
             expect(q("#history-state")).to_have_value("scored")
@@ -891,7 +1002,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
-        def check_submission_prices():
+        def check_submission_prices(committees=None):
             # An isolated owner submitted twice, seven bars apart, without
             # buying or running a 15-person round. The dashboard and local
             # observer now start well after both decision windows.
@@ -920,6 +1031,17 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             reopen()
             before = read_history(current, history_button)
             assert [(r["seq"], r["status"]) for r in before["items"]] == [(4, "READY"), (2, "READY")]
+            library = q("#history-library")
+            premature = []
+
+            def track_download(item):
+                premature.append(item)
+
+            page.on("download", track_download)
+            assert read_history(current, library) == before
+            expect(history_status).to_contain_text("저장할 7인 평가가 없습니다.")
+            page.remove_listener("download", track_download)
+            assert not premature
             assert inspect_prices(current, ["SUBMISSION", "GAP"]) == [
                 {"seq": 2, "state": "SUBMISSION"}, {"seq": 4, "state": "GAP"}]
             expect(q("#history-check-status")).to_contain_text("후속 7인 제출 시세 1건")
@@ -964,6 +1086,21 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                        "audit_quote_id", '"bars"', "paper_check")
             assert not any(key in raw for key in private)
             expect(q("#history-origin")).to_have_value("quote")
+            with page.expect_download() as download:
+                assert read_history(graded, library) == audit
+            expect(history_status).to_contain_text("7인 평가 파일 저장 요청 완료")
+            assert download.value.suggested_filename == f'space-bar-submissions-v{graded["version"]}.json'
+            payload = download.value.path().read_bytes()
+            envelope = json.loads(payload)
+            assert set(envelope) == {"format", "document", "sha256"}
+            assert envelope["format"] == "SPACE_BAR_SUBMISSION_FILE_V1"
+            fields = ("seq", "close_ms", "published_ms", "start_ms", "end_ms", "audit_seq", "recorded_ms", "open", "close")
+            item = {key: target[key] for key in fields}
+            item["rows"] = [{key: row[key] for key in ("agent", "status", "direction")} for row in target["rows"]]
+            assert envelope["document"] == dict(source="BYBIT", symbol="BTCUSDT", version=graded["version"],
+                                                 asof_ms=int(clock[0].timestamp()*1000), items=[item])
+            assert not any(key.encode() in payload for key in private)
+            expect(q("#history-origin")).to_have_value("quote")
             q("#outcome-review").tap()
             cards = q("#outcome-items > details[data-state=NO_ORDER]")
             expect(cards).to_have_count(2)
@@ -1000,6 +1137,9 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                     expect(q("#audit-export")).to_be_disabled()
                     expect(items).to_have_count(0)
                     expect(q("#risk-stop")).to_be_enabled()
+            submission_reader(browser, mobile, base, payload, target, committees, capture)
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "scored submission library, isolated reader, millisecond cutoff and tamper OK", flush=True)
             print("WebKit 320" if mobile else "Chromium desktop",
                   "later submission prices, source isolation, JSON/TXT and damaged references blocked OK", flush=True)
 
@@ -1363,9 +1503,12 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 expect(items).to_have_count(0)
                 q("#desk-close").tap()
             current = check_history(final)
+            with page.expect_download() as committees:
+                q("#library-save").tap()
+            committee_bytes = committees.value.path().read_bytes()
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             check_paper_prices()
-            check_submission_prices()
+            check_submission_prices(committee_bytes)
             check_submission_questions()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")

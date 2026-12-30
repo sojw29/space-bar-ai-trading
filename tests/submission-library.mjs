@@ -1,0 +1,122 @@
+// Offline 7-person export and read-only file validation.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+const src=readFileSync(new URL('../web/analysis/library.js',import.meta.url),'utf8')
+const {encodeSubmissionLibrary:encode,readSubmissionLibrary:read,readLibrary,readMemoryReference}=
+  await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(src))
+
+const names=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
+const t=1800000000000, step=300000
+const item=(seq=2,close_ms=t,audit_seq=8,recorded_ms=t+8*step+1,open=45276.3,close=45394.4)=>{
+  const change_pct=100*(close/open-1)
+  const rows=names.map(agent=>{
+    const direction=agent==='ORBIT'?'LONG':agent==='PULSE'?'SHORT':'WAIT'
+    return {agent,direction,status:agent==='QUANT'?'ABSTAIN':'COMPLETE',
+      hit:direction==='WAIT'?null:direction==='LONG'?change_pct>0:change_pct<0,
+      previous:null,previous_hit:null,reference:'a'.repeat(64)}
+  })
+  return {kind:'SUBMIT',source:'BYBIT',status:'SCORED',seq,close_ms,published_ms:close_ms+10000,
+    start_ms:close_ms+step,end_ms:close_ms+7*step,audit_seq,recorded_ms,open,close,change_pct,
+    reference_price:45111.5,decision:'WAIT',prior_seq:null,regime:'RANGE',bridged:0,indirect:0,rows}
+}
+const history=(items,asof_ms=t+9*step)=>({asof_ms,audit:{items,total:items.length,
+  scored:items.filter(r=>r.status==='SCORED').length,pending:items.filter(r=>r.status==='PENDING').length,
+  paper_only:true,orders_enabled:false,used_for_book:false,statistics:{agents:[],windows:2,overlaps:1}}})
+const other={...item(7),kind:'REVIEW',decision:'HALTED',rows:[],prior_seq:6}
+const later={...item(6),kind:'RESEARCH',decision:'OPINIONS'}
+const pending={seq:9,kind:'SUBMIT',source:'BYBIT',status:'PENDING'}
+const archive={seq:1,kind:'SUBMIT',source:'CSV',status:'ARCHIVE'}
+const original=history([pending,other,later,item(5,t+step,8,t+8*step+1,45000,45000),item(4),item(),archive])
+const version=9
+const before=structuredClone(original)
+const text=await encode(original,version)
+assert.deepEqual(original,before)
+const decode=s=>read(new Blob([s]))
+const doc=await decode(text)
+assert.deepEqual(Object.keys(doc),['source','symbol','version','asof_ms','items'])
+assert.deepEqual([doc.source,doc.symbol,doc.version,doc.asof_ms],['BYBIT','BTCUSDT',9,t+9*step])
+assert.deepEqual(doc.items.map(r=>r.seq),[5,4,2])
+assert.deepEqual(doc.items[2].rows.map(r=>r.agent),names)
+assert.deepEqual(Object.keys(doc.items[0]),['seq','close_ms','published_ms','start_ms','end_ms','audit_seq','recorded_ms','open','close','rows'])
+for (const entry of doc.items) for (const r of entry.rows)
+  assert.deepEqual(Object.keys(r),['agent','status','direction'])
+assert.doesNotMatch(text,/reference|change_pct|owner|agent_id|statistics|hit|previous|journal|private|HALTED|RESEARCH|CSV|regime|directional/i)
+const format='SPACE_BAR_SUBMISSION_FILE_V1'
+function wrap(document) {
+  const sha256=createHash('sha256').update(JSON.stringify(document)).digest('hex')
+  return JSON.stringify({format,sha256,document})
+}
+assert.equal(text,wrap(doc))
+assert.equal(await encode(history([]),0),null)
+assert.equal(await encode(history([pending,other,later,archive]),9),null)
+await assert.rejects(readLibrary(new Blob([text])))
+await assert.rejects(readMemoryReference(new Blob([text])))
+
+const damaged=['',new Uint8Array([0xff]),new Uint8Array(2097153),'\uFEFF'+text,text+' ',
+  text.replace('ORBIT','ATLAS'),text.replace('{"format"', '{"format":null,"format"'),
+  text.replace('"items":','"items":[],"items":'),text.replace('SUBMISSION_FILE','LIBRARY_FILE')]
+for (const raw of damaged) await assert.rejects(decode(raw))
+await assert.rejects(read({size:100,arrayBuffer:()=>new Uint8Array()}))
+
+// Reject semantically false statements even with a recomputed checksum.
+const changes=[
+ d=>d.source='OKX',d=>d.symbol='ETHUSDT',d=>d.owner='x',d=>d.version=7,d=>d.version=1018,
+ d=>d.version='9',d=>d.asof_ms=t+8*step,d=>d.asof_ms=8640000000000000,d=>d.items=[],
+ d=>d.items.reverse(),d=>d.items[2].seq=4,d=>d.items[1].seq=0,d=>d.items[0].seq=8,
+ d=>d.items[0].seq=4.5,d=>d.items[1].audit_seq=5,d=>d.items[0].recorded_ms++,
+ d=>d.items[0].audit_seq=10,d=>d.items[1].audit_seq=4,d=>d.items[0].change_pct=1,
+ d=>d.items[2].published_ms++,d=>d.items[0].close_ms++,d=>d.items[0].start_ms--,
+ d=>d.items[0].end_ms--,d=>d.items[0].recorded_ms=t+step*8-1,
+ d=>d.items[2].published_ms=t-1,d=>d.items[0].published_ms=t+step*2,
+ d=>d.items[2].open++,d=>d.items[2].close++,d=>d.items[0].open='45000',
+ d=>d.items[0].close=0,d=>d.items[0].close=-1,d=>d.items[0].open=Number.MIN_VALUE,
+ d=>d.items[0].close=Number.MAX_VALUE,d=>d.items[0].rows.pop(),d=>d.items[1].rows.reverse(),
+ d=>d.items[0].rows[1].agent='ATLAS',d=>d.items[0].rows[1].hit=true,
+ d=>d.items[0].rows[0].direction='UP',d=>d.items[0].rows[0].status='PARTIAL',
+ d=>d.items[0].rows[1].status='INSUFFICIENT',d=>d.items[0].rows[4].status='COMPLETE',
+ d=>d.items[0].rows[5].direction='SHORT',d=>d.items[0].rows[6].direction='SHORT',
+ d=>d.items[0].rows[6].status='ERROR',d=>d.items[0].rows[2].status='ERROR',
+ d=>{d.items[1].audit_seq=9; d.items[1].recorded_ms--}
+]
+for (const change of changes) {
+  const invalid=structuredClone(doc)
+  change(invalid)
+  await assert.rejects(decode(wrap(invalid)),change.toString())
+}
+const invalidHistory=[
+ h=>h.audit.total++,h=>h.audit.scored++,h=>h.audit.paper_only=false,
+ h=>h.audit.used_for_book=true,h=>h.audit.orders_enabled=true,h=>h.asof_ms=0,
+ h=>h.audit.items[3].source='CSV',h=>h.audit.items[3].prior_seq=1,
+ h=>h.audit.items[3].change_pct+=1e-10,h=>h.audit.items[3].decision='SHORT',
+ h=>h.audit.items[3].rows[0].hit=false,h=>h.audit.items[3].rows[1].hit=true,
+ h=>h.audit.items[3].rows[0].previous='WAIT',h=>h.audit.items[3].rows[0].previous_hit=true
+]
+for (const change of invalidHistory) {
+  const invalid=structuredClone(original)
+  change(invalid)
+  await assert.rejects(encode(invalid,version),change.toString())
+}
+// Exact boundary, null fills, same timestamp non-directional votes, valid V26 veto, and 24-score cap.
+for (const side of ['LONG','SHORT']) {
+  const r=item(2,t,3,t+7*step)
+  r.published_ms=t
+  r.decision=side
+  for (const i of [0,1,3,6]) Object.assign(r.rows[i],{direction:side,hit:side==='LONG'})
+  const live=await decode(await encode(history([r],r.recorded_ms),3))
+  assert.equal(live.items[0].rows[6].direction,side)
+  r.decision='WAIT'
+  Object.assign(r.rows[6],{direction:'WAIT',hit:null})
+  await decode(await encode(history([r]),3))
+}
+for (const status of ['INSUFFICIENT','ERROR']) {
+  const r=item()
+  Object.assign(r.rows[1],{status,direction:'WAIT',hit:null})
+  if (status==='ERROR') r.rows[6].status='ERROR'
+  await decode(await encode(history([r]),version))
+}
+const batch=Array.from({length:25},(_,i)=>item(50-2*i,t,51))
+await decode(await encode(history(batch.slice(1)),51))
+await assert.rejects(encode(history(batch),51))
+console.log('Submission library: strict 7-person projection, shared prices, 24-per-receipt, neutral and veto cases OK;',
+  damaged.length+1,'bad files,',changes.length,'rehashed mutations and',invalidHistory.length,'invalid exports rejected')

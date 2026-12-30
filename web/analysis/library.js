@@ -208,3 +208,92 @@ export function memoryBefore(library,{cutoff_ms,regime},agent) {
   }
   return {asof_ms,cutoff_ms,regime,agent,vetoes,hits,misses,repeated,rows}
 }
+
+// Independent of the 15-person archive. Only validated, scored V26 submissions
+// can leave the authenticated history, never private journal IDs or raw inputs.
+const submissionFormat='SPACE_BAR_SUBMISSION_FILE_V1'
+const analysts=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER']
+const submissionStamp=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-32400000
+function validBallots(rows) {
+  if (!Array.isArray(rows) || rows.length!==analysts.length) return false
+  for (const [i,r] of rows.entries()) {
+    if (!exact(r,['agent','status','direction']) || r.agent!==analysts[i] ||
+        !['LONG','SHORT','WAIT'].includes(r.direction) ||
+        (r.status!=='COMPLETE' && r.direction!=='WAIT')) return false
+    if (r.status==='ERROR') continue
+    if (r.agent==='QUANT') {
+      if (r.status!=='ABSTAIN') return false
+    } else if (r.status!=='COMPLETE' && !(r.agent==='ORBIT' && r.status==='INSUFFICIENT')) return false
+    if (r.agent==='APEX' && r.direction!=='WAIT') return false
+  }
+  const chair=rows.at(-1), votes=rows.slice(0,-1)
+  if (votes.some(r=>r.status==='ERROR')!==(chair.status==='ERROR')) return false
+  // The veto is not archived. Only test necessary conditions for a direction.
+  return chair.direction==='WAIT' ||
+    (votes.filter(r=>r.direction===chair.direction).length>=3 &&
+      votes.every(r=>r.direction==='WAIT' || r.direction===chair.direction) &&
+      (chair.direction!=='LONG' || rows[1].direction==='LONG'))
+}
+
+function submissionFile(doc) {
+  const interval=300000
+  const seq=n=>Number.isSafeInteger(n) && n>0 && n<=doc.version
+  if (!exact(doc,['source','symbol','version','asof_ms','items']) ||
+      doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
+      !seq(doc.version) || doc.version>maxEvents || !Array.isArray(doc.items) ||
+      !doc.items.length || doc.items.length>=doc.version) throw Error()
+  const prices=new Map(), times=new Map(), batches=new Map()
+  for (const [i,r] of doc.items.entries()) {
+    if (!exact(r,['seq','close_ms','published_ms','start_ms','end_ms','audit_seq','recorded_ms','open','close','rows']) ||
+        !seq(r.seq) || !seq(r.audit_seq) || r.seq>=r.audit_seq || (i && r.seq>=doc.items[i-1].seq) ||
+        ![r.close_ms,r.published_ms,r.start_ms,r.end_ms,r.recorded_ms].every(submissionStamp) ||
+        r.close_ms%interval || r.published_ms<r.close_ms || r.published_ms>=r.start_ms ||
+        r.start_ms!==r.close_ms+interval || r.end_ms!==r.start_ms+6*interval ||
+        r.recorded_ms<r.end_ms || r.recorded_ms>doc.asof_ms ||
+        ![r.open,r.close].every(n=>Number.isFinite(n) && n>0 && n<=Number.MAX_SAFE_INTEGER) ||
+        !validBallots(r.rows)) throw Error()
+    const change=100*(r.close/r.open-1), pair=prices.get(r.start_ms)
+    if (!Number.isFinite(change) || change<=-100 ||
+        (pair && (pair.open!==r.open || pair.close!==r.close))) throw Error()
+    prices.set(r.start_ms,r)
+    // One audit may grade up to 24 different submissions at one timestamp.
+    const count=batches.get(r.audit_seq) || 0
+    if (times.has(r.seq) || count>=24 ||
+        (times.has(r.audit_seq) && (!count || times.get(r.audit_seq)!==r.recorded_ms))) throw Error()
+    batches.set(r.audit_seq,count+1)
+    times.set(r.seq,r.published_ms)
+    times.set(r.audit_seq,r.recorded_ms)
+  }
+  const order=[...times.keys()].sort((a,b)=>a-b)
+  if (order.some((n,i)=>i && times.get(n)<times.get(order[i-1]))) throw Error()
+  return envelope(submissionFormat,doc,maxBytes)
+}
+
+// Call only after validHistory has matched this full response to the active
+// journal and session. Reconcile the fields deliberately dropped by projection.
+export async function encodeSubmissionLibrary(history,version) {
+  if (!exact(history,['audit','asof_ms']) || !submissionStamp(history.asof_ms) ||
+      !Number.isSafeInteger(version) || version<0 || version>maxEvents) throw Error()
+  const {audit,asof_ms}=history, items=[]
+  if (audit?.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
+      !Array.isArray(audit.items) || audit.items.length!==audit.total || audit.total>version ||
+      audit.scored!==audit.items.filter(r=>r.status==='SCORED').length) throw Error()
+  for (const item of audit.items) {
+    if (item.kind!=='SUBMIT' || item.status!=='SCORED') continue
+    const {seq,close_ms,published_ms,start_ms,end_ms,audit_seq,recorded_ms,open,close}=item
+    const change=100*(close/open-1)
+    if (item.source!=='BYBIT' || item.prior_seq!==null || item.change_pct!==change ||
+        !Array.isArray(item.rows) || item.decision!==item.rows.at(-1)?.direction) throw Error()
+    const rows=item.rows.map(({agent,status,direction,hit,previous,previous_hit})=>{
+      const expected=direction==='WAIT'?null:direction==='LONG'?change>0:change<0
+      if (hit!==expected || previous!==null || previous_hit!==null) throw Error()
+      return {agent,status,direction}
+    })
+    items.push({seq,close_ms,published_ms,start_ms,end_ms,audit_seq,recorded_ms,open,close,rows})
+  }
+  return items.length?submissionFile({source:'BYBIT',symbol:'BTCUSDT',version,asof_ms,items}):null
+}
+
+export async function readSubmissionLibrary(file) {
+  return readEnvelope(file,maxBytes,submissionFormat,submissionFile)
+}

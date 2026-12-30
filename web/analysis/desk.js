@@ -2,7 +2,7 @@
 // models and the private journal. Only a signed-in session can write minutes.
 import {analysisErrors,citedAnswer,createResearchFloor,failureReason,speechText,workLabels,workState} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
-  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
+  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
 
@@ -1619,6 +1619,7 @@ export function createDesk({time,decision,refresh}) {
     $(prefix+'-export').hidden=true
   }
   const orderNotice=reviewNotice('order'),tradeNotice=reviewNotice('trade')
+  const submissionLibrary=$('history-library')
   const historyButton=$('audit-history'), historyExport=$('history-export'), historyItems=$('history-items')
   const previous=$('history-prev'), nextPage=$('history-next'), historyClose=$('history-close')
   const historyMessage=reviewNotice('history')
@@ -2105,6 +2106,7 @@ export function createDesk({time,decision,refresh}) {
     libraryButton.disabled=archiveRead.disabled=disabled
     archiveFilter.disabled=archivePurpose.disabled=archiveClose.disabled=archiveFiltered.disabled=disabled || !archiveView
     historyButton.disabled=historyExport.disabled=historyClose.disabled=disabled
+    submissionLibrary.disabled=disabled || !fullAudit
     if (checkedPrices && (!health.current || health.lost || health.fault || data.status!=='CURRENT' ||
         data.source!=='BYBIT' || data.market?.close_ms!==checkedPrices.close))
       checkNotice('기준 시세가 바뀌었습니다. 최신 시세로 다시 확인하세요.')
@@ -3769,7 +3771,7 @@ export function createDesk({time,decision,refresh}) {
   }
   // This read is disposable. A desk command (including an emergency stop)
   // cancels it immediately instead of queuing behind a whole-history export.
-  for (const button of [archiveButton,libraryButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,checkButton,
+  for (const button of [archiveButton,libraryButton,archiveRead,archiveFiltered,tradeButton,tradeExport,orderButton,orderExport,historyButton,historyExport,submissionLibrary,checkButton,
     recallRead,recallSave,recallReference,recallBallots,outcomes.review,outcomes.download]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
@@ -3777,7 +3779,9 @@ export function createDesk({time,decision,refresh}) {
     if (archiveTask || !archiveAllowed() || button.hidden || button.disabled) return
     const orders=button===orderButton || button===orderExport
     const trades=button===tradeButton || button===tradeExport
-    const history=button===historyButton || button===historyExport
+    const submissions=button===submissionLibrary
+    if (submissions && !fullAudit) return
+    const history=button===historyButton || button===historyExport || submissions
     const checking=button===checkButton, inspected=fullAudit
     if (checking && (!inspected || !paperCurrent())) return
     const compareRoles=button===recallBallots
@@ -3792,7 +3796,7 @@ export function createDesk({time,decision,refresh}) {
     if (button===archiveFiltered && (!previousArchive || !previousArchive.rows.length ||
         previousArchive.state!==archiveFilter.value || previousArchive.purpose!==archivePurpose.value ||
         (previousArchive.state==='all' && previousArchive.purpose==='all'))) return
-    const download=[libraryButton,tradeExport,orderExport,historyExport,recallSave,recallReference,outcomes.download,archiveFiltered].includes(button)
+    const download=[libraryButton,tradeExport,orderExport,historyExport,submissionLibrary,recallSave,recallReference,outcomes.download,archiveFiltered].includes(button)
     const index=history && download?page:recall && (download || compareRoles)?recallPage:0
     const choices=history && download?historySelection():null
     const action=compareRoles?'recall_library':checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
@@ -3864,7 +3868,8 @@ export function createDesk({time,decision,refresh}) {
       if (reference && (result.recall.asof_ms<selected.asof_ms ||
           !sameAudit({...result.recall,asof_ms:selected.asof_ms},selected))) throw Error()
       const file=reference?await encodeMemoryReference(result.recall.cutoff_ms,result.recall.regime):
-        library?await encodeLibrary(result.library):null
+        library?await encodeLibrary(result.library):
+        submissions?await encodeSubmissionLibrary(result.audit_history,current.version):null
       if (!await signedIn() || !active()) return
       if (task.signal.aborted) throw Error()
       if (reference) {
@@ -3885,6 +3890,14 @@ export function createDesk({time,decision,refresh}) {
         return showRecall(recall,current.version,false,filter,purpose,index,details)
       }
       if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
+      if (submissions) {
+        showHistory(result.audit_history,false,current.version,index,choices)
+        const status=$('history-status')
+        if (!file) return add(status,'small','저장할 7인 평가가 없습니다. Bybit 7인 제출의 30분 평가가 완료된 뒤 다시 확인하세요.')
+        saveFile(file,'application/json','space-bar-submissions-v'+current.version+'.json')
+        add(status,'small','7인 평가 파일 저장 요청 완료 · 회의 열람기의 7인 항목에서 여세요.')
+        return
+      }
       if (history) return showHistory(result.audit_history,download,current.version,index,choices)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)

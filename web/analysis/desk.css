@@ -258,7 +258,7 @@
 #archive-guide,#trade-guide,#order-guide,#history-guide,#outcome-guide{margin:4px 0 9px;line-height:1.6;word-break:keep-all}
 :is(#audit-archive,#audit-trades,#audit-orders,#history-panel,#audit-outcomes) button{width:100%;padding:7px;color:#cce0ff}
 #team-audit :is(#archive-status,#trade-status,#order-status,#history-status,#outcome-status){margin:8px 0 0;color:var(--signal)}
-#team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export,#history-refresh,#history-export,#history-close){margin-top:8px}
+#team-audit :is(#archive-refresh,#trade-refresh,#trade-export,#order-refresh,#order-export,#history-refresh,#history-export,#history-library,#history-close){margin-top:8px}
 #team-audit :is(#archive-status,#trade-status,#order-status,#history-status,#outcome-status)[data-error]{color:#ffce87}
 #audit-archive{word-break:keep-all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #audit-archive #archive-read:enabled{background:var(--signal);border-color:transparent;color:#092736}
@@ -347,6 +347,7 @@
 :is(#recall-items,#archive-items) li b{display:block;border-top:1px solid var(--line);padding-top:5px;margin-top:5px}
 #recall-items li[data-input=true] strong{color:var(--signal)}
 #team-audit :is(.recall-prediction,.recall-archive-prediction){margin-top:8px}
+#team-audit :is(.recall-prediction,.recall-archive-prediction)>label{display:block;margin-top:6px}
 #team-audit :is(.recall-agent,.recall-source){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
 #team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
 #team-audit .recall-ask{width:100%;margin:4px 0;font-size:13px}
