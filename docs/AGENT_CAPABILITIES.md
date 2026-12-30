@@ -55,7 +55,7 @@
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:tests python -m unittest -v test_paper_room_team_roles
 ```
 
-단계별 실행 결과, 브랜치와 추가 비용은 [개발 현황](MASTER_PROGRESS.md)과 [성능 보고](PERFORMANCE_REPORT.md)에 기록한다.
+`work/research-organization`의 PR #1082는 `62c2ef0` 누적 회귀에서 17번을 확인해 출시 조건 **14/20**을 충족했다. 11번 전체 사후 평가 등은 미완료다. 이후 변경의 CI 결과는 이 집계에 포함하지 않았다. 단계별 검증과 비용은 [진행 기록](MASTER_PROGRESS.md)과 [성능 보고](PERFORMANCE_REPORT.md)에서 확인한다.
 
 ## 연구 탭 · 15명 실행 기록
 
@@ -217,8 +217,8 @@ ATLAS·ORBIT·ECHO·PULSE·QUANT·APEX·COMMANDER의 기존 분석 규칙과 7�
 | 신규 투자 후보 | HUNTER | 동시점 관측 종목의 거래량과 변동 폭, 비교 대상이 없으면 순위 생략 |
 | 특정 종목 분석 | CHART | BTC 종가, 20·50봉 평균, 5봉 변화, RSI와 ATR |
 | 긴급 시장 대응 | SHIELD | 종가 변화, 변동성, 위험 한도 여유와 거부 사유 |
-| 보유 포지션 검토 | EXECUTOR | 기준봉 이전 모의 정산 가격, 보유량, 미실현 손익과 대기 잔량 |
-| 손실 원인 분석 | MEMORY | 청산 번호, 비용 전후 손익과 수수료·스프레드·슬리피지 |
+| 보유 포지션 검토 | EXECUTOR | 기준봉 마감 전 마지막 정산의 보유량·미실현 손익·대기 잔량과 이미 매도한 수량의 실현 순손익 |
+| 손실 원인 분석 | MEMORY | 전량 청산한 손실의 비용 내역과 아직 보유 중인 건의 부분 매도 결과를 7인 제출 번호로 구분 |
 | 전략 개발 | STRATEGY | 20봉 경계 및 돌파·복귀 가설별 관측 수와 6봉 가격 변화 |
 | 주간 성과 평가 | AUDITOR | 한국 시간 이번 주의 보관된 평가 구간·중첩과 개인 순손익 |
 | 월간 투자위원회 | AUDITOR | 지난 달력 월의 보관 기록. 한 달 전체를 관측했다고 가정하지 않음 |
