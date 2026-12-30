@@ -300,3 +300,9 @@ PHASE 9·11·13. 기존 [Draft PR #1082](https://github.com/sojw29/space-bar-ai-
 - 10시 45분 KST에 마감한 공개 BTCUSDT 5분봉 200개와 직전 봉의 일반 체결 109건, 마감 37.321초 후 호가를 함께 고정했다. [독립 검산](PERFORMANCE_REPORT.md)과 [모바일 검증](MOBILE_QA.md)을 참조한다.
 - [15인 역할표](AGENT_CAPABILITIES.md)에서 FLOW의 원자료만 확대했다. 타 종목 질문에 BTC 수치가 연결되는 문제와 호가 수신 후 체결 근거가 밀리는 문제를 바로잡았다. [회의](MEETING_ENGINE.md)와 [결론](DECISION_ENGINE.md), [위험](RISK_MANAGEMENT.md)과 [모의 원장](PAPER_TRADING.md)을 각각 대조했다.
 - [출시 점검](RELEASE_CHECKLIST.md)은 13/20이다. 단일 관측으로 지속적인 수급이나 주문 가능 가격을 추정하지 않는다. 다음 범위는 독립 자료의 관측 시각 검증과 장기 기억·전략 복구다. 추가 비용은 0원이다.
+
+## PHASE 3~5·8·11~13 · 미결제약정과 정산 전 펀딩비율
+
+2026-12-30 KST, [Draft #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `c35f23e` 뒤 `fa8cb6a`를 검증했다. **분석가 데스크 → 연구 → FLOW**에서 수신한 시점의 공개 BTCUSDT 무기한 자료를 확인한다. 이번 단계는 [FLOW의 관측 범위](AGENT_CAPABILITIES.md)를 넓혔다. 다른 14명의 입력과 기존 7인 규칙을 보존했다.
+
+11시 10분 마감 뒤 공개 체결 848건과 호가, 미결제약정, 정산 전 펀딩비율이 모두 수신됐다. [검산](PERFORMANCE_REPORT.md), [모바일 문답](MOBILE_QA.md), [회의](MEETING_ENGINE.md), [판단](DECISION_ENGINE.md), [위험 관리](RISK_MANAGEMENT.md)와 [원장 경계](PAPER_TRADING.md)를 구분해 기록했다. 추가 비용은 0원이다. [출시 확인](RELEASE_CHECKLIST.md)은 13/20으로 유지한다. 다음 검증 대상은 복수 관측분의 시점별 변화와 보존된 자료의 장기 활용이다.
