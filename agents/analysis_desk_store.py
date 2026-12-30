@@ -54,6 +54,8 @@ def _validate(body):
         instructions.validate_text(body["question"])
     if action in ("assist", *EXPORTS):
         fields = {"action", "owner", "expected"}
+        if action == "archive" and body.get("coverage") is True:
+            fields.add("coverage")
         if action == "assist":
             fields.add("question")
         if action in ("recall", "recall_library"):
@@ -281,13 +283,16 @@ class DeskStore:
                     raise OverflowError("TEAM_VERSION_CONFLICT")
                 now = int(self.accounts.clock() * 1000)
                 key = body["action"]
+                extra = {}
                 render = {"archive": committees.archive, "library": committees.library, "trade_review": trades.review,
                           "outcomes": trades.outcomes,
                           "order_review": trades.order_review, "audit_history": audit.audit_history,
                           "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"]),
                           "recall_library": lambda rows, stamp: committees.recall_library(rows, stamp, body["round_seq"])}
                 try:
-                    if key == "audit_check":
+                    if key == "archive" and body.get("coverage") is True:
+                        result, extra["coverage"] = committees.archive_with_coverage(events, now)
+                    elif key == "audit_check":
                         snapshot = report()
                         now = int(self.accounts.clock() * 1000)
                         result = audit.readiness(events, snapshot, now, **self.audit_sources)
@@ -298,7 +303,7 @@ class DeskStore:
                 finally:
                     # Even availability errors must not disclose a round after revocation.
                     self.journal.check_snapshot(cookie, owner, events, now)
-                return {key: result, "owner": owner, "version": len(events),
+                return {key: result, **extra, "owner": owner, "version": len(events),
                         "paper_only": True, "orders_enabled": False}
             finally:
                 self._export_slot.release()

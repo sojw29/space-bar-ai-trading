@@ -140,7 +140,43 @@ class DeskTests(unittest.TestCase):
         for seq in (2, 4, 5):
             with self.assertRaisesRegex(ValueError, "^RECALL_UNAVAILABLE$"):
                 self.store.handle(self.cookie, dict(body, round_seq=seq), None)
+        request = dict(body, action="archive")
+        saved = self.store.handle(self.cookie, request, None)
+        rows = [dict(seq=1, round_seq=3, review_seq=None, finish_seq=4, state="UNREVIEWED",
+                     round_audit_seq=None, review_audit_seq=None)]
+        self.assertNotIn("coverage", saved)
+        self.assertEqual(self.store.handle(self.cookie, dict(request, coverage=True), None),
+                         dict(saved, coverage=rows))
         self.assertEqual(self.view(), before)
+
+    def test_archive_coverage_requires_explicit_owner_opt_in_and_current_version(self):
+        body = dict(action="archive", owner=self.owner, expected=0, coverage=True)
+        for flag in (False, 1, "true", {}, None):
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, dict(body, coverage=flag), None)
+        for action in ("library", "trade_review", "outcomes", "audit_history", "recall"):
+            request = dict(body, action=action)
+            if action == "recall":
+                request["round_seq"] = 1
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, request, None)
+        self.assertEqual(self.store.handle(self.cookie, body, None)["coverage"], [])
+        account, token = self.accounts.handle({"action": "create"}, "", None)
+        with self.assertRaises(PermissionError):
+            self.store.handle(token, body, None)
+        with self.assertRaises(PermissionError):
+            self.store.handle(self.cookie, dict(body, owner=account["id"]), None)
+        render = committees.archive_with_coverage
+
+        def stop(events, now):
+            self.store.handle(self.cookie, dict(action="risk_stop", owner=self.owner, expected=0,
+                                                request_id="d"*32), None)
+            return render(events, now)
+
+        with patch.object(committees, "archive_with_coverage", side_effect=stop):
+            with self.assertRaisesRegex(OverflowError, "^TEAM_VERSION_CONFLICT$"):
+                self.store.handle(self.cookie, body, None)
+        self.assertTrue(self.view()["risk"]["halted"])
 
     def test_recall_library_keeps_the_selected_cutoff_after_reopening_the_journal(self):
         def current():

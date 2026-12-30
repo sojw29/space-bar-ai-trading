@@ -160,6 +160,36 @@ class DeskHTTPTests(unittest.TestCase):
             db.execute("UPDATE team_events SET data='{}'")
         self.request(503, body)
 
+    def test_archive_coverage_does_not_expand_other_exports_or_leak_after_revocation(self):
+        self._recall_target()
+        request = dict(action="archive", owner=self.owner, expected=1)
+        body = dict(request, coverage=True)
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        for fields in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://invalid.example"},
+                       {"Sec-Fetch-Site": "cross-site"}):
+            self.request(403, body, headers=fields)
+        self.request(409, dict(body, expected=0))
+        self.request(400, dict(body, coverage=1))
+        self.request(400, dict(body, action="library"))
+        self.request(400, dict(body, request_id="f"*32))
+        with patch.object(self, "report", side_effect=AssertionError), \
+                patch.object(self.scheduler, "view", side_effect=AssertionError):
+            baseline = self.request(200, request)[0]
+            self.assertNotIn("coverage", baseline)
+            self.assertEqual(self.request(200, body)[0], dict(baseline, coverage=[
+                dict(seq=1, round_seq=1, review_seq=None, finish_seq=None, state="ACTIVE",
+                     round_audit_seq=None, review_audit_seq=None)]))
+        with patch.object(committees, "archive_with_coverage", side_effect=ValueError("AUDIT_MISMATCH")):
+            self.assertEqual(self.request(400, body)[0], {"reason": "AUDIT_MISMATCH"})
+        original = committees.archive_with_coverage
+
+        def expire(events, stamp):
+            self.now += SESSION_TTL
+            return original(events, stamp)
+
+        with patch.object(committees, "archive_with_coverage", side_effect=expire):
+            self.request(403, body)
+
     def test_trade_review_uses_same_owner_and_snapshot_checks_without_disclosing_inputs(self):
         self.check_report_access("trade_review", "review", "TRADE_REVIEW_INVALID")
 

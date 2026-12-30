@@ -62,7 +62,68 @@ def _item(row, audit):
     return item
 
 
-def _archive(events, now):
+def _coverage(group, indexed, audits, included, latest):
+    """Explain one start, even if its final round never became a completed review."""
+    from agents.analysis_meeting_purposes import meeting_purposes
+    from agents.analysis_team_session import _Meeting
+
+    origin = group[0]
+    finish = group[-1] if group[-1]["kind"] == "FINISH" else None
+    # _completed already applied every transition of finished groups. Open
+    # groups need the same checks, including whether they could be replaced.
+    pending = None if finish else _Meeting(origin)
+    _require(origin["data"]["agent"] == "ALL")
+    meeting_purposes(origin["data"])
+    current, ballot = origin, None
+    for event in group[1:]:
+        kind, data = event["kind"], event["data"]
+        if pending:
+            _require(kind == "CONSULT" or data["agent"] == "ALL")
+            _require(_positive(data["close_ms"]) and
+                     _positive(data["previous_seq" if kind == "REVISE" else "initial_seq"]))
+            pending.apply(event)
+        if kind == "REVISE":
+            current, ballot = event, None
+        elif kind == "REVIEW":
+            ballot = event
+        else:
+            _require(data["asof"] == current["data"]["asof"])
+    if pending and not latest:
+        pending.check("research")
+    if not ballot:
+        # Parsing a review checks its entire revision chain. Without one,
+        # verify the final frame directly, including its original opinions.
+        _require(parse(current, indexed)[0]["status"] != "INVALID")
+
+    if not finish:
+        state = "ACTIVE" if latest else "REPLACED"
+    elif not ballot:
+        state = "UNREVIEWED"
+    elif included:
+        state = "INCLUDED"
+    elif ballot["data"]["source"] == "CSV":
+        state = "ARCHIVE"
+    else:
+        _require(ballot["created_ms"] >= ballot["data"]["close_ms"] + INTERVAL_MS)
+        state = "LATE"
+
+    def receipt(target):
+        if not target:
+            return None
+        item = audits.get(target["seq"])
+        if item is None:
+            return None
+        # recorded() replayed the audit. Never borrow a sibling's receipt.
+        _require(item["subject_kind"] == target["kind"] and item["published_ms"] == target["created_ms"]
+                 and item["close_ms"] == target["data"]["close_ms"])
+        return item["seq"]
+
+    return dict(seq=origin["seq"], round_seq=current["seq"], review_seq=ballot and ballot["seq"],
+                finish_seq=finish and finish["seq"], state=state,
+                round_audit_seq=receipt(current), review_audit_seq=receipt(ballot))
+
+
+def _archive(events, now, *, coverage=None):
     try:
         _require(type(events) in (list, tuple) and _positive(now))
         indexed, groups = _groups(events, now)
@@ -75,14 +136,23 @@ def _archive(events, now):
         items, reviews = [], {}
         for group in reversed(groups):
             row = _completed(group, indexed, cutoff)
-            if row is not None:
+            checked = row["seq"] if row else None
+            if coverage is not None:
+                detail = _coverage(group, indexed, audits, row is not None, group is groups[-1])
+                coverage.append(detail)
+                # _completed parsed the final ballot of any finished group,
+                # even when CSV or lateness excluded it from the archive.
+                if detail["finish_seq"]:
+                    checked = detail["review_seq"]
+            if row is not None or coverage is not None:
                 for event in group:
                     if event["kind"] == "REVIEW":
                         # _completed checks the final ballot. A revision must
                         # not conceal a broken earlier vote in the same meeting.
-                        if event["seq"] != row["seq"]:
+                        if event["seq"] != checked:
                             _require(parse(event, indexed)[0]["status"] != "INVALID")
                         _check_minutes(event, indexed)
+            if row is not None:
                 items.append(_item(row, audits.get(row["seq"])))
                 reviews[row["seq"]] = row
         result = dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=now, total=len(groups), items=items)
@@ -94,6 +164,12 @@ def _archive(events, now):
 def archive(events, now):
     """Export all verified current Bybit reviews as of now (inclusive UTC ms)."""
     return _archive(events, now)[0]
+
+
+def archive_with_coverage(events, now):
+    """Opt-in owner report. The V1 archive and its exclusions remain unchanged."""
+    coverage = []
+    return _archive(events, now, coverage=coverage)[0], coverage
 
 
 def _details(events, doc, audits):

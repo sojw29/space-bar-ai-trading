@@ -7,7 +7,7 @@ from unittest.mock import patch
 from agents import analysis_team_session as session
 from agents.analysis_audit import recorded
 from agents.analysis_audit_stats import revision_effects
-from agents.analysis_committee_archive import archive, library, recall, recall_library, recall_revisions
+from agents.analysis_committee_archive import archive, archive_with_coverage, library, recall, recall_library, recall_revisions
 from agents.analysis_team import frame as base_frame, identity
 from agents.analysis_team_roles import ROLES
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -42,6 +42,75 @@ class CommitteeArchiveTests(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("offline export only")))
+
+    def test_coverage_distinguishes_replacement_from_finish_without_review(self):
+        original = []
+        for action, state, finish in (("finish", "UNREVIEWED", 2), ("consult", "REPLACED", None)):
+            events = []
+            _append(events, report(candles(65)), "research", action)
+            _append(events, report(candles(66)), "research", "review", "finish")
+            _append(events, report(candles(73)), "audit")
+            now, copy = events[-1]["created_ms"], deepcopy(events)
+            with patch("agents.analysis_committee_archive.recorded", wraps=recorded) as replay:
+                doc, rows = archive_with_coverage(events, now)
+                replay.assert_called_once_with(events)
+            self.assertEqual(events, copy)
+            self.assertEqual(doc, archive(events, now))
+            original.append(doc)
+            self.assertEqual(rows, [
+                dict(seq=3, round_seq=3, review_seq=4, finish_seq=5, state="INCLUDED",
+                     round_audit_seq=6, review_audit_seq=6),
+                dict(seq=1, round_seq=1, review_seq=None, finish_seq=finish, state=state,
+                     round_audit_seq=6, review_audit_seq=None)])
+            self.assertNotIn("PRIVATE", json.dumps(rows))
+        self.assertEqual(original[0], original[1])
+
+    def test_coverage_of_open_and_revised_meetings_has_no_borrowed_grade(self):
+        events = deepcopy(self.closed[:2])
+        _append(events, report(candles(66)), "revise")
+        _append(events, report(candles(73)), "audit")
+        expected = dict(seq=1, round_seq=3, review_seq=None, finish_seq=None,
+                        state="ACTIVE", round_audit_seq=4, review_audit_seq=None)
+        self.assertEqual(archive_with_coverage(events, events[-1]["created_ms"])[1], [expected])
+        _append(events, report(candles(66)), "finish")
+        events[-1]["created_ms"] = events[-2]["created_ms"]
+        self.assertEqual(archive_with_coverage(events, events[-1]["created_ms"])[1],
+                         [dict(expected, finish_seq=5, state="UNREVIEWED")])
+        events = deepcopy(self.closed[:2])
+        _append(events, report(candles(66)), "revise", "review", "pause")
+        _append(events, report(candles(73)), "audit")
+        records = events[-1]["data"]["records"]
+        records[:] = [r for r in records if r["seq"] != 4]
+        self.assertEqual(archive_with_coverage(events, events[-1]["created_ms"])[1],
+                         [dict(expected, review_seq=4, round_audit_seq=6)])
+
+    def test_coverage_rejects_damaged_incomplete_round_and_audit(self):
+        events = deepcopy(self.closed[:2])
+        _append(events, report(candles(66)), "revise", "consult", "pause")
+        broken = []
+        for index, key, value in ((0, "agent", "NOVA"), (1, "initial_seq", True),
+                                  (2, "previous_seq", 2), (3, "reference", "PRIVATE"),
+                                  (4, "asof", "PRIVATE")):
+            replica = deepcopy(events)
+            replica[index]["data"][key] = value
+            broken.append(replica)
+        damaged = deepcopy(events)
+        damaged[2]["data"]["opinions"][0]["opinion_id"] = "0"*64
+        broken.append(damaged)
+        damaged = deepcopy(events)
+        damaged[1]["data"]["review"]["exchanges"] = []
+        broken.append(damaged)
+        # A paused group cannot be silently displaced.
+        repeat(events, completed(67))
+        broken.append(events)
+        damaged = deepcopy(self.audited)
+        damaged[-1]["data"]["records"][0]["digest"] = "0"*64
+        broken.append(damaged)
+        for i, replica in enumerate(broken):
+            with self.subTest(case=i), self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                archive_with_coverage(replica, self.now)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            archive_with_coverage(self.audited, self.now-1)
 
     def test_allowlisted_receipt_and_inclusive_cutoff_preserve_inputs(self):
         original = deepcopy(self.audited)
@@ -111,6 +180,10 @@ class CommitteeArchiveTests(unittest.TestCase):
         doc = library(events, self.now)
         self.assertEqual(doc["archive"], archive(events, self.now))
         self.assertEqual([item["seq"] for item in doc["archive"]["items"]], [5, 2])
+        same, coverage = archive_with_coverage(events, self.now)
+        self.assertEqual(same, doc["archive"])
+        self.assertEqual([(r["review_seq"], r["round_audit_seq"], r["review_audit_seq"]) for r in coverage],
+                         [(5, 7, None), (2, 7, 7)])
         pending, scored = doc["details"]
         self.assertEqual((pending["seq"], pending["opening"], pending["closing"]), (5, None, None))
         self.assertEqual((scored["seq"], scored["opening"], scored["closing"]),
@@ -146,6 +219,11 @@ class CommitteeArchiveTests(unittest.TestCase):
         self.assertEqual(archive(events, self.now),
                          dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=self.now, total=3, items=[]))
         self.assertEqual(library(events, self.now)["details"], [])
+        doc, rows = archive_with_coverage(events, self.now)
+        self.assertEqual(doc, archive(events, self.now))
+        self.assertEqual([(r["seq"], r["state"], r["review_seq"], r["finish_seq"]) for r in rows],
+                         [(7, "ARCHIVE", 8, 9), (4, "LATE", 5, 6), (2, "UNREVIEWED", None, 3)])
+        self.assertTrue(all(not r["review_audit_seq"] and not r["round_audit_seq"] for r in rows))
 
     def test_final_revision_only_and_no_untrusted_text_or_raw_votes(self):
         events = deepcopy(self.closed[:2])
@@ -153,6 +231,9 @@ class CommitteeArchiveTests(unittest.TestCase):
         _append(events, report(candles(73)), "audit")
         result = archive(events, events[-1]["created_ms"])
         self.assertEqual(result["total"], 1)
+        self.assertEqual(archive_with_coverage(events, events[-1]["created_ms"]), (result, [
+            dict(seq=1, round_seq=3, review_seq=5, finish_seq=8, state="INCLUDED",
+                 round_audit_seq=9, review_audit_seq=9)]))
         row, = result["items"]
         self.assertEqual((row["seq"], row["initial_seq"], row["finish_seq"]), (5, 3, 8))
         self.assertEqual(row["assessment"]["audit_seq"], 9)
