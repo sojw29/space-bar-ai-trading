@@ -339,6 +339,11 @@ def exercise(browser, base, samples, mobile, capture):
                 expect(q("#research-work")).to_contain_text("저장 전 · 의견 검산")
                 expect(q("#research-work [data-work=RUNNING]")).to_have_text("검산 중")
                 expect(q("#research-work [data-work=EXCLUDED]")).to_have_text("검산 제외")
+                expect(q("#research-scope-work")).to_contain_text("저장 전 · 의견 검산")
+                expect(q("#research-scope-answers")).to_be_empty()
+                expect(q("#research-scope-more")).to_be_visible()
+                if failed:
+                    expect(q("#research-scope-more small")).to_contain_text("CHART 검산 제외")
             with page.expect_response(lambda r:r.url==base+"/api/desk" and
                                       r.request.post_data_json["action"]=="watch",timeout=6000) as poll:
                 screenshot("review-exclusion" if failed else "review-workers",
@@ -362,6 +367,9 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#team-work")).to_be_hidden()
         expect(q("#work-roles [data-state],#floor-agents [data-work],#research-work")).to_have_count(0)
         expect(q("#floor-work")).to_be_hidden()
+        if not mobile:
+            expect(q("#research-scope")).to_be_hidden()
+            expect(q("#research-scope-more small")).to_be_empty()
         expect(q("#floor-votes")).to_contain_text("저장된 투표")
         expect(q("#team-conclusion")).to_have_count(1)
         expect(q("#desk-state")).to_have_text("검토 완료")
@@ -856,6 +864,8 @@ def exercise(browser, base, samples, mobile, capture):
             expect(q("#research-scope-work")).to_contain_text("CHART 재계산 중")
             expect(q("#research-scope-answers")).to_contain_text(f'현재 분석 #{remote["round_seq"]} · 담당 MEMORY')
             expect(scope).not_to_contain_text(remote["question"])
+            expect(q("#research-overview")).to_be_visible()
+            roster=scope.text_content()
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
             expect(q("#risk-stop")).to_be_enabled()
             screenshot("table-assignments","#research-scope")
@@ -869,8 +879,18 @@ def exercise(browser, base, samples, mobile, capture):
                 lamp.evaluate("p=>p.restore()")
                 lamp.dispose()
             expect(q("#research-wide")).to_have_attribute("aria-pressed","true")
-            expect(scope).to_be_hidden()
-            expect(q("#research-scope-answers")).to_be_empty()
+            # Overview shows colored markers with no names. Keep the actual
+            # assignments visible without changing the selected ATLAS replay.
+            expect(q("#research-overview")).to_be_hidden()
+            expect(scope).to_be_visible()
+            expect(q("#research-scope-work")).to_contain_text(f'분석 #{remote["round_seq"]} · CHART 재계산 중')
+            expect(q("#research-scope-answers")).to_have_text(f'답변 · 현재 분석 #{remote["round_seq"]} · 담당 MEMORY')
+            expect(scope).not_to_contain_text(remote["question"])
+            assert scope.evaluate("""n=>{
+                const desk=document.querySelector('#desk-body').getBoundingClientRect()
+                const r=n.getBoundingClientRect()
+                return r.top>=desk.top && r.bottom<=desk.bottom && n.scrollWidth<=n.clientWidth
+            }""")
             expect(q("#research-answering")).to_contain_text("1명")
             expect(q("#floor-index")).to_have_value(cursor)
             assert q("#floor-turn").inner_text()==original
@@ -883,6 +903,8 @@ def exercise(browser, base, samples, mobile, capture):
             assert q("#floor-turn").inner_text()==original
             print("WebGL desk lamp tap selected CHART during concurrent MEMORY answer OK",flush=True)
             q("#research-table").tap()
+            expect(q("#research-overview")).to_be_visible()
+            assert scope.text_content()==roster
             expect(q("#research-scope-answers")).to_contain_text("MEMORY")
             resize(page,dict(width=width,height=height))
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")

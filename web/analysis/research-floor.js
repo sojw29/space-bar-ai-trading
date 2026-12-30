@@ -266,7 +266,8 @@ export function speechText(parent,text) {
   return body
 }
 
-// Zoom excludes the desk lights and, after a meeting, most reply markers.
+// The wide view shows unlabeled desk lights, while zoom excludes many
+// markers. Neither camera should require selecting a different recording.
 // Derive this summary from the validated work and assignment snapshots only.
 // The recorded speaker has no bearing on who is doing either job.
 export function assignmentSummary(work,plan) {
@@ -299,7 +300,7 @@ export function assignmentSummary(work,plan) {
 
 // Keep this control mounted as the polls change. Never take camera control
 // away from the reader, restart playback or pass the roster text to WebGL.
-function zoomActivity(parent,listen,restore) {
+function assignmentPanel(parent,listen,restore) {
   const panel=add(parent,'section','research-scope')
   panel.setAttribute('aria-label','진행 중인 업무')
   const summary=add(panel,'div')
@@ -312,15 +313,17 @@ function zoomActivity(parent,listen,restore) {
   button.setAttribute('aria-controls','research-view')
   button.setAttribute('aria-label','전체에서 보기 · 책상과 답변 담당자')
   panel.hidden=true
-  listen(button,'click',()=>{if (!panel.hidden) restore()})
-  return (state=null,plan=null)=>{
+  listen(button,'click',()=>{if (!panel.hidden && !button.hidden) restore()})
+  return (zoom=false,state=null,plan=null)=>{
     const text=assignmentSummary(state,plan)
-    for (const [node,value] of [[work,text.calculation],[replies,text.replies],[list,text.more]]) {
+    const calculation=text.calculation?'저장 전 · '+text.calculation:''
+    for (const [node,value] of [[work,calculation],[replies,text.replies],[list,text.more]]) {
       if (node.textContent!==value) node.textContent=value
       node.hidden=!value
     }
     more.hidden=!text.more
     if (more.hidden) more.open=false
+    button.hidden=!zoom
     panel.hidden=!text.calculation && !text.replies
   }
 }
@@ -339,7 +342,7 @@ function graphics(host,listen,live,move,assignments) {
   const status=add(parent,'small','research-graphics-status')
   status.setAttribute('role','status')
   const view=add(parent,'div','research-view')
-  const scope=workOnly?null:zoomActivity(parent,listen,()=>{
+  const scope=workOnly?null:assignmentPanel(parent,listen,()=>{
     focus(false)
     if (viewer) {
       wide.focus({preventScroll:true})
@@ -389,7 +392,7 @@ function graphics(host,listen,live,move,assignments) {
   function update(next) {
     frame=next
     if (!viewer || !live()) return
-    if (scope && table.getAttribute('aria-pressed')==='true') scope(...assignments())
+    scope?.(table.getAttribute('aria-pressed')==='true',...assignments())
     caption.replaceChildren()
     if (workOnly) add(caption,'b',null,liveTitle(frame))
     else {
@@ -423,7 +426,7 @@ function graphics(host,listen,live,move,assignments) {
     if (!viewer) return
     wide.setAttribute('aria-pressed',String(!zoom))
     table.setAttribute('aria-pressed',String(zoom))
-    if (scope) scope(...(zoom?assignments():[]))
+    scope?.(zoom,...assignments())
     try {viewer.focus(zoom)} catch {close(true)}
   }
   listen(wide,'click',()=>focus(false))
