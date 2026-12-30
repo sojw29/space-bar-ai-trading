@@ -666,6 +666,15 @@
         <form id="brief-form" autocomplete="off">
           <label for="brief-round">참조 회의</label>
           <select id="brief-round"></select>
+          <details id="brief-errors" hidden>
+            <summary>7인 예측 오류 회고</summary>
+            <p>참조 회의 전에 기록된 같은 시장 국면의 평가에서, 한 담당자가 반복해서 방향을 잘못 예측했는지 MEMORY에 묻습니다.</p>
+            <label for="brief-error-role">회고할 7인 분석가</label>
+            <select id="brief-error-role"></select>
+            <button id="brief-error-ask" type="button" aria-controls="brief-question" aria-describedby="brief-error-hint">MEMORY 질문 채우기</button>
+            <small id="brief-error-hint">당시 보관함을 기준으로 질문을 채웁니다. 내용을 확인하고 직접 보내세요.</small>
+            <p id="brief-error-note" role="status"></p>
+          </details>
           <div class="brief-pair">
             <label>대상<select id="brief-agent"></select></label>
             <label>업무<select id="brief-task">

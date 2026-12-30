@@ -1156,6 +1156,22 @@ function answerText(parent,reply) {
       paragraph.append(body.slice(offset))
     }
   }
+  if (reply.agent==='MEMORY' && names.some(name=>body.includes('당시 보관함 기준 · 7인 '+name+' · '))) {
+    // Group only sentences already in the saved answer. Keep decimal
+    // changes and citations intact, including when the card is narrow.
+    paragraph.replaceChildren()
+    for (const line of body.split(/ (?=같은 국면 평가 |방향 일치 \d|(?:상승|하락) 예상 \d|최근 일치 사례|같은 방향의 불일치|비교할 방향 예측)/)) {
+      if (paragraph.childNodes.length) paragraph.append(' ')
+      const row=add(paragraph,'span',null,'answer-pattern')
+      let offset=0
+      for (const citation of line.matchAll(/제출 #\d+ · 평가 #\d+ \([+\-\d.e]+%\)/g)) {
+        row.append(line.slice(offset,citation.index))
+        add(row,'span',citation[0],'answer-citation')
+        offset=citation.index+citation[0].length
+      }
+      row.append(line.slice(offset))
+    }
+  }
   if (reply.verification==='MATCH') verifiedMetrics(paragraph)
   add(parent,'small','참조 의견 · '+reply.reference.slice(0,12))
 }
@@ -2582,6 +2598,9 @@ export function createDesk({time,decision,refresh}) {
   }
   const roundSelect=$('brief-round'), agentSelect=$('brief-agent'), taskSelect=$('brief-task')
   const question=$('brief-question')
+  const errors=$('brief-errors'), errorRole=$('brief-error-role')
+  const errorAsk=$('brief-error-ask'), errorNote=$('brief-error-note')
+  for (const name of names) add(errorRole,'option',name).value=name
   let briefData=null, briefActive=false, replySeq=0
 
   function clearBrief() {
@@ -2593,6 +2612,10 @@ export function createDesk({time,decision,refresh}) {
     question.value=''
     question.setCustomValidity('')
     taskSelect.value='ASK'
+    errors.open=false
+    errors.hidden=true
+    errorRole.value='PULSE'
+    errorNote.textContent=''
     $('brief-modes').hidden=$('brief-panel').hidden=true
   }
   function briefRound() {
@@ -2607,6 +2630,10 @@ export function createDesk({time,decision,refresh}) {
     if (!round) return
     const enabled=briefEnabled(round)
     const parent=briefData.items.find(item=>item.seq===replySeq)
+    errors.hidden=round.source!=='BYBIT'
+    if (errors.hidden) errors.open=false
+    errorRole.disabled=errorAsk.disabled=errors.hidden || !enabled || !!replySeq
+    errorNote.textContent=parent?'후속 질문을 해제한 뒤 회고를 준비하세요.':''
     const group=briefData.channels[agentSelect.value]
     $('brief-members').textContent=group?group.members.join(' · '):''
     $('brief-count').textContent=round.seq===study().seq && study().paused?'회의 일시정지 중':
@@ -2642,6 +2669,25 @@ export function createDesk({time,decision,refresh}) {
     $('brief-form').scrollIntoView({block:'start'})
     question.focus({preventScroll:true})
     return true
+  }
+  // A retrospective is scoped to the selected round, which may be older
+  // than the meeting on screen. Never silently substitute the latest one.
+  errorAsk.onclick=async event=>{
+    const round=briefRound(), name=errorRole.value
+    const ready=()=>errors.open && !errors.hidden && !errorAsk.disabled && !archiveTask &&
+      dialog.open && briefData===journal?.dialogue && briefEnabled(round) &&
+      round===briefRound() && round.source==='BYBIT' && !replySeq &&
+      names.includes(name) && name===errorRole.value
+    if (!event.isTrusted || !ready() || !await signedIn() || !ready()) return
+    if (draft || question.value || $('team-question').value) {
+      errorNote.textContent=!question.value && $('team-question').value?'회의 중 1대1에서 작성 중인 질문을 먼저 보내거나 입력을 지우세요.':
+        '작성 중인 질문을 먼저 보내거나 입력을 지운 뒤 회고를 준비하세요.'
+      errorNote.scrollIntoView({block:'nearest'})
+      return
+    }
+    errors.open=false
+    openBrief({agent:'MEMORY',task:'ASK',roundSeq:round.seq,
+      question:'당시 보관함 기준 7인 '+name+'의 같은 국면 반복 오류를 알려줘'})
   }
   function briefHistory() {
     const items=$('brief-items')
@@ -3720,10 +3766,18 @@ export function createDesk({time,decision,refresh}) {
   $('team-ask').onsubmit=e=>{e.preventDefault();send('consult',$('team-agent').value)}
   $('brief-open').onclick=()=>{
     briefActive=true
-    $('team-question').value=''
     draw()
   }
-  $('brief-direct').onclick=()=>{clearBrief();draw()}
+  $('brief-direct').onclick=()=>{
+    if (question.value && $('team-question').value) {
+      question.setCustomValidity('두 곳에 작성 중인 질문이 있습니다. 현재 질문을 먼저 보내거나 입력을 지우세요.')
+      question.reportValidity()
+      question.setCustomValidity('')
+      return
+    }
+    clearBrief()
+    draw()
+  }
   function clearReply() {
     replySeq=0
     question.value=''
@@ -3731,7 +3785,10 @@ export function createDesk({time,decision,refresh}) {
     updateBrief()
   }
   $('brief-clear').onclick=roundSelect.onchange=agentSelect.onchange=clearReply
-  question.oninput=()=>question.setCustomValidity('')
+  question.oninput=()=>{
+    question.setCustomValidity('')
+    if (!replySeq) errorNote.textContent=''
+  }
   taskSelect.onchange=()=>{question.setCustomValidity('');updateBrief()}
   $('brief-form').onsubmit=e=>{e.preventDefault();send('brief',agentSelect.value)}
   $('desk-ask').onsubmit=e=>{e.preventDefault();send('ask',select.value)}

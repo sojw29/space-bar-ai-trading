@@ -143,6 +143,12 @@
 #brief-form label{display:block;color:var(--soft);font-size:12px}
 #brief-form select,#brief-form input{width:100%;font-size:16px;min-width:0;background:#0c192b;padding:8px 6px}
 #brief-form select{margin:4px 0 8px;text-overflow:ellipsis}
+#brief-errors{border-block:1px solid #365576;margin:1px 0 9px;word-break:keep-all}
+#brief-errors summary{color:#b7d9ff;font-weight:650;min-height:44px;padding:11px 0;cursor:pointer}
+#brief-errors[open]{padding-bottom:10px}
+#brief-errors #brief-error-ask{width:100%;color:var(--signal)}
+#brief-errors small{display:block;margin-top:6px}
+#brief-errors #brief-error-note{color:#ffce87}
 #brief-form input{font-weight:400;margin-top:9px;padding-left:10px}
 #brief-form input::placeholder{color:var(--soft)}
 #brief-panel .brief-row,#brief-context{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:10px 0}
@@ -161,6 +167,9 @@
 #brief-items .answer-metric abbr::before{content:attr(title);display:block;font-size:13px;color:#eff7ff}
 #brief-items .brief-answer .MATCH{color:var(--signal)}
 #brief-items .brief-answer .MISMATCH,#brief-items .brief-answer .UNAVAILABLE{color:#ffce87}
+#research-desk .answer-pattern{display:block;word-break:keep-all;overflow-wrap:anywhere}
+#research-desk .answer-pattern+.answer-pattern{margin-top:7px}
+#research-desk .answer-citation{display:inline-block;max-width:100%;font-variant-numeric:tabular-nums;color:#aad6ff}
 #research-desk .answer-ballot{display:block;border-left:2px solid #54799b;margin:5px 0;padding-left:8px;color:#e6f1ff;word-break:keep-all;overflow-wrap:anywhere}
 #research-desk .answer-amount{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 #desk-team .brief-role{margin-bottom:10px;width:100%;color:var(--signal)}

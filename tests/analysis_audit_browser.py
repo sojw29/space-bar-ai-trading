@@ -986,9 +986,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             capture_history("submission-answer", answer)
             card.locator("summary").tap()
             expect(source).to_have_value("memory")
+            source.select_option("archive")
             chooser.select_option("ALL")
             fill.tap()
-            expect(q("#brief-question")).to_have_value("7인 제출 #2에서 누가 맞았어?")
+            expect(q("#brief-question")).to_have_value("당시 보관함 기준 7인 제출 #2에서 누가 맞았어?")
             expect(q("#brief-send")).to_be_enabled()
             assert len(DeskStore(accounts).journal.read(session, account["id"])) == 5
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
@@ -997,9 +998,69 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             response = second.value.json()
             assert response["version"] == 6 and response["paper"] == current["paper"]
             original = response["dialogue"]["items"][-1]["replies"][0]
+            expect(answer.locator(".answer-pattern")).to_have_count(0)
             expect(answer.locator(".answer-ballot")).to_have_count(7)
             assert answer.locator("p").text_content() == original["answer"].removesuffix(" 의견 ID "+original["reference"])
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+
+            q("#brief-direct").tap()
+            q("#team-question").fill("1대1 초안")
+            q("#brief-open").tap()
+            q("#brief-question").fill("업무 초안")
+            q("#brief-direct").tap()
+            expect(q("#brief-question")).to_be_visible()
+            expect(q("#brief-question")).to_have_value("업무 초안")
+            q("#brief-question").fill("")
+            q("#brief-direct").tap()
+            expect(q("#team-question")).to_have_value("1대1 초안")
+            q("#team-question").fill("")
+
+            # Select the original research round while a newer one is paused.
+            # Its seven-person review must not fall back to the new meeting.
+            with patch("agents.analysis_team_session.first_round", new=_local):
+                latest = command("research")["team"]["seq"]
+            q("#brief-open").tap()
+            expect(q("#brief-round")).to_have_value(str(latest))
+            paused = command("pause", "#team-pause")
+            q("#brief-errors > summary").tap()
+            prepare = q("#brief-error-ask")
+            role = q("#brief-error-role")
+            expect(prepare).to_be_disabled()
+            q("#brief-round").select_option("4")
+            expect(prepare).to_be_enabled()
+            expect(role.locator("option")).to_have_count(7)
+            q("#brief-question").fill("이전 회차의 질문 초안")
+            role.select_option("PULSE")
+            prepare.tap()
+            expect(q("#brief-error-note")).to_contain_text("작성 중인 질문")
+            expect(q("#brief-question")).to_have_value("이전 회차의 질문 초안")
+            q("#brief-question").fill("")
+            capture_history("error-review", q("#brief-form"))
+            prepare.tap()
+            prompt = "당시 보관함 기준 7인 PULSE의 같은 국면 반복 오류를 알려줘"
+            expect(q("#brief-question")).to_have_value(prompt)
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-task")).to_have_value("ASK")
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == paused["version"]
+            result = command("brief", "#brief-send")
+            assert result["version"] == paused["version"] + 1
+            assert all(result[k] == paused[k] for k in ("team", "risk", "paper", "audit"))
+            item = result["dialogue"]["items"][-1]
+            assert item["round_seq"] == 4 and item["question"] == prompt and not item["reply_seq"]
+            entry = q(f'#brief-items > details[data-seq="{item["seq"]}"]')
+            expect(entry).to_contain_text("당시 보관함 기준 · 7인 PULSE")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            reopen()
+            q("#brief-open").tap()
+            expect(entry).to_contain_text("기록 #4 · BYBIT")
+            expect(entry).to_contain_text("당시 보관함 기준 · 7인 PULSE")
+            expect(entry.locator(".answer-pattern").first).to_be_visible()
+            original = item["replies"][0]
+            assert entry.locator(".brief-answer p").text_content() == original["answer"].removesuffix(
+                " 의견 ID "+original["reference"])
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("error-answer", entry)
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
         def check_submission_prices(committees=None):

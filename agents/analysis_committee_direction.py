@@ -42,6 +42,15 @@ SUBMISSION_GUIDE = ("7인 제출 번호로 조회하세요. ‘7인 제출 #번�
                     "‘7인 제출 #번호에서 누가 맞았어?’처럼 질문할 수 있습니다.")
 
 
+_PATTERNS = re.compile(
+    rf"(?:7[인명]|V26)(?:제출)?({_BALLOT})(?:의|가|이)?같은(?:시장)?국면(?:에서)?"
+    r"(?:반복(?:된|한)?(?:예측)?(?:오류|실수|오판)|예측회고)(?:를|을)?"
+    r"(?:알려줘|알려주세요|보여줘|확인해줘)?"
+)
+PATTERN_GUIDE = ("연구 탭의 MEMORY에게 ‘당시 보관함 기준 7인 PULSE의 같은 국면 반복 오류를 알려줘’처럼 "
+                 "담당자 한 명을 지정해 질문하세요.")
+
+
 @dataclass(frozen=True)
 class Lookup:
     kind: str
@@ -59,6 +68,14 @@ def query(question, *, route=False):
     archive = text.startswith(_ARCHIVE_PREFIX)
     if archive:
         text = text.removeprefix(_ARCHIVE_PREFIX)
+    # Never switch a malformed comparison to a numbered lookup or a live
+    # analysis. Without explicit archive permission, only offer guidance.
+    if ((SEVEN_TEAM.search(text) or SEVEN_TEAM.search(upper))
+            and (archive or "같은국면" in text or "같은시장국면" in text)
+            and ("반복" in text or "예측회고" in text)):
+        match = _PATTERNS.fullmatch(text) if archive else None
+        role = match[1] if match and not re.search(r"\d\s+\d|[A-Z]\s+[A-Z]", upper) else None
+        return Lookup("PATTERNS", role=role, archive=archive)
     if (SEVEN_TEAM.search(text)
             and ("제출" in text or ("회의" in text and re.search(r"#|[0-9]번|예측|맞았|적중|지난|어제|결과", text)))
             and (re.search(_TARGET, text) or re.search(r"[A-Z]", text.replace("V26", ""))
@@ -179,6 +196,14 @@ def _describe(item, role, status, vote, score, *, archive=False):
 
 
 def respond(request, agent, data, history):
+    if request.kind == "PATTERNS":
+        from agents.analysis_submission_direction import patterns
+
+        if agent != "MEMORY" or not request.archive or request.role not in NAMES:
+            return PATTERN_GUIDE
+        if history is None:
+            return "당시 보관함 기록을 확인할 수 없습니다."
+        return patterns(history.events, history.round_seq, data, request.role)
     submission = request.kind == "SUBMIT"
     if request.number is None or agent not in ("MEMORY", request.role):
         return SUBMISSION_GUIDE if submission else _GUIDE

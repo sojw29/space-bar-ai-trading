@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from agents.analysis_audit import recorded
 from agents.analysis_desk_evidence import NAMES
-from agents.analysis_submission_direction import read
+from agents.analysis_submission_direction import patterns, read
 from agents.analysis_team import canonical
 from agents.analysis_team_answers import answer
 from agents.analysis_team_dialogue import prepare
@@ -247,3 +247,68 @@ class SubmissionDirectionTests(TestCase):
                 original["frame"]["inputs"]["memory"][0]["created_ms"] += 1
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "^RESEARCH_REPLAY_MISMATCH$"):
                 read(events, 4, original, 2, "ALL")
+
+    def test_retrospective_names_one_ballot_and_reuses_one_verified_replay(self):
+        before = canonical(self.events)
+        data = self.events[-1]["data"]
+        for role in NAMES:
+            text = f"당시 보관함 기준 7인 {role}의 같은 국면 반복 오류를 알려줘"
+            with self.subTest(role=role):
+                self.assertEqual(route(text), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+                request = dict(agent="MEMORY", task="ASK", question=text, round_seq=4, reply_seq=0)
+                with patch("agents.analysis_committee_archive.recorded", wraps=recorded) as replay:
+                    reply, = prepare(request, self.events)["replies"]
+                    replay.assert_called_once()
+                response = reply["answer"]
+                direct = research(dict(action="consult", agent="MEMORY", question=text, source="BYBIT",
+                                       close_ms=data["close_ms"]), None, self.events)
+                self.assertEqual(direct["answer"], response)
+                self.assertIn(f"7인 {role} · 상승장", response)
+                self.assertIn("같은 국면 평가 1건", response)
+                if role in ("APEX", "QUANT"):
+                    self.assertIn("비교할 방향 예측이 없습니다", response)
+                    self.assertNotRegex(response, r"평가 #|%|일치 \d")
+                else:
+                    self.assertIn("방향 일치 1건, 불일치 0건", response)
+                    self.assertIn("일치 사례 · 제출 #2 · 평가 #3", response)
+                self.assertNotIn("반복 불일치 최근", response)
+        self.assertEqual(canonical(self.events), before)
+
+    def test_retrospective_without_explicit_scope_or_role_cannot_use_current_prices(self):
+        from agents.analysis_desk_store import _answer
+        text = "당시 보관함 기준 7인 PULSE의 같은 국면 반복 오류를 알려줘"
+        data = self.events[-1]["data"]
+        for name in ("PUL SE", "PULSE와 ORBIT", "SHIELD", "전원", "제출 #2 PULSE", ""):
+            invalid = text.replace("PULSE", name)
+            self.assertEqual(route(invalid), dict(view="CHOOSE"))
+            self.assert_no_result(invalid)
+        for label in ("V26", "v26 제출", "7명"):
+            self.assertEqual(route(text.replace("7인", label)), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        self.assertEqual(route(text.replace("7인", "V2 6 제출")), dict(view="CHOOSE"))
+        short = text.removeprefix("당시 보관함 기준 ")
+        self.assertEqual(route(short), dict(view="CHOOSE"))
+        self.assert_no_result(short)
+        self.assertEqual(route(text+" 매수해"), dict(view="LOCKED"))
+        self.assert_no_result(text, "PULSE")
+        self.assertIn("기록을 확인할 수 없습니다", answer(data, "MEMORY", text)["answer"])
+        self.assertIn("연구 탭의 MEMORY", _answer({}, text))
+
+    def test_retrospective_rejects_tampering_and_cannot_see_same_time_or_later_results(self):
+        events = deepcopy(self.events[:2])
+        market = report(candles(63))
+        _grade(events, market)
+        receipt = events[-1]
+        receipt["created_ms"] = receipt["data"]["asof_ms"] = market["market"]["close_ms"]
+        _append(events, market, "research")
+        _append(events, report(candles(64)), "research")
+        old = patterns(events, 4, events[3]["data"], "PULSE")
+        self.assertIn("같은 국면 평가 0건", old)
+        self.assertNotRegex(old, r"평가 #|제출 #|%")
+        self.assertEqual(old, patterns([*events[:4], None], 4, events[3]["data"], "PULSE"))
+        self.assertIn("제출 #2 · 평가 #3", patterns(events, 5, events[4]["data"], "PULSE"))
+        with self.assertRaisesRegex(ValueError, "^RESEARCH_REPLAY_MISMATCH$"):
+            patterns(events, 5, deepcopy(events[4]["data"]), "PULSE")
+        receipt["data"]["records"][0]["bars"][1]["open"] += .01
+        with self.assertRaisesRegex(ValueError, "^RESEARCH_REPLAY_MISMATCH$"):
+            patterns(events, 5, events[4]["data"], "PULSE")
+        self.assertEqual(old, patterns(events, 4, events[3]["data"], "PULSE"))

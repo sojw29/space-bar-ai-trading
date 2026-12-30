@@ -86,7 +86,7 @@ def _archive(events, now):
                 items.append(_item(row, audits.get(row["seq"])))
                 reviews[row["seq"]] = row
         result = dict(format="SPACE_BAR_COMMITTEE_V1", asof_ms=now, total=len(groups), items=items)
-        return result, reviews, audits
+        return result, reviews, audits, scored
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 
@@ -115,7 +115,7 @@ def _details(events, doc, audits):
 def library(events, now):
     """One text-free snapshot for local reading. No raw journal or account identifiers."""
     try:
-        doc, _, audits = _archive(events, now)
+        doc, _, audits, _ = _archive(events, now)
         return dict(format="SPACE_BAR_LIBRARY_V1", source="BYBIT", symbol="BTCUSDT",
                     interval_ms=INTERVAL_MS, paper_only=True, orders_enabled=False,
                     used_for_book=False, archive=doc, details=_details(events, doc, audits))
@@ -204,14 +204,14 @@ def _recall(events, now, round_seq):
     frozen = event["data"]["frame"]
     cutoff = min(frozen["close_ms"], frozen["asof_ms"])
     prefix = [e for e in events[:round_seq-1] if e["created_ms"] < cutoff]
-    result, reviews, audits = _archive(prefix, cutoff-1)
+    result, reviews, audits, scored = _archive(prefix, cutoff-1)
     regime = _regime(bars)
     memory = frozen["inputs"].get("memory", [])
     included, assessed = _membership(memory, prefix, cutoff, regime, reviews, audits)
     doc = dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
                cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
                included=included, assessed=assessed, archive=result)
-    return doc, prefix, audits
+    return doc, prefix, audits, scored
 
 
 def _read_recall(events, now, round_seq):
@@ -232,16 +232,24 @@ def recall(events, now, round_seq):
 
 def recall_library(events, now, round_seq):
     """Read earlier final ballots and only prices verified before the selected cutoff."""
-    doc, prefix, audits = _read_recall(events, now, round_seq)
+    doc, prefix, audits, _ = _read_recall(events, now, round_seq)
     try:
         return dict(recall=doc, details=_details(prefix, doc["archive"], audits))
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 
 
+def recall_patterns(events, now, round_seq, role):
+    """Only the server sees the individual ballots from this single verified replay."""
+    from agents.analysis_submission_patterns import summarize
+
+    doc, _, _, scored = _read_recall(events, now, round_seq)
+    return doc["cutoff_ms"], doc["regime"], summarize(scored, doc["regime"], role)
+
+
 def recall_submission(events, now, round_seq, number):
     """Server-only. Resolve an exact V26 publication, not a same-close sibling."""
-    _, prefix, audits = _read_recall(events, now, round_seq)
+    _, prefix, audits, _ = _read_recall(events, now, round_seq)
     if not _positive(number) or number > len(prefix):
         return None, None
     event = prefix[number-1]
@@ -254,7 +262,7 @@ def recall_submission(events, now, round_seq, number):
 
 def recall_review(events, now, round_seq, number):
     """Server-only. Resolve a completed final review and the prices of its own audit."""
-    doc, _, audits = _read_recall(events, now, round_seq)
+    doc, _, audits, _ = _read_recall(events, now, round_seq)
     if _positive(number):
         for item in doc["archive"]["items"]:
             if item["seq"] == number:
