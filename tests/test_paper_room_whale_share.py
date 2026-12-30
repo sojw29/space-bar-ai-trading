@@ -112,6 +112,18 @@ class WhaleShare(TestCase):
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             ask(dict(opinions=legacy["opinions"]))
 
+    def test_recovery_distinguishes_small_missing_and_failed_samples(self):
+        for data, fragment in ((recorded(snapshot(99)), "99건"),
+                               (recorded(observation(extras=False)), "체결 표본이 없습니다"),
+                               (recorded(observation()), "가격 범위"),
+                               (recorded(snapshot(), failed="WHALE"), "분석 오류")):
+            with self.subTest(fragment=fragment):
+                reply = ask(data)
+                self.assertIn(fragment, reply)
+                self.assertIn("재분석", reply)
+                self.assertNotIn("%", reply)
+                self.assertNotIn("약 ", reply)
+
     def test_one_closed_bar_one_instrument_only(self):
         data = recorded(snapshot())
         for q in ("OKX " + QUESTION, "ETHUSDT " + QUESTION, "어제 " + QUESTION, "1" + QUESTION,

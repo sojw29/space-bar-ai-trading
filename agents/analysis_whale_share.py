@@ -25,10 +25,14 @@ def describe_share(data, row, text):
         return ("요청한 조건의 표본 비중은 확인할 수 없습니다. 저장된 Bybit BTCUSDT 무기한 "
                 "기준으로 ‘5분봉 거래량 중 체결 표본 비중은?’처럼 물어보세요.")
     frozen = data.get("frame")
-    if (not frozen or row["status"] != "PARTIAL" or not row["verifiable"]
-            or "prints" not in row["metrics"] or row["source"] != "BYBIT"
-            or row["symbol"] != "BTCUSDT" or row["market_status"] != "CURRENT"):
-        return "이 회차에서 검증된 WHALE 체결 표본과 같은 Bybit 확정봉을 확인할 수 없어 비중 계산을 보류합니다."
+    retry = " 다음 5분봉 마감 후 수집 상태를 확인하고 재분석하세요."
+    if row["status"] == "ERROR":
+        return "이 회차의 WHALE 분석 오류로 비중 계산을 보류합니다." + retry
+    if (not frozen or row["source"] != "BYBIT" or row["symbol"] != "BTCUSDT"
+            or row["market_status"] != "CURRENT"):
+        return "해당 시점의 Bybit BTCUSDT 확정봉을 확인할 수 없어 비중 계산을 보류합니다." + retry
+    if "trades" not in row["input_ids"]:
+        return "이 회차에 저장된 WHALE 체결 표본이 없습니다. 비중 계산을 보류합니다." + retry
 
     # Reuse the audit's frame and per-role input binding, including the price
     # series. A plausible aggregate or an unrelated FLOW result is insufficient.
@@ -40,13 +44,19 @@ def describe_share(data, row, text):
         bars, _ = _round(original, row["asof_ms"], "CURRENT")
         receipt = frozen["inputs"]["trades"]
         close = row["close_ms"]
-        if (not accepted("trades", receipt, close, row["asof_ms"], bars[-1])
+        if not accepted("trades", receipt, close, row["asof_ms"], bars[-1]):
+            raise ValueError()
+        count = len(receipt["rows"])
+        if count < 100 and row["status"] == "INSUFFICIENT":
+            return (f"일반 체결 표본이 {count}건으로 WHALE 분석 기준인 100건에 미달해 "
+                    "비중 계산을 보류합니다." + retry)
+        if (row["status"] != "PARTIAL" or not row["verifiable"] or "prints" not in row["metrics"]
                 or not _reproduces("WHALE", frozen, row)):
             raise ValueError()
     except (LookupError, TypeError, ValueError, ArithmeticError, OSError) as exc:
         raise ValueError("RESEARCH_REPLAY_MISMATCH") from exc
     if "min_price" not in receipt:
-        return "과거 표본에 체결 가격 범위가 없어 같은 확정봉과 대조할 수 없습니다. 비중 계산을 보류합니다."
+        return "과거 표본에 체결 가격 범위가 없어 같은 확정봉과 대조할 수 없습니다. 비중 계산을 보류합니다." + retry
     with localcontext() as ctx:
         ctx.prec = 48
         sample = sum(Decimal(item[2]) for item in receipt["rows"]).normalize()
