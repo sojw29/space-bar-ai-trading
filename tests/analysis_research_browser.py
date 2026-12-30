@@ -560,6 +560,38 @@ def exercise(browser, base, samples, mobile, capture):
             release.wait(1 if first else 12)
         return result
 
+    def track_reply_dot():
+        # Arm the probe before the consultation to avoid camera or media
+        # changes during the subsequent timed verification.
+        return canvas.evaluate_handle("""async canvas=>{
+            const T=await import('/three/three.module.min.js')
+            const proto=T.Scene.prototype, old=proto.onAfterRender, own=Object.hasOwn(proto,'onAfterRender')
+            const state={point:null,restore(){if (own) proto.onAfterRender=old; else delete proto.onAfterRender}}
+            proto.onAfterRender=function(renderer,scene,camera){
+                old.apply(this,arguments)
+                if (renderer.domElement!==canvas) return
+                const dots=scene.children.find(m=>m.visible && m.isInstancedMesh &&
+                    m.geometry.type==='SphereGeometry' && m.count===1)
+                if (!dots) return
+                const matrix=new T.Matrix4()
+                dots.getMatrixAt(0,matrix)
+                const p=new T.Vector3().setFromMatrixPosition(matrix).applyMatrix4(dots.matrixWorld).project(camera)
+                const r=canvas.getBoundingClientRect()
+                state.point={x:(p.x+1)*r.width/2,y:(1-p.y)*r.height/2}
+            }
+            return state
+        }""")
+
+    def tap_reply_dot():
+        page.wait_for_function("probe=>!!probe.point",arg=probe,timeout=6000)
+        canvas.tap(position=probe.evaluate("probe=>probe.point"))
+        expect(q("#floor-turn b")).to_have_text("CHART")
+        expect(q("#research-answering")).to_contain_text("CHART · 답변 담당")
+        expect(q("#floor-receipt")).to_have_count(0)
+        q("#floor-index").select_option(value=selected)
+        assert q("#floor-turn").inner_text()==prior
+        print("WebGL reply dot tap selected CHART and restored previous speech",flush=True)
+
     def during_consult():
         expect(q("#desk-state")).to_have_text("답변 요청 중")
         expect(q("#risk-stop")).to_be_enabled()
@@ -574,6 +606,8 @@ def exercise(browser, base, samples, mobile, capture):
             expect(q("#research-answering")).to_contain_text("1명")
             expect(q("#research-table")).to_have_attribute("aria-pressed","true")
         screenshot("answering","#research-floor" if mobile else "#research-graphics")
+        if not mobile:
+            tap_reply_dot()
         # Observe DOM commits rather than racing two real-time assertions.
         # If work gets a fresh 2.5 s on arrival, the answering marker will
         # disappear a full second before the stale recalculation clears.
@@ -599,6 +633,9 @@ def exercise(browser, base, samples, mobile, capture):
         assert q("#floor-turn").inner_text()==prior
         expect(q("#risk-stop")).to_be_enabled()
 
+    if not mobile:
+        page.emulate_media(reduced_motion="reduce")
+        probe=track_reply_dot()
     # Only the consultation may commit. Keep the second client's calculation
     # gated until the journal version changes, then verify the conflict.
     try:
@@ -608,6 +645,10 @@ def exercise(browser, base, samples, mobile, capture):
                 asked=command("#team-ask button","consult","REVIEWED",during_consult)
     finally:
         release.set()
+        if not mobile:
+            probe.evaluate("probe=>probe.restore()")
+            probe.dispose()
+            page.emulate_media(reduced_motion="no-preference")
     assert stale.value.status==409 and asked["version"]==reviewed["version"]+1
     print(width,"delayed VERIFY + CONSULT watch expires together without changing replay OK",flush=True)
     expect(q("#team-answering")).to_be_empty()

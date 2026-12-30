@@ -3,14 +3,16 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
-const THREE = await import(pathToFileURL(resolve(process.env.THREE_DIR||"web/e2e/node_modules/three","build/three.module.js")));
+const threeURL = pathToFileURL(resolve(process.env.THREE_DIR||"web/e2e/node_modules/three","build/three.module.js"));
+const THREE = await import(threeURL);
 
-function moduleAt(file) {
+function moduleURL(file) {
   const source = readFileSync(new URL("../web/analysis/"+file, import.meta.url),"utf8");
-  return import("data:text/javascript;charset=utf-8,"+encodeURIComponent(source));
+  return "data:text/javascript;charset=utf-8,"+encodeURIComponent(source);
 }
-const {createAvatar} = await moduleAt("research-avatar.js");
-const {pose, stations, chair, room} = await moduleAt("research-layout.js");
+const avatarURL=moduleURL("research-avatar.js"), layoutURL=moduleURL("research-layout.js");
+const {createAvatar} = await import(avatarURL);
+const {pose, stations, chair, room} = await import(layoutURL);
 const avatar = createAvatar(THREE, 0x35c6bd);
 const {group, update} = avatar;
 assert.ok(group.isGroup);
@@ -102,3 +104,45 @@ for(const target of [body,lights,body.geometry,body.material,lights.material]) {
 avatar.dispose();
 avatar.dispose();
 assert.deepEqual([...disposals.values()], [1,1,1,1,1]);
+
+// Use the browser's hit test with actual Three camera and instance matrices.
+// A seated WHALE's dot is nearer CHART's torso on a narrow screen.
+const office=readFileSync(new URL("../web/analysis/research-office.js",import.meta.url),"utf8")
+  .replace("/three/three.module.min.js", threeURL.href)
+  .replace("./research-layout.js",layoutURL).replace("./research-avatar.js",avatarURL);
+const {pickResearchSeat}=await import("data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
+const roster=stations.map(s=>s.name);
+const dots=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),new THREE.MeshBasicMaterial(),roster.length);
+let checked=0;
+for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[720,false,0],[720,false,.5]]) {
+  const rect={left:21,top:75,width,height:width/1.2};
+  const half=1.2*(zoom?4.8:8.92);
+  const camera=new THREE.OrthographicCamera(-half,half,half/1.2,-half/1.2,.1,100);
+  camera.position.set(0,23,16);
+  camera.lookAt(0,.55,0);
+  camera.updateMatrixWorld();
+  const pointer=p=>{
+    const {x,y}=p.clone().project(camera);
+    return {clientX:Math.round(rect.left+(x+1)*width/2),clientY:Math.round(rect.top+(1-y)*rect.height/2)};
+  };
+  const people=new Map();
+  for (const [i,name] of roster.entries()) {
+    const {x,z,seated}=pose(name,progress);
+    people.set(name,{person:{group:{position:new THREE.Vector3(x,0,z)}}});
+    dots.setMatrixAt(i,mat.makeTranslation(x,2.32-.16*seated,z));
+  }
+  const pick=p=>pickResearchSeat(people,dots,roster,camera,rect,pointer(p));
+  dots.visible=true;
+  for (const [i,name] of roster.entries()) {
+    assert.equal(pick(point(dots,i)),name);
+    assert.equal(pick(people.get(name).person.group.position.clone().setY(.82)),name);
+    checked++;
+  }
+  dots.visible=false;
+  if (progress===1) assert.equal(pick(point(dots,roster.indexOf("WHALE"))),width===240?"CHART":undefined);
+  assert.equal(pick(new THREE.Vector3(0,0,0)),undefined);
+}
+dots.dispose();
+dots.geometry.dispose();
+dots.material.dispose();
+console.log("Projected response dots and body targets checked:",checked);

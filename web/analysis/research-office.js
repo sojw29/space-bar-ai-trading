@@ -12,6 +12,45 @@ const phaseLabel={PUBLISHED:'의견 제출',REVIEWED:'검토 완료',PAUSED:'정
 const workColors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277,EXCLUDED:0xcf9ff3,
   UNASSIGNED:0x374b64,UNAVAILABLE:0xffc075}
 const TWO_PI=2*Math.PI
+const replyRadius=.15
+
+// The reply dot sits above its owner. On a phone it can project closer to
+// the next person's chest, so test the rendered dots before the body targets.
+export function pickResearchSeat(people,markers,drawn,camera,rect,pointer) {
+  if (!rect.width || !rect.height) return
+  const scale=rect.width/(2*camera.right)
+  const point=new THREE.Vector3()
+  const distance=()=>{
+    point.project(camera)
+    const x=rect.left+(point.x+1)*rect.width/2, y=rect.top+(1-point.y)*rect.height/2
+    return Math.hypot(pointer.clientX-x,pointer.clientY-y)
+  }
+  let best=Infinity, picked
+  if (markers?.visible && drawn?.length===markers.count) {
+    const matrix=new THREE.Matrix4()
+    for (let i=0;i<markers.count;i++) {
+      markers.getMatrixAt(i,matrix)
+      point.setFromMatrixPosition(matrix).applyMatrix4(markers.matrixWorld)
+      const dist=distance()
+      // One CSS pixel covers rounding of touch coordinates.
+      if (dist<best && dist<=replyRadius*scale+1) {
+        best=dist
+        picked=drawn[i]
+      }
+    }
+    if (picked) return picked
+  }
+  for (const [name,{person}] of people) {
+    point.copy(person.group.position)
+    point.y+=.82
+    const dist=distance()
+    if (dist<best && dist<Math.max(15,.62*scale)) {
+      picked=name
+      best=dist
+    }
+  }
+  return picked
+}
 
 function structure(scene) {
   const box=new THREE.BoxGeometry(), disk=new THREE.CylinderGeometry(1,1,1,96)
@@ -183,7 +222,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
-  let fence=null
+  let fence=null, drawnAssignments=null
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -209,6 +248,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     canvas.removeEventListener('click',select)
     cancelAnimationFrame(task)
     current=null
+    drawnAssignments=null
     if (fence && !gl.isContextLost()) gl.deleteSync(fence)
     fence=null
     const resources=new Set()
@@ -232,20 +272,11 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     onError()
   }
   function select(event) {
-    if (!current || stopped) return
-    const r=canvas.getBoundingClientRect()
-    let best=Infinity, picked
-    for(const [name,{person}] of people) {
-      const point=person.group.position.clone()
-      point.y+=.82
-      point.project(camera)
-      const x=r.left+(point.x+1)*r.width/2, y=r.top+(1-point.y)*r.height/2
-      const dist=Math.hypot(event.clientX-x,event.clientY-y)
-      if (dist<best && dist<Math.max(15,.62*r.width/camera.right/2)) {
-        picked=name
-        best=dist
-      }
-    }
+    // An assignment poll may have advanced while the renderer waits on its
+    // GPU fence. Never interpret an old instance index using a new roster.
+    if (!current || stopped || document.hidden || !canvas.isConnected || gl.isContextLost() ||
+        drawnAssignments!==current.answering) return
+    const picked=pickResearchSeat(people,markers,drawnAssignments,camera,canvas.getBoundingClientRect(),event)
     if (picked) onSelect(picked)
   }
   function schedule() {
@@ -325,6 +356,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         ring.material.color.setHex(selected?(target?active:0x8bbcff):destination)
       }
       renderer.render(scene,camera)
+      drawnAssignments=current.answering
       fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
       gl.flush()
       if (progress!==goal) schedule()
@@ -335,7 +367,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     lights=deskLights(scene)
     paint=monitor(scene,workOnly)
     if (!workOnly) {
-      markers=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),
+      markers=new THREE.InstancedMesh(new THREE.SphereGeometry(replyRadius,10,8),
         new THREE.MeshBasicMaterial({color:0xff91d1}),stations.length)
       markers.frustumCulled=false
       markers.visible=false
