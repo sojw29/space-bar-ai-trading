@@ -651,6 +651,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert doc["archive"]["items"][-1]["purposes"] == ["ASSET"]
             assert all("purposes" not in item for item in doc["archive"]["items"][:-1])
             assert sorted(doc["included"]) == sorted(ids) and doc["assessed"] == [reviewed]
+            coverage = "당시 전체 · 평가 완료 1건 · 마감 후 미저장 0건 · 마감 대기 10건"
+            expect(status).to_contain_text(coverage)
+            expect(q('#recall-items > li[data-state="pending"]')).to_have_count(10)
+            expect(rows.first).to_contain_text("평가 구간 종료 예정")
             expect(rows).to_have_count(10)
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
             expect(q("#recall-prev")).to_be_disabled()
@@ -671,6 +675,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(rows.first).to_contain_text(f"회의 #{reviewed} ·")
             expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
             expect(rows.first).to_contain_text(f"평가 #{audit_seq} ·")
+            expect(rows.first).to_have_attribute("data-state", "scored")
+            expect(status).to_contain_text(coverage)  # Across both pages, independent of the purpose filter.
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("recall-purpose", purpose)
             select_filter("unassigned", purpose)
@@ -764,6 +770,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert download.value.suggested_filename == f"space-bar-recall-{latest}-v{latest}.txt"
             raw = download.value.path().read_text(encoding="utf-8")
             assert f"분석 #{latest}" in raw and f"평가 #{audit_seq}" in raw and "당시 입력 포함" in raw
+            assert coverage in raw and raw.count("평가 구간 종료 예정") == 10
             assert raw.count("회의 목적 · 특정 종목 분석") == 1
             assert raw.count("검토 #") == 11 and not any(s in raw for s in (owner, "request_id", "question", "frame"))
             q("#recall-prev").tap()
@@ -777,9 +784,15 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             past = lookup(first, card.locator(".recall-link"))
             prior, = past["archive"]["items"]
             assert prior["seq"] == reviewed and prior["assessment"] is None and not past["assessed"]
+            # At the exact end of the window, recall still stops one millisecond
+            # earlier. Do not copy the current audit's price or completion state.
+            assert prior["close_ms"] + 7 * INTERVAL_MS == past["cutoff_ms"]
             assert prior["purposes"] == ["ASSET"]
             expect(field).to_have_value(str(first))
             expect(rows).to_have_count(1)
+            expect(status).to_contain_text("평가 완료 0건 · 마감 후 미저장 0건 · 마감 대기 1건")
+            expect(rows.first).to_have_attribute("data-state", "pending")
+            expect(rows.first).to_contain_text("평가 구간 종료 예정")
             expect(rows.first).not_to_contain_text("평가 #")
             expect(rows.first).to_contain_text("회의 목적 · 특정 종목 분석")
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
@@ -788,7 +801,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             detail = directions(first, past)
             assert detail["opening"] is None and detail["closing"] is None
             select_filter("CHART", chooser)
-            expect(opinion).to_contain_text("당시 평가 없음")
+            expect(opinion).to_contain_text("당시 평가 없음 · 마감 대기")
             expect(rows.first).not_to_contain_text("USDT")
             expect(rows.first).not_to_contain_text("평가 #")
             expect(q("#recall-items .recall-prediction")).to_have_count(0)
@@ -1223,6 +1236,34 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(diagnosis).to_be_empty()
             assert read_history(current, history_button) == rows
             inspect_prices(current, states)
+            # The current price diagnosis knows two GAP windows. The archive
+            # before analysis #13 knows only that three windows had already
+            # ended unscored and that #11 was not due at the time.
+            q("#recall-panel > summary").tap()
+            q("#recall-round").fill("13")
+            q("#recall-read").tap()
+            coverage = "당시 전체 · 평가 완료 0건 · 마감 후 미저장 3건 · 마감 대기 1건"
+            expect(q("#recall-status")).to_contain_text(coverage)
+            expect(q("#recall-status")).to_contain_text("미저장 사유는 당시 기록으로 확인할 수 없습니다")
+            expired = q('#recall-items > li[data-state="due"]')
+            expect(expired).to_have_count(3)
+            expect(expired.first).to_contain_text("회의 #8")
+            expect(q('#recall-items > li[data-state="pending"]')).to_contain_text("회의 #11")
+            q("#recall-ballots").tap()
+            expect(q("#recall-role")).to_be_visible()
+            q("#recall-role").select_option("CHART")
+            expect(expired.first.locator(".recall-opinion")).to_contain_text("당시 평가 없음 · 마감 후 미저장")
+            expect(q("#recall-items")).not_to_contain_text("시세 공백")
+            expect(q("#recall-items")).not_to_contain_text("USDT")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("recall-due", q("#recall-status"))
+            with page.expect_download() as download:
+                q("#recall-save").tap()
+            text = download.value.path().read_text(encoding="utf-8")
+            assert coverage in text and text.count("평가 구간 종료 예정") == 1
+            assert text.count("당시 평가 없음 · 마감 후 미저장") == 3
+            assert not any(label in text for label in ("평가 #", "시세 공백", account["id"]))
+            q("#recall-panel > summary").tap()
             accounts.handle(dict(action="logout", account=account["id"]), session, None)
             with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
                                       r.request.post_data_json.get("action") == "check_session") as denied:

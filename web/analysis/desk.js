@@ -722,19 +722,28 @@ function verifiedOutcomes(result,journal) {
 
 const archiveScope='진행 중인 회의, 마지막 검토 없이 종료한 회의, 과거 CSV와 늦게 게시한 검토는 제외합니다. 기록 검증에 실패하면 파일 전체를 저장하지 않습니다.'
 const archiveStates={scored:'평가 완료',due:'평가 확인 필요',pending:'마감 대기'}
+const recallStates={...archiveStates,due:'마감 후 미저장'}
 // Eligible reviews are published within their close slot. Skip that slot and
 // wait for six full bars. Reaching the boundary does not prove price coverage.
 const archiveEnd=row=>row.close_ms+7*300000
-function archiveCoverage(doc) {
+function archiveCoverage(doc,labels=archiveStates) {
   const counts={scored:0,due:0,pending:0}
   for (const row of doc.items) counts[archiveState(row,doc.asof_ms)]++
-  return Object.keys(counts).map(k=>archiveStates[k]+' '+counts[k]+'건').join(' · ')
+  return Object.keys(counts).map(k=>labels[k]+' '+counts[k]+'건').join(' · ')
 }
+// Only the archived prefix ends immediately before the selected cutoff.
+// A current price check cannot explain a missing score in this older snapshot.
+const recallState=(doc,r)=>archiveState(r,doc.archive.asof_ms)
+function recallCoverage(doc) {
+  const note=doc.archive.items.some(r=>recallState(doc,r)==='due')?' · 미저장 사유는 당시 기록으로 확인할 수 없습니다.':''
+  return '당시 전체 · '+archiveCoverage(doc.archive,recallStates)+note
+}
+const recallEnd=(doc,r)=>recallState(doc,r)==='pending'?'평가 구간 종료 예정 ':'평가 구간 종료 '
 function recallLabel(doc,r) {
   return doc.included.includes(r.seq)?'당시 입력 포함':'당시 입력 제외'
 }
 function recallScore(doc,r) {
-  if (!r.assessment) return '기준 시점 전까지 확인된 평가 없음'
+  if (!r.assessment) return '당시 평가 없음 · '+recallStates[recallState(doc,r)]
   if (!doc.assessed.includes(r.seq)) return '이 평가는 당시 입력에서 제외'
   return doc.included.includes(r.seq)?'평가도 당시 입력에 포함':'평가만 당시 입력에 포함'
 }
@@ -750,7 +759,7 @@ function archiveText(doc,recall=null,selection=null) {
     '개인 보관용 평문입니다. 발언 원문과 계정 정보는 제외했습니다. 이 파일로 기록이나 접근 권한을 복원할 수 없습니다.']
   if (recall) lines.unshift('분석 #'+recall.round_seq+' · '+regimes[recall.regime]+' · '+at(recall.cutoff_ms)+' 직전',
     '당시 기억 자료 총 '+recall.memory_count+'행 · 종료 회의 '+recall.included.length+'건 포함 · 연결 평가 '+recall.assessed.length+'건 포함',
-    '기준 시점 전에 확인된 기록을 대조합니다. 원본 입력과 판단은 변경하지 않습니다.')
+    recallCoverage(recall),'기준 시점 전에 확인된 기록을 대조합니다. 원본 입력과 판단은 변경하지 않습니다.')
   else {
     lines.push('전체 수록 기준 · '+archiveCoverage(doc),'평가 확인 필요는 구간이 끝났으나 평가가 없는 상태입니다. 시세 검증이 필요합니다.')
     if (selection) {
@@ -769,8 +778,8 @@ function archiveText(doc,recall=null,selection=null) {
     else lines.push('조회 시점 · '+archiveStates[archiveState(r,doc.asof_ms)])
     const a=r.assessment
     if (!a) {
-      lines.push('평가 없음')
-      if (!recall) lines.push('평가 구간 종료 '+at(archiveEnd(r)))
+      if (!recall) lines.push('평가 없음')
+      lines.push((recall?recallEnd(recall,r):'평가 구간 종료 ')+at(archiveEnd(r)))
       continue
     }
     const delta=a.change_pct
@@ -2176,6 +2185,7 @@ export function createDesk({time,decision,refresh}) {
     for (const r of rows.slice(recallPage*recallSize,(recallPage+1)*recallSize)) {
       const li=add(recallItems,'li')
       li.dataset.input=doc.included.includes(r.seq)
+      li.dataset.state=recallState(doc,r)
       add(li,'strong','회의 #'+r.seq+' · '+conclusions[r.decision]+' · '+regimes[r.regime])
       add(li,'small',purposeLabel(r))
       add(li,'span',recallLabel(doc,r)+' · SHIELD '+(r.shield_veto?'거부':'거부권 미발동'))
@@ -2185,12 +2195,13 @@ export function createDesk({time,decision,refresh}) {
         {maximumSignificantDigits:4,signDisplay:'exceptZero'})+'%')
       add(li,'small',recallScore(doc,r))
       if (a) add(li,'small','평가 #'+a.audit_seq+' · '+shortReport(a.recorded_ms))
+      else add(li,'small',recallEnd(doc,r)+shortReport(archiveEnd(r)))
       const ballot=ballots?.get(r.seq)
       const opinion=ballot?.opinions.find(row=>row.agent===recallRole.value)
       if (opinion) {
         const grade=libraryGrade({...ballot,assessment:a},opinion)
         const prediction=opinion.status==='OBSERVED'?decision[opinion.direction]:'판단 보류'
-        const label=!a?'당시 평가 없음':grade===null?'비교 제외':grade?'방향 일치':'방향 불일치'
+        const label=!a?recallScore(doc,r):grade===null?'비교 제외':grade?'방향 일치':'방향 불일치'
         add(li,'b',opinion.agent+' · '+prediction+' · '+label,'recall-opinion')
         add(li,'small','최종 검토 근거 #'+r.initial_seq+' · '+findings[opinion.status])
         if (a) add(li,'small','시가 '+ballot.opening+' → 종가 '+ballot.closing+' USDT')
@@ -2205,6 +2216,7 @@ export function createDesk({time,decision,refresh}) {
     const count=doc.archive.items.length
     recallStatus.textContent='분석 #'+doc.round_seq+' · '+regimes[doc.regime]+' · 종료 회의 '+count+'건'
     add(recallStatus,'small',shortReport(doc.cutoff_ms)+' 직전 기준')
+    if (count) add(recallStatus,'small',recallCoverage(doc))
     add(recallStatus,'small','당시 기억 '+doc.memory_count+'행 중 종료 회의 '+doc.included.length+'건 · 연결 평가 '+doc.assessed.length+'건')
     if (!count) {
       add(recallStatus,'small',doc.archive.total?'당시 기준으로 검토와 종료가 모두 확인된 회의가 없습니다.':'이 분석 이전에 시작한 회의가 없습니다.')
