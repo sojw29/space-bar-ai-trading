@@ -232,6 +232,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
         history_export = q("#history-export")
         summary_counts = q("#history-summary")
         diagnosis = q("#history-diagnosis")
+        unsaved = diagnosis.locator("#history-preview")
 
         def filter_history(name, key):
             with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
@@ -296,20 +297,73 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
             return document["audit"]
 
-        def inspect_prices(current, states):
+        def inspect_prices(current, states, *, blocked=False, turn=None):
+            button = {None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "audit_check") as reply:
-                q("#history-check").tap()
+                q(button).tap()
             response = reply.value
             assert response.ok and response.headers["cache-control"] == "no-store"
-            assert response.request.post_data_json == dict(action="audit_check", owner=current["owner"],
-                                                           expected=current["version"])
-            rows = response.json()["audit_check"]["items"]
+            request = dict(action="audit_check", owner=current["owner"], expected=current["version"], preview=True)
+            if turn:
+                request["preview_page"] = turn
+            assert response.request.post_data_json == request
+            check = response.json()["audit_check"]
+            rows = check["items"]
             assert [r["state"] for r in rows] == states
+            if turn:
+                queued = [dict(seq=r["seq"], state="DIRECT") for r in rows if r["state"] == "QUEUED"]
+                assert check["page"] == dict(number=turn, items=queued)
+            else:
+                assert "page" not in check
             expect(q("#history-check-status")).to_contain_text("미저장")
             expect(q("#risk-stop")).to_be_enabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
-            return rows
+            if not blocked:
+                assert "preview" not in check and "save_blocked" not in check
+                expect(unsaved).to_have_count(0)
+                return rows
+            assert check["save_blocked"] == "TEAM_CAPACITY"
+            batch = check["page"]["items"] if turn else rows
+            selected = [r["seq"] for r in batch if r["state"] not in ("GAP", "CONFLICT", "QUEUED")]
+            assert [s["seq"] for s in check["preview"]] == selected
+            summary = q("#history-preview > summary")
+            expect(summary).to_have_text(f"미저장 평가 {len(selected)}건")
+            if turn is None:
+                summary.tap()
+            expect(unsaved).to_have_js_property("open", True)
+            if "QUEUED" in states:
+                assert unsaved.evaluate("""node=>{
+                  const {left,right}=node.getBoundingClientRect()
+                  return ['previous','count','next'].every(id=>{
+                    const box=node.querySelector('#preview-'+id).getBoundingClientRect()
+                    return box.width>0 && box.left>=left && box.right<=right
+                  })
+                }""")
+            cards = unsaved.locator("details[data-preview-seq]")
+            assert cards.evaluate_all("xs=>xs.map(x=>+x.dataset.previewSeq)") == selected
+            expect(run).to_be_disabled()
+            return check["preview"]
+
+        def open_preview(score, source, count):
+            box = unsaved.locator(f'details[data-preview-seq="{score["seq"]}"]')
+            box.locator("summary").tap()
+            for label in ("Bybit BTCUSDT", source, "30분 가격 변화", "시가", "종가"):
+                expect(box).to_contain_text(label)
+            move = box.locator(".audit-move")
+            expect(move).to_be_visible()
+            assert abs(float(move.inner_text().strip().removesuffix("%")) - score["change_pct"]) < 1e-7
+            rows = box.locator(".audit-row")
+            expect(rows).to_have_count(count)
+            grades = {True: "적중", False: "오판", None: "방향 평가 제외"}
+            actual = rows.evaluate_all("xs=>xs.map(x=>[x.dataset.agent,x.querySelector('b').textContent])")
+            assert [name for name, _ in actual] == [r["agent"] for r in score["rows"]]
+            for (name, text), row in zip(actual, score["rows"]):
+                assert name in text and grades[row["hit"]] in text
+            assert box.evaluate("""n=>[n,...n.querySelectorAll('.audit-row')].every(
+                x=>x.clientWidth>0 && x.scrollWidth<=x.clientWidth)""")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            return box
 
         def capture_history(name, node):
             if capture:
@@ -1276,8 +1330,22 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             states = ["GAP"]*4 + ["DIRECT"]*24 + ["QUEUED"]*4
             # Price availability is independent of space for the next verified
             # receipt. Leave the emergency reserve and historical exports intact.
+            journal = DeskStore(accounts).journal
+            frozen = journal.read(session, account["id"])
             with patch("agents.analysis_team_store.MAX_EVENTS", len(events)):
-                inspect_prices(current, states)
+                scores = inspect_prices(current, states, blocked=True)
+                assert len(scores) == 24
+                first, review = scores[:2]
+                assert first["seq"] == 7 and review["seq"] == 8
+                # Skip the publication candle, then price exactly six closed bars.
+                chart = app.report()["market"]["bars"]
+                assert (first["open"], first["close"]) == (chart[1]["open"], chart[6]["close"])
+                assert first["change_pct"] == (first["close"] / first["open"] - 1) * 100
+                card = open_preview(first, "현재 차트", 15)
+                expect(card.locator("[data-agent=CHART] b")).to_have_text("CHART · 상승 · 적중")
+                expect(card.locator("[data-agent=ATLAS] b")).to_have_text("ATLAS · 관망 · 방향 평가 제외")
+                capture_history("unsaved", card)
+                expect(open_preview(review, "현재 차트", 0)).to_contain_text("담당자 표본에 다시 포함하지 않습니다")
                 expect(q("#history-check-status")).to_contain_text("시세 확인 24건 · 미저장")
                 expect(q("#history-check-status")).to_contain_text("개인 기록 한도 초과")
                 expect(q("#history-check-status")).not_to_contain_text("성과 평가를 누르면")
@@ -1289,10 +1357,52 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
                 expect(run).to_be_disabled()
                 expect(history_export).to_be_enabled()
                 expect(q("#risk-stop")).to_be_enabled()
+                # The queued subjects require another authenticated read. The
+                # original batch remains unchanged, including its QUEUED badges.
+                previous, following = unsaved.locator("#preview-previous"), unsaved.locator("#preview-next")
+                counter = unsaved.locator("#preview-count")
+                expect(counter).to_have_text("1 / 2쪽")
+                expect(previous).to_be_disabled()
+                expect(following).to_be_enabled()
+                tail = inspect_prices(current, states, blocked=True, turn=1)
+                assert [s["seq"] for s in tail] == [43, 44, 46, 47]
+                expect(counter).to_have_text("2 / 2쪽")
+                expect(previous).to_be_enabled()
+                expect(following).to_be_disabled()
+                expect(history_items.locator("[data-check=QUEUED]")).to_have_count(4)
+                open_preview(tail[0], "현재 차트", 15)
+                assert inspect_prices(current, states, blocked=True, turn=0) == scores
+                expect(counter).to_have_text("1 / 2쪽")
+                expect(previous).to_be_disabled()
+                expect(following).to_be_enabled()
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                print("WebKit 320" if mobile else "Chromium desktop",
+                      "unsaved preview 24 + 4, queued IDs and return to first page OK", flush=True)
+                # A changed hit contradicts the direction and six-bar return.
+                # Drop all old cards on failure, not just the changed row.
+                original = analysis_audit.readiness
+
+                def altered(*args, **kwargs):
+                    doc = original(*args, **kwargs)
+                    vote = next(r for r in doc["preview"][0]["rows"] if r["agent"] == "CHART")
+                    vote["hit"] = False
+                    return doc
+
+                with patch.object(analysis_audit, "readiness", side_effect=altered):
+                    with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"] == "audit_check") as reply:
+                        q("#history-check").tap()
+                    assert reply.value.ok
+                    expect(q("#history-check-status")).to_contain_text("조회 실패")
+                    expect(diagnosis).to_be_empty()
+                    expect(history_items.locator("[data-check]")).to_have_count(0)
+                    expect(run).to_be_disabled()
+                assert inspect_prices(current, states, blocked=True) == scores
                 with page.expect_download() as preview:
                     history_export.tap()
                 assert json.loads(preview.value.path().read_text(encoding="utf-8")) == rows
                 expect(run).to_be_disabled()
+            assert journal.read(session, account["id"]) == frozen
             # Rechecking the same prices with available storage clears the block.
             inspect_prices(current, states)
             expect(diagnosis).to_contain_text("전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST")
@@ -1301,6 +1411,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(q("#audit-guide")).not_to_contain_text("개인 기록 한도 초과")
             print("WebKit 320" if mobile else "Chromium desktop",
                   "24 checked prices, full journal held, export, stop and recheck OK", flush=True)
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "24 unsaved previews, 15 votes, review exclusion, tamper reset and unchanged journal OK", flush=True)
             gaps, urgent = q("#history-gaps"), q("#history-urgent")
             expect(gaps.locator("summary")).to_have_text("시세 공백 2구간 · 4건")
             expect(urgent.locator("summary")).to_have_text("직접 평가 우선 2구간 · 4건")
@@ -1386,6 +1498,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             store = DeskStore(past)
             account, cookie = past.handle({"action": "create"}, "", None)
             bars = candles(62)
+            # The later submission witnesses a decline after the first LONG.
+            bars[-1].update(low=bars[56]["open"]-.30, close=bars[56]["open"]-.25)
             shift = int(then.timestamp() // 300) * INTERVAL_MS - bars[55]["timestamp_ms"]
             for bar in bars:
                 bar["timestamp_ms"] += shift
@@ -1417,6 +1531,11 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(history_status).to_contain_text("저장할 7인 평가가 없습니다.")
             page.remove_listener("download", track_download)
             assert not premature
+            with patch("agents.analysis_team_store.MAX_EVENTS", current["version"]):
+                score, = inspect_prices(current, ["SUBMISSION", "GAP"], blocked=True)
+                assert score["seq"] == 2 and score["change_pct"] < 0
+                card = open_preview(score, "후속 7인 제출 시세", 7)
+                expect(card.locator("[data-agent=COMMANDER] b")).to_have_text("COMMANDER · 상승 · 오판")
             assert inspect_prices(current, ["SUBMISSION", "GAP"]) == [
                 {"seq": 2, "state": "SUBMISSION"}, {"seq": 4, "state": "GAP"}]
             expect(diagnosis.locator("li")).to_have_text(["#4 · 7인 최종 의견"])
@@ -1435,6 +1554,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert not any(graded["paper"][key] for key in ("history", "pending", "quantity", "closed", "fees"))
             audit = graded["audit"]
             source, target = audit["items"]
+            assert score == {key: target[key] for key in ("seq", "open", "close", "change_pct", "rows")}
             assert source == before["items"][0] and audit["pending"] == audit["scored"] == 1
             assert (target["seq"], target["quote_submission_seq"], target["audit_seq"]) == (2, 4, 5)
             assert target["status"] == "SCORED" and target["end_ms"] == source["close_ms"]

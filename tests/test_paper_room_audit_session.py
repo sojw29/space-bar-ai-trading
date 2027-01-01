@@ -80,6 +80,58 @@ class AuditSessionTests(unittest.TestCase):
         self.assertEqual(result["audit_check"], expected)
         return result["audit_check"]["items"]
 
+    def preview(self, items, *, blocked=True, page=None, selected=None):
+        body = dict(action="audit_check", owner=self.owner, expected=self.version, preview=True)
+        if page is not None:
+            body["preview_page"] = page
+        response = self.store.handle(self.cookie, body, lambda: self.data)
+        expected = dict(asof_ms=int(self.now*1000), close_ms=self.data["market"]["close_ms"], items=items)
+        if blocked:
+            rows = response["audit_check"]["preview"]
+            expected.update(save_blocked="TEAM_CAPACITY", preview=rows)
+            if page is not None:
+                expected["page"] = dict(number=page, items=selected)
+            else:
+                selected = items
+            eligible = [r["seq"] for r in selected if r["state"] not in ("GAP", "CONFLICT", "QUEUED")]
+            self.assertEqual([r["seq"] for r in rows], eligible)
+        self.assertEqual(response, dict(owner=self.owner, version=self.version, paper_only=True,
+                                        orders_enabled=False, audit_check=expected))
+        return expected.get("preview")
+
+    def test_capacity_preview_matches_saved_submission_research_review_and_revision(self):
+        self.submit()
+        self.send("research")
+        self.send("review")
+        self.at(56)
+        self.send("revise")
+        self.send("review")
+        self.at(63)
+        before, view = self.events(), self.view()
+        due = [dict(seq=i, state="DIRECT") for i in range(2, 7)]
+        with patch.object(journal, "MAX_EVENTS", 6):
+            self.assertEqual(self.check(blocked=True), due)
+            preview = self.preview(due)
+            self.assertEqual([len(r["rows"]) for r in preview], [7, 15, 0, 15, 0])
+            self.assertTrue(any(row["previous"] is not None for row in preview[3]["rows"]))
+            for index, item in enumerate(preview):
+                start = 56 if index < 3 else 57
+                opening, closing = self.bars[start]["open"], self.bars[start+5]["close"]
+                self.assertEqual((item["open"], item["close"]), (opening, closing))
+                self.assertAlmostEqual(item["change_pct"], 100*(closing/opening-1))
+                for row in item["rows"]:
+                    self.assertEqual(set(row), {"agent", "status", "direction", "hit", "reference",
+                                                "previous", "previous_hit"})
+            self.restart()
+            self.assertEqual(self.preview(due), preview)
+            self.assertEqual(self.events(), before)
+            self.assertEqual(self.view(), view)
+        self.assertIsNone(self.preview(due, blocked=False))
+        saved = self.send("audit")["audit"]["items"]
+        keys = ("seq", "open", "close", "change_pct", "rows")
+        self.assertEqual(preview, [{key: r[key] for key in keys} for r in reversed(saved)])
+        self.assertIsNone(self.preview([], blocked=False))
+
     def test_check_full_journal_keeps_export_and_emergency_stop_available(self):
         with patch.object(journal, "MAX_EVENTS", 2):
             self.submit()
@@ -118,15 +170,70 @@ class AuditSessionTests(unittest.TestCase):
         exact = sum(size(e["data"]) for e in events) + size(batch)
         with patch.object(journal, "MAX_TOTAL_BYTES", exact-1):
             self.assertEqual(self.check(blocked=True), expected)
+            preview = self.preview(expected)
+            self.assertEqual(len(preview), 24)
+            queued, = self.preview(expected, page=1, selected=[dict(seq=50, state="DIRECT")])
+            # 50 journal events permit a second page number, but only one subject is queued.
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.preview(expected, page=2, selected=[])
+            self.assertEqual(self.preview(expected), preview)
             with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
                 self.send("audit")
             self.assertEqual(self.events(), events)
         with patch.object(journal, "MAX_TOTAL_BYTES", exact):
             self.assertEqual(self.check(), expected)
+            self.assertIsNone(self.preview(expected, blocked=False))
+            self.assertIsNone(self.preview(expected, page=1, blocked=False))
             self.assertEqual(self.send("audit")["audit"]["scored"], 24)
             self.assertEqual(self.events()[-1]["data"], batch)
             self.assertEqual(self.check(blocked=True), [dict(seq=50, state="DIRECT")])
-        self.assertEqual(self.send("audit")["audit"]["scored"], 25)
+            tail, = self.preview([dict(seq=50, state="DIRECT")])
+            self.assertEqual(tail, queued)
+        saved = self.send("audit")["audit"]
+        self.assertEqual(saved["scored"], 25)
+        self.assertEqual(queued, {k: saved["items"][0][k] for k in ("seq", "open", "close", "change_pct", "rows")})
+
+    def test_preview_pages_count_queued_subjects_even_when_a_price_is_unusable(self):
+        # Repeat validated submissions as in the batch-limit test. Older prices
+        # are available only for the first group. The second group has a gap,
+        # the third a disputed candle, and the most recent chart is complete.
+        events = []
+        for n, count in ((55, 24), (117, 1), (179, 1), (241, 23)):
+            self.at(n)
+            if n == 179:  # The fixture advanced beyond the original eight-hour session.
+                _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+            self.submit()
+            sample = self.events()[-1]
+            for _ in range(count):
+                events.append(dict(sample, seq=len(events)+1))
+        self.at(248, size=90)
+        self.data["market"]["bars"][170-158]["volume"] += 1
+        before = deepcopy(events)
+
+        def history(prior, chart):
+            if prior[-1] == self.bars[54]:
+                return self.bars[55:158], 0
+
+        def read(**kwargs):
+            return audit.readiness(events, self.data, int(self.now*1000), history,
+                                   can_save=lambda receipt: False, **kwargs)
+
+        baseline = read()
+        self.assertEqual(baseline["items"], [dict(seq=n, state="BRIDGE" if n <= 24 else "QUEUED")
+                                             for n in range(1, 50)])
+        first = read(preview=True, preview_page=1)
+        part = [dict(seq=25, state="GAP"), dict(seq=26, state="CONFLICT")]
+        part.extend(dict(seq=n, state="DIRECT") for n in range(27, 49))
+        self.assertEqual(first.pop("page"), dict(number=1, items=part))
+        self.assertEqual([r["seq"] for r in first.pop("preview")], list(range(27, 49)))
+        self.assertEqual(first, baseline)
+        last = read(preview=True, preview_page=2)
+        self.assertEqual(last.pop("page"), dict(number=2, items=[dict(seq=49, state="DIRECT")]))
+        tail, = last.pop("preview")
+        self.assertEqual((tail["seq"], tail["open"], tail["close"]),
+                         (49, self.bars[242]["open"], self.bars[247]["close"]))
+        self.assertEqual(last, baseline)
+        self.assertEqual(events, before)
 
     def test_check_never_writes_and_rechecks_close_and_session(self):
         self.submit()
@@ -268,6 +375,9 @@ class AuditSessionTests(unittest.TestCase):
         self.submit()
         self.at(260)
         self.assertEqual(self.check(), [dict(seq=2, state="GAP"), dict(seq=4, state="DIRECT")])
+        with patch.object(journal, "MAX_EVENTS", 4):
+            ready, = self.preview([dict(seq=2, state="GAP"), dict(seq=4, state="DIRECT")])
+            self.assertEqual(ready["seq"], 4)
         result = self.send("audit")["audit"]
         self.assertEqual(result["items"][0]["seq"], 4)
         self.assertEqual((result["scored"], result["pending"]), (1, 1))
@@ -281,7 +391,10 @@ class AuditSessionTests(unittest.TestCase):
         view["_daily_rows"] = (PROVIDERS["bybit"], self.bars, {})
         self.store = DeskStore(self.accounts, history=app.paper_history)
         self.assertEqual(self.check(), [dict(seq=2, state="BRIDGE")])
+        with patch.object(journal, "MAX_EVENTS", 5):
+            recovered, = self.preview([dict(seq=2, state="BRIDGE")])
         old = self.send("audit")["audit"]["items"][1]
+        self.assertEqual(recovered, {k: old[k] for k in ("seq", "open", "close", "change_pct", "rows")})
         self.assertEqual((old["seq"], old["bridged"], old["indirect"]), (2, 5, 5))
         self.assertEqual((old["open"], old["close"]), (self.bars[56]["open"], self.bars[61]["close"]))
         self.restart()

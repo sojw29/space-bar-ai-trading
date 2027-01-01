@@ -617,6 +617,55 @@ class DeskHTTPTests(unittest.TestCase):
                                        close_ms=self.market["close_ms"], expected=expected,
                                        request_id=f"{expected:032x}"))
 
+    def test_blocked_audit_preview_is_explicit_owned_and_revocable(self):
+        self._submissions(200)
+        self._current(candles(207))
+        check = dict(action="audit_check", owner=self.owner, expected=2)
+        body = dict(check, preview=True)
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        with patch.object(self, "report", side_effect=AssertionError):
+            for headers in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://other.example"},
+                            {"Sec-Fetch-Site": "cross-site"}):
+                self.request(403, body, headers=headers)
+            self.request(409, dict(body, expected=1))
+            for value in (False, 0, 1, "true", None, [], {"seq": 2}):
+                self.request(400, dict(check, preview=value))
+            for field in ("seq", "bars", "records", "open", "close", "change_pct", "rows", "hit",
+                          "previous_hit", "reference", "save_blocked", "request_id"):
+                self.request(400, dict(body, **{field: 1}))
+            for action in ("audit_history", "archive", "outcomes", "trade_review", "order_review", "library"):
+                self.request(400, dict(body, action=action))
+            self.request(400, dict(body, action="audit", request_id="b"*32))
+            self.request(400, dict(action="view", preview=True))
+        self.assertEqual(self.request(200, body)[0], self.request(200, check)[0])
+        before = self.request(200, dict(action="view"))[0]
+        with patch("agents.analysis_team_store.MAX_EVENTS", 2):
+            plain = self.request(200, check)[0]
+            self.assertNotIn("preview", plain["audit_check"])
+            self.assertEqual(plain["audit_check"]["save_blocked"], "TEAM_CAPACITY")
+            limited = self.request(200, body)[0]
+            projected, = limited["audit_check"].pop("preview")
+            self.assertEqual(limited, plain)
+            self.assertEqual(set(projected), {"seq", "open", "close", "change_pct", "rows"})
+            self.assertEqual(projected["seq"], 2)
+            self.assertEqual([r["agent"] for r in projected["rows"]], list(NAMES))
+            for key in (self.owner, self.cookie, "audit_bars", "digest", "request_id", "timestamp_ms"):
+                self.assertNotIn(key, json.dumps(projected))
+            self.assertEqual(self.request(200, dict(action="view"))[0], before)
+            self.status = "DELAYED"
+            self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_STALE"))
+            self.status = "CURRENT"
+            original = audit.readiness
+
+            def revoke(*args, **kwargs):
+                result = original(*args, **kwargs)
+                self.assertIn("preview", result)
+                self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+                return result
+
+            with patch.object(audit, "readiness", side_effect=revoke):
+                self.request(403, body)
+
     def test_manual_audit_omits_amended_window_and_reports_only_the_current_attempt(self):
         self._submissions(200, 262)
         self._current(candles(269))
@@ -624,12 +673,19 @@ class DeskHTTPTests(unittest.TestCase):
         self.market["bars"][190-69]["volume"] += 1
         body = dict(action="audit", owner=self.owner, expected=4, request_id="b"*32)
         before, _ = self.request(200, dict(action="view"))
+        with patch("agents.analysis_team_store.MAX_EVENTS", 4):
+            check = dict(action="audit_check", owner=self.owner, expected=4, preview=True)
+            blocked = self.request(200, check)[0]["audit_check"]
+            self.assertEqual(blocked["items"], [dict(seq=2, state="CONFLICT"), dict(seq=4, state="DIRECT")])
+            eligible, = blocked["preview"]
+            self.assertEqual(eligible["seq"], 4)
         for extra in (dict(audit_queue={}), dict(conflicts=0), dict(skip=[2])):
             self.assertIsNone(self.request(400, dict(body, **extra))[0])
         saved, _ = self.request(200, body)
         self.assertEqual(saved.pop("audit_queue"), dict(scored=1, missing=0, conflicts=1, remaining=0))
         self.assertEqual((saved["version"], saved["audit"]["pending"]), (5, 1))
         recent, pending = saved["audit"]["items"]
+        self.assertEqual(eligible, {k: recent[k] for k in ("seq", "open", "close", "change_pct", "rows")})
         self.assertEqual((recent["seq"], recent["audit_seq"], pending["seq"], pending["status"]),
                          (4, 5, 2, "READY"))
         with patch.object(self, "report", side_effect=AssertionError):
@@ -689,6 +745,31 @@ class DeskHTTPTests(unittest.TestCase):
         self._submissions(*([200]*25))
         self._current(candles(207))
         body = dict(action="audit", owner=self.owner, expected=50, request_id="a"*32)
+        basic = dict(action="audit_check", owner=self.owner, expected=50)
+        page = dict(basic, preview=True, preview_page=1)
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        with patch.object(self, "report", side_effect=AssertionError):
+            self.request(403, page, headers={"Cookie": other})
+            for value in (None, False, True, 0, -1, 1.0, "1", [], {}, 3):
+                self.request(400, dict(page, preview_page=value))
+            self.request(400, dict(page, expected=24))
+            self.request(409, dict(page, expected=25))
+            self.request(400, dict(basic, preview_page=1))
+            self.request(400, dict(page, action="audit_history"))
+            self.request(400, dict(body, preview_page=1))
+            self.request(400, dict(page, page={"number": 1, "items": []}))
+        before = self.request(200, dict(action="view"))[0]
+        with patch("agents.analysis_team_store.MAX_EVENTS", 50):
+            limited = self.request(200, page)[0]
+            status = limited["audit_check"]
+            self.assertEqual(status["items"][-1], dict(seq=50, state="QUEUED"))
+            self.assertEqual(status.pop("page"), dict(number=1, items=[dict(seq=50, state="DIRECT")]))
+            queued, = status.pop("preview")
+            self.assertEqual(queued["seq"], 50)
+            self.assertEqual(limited, self.request(200, basic)[0])
+            self.assertIsNone(self.request(400, dict(page, preview_page=2))[0])
+            self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        self.assertEqual(self.request(200, page)[0], self.request(200, basic)[0])
         first, _ = self.request(200, body)
         self.assertEqual(first.pop("audit_queue"), dict(scored=24, missing=0, conflicts=0, remaining=1))
         self.assertEqual(first["audit"]["items"][0]["status"], "READY")
@@ -697,6 +778,8 @@ class DeskHTTPTests(unittest.TestCase):
         self.assertNotIn("audit_queue", final)
         self.assertEqual((final["audit"]["scored"], final["audit"]["pending"]), (25, 0))
         self.assertEqual([r["audit_seq"] for r in final["audit"]["items"]], [52]+[51]*24)
+        latest = final["audit"]["items"][0]
+        self.assertEqual(queued, {k: latest[k] for k in ("seq", "open", "close", "change_pct", "rows")})
         self.assertEqual(final["paper"], first["paper"])
 
     def test_no_session_invalid_origin_and_duplicate_session_tokens(self):

@@ -3,7 +3,7 @@
 Only the server selects the window and prices. Keep the skipped bar for
 continuity and six full subsequent candles to reproduce each measurement.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from agents.analysis_audit_score import parse, score_parsed
@@ -417,17 +417,33 @@ def has_due(events, close):
     return next(_due(by_seq, done, close), None) is not None
 
 
-def _batch(events, report, now, history, reconcile, audit_bridge):
+@dataclass
+class _Preview:
+    page: int
+    scores: list = field(default_factory=list)
+    items: list = field(default_factory=list)
+
+
+def valid_preview_page(page, expected):
+    # Even if every journal event were eligible, it must take at least
+    # 24 earlier subjects to have a second page. Never accept subject IDs.
+    return type(page) is int and type(expected) is int and 0 < page * _BATCH < expected
+
+
+def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=None, can_save=None):
     """Keep damaged receipts fatal and quarantine only ambiguous observations.
 
-    Index all published inputs before selecting up to 24 scores. A later subject
-    (including one beyond the cap) can supply a conflicting pinned candle.
-    This index is local to this attempt. Only complete scores enter the journal.
+    Index every published input before selecting up to 24 scores for the
+    receipt. A later subject can supply a conflicting pinned candle. When
+    storage is full, a requested slice of the queue uses the same index and
+    checks. Those extra results never enter the receipt.
     """
     close, stamp, chart = validated_market(report, now)
     roots = {}
     by_seq, prices, done = _verified(events, before=now+1, roots=roots)
     records, checks = [], []
+    receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
+    queued = 0
     try:
         _observe(prices, chart)
         _pin_orders(by_seq.values(), prices)
@@ -462,8 +478,18 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
             meta, prior = parsed[:2]
             item = dict(seq=meta["seq"], state="QUEUED")
             checks.append(item)
-            if len(records) == _BATCH:
-                continue
+            beyond = len(records) == _BATCH
+            if beyond:
+                # Always leave the first batch and its queue untouched. A
+                # blocked owner can inspect one additional slice per read.
+                queued += 1
+                if not preview or not (preview.page-1)*_BATCH < queued <= preview.page*_BATCH:
+                    continue
+                if not preview.items and (can_save is None or can_save(receipt)):
+                    preview = None
+                    continue
+                item = dict(seq=meta["seq"])
+                preview.items.append(item)
             if any(prices[bar["timestamp_ms"]] is None for bar in prior):
                 item["state"] = "CONFLICT"
                 continue
@@ -550,11 +576,16 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
             # A bridge contradicting another bridge in this very read
             # indicates an inconsistent source, not a local amendment.
             _merge(selected, bars)
+            if preview and (not preview.page or beyond):
+                # A read-only check may return this projection when storage is
+                # full. Never give it a receipt, a recorded time or a score ID.
+                preview.scores.append({k: outcome[k] for k in ("seq", "open", "close", "change_pct", "rows")})
             # A staged receipt must not alias the current chart or another
             # subject's bars, even when they share the exact same window.
-            records.append(dict(seq=meta["seq"], bars=[dict(bar) for bar in bars],
-                                digest=_digest(outcome, origin, prior[-1], bars),
-                                bridged=bridged, indirect=indirect, **origin))
+            if not beyond:
+                records.append(dict(seq=meta["seq"], bars=[dict(bar) for bar in bars],
+                                    digest=_digest(outcome, origin, prior[-1], bars),
+                                    bridged=bridged, indirect=indirect, **origin))
             item["state"] = ("SUBMISSION" if "quote_submission_seq" in origin else
                              "PAPER" if "paper_sync_seq" in origin else
                              "REUSED" if "reused_audit_seq" in origin else
@@ -562,16 +593,24 @@ def _batch(events, report, now, history, reconcile, audit_bridge):
                              "BRIDGE" if bridged else "DIRECT")
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
-    receipt = dict(version=1, source="BYBIT", symbol="BTCUSDT", close_ms=close, asof_ms=stamp, records=records)
     return receipt, checks
 
 
-def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None, can_save=None):
-    """Read-only, same rules and limit as the next audit. No quotes or receipts leave the server."""
-    receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
+def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None, can_save=None,
+              preview=False, preview_page=0):
+    """Read-only, same rules and limit as the next audit. Keep raw bars and receipts private."""
+    projected = _Preview(preview_page) if preview else None
+    receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge,
+                             preview=projected, can_save=can_save)
     result = dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
     if receipt["records"] and can_save is not None and not can_save(receipt):
         result["save_blocked"] = "TEAM_CAPACITY"
+        if projected is not None:
+            if preview_page:
+                if not projected.items:
+                    raise ValueError("DESK_REQUEST_INVALID")
+                result["page"] = dict(number=preview_page, items=projected.items)
+            result["preview"] = projected.scores
     return result
 
 

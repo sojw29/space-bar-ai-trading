@@ -247,13 +247,27 @@ function coversSubmission(target,quote,asof) {
     quote.close_ms<=target.close_ms+54*bar && quote.published_ms>=quote.close_ms &&
     quote.published_ms<quote.close_ms+bar && quote.published_ms<=asof
 }
+const auditPrice=n=>Number.isFinite(n) && n>0
+const sides=['LONG','SHORT','WAIT']
+function validMeasuredRows(item,kind,paper) {
+  const legacy=kind==='SUBMIT', members=legacy?names:kind==='REVIEW'?[]:researchers
+  const correct=(side,change)=>!side || side==='WAIT'?null:side==='LONG'?change>0:change<0
+  if (![item.open,item.close].every(auditPrice) ||
+      !Number.isFinite(item.change_pct) || item.change_pct<=-100 || Math.abs((item.close/item.open-1)*100-item.change_pct)>1e-8 ||
+      !Array.isArray(item.rows) || item.rows.length!==members.length ||
+      new Set(item.rows.map(r=>r?.agent)).size!==members.length ||
+      (paper && !item.rows.some(r=>r?.agent==='COMMANDER' && r.status==='COMPLETE' && r.direction==='LONG'))) return false
+  return item.rows.every(r=>exact(r,['agent','status','direction','hit','reference','previous','previous_hit']) &&
+    members.includes(r.agent) && code(legacy?labels:findings,r.status) &&
+    (r.reference===null || typeof r.reference==='string' && /^[a-f0-9]{64}$/.test(r.reference)) &&
+    sides.includes(r.direction) &&
+    (r.previous===null || sides.includes(r.previous)) && r.hit===correct(r.direction,item.change_pct) &&
+    r.previous_hit===correct(r.previous,item.change_pct))
+}
 function validAudit(audit,version,complete=false) {
   const count=n=>Number.isSafeInteger(n) && n>=0
   const seq=n=>count(n) && n>0 && n<=version
   const stamp=n=>count(n) && n<=8640000000000000
-  const price=n=>Number.isFinite(n) && n>0
-  const sides=['LONG','SHORT','WAIT']
-  const correct=(side,change)=>!side || side==='WAIT'?null:side==='LONG'?change>0:change<0
   if (!exact(audit,['items','total','scored','pending','statistics','paper_only','orders_enabled','used_for_book']) ||
       audit.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
       ![audit.total,audit.scored,audit.pending].every(count) || audit.scored+audit.pending>audit.total ||
@@ -345,22 +359,12 @@ function validAudit(audit,version,complete=false) {
           !['source','close_ms','start_ms','end_ms','reference_price','open','close','change_pct']
             .every(k=>original[k]===item[k])) return false
     }
-    const legacy=item.kind==='SUBMIT', members=legacy?names:item.kind==='REVIEW'?[]:researchers
     if (item.source!=='BYBIT' || !seq(item.audit_seq) || item.audit_seq<=item.seq ||
         !count(item.bridged) || !count(item.indirect) || item.indirect>item.bridged ||
         !stamp(item.recorded_ms) || item.recorded_ms<item.end_ms ||
         (item.prior_seq!==null && (!seq(item.prior_seq) || item.prior_seq>=item.seq)) ||
-        !code(regimes,item.regime) || ![item.open,item.close,item.reference_price].every(price) ||
-        !Number.isFinite(item.change_pct) || Math.abs((item.close/item.open-1)*100-item.change_pct)>1e-8 ||
-        !Array.isArray(item.rows) || item.rows.length!==members.length ||
-        new Set(item.rows.map(r=>r?.agent)).size!==members.length ||
-        (paper && !item.rows.some(r=>r?.agent==='COMMANDER' && r.status==='COMPLETE' && r.direction==='LONG'))) return false
-    return item.rows.every(r=>exact(r,['agent','status','direction','hit','reference','previous','previous_hit']) &&
-      members.includes(r.agent) && code(legacy?labels:findings,r.status) &&
-      (r.reference===null || typeof r.reference==='string' && /^[a-f0-9]{64}$/.test(r.reference)) &&
-      sides.includes(r.direction) &&
-      (r.previous===null || sides.includes(r.previous)) && r.hit===correct(r.direction,item.change_pct) &&
-      r.previous_hit===correct(r.previous,item.change_pct))
+        !code(regimes,item.regime) || !auditPrice(item.reference_price)) return false
+    return validMeasuredRows(item,item.kind,paper)
   })
 }
 
@@ -383,24 +387,67 @@ const checkLabels={
   SUBMISSION:'평가 가능 · 후속 7인 제출 시세',
   GAP:'확정봉 누락', CONFLICT:'시세 대조 실패', QUEUED:'다음 평가 대기'
 }
-function validCheck(result,journal,{asof_ms:since,audit},close) {
+// The preview is never merged with saved grades or exported statistics.
+// Check it against the original subjects, every available price and the
+// verified saved results for the same evaluation window.
+function validPreview(preview,eligible,audit,bars) {
+  if (!Array.isArray(preview) || preview.length!==eligible.length) return false
+  const prices=new Map(audit.items.filter(e=>e.status==='SCORED').map(e=>[e.start_ms,e]))
+  const chart=new Map(bars.map(b=>[b.timestamp_ms,b]))
+  return preview.every((score,index)=>{
+    const {subject,state}=eligible[index]
+    if (!exact(score,['seq','open','close','change_pct','rows']) || score.seq!==subject.seq ||
+        subject.source!=='BYBIT' || !validMeasuredRows(score,subject.kind,state==='PAPER')) return false
+    const first=chart.get(subject.start_ms), last=chart.get(subject.end_ms-300000)
+    const same=prices.get(subject.start_ms)
+    if ((score.close/score.open-1)*100!==score.change_pct ||
+        (state==='DIRECT' && (!first || !last)) || (first && first.open!==score.open) ||
+        (last && last.close!==score.close) || (same && (same.open!==score.open || same.close!==score.close))) return false
+    prices.set(subject.start_ms,score)
+    return score.rows.every(r=>r.reference!==null &&
+      (r.previous!==null)===(subject.kind==='REVISE') &&
+      (r.status===(subject.kind==='SUBMIT'?'COMPLETE':'OBSERVED') || r.direction==='WAIT') &&
+      (subject.kind!=='SUBMIT' || r.agent!=='COMMANDER' || r.direction===subject.decision))
+  })
+}
+const checkLimit=24
+function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},turn) {
   if (!validReport(result,journal,'audit_check')) return false
-  const blocked=result.audit_check?.save_blocked==='TEAM_CAPACITY'
-  if (!exact(result.audit_check,['close_ms','asof_ms','items',...(blocked?['save_blocked']:[])])) return false
-  const {close_ms,asof_ms:asof,items}=result.audit_check
+  const doc=result.audit_check
+  const blocked=doc?.save_blocked==='TEAM_CAPACITY'
+  if (!exact(doc,['close_ms','asof_ms','items',...(blocked?['save_blocked','preview']:[]),
+      ...(blocked && turn?['page']:[])])) return false
+  const {close_ms,asof_ms:asof,items}=doc
   if (close_ms!==close || !reportInstant(close) || close%300000 || !reportInstant(asof) || asof<since || asof<close || asof>=close+300000 ||
       asof>=journal.session_expires*1000 || !Array.isArray(items)) return false
   const due=audit.items.filter(e=>['PENDING','READY'].includes(e.status) && e.end_ms<=close).reverse()
-  let available=0
-  return due.length===items.length && items.every((item,i)=>{
-    if (!exact(item,['seq','state']) || item.seq!==due[i].seq || !code(checkLabels,item.state)) return false
-    if (item.state==='DIRECT' && close-due[i].close_ms>200*300000) return false
-    if (item.state==='PAPER' && !paperAuditTarget(due[i])) return false
-    if (item.state==='SUBMISSION' && !audit.items.some(r=>coversSubmission(due[i],r,asof))) return false
-    if (available===24 || item.state==='QUEUED') return available===24 && item.state==='QUEUED'
-    if (!['GAP','CONFLICT'].includes(item.state)) available++
+  const eligible=[], queued=[]
+  function accept(item,subject,extra=false) {
+    if (!exact(item,['seq','state']) || item.seq!==subject.seq || !code(checkLabels,item.state)) return false
+    if (!extra && eligible.length===checkLimit) {
+      queued.push(subject)
+      return item.state==='QUEUED'
+    }
+    if (item.state==='QUEUED') return false
+    if (item.state==='DIRECT' && close-subject.close_ms>200*300000) return false
+    if (item.state==='PAPER' && !paperAuditTarget(subject)) return false
+    if (item.state==='SUBMISSION' && !audit.items.some(r=>coversSubmission(subject,r,asof))) return false
+    if (!['GAP','CONFLICT'].includes(item.state)) eligible.push({subject,state:item.state})
     return true
-  }) && (!blocked || available>0)
+  }
+  if (due.length!==items.length || !items.every((item,i)=>accept(item,due[i]))) return false
+  if (!blocked) return true
+  if (!eligible.length) return false
+  if (turn) {
+    // The queued subjects are still pending in the original journal. Only
+    // accept the exact requested slice, including gaps and conflicts.
+    const slice=queued.slice((turn-1)*checkLimit,turn*checkLimit)
+    eligible.length=0
+    if (!slice.length || !exact(doc.page,['number','items']) || doc.page.number!==turn ||
+        !Array.isArray(doc.page.items) || doc.page.items.length!==slice.length ||
+        !doc.page.items.every((item,i)=>accept(item,slice[i],true))) return false
+  }
+  return validPreview(doc.preview,eligible,audit,bars)
 }
 export function validCallReport(result,journal) {
   if (!result) return false
@@ -1918,7 +1965,7 @@ export function createDesk({time,decision,refresh}) {
   let fullAudit=null, page=0, checkedPrices=null
   // Only remember a checked batch for this owner snapshot and price close.
   const fullBatches=new WeakMap()
-  const spaceGuide='개인 기록 한도 초과로 이번 평가를 저장할 수 없습니다. 전체 감사 JSON을 내려받아 기존 기록을 보관하세요. 내보내도 저장 공간은 늘지 않습니다.'
+  const spaceGuide='개인 기록 한도 초과로 평가를 저장할 수 없습니다. 전체 감사 조회에서 ‘미평가 사유 확인’을 누르면 미저장 평가를 볼 수 있습니다. 기존 감사 JSON을 내보내도 저장 공간은 늘지 않습니다.'
   const noAuditSpace=()=>journal && fullBatches.has(journal) && fullBatches.get(journal)===data.market?.close_ms
   function checkNotice(text='',retry=false) {
     checkedPrices=null
@@ -1929,7 +1976,7 @@ export function createDesk({time,decision,refresh}) {
     $('history-refresh').hidden=!retry
     for (const node of historyItems.querySelectorAll('[data-check],[data-check-info]')) node.remove()
   }
-  // The check supplies states only. Take all dates and kinds from the same
+  // Take all dates and kinds from the same
   // validated, unfiltered owner snapshot, including rows beyond the first page.
   function checkWindows({close,bySeq}) {
     const gaps=new Map(), urgent=new Map()
@@ -1980,7 +2027,53 @@ export function createDesk({time,decision,refresh}) {
       range(group,'평가 6봉',start,end)
     }
   }
-  function showCheck(doc) {
+  function showPreview({preview,page:batch,items},queued,turning) {
+    const panel=add(diagnosis,'details')
+    const states=new Map((batch?.items||items).map(e=>[e.seq,e.state]))
+    panel.id='history-preview'
+    add(panel,'summary','미저장 평가 '+preview.length+'건')
+    add(panel,'small','발표 중인 봉을 제외한 다음 6개 확정봉의 가격 변화입니다. 적중률·감사 파일·모의 손익에는 반영하지 않습니다.')
+    if (queued) {
+      const current=batch?.number||0, last=Math.ceil(queued/checkLimit)
+      const nav=add(panel,'div',null,'preview-nav')
+      const control=(id,title,to)=>{
+        const button=add(nav,'button',title)
+        button.id=id
+        button.type='button'
+        button.disabled=to<0 || to>last
+        button.onclick=event=>{
+          if (event.isTrusted && panel.isConnected && !button.disabled) readReport(checkButton,to)
+        }
+      }
+      control('preview-previous','이전',current-1)
+      add(nav,'span',(current+1)+' / '+(last+1)+'쪽').id='preview-count'
+      control('preview-next','다음',current+1)
+    }
+    if (batch) {
+      for (const {seq,state} of batch.items) {
+        if (state==='GAP' || state==='CONFLICT') add(panel,'small','#'+seq+' · '+checkLabels[state])
+      }
+    }
+    const subjects=new Map(fullAudit.audit.items.map(e=>[e.seq,e]))
+    for (const score of preview) {
+      const e=subjects.get(score.seq)
+      const box=add(panel,'details')
+      box.dataset.previewSeq=e.seq
+      const title=add(box,'summary','#'+e.seq+' · '+auditKinds[e.kind])
+      add(title,'small','30분 가격 변화 '+display(score.change_pct)+'%')
+      add(box,'small','Bybit BTCUSDT · '+checkLabels[states.get(e.seq)].split(' · ')[1])
+      add(box,'small',stamp(e.start_ms)+' ~ '+stamp(e.end_ms))
+      auditPrices(box,{...score,kind:e.kind})
+      auditRows(box,score.rows,e.kind==='SUBMIT')
+    }
+    diagnosis.hidden=false
+    if (turning) {
+      panel.open=true
+      panel.querySelector('summary').focus({preventScroll:true})
+      panel.scrollIntoView({block:'start'})
+    }
+  }
+  function showCheck(doc,turning) {
     const states=doc.items.map(e=>e.state)
     const count=state=>states.filter(s=>s===state).length
     const gap=count('GAP'), conflict=count('CONFLICT'), queued=count('QUEUED'), quoted=count('SUBMISSION')
@@ -1990,17 +2083,18 @@ export function createDesk({time,decision,refresh}) {
     else fullBatches.delete(journal)
     const lines=[shortReport(doc.asof_ms)+' 대조 · 전체 미평가 중 마감 '+states.length+'건',
       (blocked?'시세 확인 ':'평가 가능 ')+possible+'건 · 미저장']
-    if (blocked) lines.push(spaceGuide)
+    if (blocked) lines.push('개인 기록 한도 초과 · 아래에서 미저장 평가를 펼쳐 확인하세요.')
     if (quoted) lines.push('후속 7인 제출 시세 '+quoted+'건')
     const result={close:doc.close_ms,bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
     const {gaps,urgent}=checkWindows(result)
     if (urgent.size) lines.push((blocked?'직접 시세 만료 임박 ':'직접 평가 우선 ')+urgent.size+'구간 · 200봉 한도 임박')
     if (gap) lines.push('확정봉 누락 '+gap+'건 · 시세 공백 '+gaps.size+'구간')
     if (conflict) lines.push('시세 대조 실패 '+conflict+'건 · Bybit 원본과 관측 기록의 일치를 확인하세요.')
-    if (queued) lines.push(blocked?'대조 대기 '+queued+'건':'다음 평가 대기 '+queued+'건 · 이번 24건을 평가한 뒤 다시 확인하세요.')
+    if (queued) lines.push(blocked?'추가 '+queued+'건 · 미저장 평가에서 쪽별로 확인할 수 있습니다.':'다음 평가 대기 '+queued+'건 · 이번 24건을 평가한 뒤 다시 확인하세요.')
     if (possible && !blocked) lines.push('상단의 성과 평가를 누르면 시세를 다시 검증하고 저장합니다.')
     checkNotice(lines.join(' · '))
     if (blocked) checkStatus.dataset.blocked='capacity'
+    if (blocked) showPreview(doc,queued,turning)
     checkedPrices=result
     updateAuditAction(journal.audit)
     if (gaps.size || urgent.size) {
@@ -2723,10 +2817,28 @@ export function createDesk({time,decision,refresh}) {
       if (a.group==='TEAM') add(box,'p','같은 구간에서 의견 수정 후 개선 '+a.improved+'건 · 악화 '+a.worsened+'건')
     }
   }
+  function auditPrices(box,e) {
+    const prices=add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · ')
+    add(prices,'span',display(e.change_pct)+'%','audit-move')
+    if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
+  }
+  function auditRows(box,rows,seven) {
+    const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
+    for (const r of rows) {
+      const row=add(box,'div',null,'audit-row')
+      row.dataset.agent=r.agent
+      const observed=r.status===(seven?'COMPLETE':'OBSERVED')
+      const state=(seven?labels:findings)[r.status]
+      add(row,'b',r.agent+' · '+(observed?decision[r.direction]:state)+' · '+hit(r.hit),
+        r.hit===null?'':r.hit?'correct':'missed')
+      if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+hit(r.previous_hit))
+      if (observed || r.reference) add(row,'small',(observed?state:'')+
+        (r.reference?(observed?' · ':'')+'참조 '+r.reference.slice(0,12):''))
+    }
+  }
   function auditItems(rows,items=$('audit-items')) {
     items.replaceChildren()
     if (!rows.length && items!==historyItems) add(items,'p','평가할 회의가 없습니다.')
-    const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
     const archived=items===historyItems, audit=archived?fullAudit.audit:auditData
     // Never identify the first submission from an incomplete or filtered page.
     const first=audit.items.length===audit.total?outcomes.firstSubmissions(audit.items):null
@@ -2799,9 +2911,7 @@ export function createDesk({time,decision,refresh}) {
       if (e.bridged) add(box,'small','관측 원장으로 연결한 봉 '+e.bridged+'개 · 간접 확인 '+e.indirect+'개')
       if (e.witness_seq) add(box,'small','후속 분석 #'+e.witness_seq+'에 저장된 Bybit 확정봉 7개로 검증 · 발표 중 1개 제외')
       add(box,'p','기준가 '+display(e.reference_price)+' USDT · 당시 '+regimes[e.regime])
-      const prices=add(box,'b','시가 '+display(e.open)+' → 종가 '+display(e.close)+' USDT · ')
-      add(prices,'span',display(e.change_pct)+'%','audit-move')
-      if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
+      auditPrices(box,e)
       if (seven) {
         const original=first?.get(e.start_ms)
         add(box,'small',!original?'중복 구간 여부는 전체 감사 조회에서 확인하세요.':
@@ -2809,17 +2919,7 @@ export function createDesk({time,decision,refresh}) {
           '제출 #'+original+'와 중복된 구간입니다. 아래 결과는 적중률에서 제외합니다.')
       }
       if (seven) submissionPrediction(box,e,audit,archived)
-      for (const r of e.rows) {
-        const row=add(box,'div',null,'audit-row')
-        row.dataset.agent=r.agent
-        const observed=r.status===(seven?'COMPLETE':'OBSERVED')
-        const state=(seven?labels:findings)[r.status]
-        add(row,'b',r.agent+' · '+(observed?decision[r.direction]:state)+' · '+hit(r.hit),
-          r.hit===null?'':r.hit?'correct':'missed')
-        if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+hit(r.previous_hit))
-        if (observed || r.reference) add(row,'small',(observed?state:'')+
-          (r.reference?(observed?' · ':'')+'참조 '+r.reference.slice(0,12):''))
-      }
+      auditRows(box,e.rows,seven)
     }
   }
   function drawAudit() {
@@ -4586,6 +4686,10 @@ export function createDesk({time,decision,refresh}) {
     const request={action,owner:current.owner,expected:current.version}
     if (action==='archive') request.coverage=true
     if (action==='audit_history') request.calls=true
+    if (checking) {
+      request.preview=true
+      if (requested) request.preview_page=requested
+    }
     const filter=recall && (download || compareRoles)?recallFilter.value:'all'
     const purpose=recall && (download || compareRoles)?recallPurpose.value:'all'
     if (recall) {
@@ -4637,8 +4741,8 @@ export function createDesk({time,decision,refresh}) {
       if (!active()) return
       if (checking) {
         if (!await signedIn() || !active()) return
-        if (task.signal.aborted || !paperCurrent() || !validCheck(result,current,inspected,data.market.close_ms)) throw Error()
-        return showCheck(result.audit_check)
+        if (task.signal.aborted || !paperCurrent() || !validCheck(result,current,inspected,data.market,requested)) throw Error()
+        return showCheck(result.audit_check,requested!==null)
       }
       const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validCallReport:
         compareRoles?validBallots:recall?validRecall:validArchive
