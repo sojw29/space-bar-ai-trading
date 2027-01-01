@@ -1563,9 +1563,15 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 return Array.from(select.options).every(option=>
                     ctx.measureText(option.textContent).width+parseFloat(style.paddingLeft)+32<=select.clientWidth)
             }""")
-            expect(cutoffs.locator("option:checked")).to_have_text("#4 12/31 21:40 평가 후")
-            expect(cutoffs.locator("option:checked")).to_have_attribute("aria-label", "#4 · 2024-12-31 21:40 KST · 평가 후")
-            expect(card.locator("[role=status]").filter(has_text="분석 #4")).to_contain_text("2024-12-31 21:40:00 KST")
+            # Prior scenarios can advance the market clock. Use the selected
+            # stored close, never the current chart time or the test start.
+            saved_close = next(r["close_ms"] for r in paused["dialogue"]["rounds"] if r["seq"] == 4)
+            selected_at = datetime.fromtimestamp(saved_close/1000, timezone(timedelta(hours=9)))
+            option = cutoffs.locator("option:checked")
+            expect(option).to_have_text(f"#4 {selected_at:%m/%d %H:%M} 평가 후")
+            expect(option).to_have_attribute("aria-label", f"#4 · {selected_at:%Y-%m-%d %H:%M} KST · 평가 후")
+            expect(card.locator("[role=status]").filter(has_text="분석 #4")).to_contain_text(
+                f"{selected_at:%Y-%m-%d %H:%M:%S} KST")
             source.select_option("archive")
             chooser.select_option("QUANT")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
