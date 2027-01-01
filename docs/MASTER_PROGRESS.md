@@ -1,6 +1,6 @@
 # SPACE BAR · 개발 현황
 
-[최근 작업과 검증 결과](#choose-round) · [달러와 순위](#dollar-and-ranks) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+[최근 작업과 검증 결과](#desk-recovery) · [이전 회차 질문](#choose-round) · [달러와 순위](#dollar-and-ranks) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
 
 ## PHASE 1 · 2026-12-29 UTC
 
@@ -878,3 +878,12 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - 이전 기준은 `8c5b3bd`다. [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 기준 브랜치와 선행 변경을 유지했다. 작업 전 프리뷰의 응답 14개는 이전 커밋과 같았다. 절전 직후 200개 봉을 보유했어도 시각이 지난 경우에는 지연 상태였다.
 - [7인 제출의 기준 회차](MEETING_ENGINE.md#choose-round), [CHART의 이동평균](AGENT_CAPABILITIES.md#choose-round), [과거 개인 원장](PAPER_TRADING.md#choose-round), [MEMORY 실패와 파일 검사](RISK_MANAGEMENT.md#choose-round)를 수정했다. 모델, 전략 및 실제 주문 권한 변경은 없다.
 - 서버 260건과 별도 통합 시나리오 관련 Python 80건을 실행했다. 두 집합은 겹친다. [화면 시험](MOBILE_QA.md#choose-round)과 [판정 근거](PERFORMANCE_REPORT.md#choose-round)를 함께 본다. 출시 조건은 [16/20](RELEASE_CHECKLIST.md#choose-round)이다. 다음 검증은 전문 자료 범위, 장기 성과 귀속, 사전 등록 독립 구간과 실물 기기다. 추가 결제는 없었다.
+
+<a id="desk-recovery"></a>
+## 2027-01-02 KST · 단계 5, 6, 7, 8, 11, 13 · 같은 봉에서 근거 복구와 진입 차단 추적
+
+`work/research-organization` · 구현 `a107e4a` · [전체 현황](MASTER_PROGRESS.md#desk-recovery)
+
+- 기존 프리뷰와 [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 기준 `31aa18c`에서 정적 응답 14개를 대조했다. 기반 브랜치는 `work/refresh-start-recovery`다. 7인 분석의 시세와 근거 검증 결과가 서로 다른 시점에 갱신되는 경로를 재현했다.
+- [상세·비교·홈 복구](MOBILE_QA.md#desk-recovery), [같은 봉의 거부 내역](RISK_MANAGEMENT.md#desk-recovery), [회차 기준 질문](MEETING_ENGINE.md#desk-recovery)을 연결했다. 서버 관련 시험 159건과 Chromium, 모바일 WebKit에서 핵심 경로를 확인했다. 추가 유료 서비스 비용은 없다.
+- 이전 프리뷰에서 위험 원장이 6봉 지연된 상태와 공개 관측 재개 후 같은 종가가 확인된 상태를 각각 기록했다. 다음 검증은 장기 관측 공백과 미완료 평가다. [미확인 조건](RELEASE_CHECKLIST.md#desk-recovery)을 유지한다.
