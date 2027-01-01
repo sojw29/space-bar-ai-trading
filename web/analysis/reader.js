@@ -344,7 +344,7 @@
   const paperFilter=$('paper-filter'), paperNumber=$('paper-number')
   for (const [state,label] of Object.entries(paperStates)) add(paperFilter,'option',label).value=state
   for (const [value,label] of [['shield','주문 없음 · SHIELD 기록'],
-      ['due','마감 후 미평가'],['pending_grade','평가 기간 진행 중'],['excluded_grade','가격 평가 제외'],
+      ['due','마감 후 미평가'],['pending_grade','평가 마감 대기'],['excluded_grade','가격 평가 제외'],
       ['hit_loss','적중 후 순손실'],['miss_profit','오판 후 순이익'],['waiting','정산 후 방향 평가 대기']])
     add(paperFilter,'option',label).value=value
   function resetPaper() {
@@ -469,7 +469,7 @@
     for (const line of shieldLines(rows)) add(summary,'p',line,'meta')
     const closed=rows.filter(r=>r.settlement)
     if (closed.length) {
-      const sum=key=>closed.reduce((total,r)=>total+r.settlement[key],0)
+      const sum=key=>sumSettlements(closed,key)
       const net=sum('net'), cost=sum('fees')+sum('slippage')+sum('spread')
       entry(summary,'검색 결과 중 청산 '+closed.length+'건 · 순손익',usdt(net),net<0?'warn':net>0?'match':'')
       entry(summary,'청산 거래 총비용',usdt(cost))

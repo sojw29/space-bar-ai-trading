@@ -280,7 +280,7 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
     assert.equal(saved.items[0].signal.status,status)
     assert.equal(saved.items[0].duplicate,graded?1:null)
     const details=gradeLines(saved.items)
-    assert.ok(details[1].includes('평가 기간 진행 중 '+(status==='PENDING'?2:0)+'건 · 마감 후 미평가 '+(status==='READY'?2:0)+'건'))
+    assert.ok(details[1].includes('평가 마감 대기 '+(status==='PENDING'?2:0)+'건 · 마감 후 미평가 '+(status==='READY'?2:0)+'건'))
     assert.equal(saved.items.filter(gradeFilters.due).length,status==='READY'?2:0)
     assert.equal(saved.items.filter(gradeFilters.pending_grade).length,status==='PENDING'?2:0)
     assert.equal(saved.items.filter(gradeFilters.excluded_grade).length,0)
@@ -333,19 +333,24 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
 
 {
   const {gradeFilters,gradeLines}=await import('../web/analysis/library.js')
+  const before=await read(new Blob([await encode([ungraded],t+1,1)]))
+  assert.ok(before.asof_ms<before.items[0].signal.start_ms)
+  assert.ok(gradeLines(before.items)[1].startsWith('평가 마감 대기 1건'))
   const rows=['ARCHIVE','UNPINNED','LATE','READY','READY','PENDING','SCORED'].map((status,i)=>
     ({...noOrder,seq:i+1,signal:{...signal,status,end_ms:t+i*step}}))
   assert.deepEqual(gradeLines([]),[])
   assert.deepEqual(rows.filter(gradeFilters.excluded_grade).map(r=>r.seq),[1,2,3])
   const mixed=gradeLines(rows.reverse())
-  assert.ok(mixed.includes('평가 기간 진행 중 1건 · 마감 후 미평가 2건 · 평가 제외 3건'))
+  assert.ok(mixed.includes('평가 마감 대기 1건 · 마감 후 미평가 2건 · 평가 제외 3건'))
   assert.ok(mixed.some(line=>line.endsWith('제출 #4')))
   assert.ok(mixed.some(line=>line.endsWith('제출 #6')))
   assert.ok(!mixed.some(line=>/손익|시세 공백/.test(line)))
   const settled=rows.filter(r=>r.seq>=4 && r.seq<7).map((row,i)=>({...row,
-    state:'CLOSED',settlement:{net:[1.5,2.5,-4.5][i]}}))
+    state:'CLOSED',settlement:{sync_seq:row.seq+10,net:[1.5,2.5,-4.5][i]}}))
   const parts=gradeLines(settled)
+  assert.ok(parts.some(line=>line.endsWith('제출 #4 · 청산 기록 #14')))
+  assert.ok(parts.some(line=>line.endsWith('제출 #6 · 청산 기록 #16')))
   assert.ok(parts.includes('마감 후 미평가 · 청산 2건 · 순손익 -2 USDT'))
-  assert.ok(parts.includes('평가 기간 진행 중 · 청산 1건 · 순손익 +1.5 USDT'))
+  assert.ok(parts.includes('평가 마감 대기 · 청산 1건 · 순손익 +1.5 USDT'))
   console.log('Frozen submission deadlines, separate realized amounts and exclusion reasons OK')
 }

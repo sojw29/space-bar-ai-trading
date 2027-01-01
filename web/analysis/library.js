@@ -877,14 +877,15 @@ export function gradeLines(rows) {
   const excluded=rows.filter(gradeFilters.excluded_grade).length
   const scored=rows.length-pending.length-due.length-excluded
   const lines=['가격 평가 '+scored+'건 중 중복 '+rows.filter(r=>r.duplicate).length+'건',
-    '평가 기간 진행 중 '+pending.length+'건 · 마감 후 미평가 '+due.length+'건 · 평가 제외 '+excluded+'건']
-  for (const [label,group] of [['마감 후 미평가',due],['평가 기간 진행 중',pending]]) {
+    '평가 마감 대기 '+pending.length+'건 · 마감 후 미평가 '+due.length+'건 · 평가 제외 '+excluded+'건']
+  for (const [label,group] of [['마감 후 미평가',due],['평가 마감 대기',pending]]) {
     if (!group.length) continue
     const sales=group.filter(r=>r.state==='CLOSED' && r.settlement)
     const first=group.reduce((a,b)=>a.signal.end_ms<b.signal.end_ms ||
       (a.signal.end_ms===b.signal.end_ms && a.seq<b.seq)?a:b)
     const time=paperDate(first.signal.end_ms).toISOString().slice(0,16).replace('T',' ')
-    lines.push(label+' · '+(group===due?'가장 이른 마감':'다음 마감')+' '+time+' KST · 제출 #'+first.seq)
+    lines.push(label+' · '+(group===due?'가장 이른 마감':'다음 마감')+' '+time+' KST · 제출 #'+first.seq+
+      (first.settlement?' · 청산 기록 #'+first.settlement.sync_seq:''))
     if (sales.length) lines.push(label+' · 청산 '+sales.length+'건 · 순손익 '+signedPeriod(sumSettlements(sales,'net')))
   }
   if (due.length) lines.push('마감 후 미평가 사유는 회의 성과 감사에서 시세와 저장 상태를 확인하세요.')

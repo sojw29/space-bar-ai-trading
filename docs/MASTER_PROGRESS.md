@@ -824,5 +824,5 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 `work/research-organization`의 `19de0b0` · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082) · [실측](PERFORMANCE_REPORT.md#depth-checks) · [화면](MOBILE_QA.md#grade-views)
 
 - FLOW가 연속된 두 회차의 실제 잔량·불균형·스프레드를 비교한다. 최초 의견과 기존 7인 계산은 유지한다. 직전 자료가 없을 때 비교를 보류한다.
-- 비교 자료가 일치로 표시돼도 내부 차이가 있으면 SHIELD가 재개 및 신규 모의 진입을 제한한다. 평가 기간이 지난 개인 제출을 진행 중 제출과 구분한다.
+- 비교 자료가 일치로 표시돼도 내부 차이가 있으면 SHIELD가 재개 및 신규 모의 진입을 제한한다. 평가 기간이 지난 개인 제출을 아직 마감 전인 제출과 구분한다. 평가 시작 전에도 마감 대기로 표시한다.
 - 관련 시험 260개 순차 통과. 전체 회귀 및 브라우저 판정은 해당 커밋을 포함하는 PR의 실행 기록에서 확인한다. 이후 장기 모의 기록과 독립 평가 구간을 계속 대조한다. 추가 결제 0원.

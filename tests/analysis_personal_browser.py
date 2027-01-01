@@ -191,7 +191,7 @@ def paper_reader(browser, mobile, base, files, capture):
                     expect(cards).to_have_count(0)
                     expect(totals).not_to_contain_text("순손익")
                     state.select_option("pending_grade")
-                    expect(totals).to_contain_text("평가 기간 진행 중 · 청산 1건 · 순손익")
+                    expect(totals).to_contain_text("평가 마감 대기 · 청산 1건 · 순손익")
                     expect(totals).not_to_contain_text("가장 이른 마감")
                 for value in ("hit_loss","miss_profit","waiting"):
                     state.select_option(value)
@@ -539,7 +539,7 @@ def exercise(browser, mobile, folder, capture=None):
                     else:
                         screenshot("outcome-"+state.lower(),outcome_cards.last)
                         if waiting:
-                            expect(q("#outcome-summary")).to_contain_text("평가 기간 진행 중 · 청산 1건 · 순손익")
+                            expect(q("#outcome-summary")).to_contain_text("평가 마감 대기 · 청산 1건 · 순손익")
                             outcome_filter(current["owner"],"pending_grade","CLOSED")
                             outcome_filter(current["owner"],"due",None)
                             for value in ("hit_loss","miss_profit","waiting"):
@@ -1338,7 +1338,7 @@ def exercise(browser, mobile, folder, capture=None):
                     totals = q("#outcome-summary")
                     expect(totals).to_contain_text(due_note)
                     expect(totals).to_contain_text("마감 후 미평가 · 가장 이른 마감")
-                    expect(totals).not_to_contain_text("평가 기간 진행 중 · 청산")
+                    expect(totals).not_to_contain_text("평가 마감 대기 · 청산")
                     outcome_filter(mature["owner"],"pending_grade",None)
                     outcome_filter(mature["owner"],"due","CLOSED")
                     value = totals.locator(".period-value")
