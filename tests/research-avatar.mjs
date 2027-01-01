@@ -263,13 +263,15 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
     frames.delete(key);
     cb(clock+=16);
   }
-  function tap(name,progress=1) {
+  function tap(name,progress=1,afterPress) {
     const {x,z}=pose(name,progress);
-    const p=new THREE.Vector3(x,.82,z).project(camera);
-    assert.ok(Math.abs(p.x)<1 && Math.abs(p.y)<1);
-    for(const type of ["pointerdown","pointerup","click"])
+    for(const type of ["pointerdown","pointerup","click"]) {
+      const p=new THREE.Vector3(x,.82,z).project(camera);
+      assert.ok(Math.abs(p.x)<1 && Math.abs(p.y)<1);
       canvas.dispatchEvent(Object.assign(new Event(type),{pointerId:1,pointerType:"touch",
         isPrimary:true,button:0,detail:type==="click"?1:0,clientX:(1+p.x)*300,clientY:(1-p.y)*250}));
+      if (type==="pointerdown") afterPress?.();
+    }
   }
   // Inject the platform boundary into this module only.
   const platform="const {"+Object.keys(test).join(",")+"}=globalThis.researchTest;\n";
@@ -277,8 +279,12 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   const {createResearchOffice}=await import("data:text/javascript;charset=utf-8,"+
     encodeURIComponent(platform+office.replace("new THREE.WebGLRenderer(","makeRenderer(")));
   delete globalThis.researchTest;
+  let replay;
   const roomView=createResearchOffice({append(){},clientWidth:600,clientHeight:500},
-    {onSelect:name=>selected.push(name),onError:()=>assert.fail("frame loop")});
+    {onSelect:name=>{
+      selected.push(name);
+      if (replay) roomView.update({...replay,speaker:name,citation:"참조 "+name});
+    },onError:()=>assert.fail("frame loop")});
   const recording={seq:1,phase:"PAUSED",agents:roster.map(agent=>({agent})),answering:[]};
   roomView.update({...recording,speaker:"ATLAS"});
   intersection(true);
@@ -313,12 +319,76 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   roomView.update({...recording,speaker:"WHALE"});
   assert.notEqual(canvas.style.opacity,"0","ordinary visible selections must not flicker");
   draw();
+  // A click changes the selected record synchronously. The second tap
+  // must still hit its drawn chair while the GPU holds the first update.
+  replay={...recording,phase:"REVIEWED",frame_id:"a".repeat(64),round:1,seatRevision:1};
+  roomView.update({...replay,speaker:"ATLAS",citation:"참조 ATLAS"});
+  draw();
+  const before=submitted.length;
+  blocked=true;
+  tap("CHART");
+  draw();
+  tap("WHALE");
+  assert.equal(submitted.length,before);
+  assert.deepEqual(selected.splice(0),["CHART","WHALE"],"stable seated replay lost the second tap");
+  blocked=false;
+  draw();
+  assert.ok(submitted.at(-1).includes("WHALE"));
+  const seated={...replay,speaker:"WHALE",citation:"참조 WHALE"};
+  replay=null;
+  const work={workers:verify.workers,work:"CHART 재계산 중",verifying:true};
+  const reply={answering:["CHART","MEMORY"],answerRound:"현재 분석 #1"};
+  for (const change of [{seq:2},{round:2},{frame_id:"b".repeat(64)},{phase:"PAUSED"},
+      {seatRevision:2},{agents:seated.agents.slice()},work,reply]) {
+    blocked=true;
+    roomView.update({...seated,...change});
+    draw();
+    tap("WHALE");
+    assert.deepEqual(selected,[],"old seat accepted after change to "+Object.keys(change));
+    blocked=false;
+    roomView.update(seated);
+    draw();
+  }
+  // The role can match on both sides of a redraw without being the same
+  // gesture. Reproject WHALE after the camera moves to keep both hits real.
+  tap("WHALE",1,()=>{roomView.update({...seated,seq:2,round:2});draw();});
+  assert.deepEqual(selected,[],"press survived a new round");
+  roomView.update(seated);
+  draw();
+  tap("WHALE",1,()=>{roomView.focus(false);draw();});
+  assert.deepEqual(selected,[],"press survived a camera change");
+  roomView.focus(true);
+  draw();
+  // The same chairs no longer have the same projection during a zoom.
+  roomView.focus(false);
+  blocked=true;
+  roomView.update({...seated,speaker:"CHART"});
+  draw();
+  tap("WHALE");
+  assert.deepEqual(selected,[],"pending zoom accepted a speaker change");
+  blocked=false;
+  draw();
+  // At half travel, the exact point hit before a speaker change must
+  // not transfer to the newer selection until its pose is submitted.
+  motion.matches=false;
+  const moving={...seated,seq:2,round:2};
+  roomView.update(moving);
+  clock+=2350/2-16;
+  draw();
+  tap("WHALE",.5);
+  assert.deepEqual(selected.splice(0),["WHALE"]);
+  blocked=true;
+  roomView.update({...moving,speaker:"CHART"});
+  draw();
+  tap("WHALE",.5);
+  assert.deepEqual(selected,[],"speaker change during travel accepted an old pose");
+  blocked=false;
+  motion.matches=true;
+  console.log("Delayed draw: seated CHART → WHALE taps accepted; changed frame, work, reply, zoom and travel refused");
   // A watch may lose a reply, a computation, or both while a valid
   // recording remains selected. Its saved receipt is independent of them.
   roomView.focus(false);
   const saved={...recording,phase:"REVIEWED",speaker:"CHART",receipt:9};
-  const work={workers:verify.workers,work:"CHART 재계산 중",verifying:true};
-  const reply={answering:["CHART","MEMORY"],answerRound:"현재 분석 #1"};
   for (const [next,dots,desks] of [[work,0,true],[reply,2,false],[{},0,false]]) {
     roomView.update({...saved,...work,...reply});
     draw();

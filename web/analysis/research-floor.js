@@ -642,19 +642,25 @@ export function createResearchFloor(root,options={}) {
     let work=null, times=null, syncWork=null, follow=null
     let receipts=Object.freeze({}), syncReceipts=null
     let plan=null, answering=noAnswers, syncAnswering=null
+    // Navigating between turns leaves the seating and live observations intact.
+    // A journal refresh or a changed overlay invalidates any held gesture.
+    let seatRevision=0
     function setAnswering(next) {
       if (plan?.text===next?.text) return
+      seatRevision++
       plan=next
       answering=next?.names || noAnswers
       if (live()) syncAnswering?.()
     }
     function setReceipts(next) {
       if (roles.every(name=>receipts[name]===next[name])) return
+      seatRevision++
       receipts=next
       if (live()) syncReceipts?.()
     }
     function setWork(next) {
       if (work?.key===next?.key) return
+      seatRevision++
       work=next
       times=workTimes(work,scene)
       if (live()) syncWork?.()
@@ -812,7 +818,7 @@ export function createResearchFloor(root,options={}) {
           verifying:work?.verifying,workClose:work?.verifying?work.close:undefined})
         // Receipts belong to this saved round. A separate, transient job
         // (possibly on an older round) neither replaces nor owns the receipt.
-        office?.update(Object.freeze({...frame,times,answering,answerRound:plan?.labels[name],
+        office?.update(Object.freeze({...frame,seatRevision,times,answering,answerRound:plan?.labels[name],
           receipt:receipts[name] || null}))
         if (!overlayOnly && live()) notify(frame)
       }
@@ -1001,6 +1007,7 @@ export function createResearchFloor(root,options={}) {
         }
       }
       refresh=()=>{
+        seatRevision++
         // Keep statement text, questions and personal data out of graphics.
         agents=Object.freeze(scene.agents.map(({agent,agent_id,status,reference,verifiable,vote})=>
           Object.freeze({agent,agent_id,status,reference,verifiable,vote})))

@@ -83,7 +83,7 @@ export function pickResearchSeat(people,markers,drawn,camera,rect,pointer,lights
 
 // Only a click commits a selection. A watch update can remove a dot between
 // press and release, exposing somebody else's seat at the very same pixel.
-export function bindSeatSelection(canvas,pick,onSelect) {
+export function bindSeatSelection(canvas,pick,onSelect,revision=()=>0) {
   const controls=new AbortController(), options={signal:controls.signal}
   let press=null
   function cancel() {press=null}
@@ -91,7 +91,7 @@ export function bindSeatSelection(canvas,pick,onSelect) {
     cancel()
     if (!event.isPrimary || event.button!==0) return
     const name=pick(event)
-    if (name) press={id:event.pointerId,name,released:false}
+    if (name) press={id:event.pointerId,name,revision:revision(),released:false}
   },options)
   canvas.addEventListener('pointerup',event=>{
     if (!press || press.id!==event.pointerId || event.button!==0 || pick(event)!==press.name) cancel()
@@ -105,7 +105,7 @@ export function bindSeatSelection(canvas,pick,onSelect) {
     // Some touch browsers synthesize a MouseEvent without a pointer ID.
     // Keyboard and programmatic activation have no press and zero detail.
     if (event.detail || event.pointerType) {
-      if (!prior?.released || prior.name!==name ||
+      if (!prior?.released || prior.revision!==revision() || prior.name!==name ||
           (event.pointerType && event.pointerId!==prior.id)) return
     }
     if (name) onSelect(name)
@@ -312,7 +312,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const reduced=matchMedia('(prefers-reduced-motion: reduce)')
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
-  let fence=null, drawn=null, unbindSelection
+  let fence=null, drawn=null, unbindSelection, pickRevision=0
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -324,6 +324,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       last=performance.now()
       schedule()
     } else {
+      pickRevision++
       cancelAnimationFrame(task)
       task=0
       if (drawn!==current) canvas.style.opacity='0'
@@ -362,11 +363,16 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     dispose()
     onError()
   }
+  function invalidateSeats() {
+    drawn=null
+    pickRevision++
+  }
   function pick(event) {
-    // The recording may change with the same assignments. A camera change
-    // also invalidates the hit projection until its first submitted frame.
-    if (!visible || !current || drawn!==current || stopped || document.hidden ||
+    if (!visible || !current || !drawn || canvas.style.opacity==='0' || stopped || document.hidden ||
         !canvas.isConnected || gl.isContextLost()) return
+    // A pending speaker highlight can reuse the last submitted seat positions
+    // only at rest. A new projection or changed scene clears drawn altogether.
+    if (drawn!==current && progress!==(current.phase==='FINISHED'?0:1)) return
     return pickResearchSeat(people,markers,drawn.answering,camera,canvas.getBoundingClientRect(),event,lights)
   }
   function schedule() {
@@ -381,9 +387,9 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   }
   function resize() {
     if (stopped) return
+    invalidateSeats()
     const w=root.clientWidth, h=root.clientHeight
     if (!w || !h) return
-    drawn=null
     const aspect=w/h
     const half=Math.max(focused?5.33:10.54,(focused?4.8:8.92)*aspect)
     camera.left=-half
@@ -481,7 +487,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       people.set(name,{person,ring,yaw:0})
     }
     canvas.addEventListener('webglcontextlost',fail)
-    if (!workOnly) unbindSelection=bindSeatSelection(canvas,pick,onSelect)
+    if (!workOnly) unbindSelection=bindSeatSelection(canvas,pick,onSelect,()=>pickRevision)
     observer.observe(root)
     visibility?.observe(root)
     resize()
@@ -526,14 +532,17 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         if (frame.receipt!=null && (!Number.isSafeInteger(frame.receipt) || frame.receipt<=frame.seq)) throw Error()
         // Text-only playback and an unchanged authenticated refresh can
         // reuse the same GPU image. Prices are pinned to this frame ID.
-        const repaint=!current || ['seq','frame_id','phase','speaker','target','speakerState','recordRole','citation','ballot','saved','work','times','receipt','answering','answerRound']
+        const changedSeats=!current || ['seatRevision','seq','frame_id','phase','round','agents','workers','answering']
+          .some(k=>current[k]!==frame[k])
+        const repaint=changedSeats || ['speaker','target','speakerState','recordRole','citation','ballot','saved','work','times','receipt','answerRound']
           .some(k=>current[k]!==frame[k])
         const relight=current?.workers!==frame.workers
-        if (!repaint && !relight) return
+        if (!repaint) return
+        if (changedSeats) invalidateSeats()
         if (!current || current.seq!==frame.seq) progress=0
         current=frame
         if (relight) lights.update(frame.workers)
-        if (repaint) paint(frame)
+        paint(frame)
         if (!task) last=performance.now()
         schedule()
       } catch {fail()}
