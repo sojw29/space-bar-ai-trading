@@ -1,5 +1,7 @@
 # SPACE BAR · 개발 현황
 
+[최근 작업과 검증 결과](#2027-01-01-kst--두-화면의-회의-동기화와-chart-검산) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+
 ## PHASE 1 · 2026-12-29 UTC
 
 누적 개발 기준은 [PR #1081](https://github.com/sojw29/space-bar-ai-trading/pull/1081)의 `work/refresh-start-recovery` (`f12a2db`)다. 새 통합 브랜치는 `work/research-organization`이다.
@@ -689,3 +691,11 @@ PHASE 9·10·11·13. `work/research-organization`의 [Draft PR #1082](https://gi
 - 같은 비공개 주소와 기존 보관함으로 초기화 대응을 적용했다. 실행 후 1.303초에 준비 응답, 15.239초에 대시보드 이동을 관측했다. 16시 20분 마감에 Bybit 200봉, 뉴스 12건, 거래·호가·무기한 및 뉴욕 연은 자료를 확인했다. 미 재무부 자료는 HTTP 404, 일 단위 선택 모델은 당시 만료였다. 16시 33분에는 모델 검증이 회복됐지만 BTC 자료가 지연이었다. 서로 다른 시각의 관측치를 하나의 정상 상태로 합치지 않는다.
 - `139a374`는 PHASE 3·9·10·11의 누락을 보완한다. 최근 30건을 벗어나도 평가된 기존 7인 제출에서 원래 지표·토론을 연다. HUNTER는 동일 시각 BTC·ETH·SOL의 두 구간 변동성을 대조한다. 새 개인 답변이 도착했을 때 이전 번호가 3D 모니터에 남는 오류를 고쳤다. [서버·회의](MEETING_ENGINE.md), [실측 대조](PERFORMANCE_REPORT.md), [화면과 실패 기록](MOBILE_QA.md)을 참조한다.
 - 변경분의 서버 검사 108건과 Node 3종을 로컬에서 통과했다. 기존 보관함 형식과 ID, 판단·주문 경로는 유지한다. 실제 거래, 유료 API, 외부 배포와 main 병합은 없다. 다음 검증은 전체 브라우저 회귀와 개인 환경 기동이다. 종목별 원자료 한계와 장기 이력, 독립 표본, 동시 3D 업무, 실물폰 검증이 남았다.
+
+## 2027-01-01 KST · 두 화면의 회의 동기화와 CHART 검산
+
+- PHASE 3·8·9·10·11·13. 기존 초안 [#1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)와 `work/research-organization`을 사용한다. 직전 `f82a0dd`의 PR 워크플로는 137건 성공, 작업은 143건 성공과 PR 대상 외 2건이었다. [분석 1,003건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53107778899)과 [모의 1,704건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53107776792)은 겹친다. 이번 커밋의 검사는 별도로 집계한다.
+- 비공개 프리뷰에서 `f82a0dd`의 파일 14개와 대시보드·3D 경로를 대조했다. 재개 직후 Bybit 지연 상태와 이후 정상 상태를 별도로 관측했다. 7인 독립 계산과 기존 ID, 15인 역할과 보관함 형식은 유지한다.
+- `78981b8`과 `1fc9b58`에서 CHART가 다른 시장 질문에 BTC 수치를 답하는 사례를 수정했다. [5분봉 검산 결과](PERFORMANCE_REPORT.md)와 [사용법](AGENT_CAPABILITIES.md)을 참조한다. MEMORY가 후속 시세가 없는 미평가 건을 평가 가능으로, 매수 심사 대상이 아닌 제출을 거부 사례로 오인하지 않게 했다.
+- `08111d9`에서 다른 탭의 7인 회의 제출, 절전 후 만료된 상태, 그리기 지연 중 지난 투표가 남는 문제를 수정했다. [두 탭 동작](MEETING_ENGINE.md)과 [검증 범위](MOBILE_QA.md)를 참조한다. 7명은 ATLAS·ORBIT·ECHO·PULSE·QUANT·APEX·COMMANDER다.
+- 변경 관련 서버 188건과 통합 시나리오에 연결한 Python 17건, Node 3종을 로컬에서 통과했다. 추가 비용 0원. 공개 배포·실거래·main 병합은 없다. [완료 조건](RELEASE_CHECKLIST.md)은 16/20이다. 다음은 전문 자료의 범위, 장기 실관측과 귀속, 독립 검증·복구, 실물 iPhone 검증이다. 상시 가동과 수익성은 미검증이다.
