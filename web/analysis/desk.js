@@ -1246,8 +1246,14 @@ function chainMetrics(team,opinion) {
   const fact=label+' · 거래 '+totals.tx_count.toLocaleString('en-US')+'건(채굴 보상 거래 포함) · 수수료 '+
     totals.fees_sat.toLocaleString('en-US')+' sat · 출력액 '+totals.output_sat.toLocaleString('en-US')+
     ' sat · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST'
-  if (doc.inputs.onchain.label!==label || opinion.evidence.length!==(prints?2:1) ||
-      opinion.evidence[opinion.evidence.length-1]!==fact) return {}
+  const challenge='출력액에는 거스름돈이 포함될 수 있습니다. 순이체액이나 거래소 순유입, 특정 투자자의 의도를 확인할 수 없습니다.'
+  const scope='한 공급원의 수신 당시 블록 6개이며 5분간의 거래량이나 확정된 송금 기록으로 해석할 수 없습니다.'
+  const recheck='블록 연결이 바뀌거나 표본이 만료되면 새로 수집해 검토합니다.'
+  if (!exact(opinion.metrics,prints?['prints','onchain']:['onchain']) ||
+      doc.inputs.onchain.label!==label || opinion.evidence.length!==(prints?2:1) ||
+      opinion.evidence.at(-1)!==fact || !Array.isArray(opinion.counter) || opinion.counter.at(-1)!==challenge ||
+      typeof opinion.uncertainty!=='string' || !opinion.uncertainty.endsWith(scope) ||
+      !Array.isArray(opinion.invalid_if) || opinion.invalid_if.at(-1)!==recheck) return {}
   return {onchain:{source:d.source,received_ms:d.received_ms,first_height,last_height,...totals}}
 }
 function printVolume(count,volume) {
@@ -1696,6 +1702,9 @@ function answerText(parent,reply) {
   } else if (reply.agent==='MEMORY' && /당시 보관함 기준 · 15인 회의 #\d+ · 재분석 #\d+/.test(body)) {
     groupAnswer(/ (?=평가 #\d+|수정 전 (?:상승|하락)|이 구간에서만 )/,
       /(?:15인 회의|직전 분석|재분석|평가) #\d+|수정 [전후] (?:상승|하락) · (?:불일치|일치)|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?: USDT|%)/g)
+  } else if (reply.agent==='WHALE' && body.includes('mempool.space BTC 블록 · 직전 → 이번 (KST).')) {
+    groupAnswer(/ (?=분석 #\d+ · |공통 \d+개 · |새 블록 \d+|두 표본이 같습니다|두 수신 시점의 |직전 WHALE 의견 ID )/,
+      /분석 #\d+|\d{4}-\d\d-\d\d \d\d:\d\d|\d\d:\d\d:\d\d\.\d{3}|\d+~\d+|새로 관측한 블록 \d+개|[\d,]+(?:건| sat)/g)
   } else if (reply.agent==='MEMORY' && names.some(name=>body.includes('당시 보관함 기준 · 7인 '+name+' · '))) {
     groupAnswer(/ (?=같은 국면 평가 |방향 일치 \d|(?:상승|하락) 예상 \d|최근 일치 사례|같은 방향의 불일치|비교할 방향 예측)/,
       /제출 #\d+ · 평가 #\d+ \([+\-\d.e]+%\)/g)
@@ -1799,6 +1808,12 @@ export function createDesk({time,decision,refresh}) {
     const field=$('team-question')
     for (const group of drafts) {
       group.hidden=field.disabled || !!field.value || $('team-agent').value!==group.dataset.promptFor
+      if (!group.hidden && group.id==='whale-block-prompts') {
+        // Only the server can verify the previous round. Require this
+        // round's own six linked blocks before offering the comparison.
+        const saved=study(), whale=saved?.opinions.find(o=>o.agent==='WHALE')
+        group.hidden=!whale || !chainMetrics(saved,whale).onchain
+      }
       if (!group.hidden && ['fx-prompts','policy-prompts'].includes(group.id)) {
         const saved=study(), nova=saved?.opinions.find(o=>o.agent==='NOVA')
         group.hidden=!nova || !(group.id==='fx-prompts'?fxMetrics(saved,nova).fx:policyMetrics(saved,nova).ecb_policy)

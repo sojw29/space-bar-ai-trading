@@ -22,7 +22,8 @@ permissions:
 jobs:
   workspace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The full desktop/mobile suite exceeded 20 minutes during the final export.
+    timeout-minutes: 30
     # Playwright Python 1.62.0 on Ubuntu Noble. Keep the binding below in sync.
     container:
       image: mcr.microsoft.com/playwright/python@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
@@ -45,7 +46,7 @@ jobs:
           done
       - name: Test offline analysis, accounts, evaluation and observation logs
         run: |
-          python -m unittest test_paper_room_workspace test_paper_room_accounts \
+          python -m unittest test_paper_room_workspace test_paper_room_accounts test_paper_room_filter_snapshot \
             test_paper_room_evaluation test_paper_room_observation_log \
             test_paper_room_team_store test_paper_room_team_watch test_paper_room_desk_evidence \
             test_paper_room_desk_store test_paper_room_desk_http \
@@ -61,6 +62,7 @@ jobs:
             test_paper_room_rates test_paper_room_treasury test_paper_room_yield_curve \
             test_paper_room_bls test_paper_room_bls_sources test_paper_room_bls_integration test_paper_room_bls_questions \
             test_paper_room_chain test_paper_room_chain_sources test_paper_room_chain_integration \
+            test_paper_room_chain_delta test_paper_room_chain_comparison \
             test_paper_room_fx test_paper_room_fx_sources test_paper_room_fx_integration \
             test_paper_room_policy_rates test_paper_room_policy_rates_sources test_paper_room_policy_rates_integration \
             test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
@@ -83,6 +85,7 @@ jobs:
           node tests/research-layout.mjs
           node tests/research-avatar.mjs
           node tests/research-library.mjs
+          node tests/research-startup.mjs
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py
       - name: WebKit mobile viewport and touch input

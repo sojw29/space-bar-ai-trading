@@ -174,11 +174,19 @@ def route(question, *, provider: TopicClassifier | None = None):
     # Public taker volume cannot establish the user's private order status.
     if personal_fill(text):
         return dict(view="PAPER")
+    # A venue or a second coin in a BTC block comparison is unsupported.
+    # Let WHALE enforce the full question grammar instead of quoting an
+    # unrelated OKX close or HUNTER return. Keep trade exclusions separate.
+    recipient = name or _topic(text, _TEAM)
+    if (recipient in (None, "WHALE") and ("BTC" in text or "비트코인" in text)
+            and "블록" in text.replace("블록거래제외", "")
+            and any(k in text for k in ("비교", "차이", "변화", "증감", "검산", "재계산", "다시계산"))):
+        return _brief("WHALE", _topic(text, _TASKS) or "ASK")
     earlier = "MEMORY" if meeting_query(text) or seven_query(text) else None
     series = source_question(q)
     # Resolve WHALE's volume share before the general sample-size topic.
     topic = series[0] if series else "WHALE" if whale_share_question(q) else _topic(text, _TOPICS)
-    agent = name or _topic(text, _TEAM) or peer or earlier or topic
+    agent = recipient or peer or earlier or topic
     if agent:
         return _brief(agent, _topic(text, _TASKS) or "ASK")
     if period_scope(text):

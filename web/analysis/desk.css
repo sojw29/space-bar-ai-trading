@@ -148,6 +148,9 @@
 #memory-prompts input{flex-basis:max(82px,calc(25% - 6px))}
 @media(max-width:480px){#memory-prompts input{flex-basis:calc(50% - 4px)}}
 #team-ask #whale-prompts input{flex:1 1 202px;min-height:44px}
+#team-ask #whale-block-prompts{margin-top:6px}
+#team-ask #whale-block-prompts input{min-height:44px;white-space:normal;word-break:keep-all;max-width:100%}
+@media(max-width:359px){#team-ask #whale-block-prompts input{font-size:12px}}
 #team-ask #flow-prompts input{flex:1 1 108px;min-height:44px;min-width:0}
 #team-ask #flow-prompts input:first-child{flex-basis:135px}
 @media(max-width:480px){

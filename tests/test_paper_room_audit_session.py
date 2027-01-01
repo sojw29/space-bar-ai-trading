@@ -305,6 +305,142 @@ class AuditSessionTests(unittest.TestCase):
                                               request_id="f"*32, kind=kind, data=data)
             self.assertEqual(self.events(), events)
 
+    def test_byte_only_overflow_stop_seals_once_and_replays_after_restart(self):
+        self.submit()
+        self.submit()
+        self.at(62)
+        # The two-byte latch uses one byte of emergency space. The event
+        # count and the paper protection reserve still have ample room.
+        size = self.receipt_limit(self.events(), {})
+        with patch.object(journal, "MAX_TOTAL_BYTES", size-1):
+            self.assertNotIn("prefix", self.prefix_check())
+            stopped = self.send("risk_stop")
+            before = self.events()
+            self.assertLess(len(before)+1, journal.MAX_EVENTS)
+            offer = self.prefix_check()["prefix"]
+            self.assertEqual((offer["final"], offer["count"]), (True, 2))
+            _, can_save = self.store.journal.read_for_audit_check(self.cookie, self.owner)
+            batch = audit.prepare(before, self.data, int(self.now*1000))
+            self.assertTrue(can_save(dict(batch, prefix=offer)))
+            self.assertFalse(can_save(batch))
+            forged = audit._prefix_offer("another head", batch, final=True)
+            self.assertFalse(can_save(dict(batch, prefix=forged)))
+            self.assertFalse(can_save(dict(batch, prefix=dict(offer, count=1))))
+            self.assert_final_preflight_rejected(trim=True)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.send("audit")
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.send("audit", prefix=dict(offer, final=1))
+            for invalid in (dict(offer, count=1), dict(token=offer["token"], count=1)):
+                with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                    self.send("audit", prefix=invalid)
+            self.assertEqual(self.events(), before)
+            request = dict(self.command("audit"), prefix=offer)
+            saved = self.send("audit", prefix=offer)
+            self.assertIs(saved["audit_sealed"], True)
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (2, 0))
+            for key in ("risk", "paper", "events"):
+                self.assertEqual(saved[key], stopped[key])
+            self.restart()
+            self.assertEqual(self.view(), saved)
+            self.assertEqual(self.store.handle(self.cookie, request, None), saved)
+            self.assertEqual(self.store.journal.watch(self.cookie, self.owner)["version"], self.version)
+            events = self.events()
+            self.assertEqual(events[:-1], before)
+            for kind in ("RISK_STOP", "RISK_RESUME", "PAPER_SELL", "PAPER_CANCEL", "PAPER_SYNC", "AUDIT"):
+                with self.subTest(kind=kind), self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                    self.store.journal.append(self.cookie, self.owner, expected=self.version,
+                                              request_id="f"*32, kind=kind, data={})
+            self.assertEqual(self.events(), events)
+            # A syntactically valid protective row with a matching head and
+            # digest after the seal must fail even on a lightweight poll.
+            last = events[-1]
+            with self.accounts._writer() as (db, _):
+                self.store.journal._insert(db, self.owner, self.version+1, last["digest"], "e"*32,
+                                           "PAPER_SYNC", last["created_ms"], "{}", self.receipt_limit(events, {}))
+            for read in (self.events, lambda: self.store.journal.watch(self.cookie, self.owner)):
+                with self.assertRaisesRegex(sqlite3.DatabaseError, "^TEAM_HISTORY_INVALID$"):
+                    read()
+
+    def test_final_receipt_cannot_create_its_own_byte_overflow(self):
+        self.submit()
+        self.at(62)
+        self.send("risk_stop")
+        events = self.events()
+        stamp = int(self.now*1000)
+        receipt = audit.prepare(events, self.data, stamp)
+        receipt["prefix"] = audit._prefix_offer(events[-1]["digest"], receipt, final=True)
+        checked = audit.CheckedAudit(events, receipt, stamp)
+        # Even a correctly confirmed and preflighted final assessment may
+        # not use the extra slot if the stop fits exactly in normal space.
+        used = sum(journal._encode(e["data"])[1] for e in events)
+        with patch.object(journal, "MAX_TOTAL_BYTES", used):
+            self.assertNotIn("prefix", self.prefix_check())
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.store.journal.append(self.cookie, self.owner, expected=self.version,
+                                          request_id="f"*32, kind="AUDIT", data=receipt, check=checked)
+            self.assertEqual(self.events(), events)
+            raw, size = journal._encode(receipt)
+            with self.accounts._writer() as (db, _):
+                self.store.journal._insert(db, self.owner, self.version+1, events[-1]["digest"], "f"*32,
+                                           "AUDIT", stamp, raw, used+size)
+            for read in (self.events, lambda: self.store.journal.watch(self.cookie, self.owner)):
+                with self.assertRaisesRegex(sqlite3.DatabaseError, "^TEAM_HISTORY_INVALID$"):
+                    read()
+
+    def test_ordinary_audit_at_exact_byte_limit_does_not_seal_the_book(self):
+        self.submit()
+        self.at(62)
+        before = self.events()
+        batch = audit.prepare(before, self.data, int(self.now*1000))
+        with patch.object(journal, "MAX_TOTAL_BYTES", self.receipt_limit(before, batch)):
+            self.assertNotIn("audit_sealed", self.send("audit"))
+            self.assertTrue(self.send("risk_stop")["risk"]["halted"])
+            self.assertEqual(self.store.journal.watch(self.cookie, self.owner)["version"], self.version)
+            self.assertNotIn("prefix", self.prefix_check())
+
+    def test_byte_only_overflow_during_settlement_then_stop_and_final_audit(self):
+        self.submit()
+        self.send("paper_buy", submission=2, mode="MARKET")
+        self.at(57)
+        self.send("paper_sync")
+        self.send("paper_sell")
+        used = sum(journal._encode(e["data"])[1] for e in self.events())
+        with patch.object(journal, "MAX_TOTAL_BYTES", used):
+            self.at(59)
+            closed = self.send("paper_sync")
+            self.assertEqual(closed["paper"]["quantity"], 0)
+            self.assertIsNone(closed["paper"]["pending"])
+            self.at(62)
+            self.assertNotIn("prefix", self.prefix_check())
+            stopped = self.send("risk_stop")
+            offer = self.prefix_check()["prefix"]
+            self.assertIs(offer["final"], True)
+            saved = self.send("audit", prefix=offer)
+            self.assertEqual(saved["paper"], stopped["paper"])
+            self.assertEqual(saved["risk"], stopped["risk"])
+            self.assertEqual(saved["audit"]["scored"], 1)
+            self.assertIs(saved["audit_sealed"], True)
+            self.assertEqual(self.store.journal.watch(self.cookie, self.owner)["version"], self.version)
+
+    def test_byte_overflow_preserves_protective_exit_and_requires_a_flat_book(self):
+        self.submit()
+        self.send("paper_buy", submission=2, mode="MARKET")
+        self.at(57)
+        self.send("paper_sync")
+        used = sum(journal._encode(e["data"])[1] for e in self.events())
+        with patch.object(journal, "MAX_TOTAL_BYTES", used):
+            stopped = self.send("risk_stop")
+            self.assertGreater(stopped["paper"]["quantity"], 0)
+            self.at(62)
+            self.assertNotIn("prefix", self.prefix_check())
+            self.assert_final_preflight_rejected()
+            self.send("paper_sync")
+            self.send("paper_sell")
+            self.at(64)
+            self.assertEqual(self.send("paper_sync")["paper"]["quantity"], 0)
+            self.assertNotIn("prefix", self.prefix_check())  # Last record is no longer the stop.
+
     def test_final_offer_binds_owner_head_complete_batch_prices_and_close(self):
         other, cookie = self.accounts.handle(dict(action="create"), "", None)
         with patch.object(journal, "MAX_EVENTS", 4):

@@ -49,7 +49,7 @@ def _sample(event, prefix):
     return row, page
 
 
-def _pair(data, history):
+def _pair(data, history, *, sample=_sample):
     from agents.analysis_peer_frame import _unchanged
 
     seq = history.round_seq
@@ -73,8 +73,8 @@ def _pair(data, history):
             prior = event
     if prior is None:
         return None
-    current = _sample(selected, prefix)
-    earlier = _sample(prior, prefix)
+    current = sample(selected, prefix)
+    earlier = sample(prior, prefix)
     if not current or not earlier:
         return None
     if not _unchanged(data["frame"]["inputs"], prior["data"]["frame"]["inputs"]):

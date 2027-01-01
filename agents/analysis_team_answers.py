@@ -1230,8 +1230,13 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                         answer=_bounded(parts, row["opinion_id"]))
     if task in ("ASK", "VERIFY") and name == "WHALE" and row["status"] != "ERROR":
+        from agents.analysis_chain_comparison import compare
         from agents.analysis_chain_evidence import explain
-        message = explain(row, text)
+        message = compare(data, history, text)
+        if message and task == "VERIFY":
+            parts.append("검산 대상은 선택한 회차의 WHALE 원본 의견입니다.")
+        if not message:
+            message = explain(row, text)
         if message:
             parts.extend(_question_scope(agent, text))
             parts.append(message)

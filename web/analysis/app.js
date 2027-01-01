@@ -2956,7 +2956,7 @@ function interrupt(offline) {
   health()
 }
 
-let ballotVersion
+let ballotVersion, firstAnalysisRead=true
 // A missing historical simulation cannot invalidate independently verified
 // market data. Only cache results after checking their content and cost pair.
 async function loadTrials(next,signal,started) {
@@ -3021,7 +3021,9 @@ async function refresh() {
   const wall=Date.now()
   const deadline=setTimeout(()=>controller.abort(),10000)
   const started=performance.now()
-  let issue='', responseAt
+  let issue='', responseAt, retryStartup=false
+  let waitingAtStartup=firstAnalysisRead && !data
+  firstAnalysisRead=false
   try {
     const previous=data?.observations?.bybit
     const sent=!lost && !checking && previous?.chart_ballots && ballotVersion
@@ -3031,6 +3033,7 @@ async function refresh() {
     responseAt=performance.now()
     if (!response.ok) throw Error()
     const next=await response.json()
+    waitingAtStartup=false
     if (request!==controller) return
     // A rejected chart leaves the last verified CSV in place. Do not keep
     // showing its optional study or issue a partial report under its digest.
@@ -3091,20 +3094,27 @@ async function refresh() {
       }))
         .catch(()=>{accountModule=null})
     }
-    if (changed) render()
+    // A first render can fail before it reveals the pages. Even an
+    // identical verified snapshot must finish that interrupted render.
+    if (changed || $('pages').hidden) render()
     else {
       health()
       // Preserve an open analyst, question or chart while retrying the CSV.
       if (trialChange && (page==='home' || page==='test')) backtest()
       if (trialChange && page==='report' && !frozen) showReport()
     }
-  } catch {
+  } catch (error) {
     if (request!==controller) return
+    // Retry only the first analysis transport deadline. An HTTP refusal,
+    // rejected chart, trial timeout or later poll keeps its usual backoff.
+    retryStartup=waitingAtStartup && controller.signal.aborted && error?.name==='AbortError' &&
+      !document.hidden && navigator.onLine!==false
     chartFault=issue
     checking=false
     lost=true
     health()
-    $('loading').textContent=issue?'분석 오류 · '+issue+' 새로고침으로 다시 확인하세요.':
+    $('loading').textContent=retryStartup?'첫 응답이 늦어 잠시 후 한 번 더 확인합니다.':
+      issue?'분석 오류 · '+issue+' 새로고침으로 다시 확인하세요.':
       '서버 연결 실패 · 비공개 프리뷰와 네트워크를 확인한 뒤 새로고침하세요.'
   } finally {
     clearTimeout(deadline)
@@ -3112,7 +3122,8 @@ async function refresh() {
     request=null
     $('refresh').disabled=false
     const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
-    let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
+    let delay=lost ? (retryStartup?2500:30000) : data.pending.length ? 2500 :
+      remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
       if (data.peer_coverage?.collecting || data.source_coverage?.collecting) delay=Math.min(delay,2500)
       const retry=data.refresh_retry_ms

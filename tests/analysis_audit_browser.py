@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 from agents import analysis_audit, analysis_committee_archive, analysis_trade_review
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
-from agents import analysis_desk_store
+from agents import analysis_desk_store, analysis_team_store
 from agents.analysis_desk_store import DeskStore
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import completed_bars
@@ -1474,7 +1474,12 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             print("WebKit 320" if mobile else "Chromium desktop",
                   "queued preview: separate missing and expiring windows, queue intact and warnings cleared OK", flush=True)
 
-        def check_final_audit():
+        def check_final_limits():
+            check_final_audit(by_bytes=False)
+            if mobile:
+                check_final_audit(by_bytes=True)
+
+        def check_final_audit(*, by_bytes):
             # One complete research/review pair fills the ordinary journal.
             # Only the explicit emergency stop can open a final audit offer.
             current, rows, events, session, account = research_windows(((188, 1),))
@@ -1496,7 +1501,15 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                     expect(q("#preview-save")).to_have_count(0)
                     assert len(audits) == before
 
-            with patch("agents.analysis_team_store.MAX_EVENTS", len(events)):
+            # Leave one byte free before storing the two-byte stop payload.
+            # The byte case must never reach the usual event limit.
+            def journal_bytes(records):
+                return sum(analysis_team_store._encode(row["data"])[1] for row in records)
+
+            limit = journal_bytes(events) + 1
+            boundary = (patch.object(analysis_team_store, "MAX_TOTAL_BYTES", limit) if by_bytes
+                        else patch.object(analysis_team_store, "MAX_EVENTS", len(events)))
+            with boundary:
                 reject_offer(2)  # The journal has not been stopped yet.
                 stopped = command("risk_stop", "#risk-stop")
                 assert stopped["risk"]["halted"] and stopped["version"] == 4
@@ -1504,6 +1517,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 assert read_history(stopped, history_button) == rows
                 frozen = journal.read(session, account["id"])
                 assert frozen[-1]["kind"] == "RISK_STOP"
+                if by_bytes:
+                    assert len(frozen)+1 < analysis_team_store.MAX_EVENTS and journal_bytes(frozen) == limit+1
                 offer = inspect_prices(stopped, ["DIRECT"]*2, blocked=True, prefix_count=2, final=True)
                 for phrase in ("SHIELD 긴급 정지는 유지", "모의 주문을 만들지 않습니다", "저장 공간은 별도"):
                     expect(unsaved).to_contain_text(phrase)
@@ -1534,6 +1549,9 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 assert read_history(saved, history_button) == saved["audit"]
                 assert len(audits) == before+1 and journal.read(session, account["id"]) == updated
                 assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            if by_bytes:
+                print("WebKit 320 one-byte stop overflow, both scores sealed and read-only reload OK", flush=True)
+                return
             print("WebKit 320" if mobile else "Chromium desktop",
                   "two final assessments, untrusted offers rejected, stop and read-only reload OK", flush=True)
 
@@ -1983,7 +2001,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             page.on("request", monitor)
             page.goto(base + "/dashboard")
             if final_only:
-                check_final_audit()
+                check_final_limits()
                 assert not errors, errors
                 return
             if submission_only:
@@ -2309,7 +2327,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             check_paper_prices()
             check_submission_prices(committee_bytes)
             check_submission_questions()
-            check_final_audit()
+            check_final_limits()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",

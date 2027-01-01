@@ -896,6 +896,8 @@ def exercise(browser, mobile, folder):
             # With no current feed, only the sealed round's quantity and
             # matching volume may be used. Switching recipients preserves drafts.
             prompt = q("#whale-prompts")
+            block_prompt = q("#whale-block-prompts input")
+            block_question = "직전 5분봉과 이번 5분봉의 BTC 블록을 비교해줘"
             q("#team-question").fill("작성 중인 질문")
             q("#team-agent").select_option("WHALE")
             expect(prompt).to_be_hidden()
@@ -904,6 +906,7 @@ def exercise(browser, mobile, folder):
             expect(prompt).to_be_visible()
             expect(q("#chart-prompts")).to_be_hidden()
             expect(prompt.locator("input")).to_have_count(3)
+            expect(block_prompt).to_be_hidden()
             assert prompt.locator("input").evaluate_all("xs=>xs.every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1)")
             prompt.locator("input").first.tap()
             expect(prompt).to_be_hidden()
@@ -1277,6 +1280,8 @@ def exercise(browser, mobile, folder):
             chain_card = whale.locator(".source-onchain")
             expect(q("#team-sources [data-feed=onchain]")).to_contain_text("수신 완료")
             expect(chain_card).to_have_count(0)
+            q("#team-agent").select_option("WHALE")
+            expect(block_prompt).to_be_hidden()
             meeting = command("#desk-research", "research")
             proof = evidence(meeting)
             row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
@@ -1358,7 +1363,27 @@ def exercise(browser, mobile, folder):
             block_answer = command("#team-ask button", "consult")["team"]["questions"][-1]
             assert fact in block_answer["answer"] and block_answer["reference"] == block_row["opinion_id"]
             expect(q("#team-questions")).to_contain_text(fact)
+            # A valid current receipt makes comparison available, even if
+            # the server has no corresponding sample at the previous close.
+            expect(block_prompt).to_be_visible()
+            expect(block_prompt).to_have_value(block_question)
+            assert block_prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            expect(q("#team-count")).to_have_text("1/12")
+            block_prompt.tap()
+            expect(q("#team-question")).to_have_value(block_question)
+            expect(block_prompt).to_be_hidden()
+            expect(q("#team-count")).to_have_text("1/12")
+            held = command("#team-ask button", "consult")
+            held_block = held["team"]["questions"][-1]
+            held_reason = "직전 5분봉과 이번 5분봉의 BTC 블록 비교를 보류합니다."
+            assert held_block["reference"] == block_row["opinion_id"] and held_reason in held_block["answer"]
+            assert held_block["question"] == block_question and "새로 관측한 블록" not in held_block["answer"]
+            assert held["team"]["opinions"] == meeting["team"]["opinions"] and held["team"]["review"] == reviewed["team"]["review"]
+            assert held["team"]["questions"][0] == block_answer and held["paper"] == previous["paper"]
+            expect(q("#team-questions .desk-speech").last).to_contain_text(held_reason)
+            expect(q("#team-count")).to_have_text("2/12")
             q("#team-agent").select_option("NOVA")
+            expect(block_prompt).to_be_hidden()
             prompts = q("#nova-prompts")
             for label, snippet in (("미국 CPI", "전월 대비 -0.1%"), ("비농업 고용·실업률", "실업률 4.0%"),
                                    ("다음 BLS 발표 일정", "다음 발표 예정 2025-01-08")):
@@ -1407,6 +1432,12 @@ def exercise(browser, mobile, folder):
             assert exported["fx"] == fx and exported["ecb_policy"] == policy
             expect(q("#team-questions")).to_contain_text("1328.3514 KRW")
             expect(q("#team-questions")).to_contain_text("예금 +25bp")
+            expect(q("#team-count")).to_have_text("9/12")
+            expect(q("#team-questions .desk-speech").nth(1)).to_contain_text(held_reason)
+            expect(q("#team-questions .desk-speech").nth(1)).to_contain_text(block_question)
+            q("#team-agent").select_option("WHALE")
+            expect(block_prompt).to_be_visible()
+            expect(q("#team-question")).to_have_value("")
 
             expect(q("#team-questions")).to_contain_text(fact)
             exported = export_metrics("WHALE")
@@ -1453,6 +1484,8 @@ def exercise(browser, mobile, folder):
                 expect(policy_prompts).to_be_hidden()
                 assert not nova_sources.keys() & export_metrics("NOVA").keys()
                 expect(chain_card).to_have_count(0)
+                q("#team-agent").select_option("WHALE")
+                expect(block_prompt).to_be_hidden()
                 assert export_metrics("WHALE") == {"prints": block_row["metrics"]["prints"]}
                 for damage, rejected in (("swap", {"ecb_policy", "fx"}), ("remove_policy", {"ecb_policy"}),
                                          ("replace_policy", {"ecb_policy"}), ("replace_fx", {"fx"})):
@@ -1512,11 +1545,14 @@ def exercise(browser, mobile, folder):
                     q("#team-agent").select_option("NOVA")
                     assert fx_prompts.is_visible() == (broken != "fx")
                     assert policy_prompts.is_visible() == (broken != "ecb_policy")
+                    q("#team-agent").select_option("WHALE")
+                    assert block_prompt.is_visible() == (broken != "onchain")
             assert not errors, errors
             print("NOVA ECB policy rates, effective dates, basis points, DEVIL, two questions, reload and export OK")
             print("NOVA ECB USD/KRW fixings, DEVIL, two questions, reload, export and isolated damage OK")
             print("WHALE missing or mismatched block receipt isolated from prints and two US releases OK")
             print("NOVA BLS CPI and jobs, schedule, saved answers, DEVIL, reload, export and tamper guards OK")
+            print("WHALE adjacent BTC block draft, missing previous receipt, held answer, count and reload OK")
             print("WHALE BTC block totals, preserved prints, DEVIL, prompt, reload, export and mismatch OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")

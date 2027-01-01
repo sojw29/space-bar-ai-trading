@@ -123,16 +123,24 @@ def _fits(seq, total, kind, raw, previous_kind=None):
     return seq <= MAX_EVENTS + reserve and total <= MAX_TOTAL_BYTES + 2 * reserve
 
 
-def _terminal_slot(events, total, data):
-    """The prior stop must already have used its reserve. Never borrow a protective slot."""
-    return (MAX_EVENTS < len(events) <= MAX_EVENTS + 17
+def _over_limit(seq, total):
+    return seq > MAX_EVENTS or total > MAX_TOTAL_BYTES
+
+
+def _terminal_slot(events, used, data):
+    """Only the *prior* stopped head can qualify, never the size of the new AUDIT."""
+    # _encode has independently bounded the final receipt to one event.
+    # The preceding stop may also follow settlement in the protective reserve.
+    return (0 < len(events) <= MAX_EVENTS + 17 and used <= MAX_TOTAL_BYTES + MAX_EVENT_BYTES + 2
+            and _over_limit(len(events), used)
             and events[-1]["kind"] == "RISK_STOP" and events[-1]["data"] == {}
-            and total <= MAX_TOTAL_BYTES + 2 * MAX_EVENT_BYTES + 2
-            and audit.valid_prefix(data.get("prefix")) and audit.final_receipt(data))
+            and audit.valid_prefix(data.get("prefix")) and audit.final_receipt(data)
+            and type(data.get("records")) is list and type(data.get("close_ms")) is int
+            and data["prefix"] == audit._prefix_offer(events[-1]["digest"], data, final=True))
 
 
 def _sealed(events):
-    return len(events) > MAX_EVENTS and events[-1]["kind"] == "AUDIT"
+    return bool(events and events[-1]["kind"] == "AUDIT" and audit.final_receipt(events[-1]["data"]))
 
 
 class TeamStore:
@@ -191,10 +199,10 @@ class TeamStore:
                 canonical, size = _payload(request_id, kind, data)
             except (ValueError, OverflowError, RecursionError):
                 raise _invalid() from None
-            total += size
             terminal = kind == "AUDIT" and audit.final_receipt(data)
             allowed = (_terminal_slot(events, total, data) if terminal else
-                       _fits(seq, total, kind, raw, events[-1]["kind"] if events else None))
+                       _fits(seq, total + size, kind, raw, events[-1]["kind"] if events else None))
+            total += size
             if (canonical != raw or not allowed or _sealed(events)
                     or digest != _digest(previous, seq, request_id, kind, stamp, raw)):
                 raise _invalid()
@@ -233,7 +241,7 @@ class TeamStore:
             except OverflowError:
                 return False
             if audit.final_receipt(receipt):
-                return _terminal_slot(events, total + size, receipt) and audit.can_finalize(events, receipt)
+                return _terminal_slot(events, total, receipt) and audit.can_finalize(events, receipt)
             return _fits(seq, total + size, "AUDIT", raw)
 
         return events, can_save
@@ -268,13 +276,21 @@ class TeamStore:
                     raise _invalid()
                 previous = tail[1][1] if len(tail) == 2 else None
                 raw = None
-                if kind == "RISK_STOP" and (seq > MAX_EVENTS or size > MAX_TOTAL_BYTES):
+                overflow = _over_limit(seq, size)
+                if previous == "AUDIT" and overflow:
+                    # A stop or protective row may follow an ordinary audit
+                    # at capacity, never an audit already in the reserve.
+                    length, = db.execute("SELECT length(CAST(data AS BLOB)) FROM team_events "
+                                         "WHERE owner=? AND seq=?", (owner, seq)).fetchone()
+                    if not 2 <= length <= MAX_EVENT_BYTES or _over_limit(seq-1, size-length):
+                        raise _invalid()
+                if kind == "RISK_STOP" and overflow:
                     raw = db.execute("SELECT data FROM team_events WHERE owner=? AND seq=? AND data='{}'",
                                      (owner, seq)).fetchone()
                     if not raw:
                         raise _invalid()
                     raw = raw[0]
-                if kind == "AUDIT" and seq > MAX_EVENTS:
+                if kind == "AUDIT" and overflow:
                     # Only a version hint. The full read checks canonical JSON,
                     # the confirmation, the journal chain and every score.
                     row = db.execute("""SELECT length(CAST(last.data AS BLOB)), prior.kind
@@ -282,12 +298,12 @@ class TeamStore:
                         JOIN team_events stop ON stop.owner=last.owner AND stop.seq=last.seq-1
                         LEFT JOIN team_events prior ON prior.owner=last.owner AND prior.seq=last.seq-2
                         WHERE last.owner=? AND last.seq=? AND stop.data='{}'""", (owner, seq)).fetchone()
-                    if (previous != "RISK_STOP" or seq <= MAX_EVENTS+1 or not row
+                    if (previous != "RISK_STOP" or not row
                             or not 2 <= row[0] <= MAX_EVENT_BYTES or size-row[0] < 2*(seq-1)
+                            or not _over_limit(seq-1, size-row[0])
                             or not _fits(seq-1, size-row[0], "RISK_STOP", "{}", row[1])):
                         raise _invalid()
-                elif ((previous == "AUDIT" and seq > MAX_EVENTS+1)
-                      or not _fits(seq, size, kind, raw, previous)):
+                elif not _fits(seq, size, kind, raw, previous):
                     raise _invalid()
                 last_ms = stamp
             if int(self.accounts.clock()*1000) < last_ms:
@@ -334,7 +350,7 @@ class TeamStore:
             prior_kind = events[-1]["kind"] if events else None
             terminal = kind == "AUDIT" and audit.final_receipt(data)
             if terminal:
-                if type(check) is not audit.CheckedAudit or not _terminal_slot(events, total + size, data):
+                if type(check) is not audit.CheckedAudit or not _terminal_slot(events, total, data):
                     raise OverflowError("TEAM_CAPACITY")
             elif _sealed(events) or not _fits(expected + 1, total + size, kind, raw, prior_kind):
                 raise OverflowError("TEAM_CAPACITY")
@@ -387,6 +403,8 @@ class TeamStore:
         events, previous, total, now = self._verified(db, owner, window)
         if expected != (len(events), previous):
             raise OverflowError("TEAM_VERSION_CONFLICT")
+        if _sealed(events):
+            raise OverflowError("TEAM_CAPACITY")
         asof = batch[0][1].get("asof_ms") if audit_only else batch[0][1]["frame"]["asof_ms"]
         if (type(asof) is not int or not close_ms <= asof <= now < close_ms + INTERVAL_MS
                 or (not audit_only and any(_ms(data["asof"]) != asof for _, data in batch[:3]))):
