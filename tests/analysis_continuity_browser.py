@@ -1,11 +1,14 @@
 """Recover a long authenticated seven-seat call, then replay research questions offline."""
 import os
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from agents import analysis_desk_store
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_desk_store import DeskStore
@@ -83,32 +86,39 @@ def exercise(browser, app, server, folder, width):
 
     # A page from a different meeting must not be appended. A retry uses
     # the same cursor and never resubmits a prior question or analysis.
-    mutations = ["link", "time", "transcript"]
+    # WebKit can hand the request to an active service worker before
+    # page.route sees it. Corrupt a copy of the real server response
+    # instead, and verify the exact page delivered to the browser.
+    fetch_entries = analysis_desk_store._meeting_entries
 
-    def swap(route):
-        if route.request.post_data_json["action"] != "meeting_entries":
-            return route.continue_()
-        res = route.fetch()
-        body = res.json()
-        item = body["meeting_entries"]["items"][0]
-        mutation = mutations.pop()
+    def damaged_page(*args):
+        entries = deepcopy(fetch_entries(*args))
+        item = entries["items"][0]
         if mutation == "link":
             item["data"]["meeting_id"] = "f"*32
         elif mutation == "transcript":
-            recalculation = next(e for e in body["meeting_entries"]["items"] if e["kind"] == "RUN")
+            recalculation = next(e for e in entries["items"] if e["kind"] == "RUN")
             recalculation["data"]["discussion"].pop()
         else:
             item["created_ms"] = state["events"][0]["created_ms"] + 1
-        route.fulfill(response=res, json=body)
+        return entries
 
-    page.route("**/api/desk", swap)
     q("[aria-controls=desk-earlier]").tap()
-    for _ in range(3):
-        request("#desk-earlier", "meeting_entries")
+    for mutation in ("transcript", "time", "link"):
+        with patch.object(analysis_desk_store, "_meeting_entries", wraps=damaged_page) as fetch:
+            delivered = request("#desk-earlier", "meeting_entries")["meeting_entries"]
+            fetch.assert_called_once()
+        first = delivered["items"][0]
+        if mutation == "transcript":
+            run = next(e for e in delivered["items"] if e["kind"] == "RUN")
+            assert len(run["data"]["discussion"]) == 12
+        elif mutation == "time":
+            assert first["created_ms"] > state["events"][0]["created_ms"]
+        else:
+            assert first["data"]["meeting_id"] != opening["request_id"]
         expect(q("#desk-content [role=status]")).to_contain_text("다시 시도")
         expect(q("#desk-older-entries details")).to_have_count(0)
-    assert not mutations
-    page.unroute("**/api/desk", swap)
+    print("Rejected all three damaged meeting pages delivered over HTTP", width, flush=True)
     result = request("#desk-earlier", "meeting_entries")
     assert result["version"] == state["version"] and result["meeting_entries"]["remaining"] == 2
     expect(q("#desk-earlier")).to_contain_text("2건")
