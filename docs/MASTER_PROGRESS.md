@@ -859,3 +859,13 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - [개인 기록 한도](PAPER_TRADING.md#display-and-final)에 도달해 긴급 정지 후 24건과 1건을 따로 읽을 수만 있던 문제를 재현했다. [위험 검증](RISK_MANAGEMENT.md#display-and-final)을 거쳐 한 번에 검토하고 확정할 수 있다. [회의 기록](MEETING_ENGINE.md#display-and-final)과 [판단 근거](DECISION_ENGINE.md#display-and-final)를 유지한다.
 - 서버 회귀 234건, [과거 자료 재생](PERFORMANCE_REPORT.md#display-and-final), [모바일 모사](MOBILE_QA.md#display-and-final)와 Node 열람기 검사를 수행했다. [전체 목표](RELEASE_CHECKLIST.md#display-and-final)는 16/20이다. 직전 코드와 이번 커밋의 전체 CI는 PR에서 구분한다.
 - 다음 검증은 미지원 전문 원자료, 장기 회의와 모의 체결별 귀속, 사전 등록 독립 구간과 실물 기기다. 추가 결제 비용은 0원이다. 외부 배포나 main 병합은 없다.
+
+<a id="original-and-sales"></a>
+## 2027-01-02 KST · 단계 5, 9, 11, 13 · 평가 전 회의 복구와 부분 매도 귀속
+
+`work/research-organization` · 구현 `ee0b1ab` · [전체 현황](MASTER_PROGRESS.md#original-and-sales)
+
+- 누적 초안 [#1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 직전 기준은 `d6f6138`이다. 시작 시 비공개 서버의 경로와 응답 14개를 해당 버전과 대조했다. 기존 7명과 전문 역할 15명, 모의 전용 설정, 계정 원장을 유지했다.
+- 16번 소집하고 각각 최종 제출하면 첫 회의가 최근 이벤트 30건에서 밀려났다. 원장에는 [7명의 계산과 발언 13개](MEETING_ENGINE.md#original-and-sales)가 남았지만 가격 평가 저장 전에는 전문을 다시 열 수 없었다. 전체 감사의 원본 조회와 사후 채점을 분리했다.
+- [당시 보관함 질문](AGENT_CAPABILITIES.md#original-and-sales)과 [주간·월간 부분 매도](PAPER_TRADING.md#original-and-sales)를 연결했다. 보관함은 지정한 연구 시점 이전만 조회한다.
+- 서버 회귀 243건, [모바일 모사](MOBILE_QA.md#original-and-sales), 시차·원장 [검산](PERFORMANCE_REPORT.md#original-and-sales)을 진행했다. [전체 16/20](RELEASE_CHECKLIST.md#original-and-sales)을 유지한다. 다음 검증 대상은 장기 표본과 미지원 자료다. 신규 비용과 외부 배포는 없다.
