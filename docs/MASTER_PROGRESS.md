@@ -669,3 +669,9 @@ PHASE 9·10·11·13. `work/research-organization`의 [Draft PR #1082](https://gi
 
 - `770f6e6`에서 서버가 실제로 시작한 예약 분석과 검산에 실행 출처를 연결했다. 연구실의 업무 표시와 3D 모니터에서 확인할 수 있다. 이전 회의의 마감 시각을 별도로 유지한다.
 - [모바일 회귀](MOBILE_QA.md), [회의 표시](MEETING_ENGINE.md), [공개 관찰](PERFORMANCE_REPORT.md), [남은 조건](RELEASE_CHECKLIST.md)을 갱신했다. 업무 표시 변경에 추가 비용은 없다. 다음 검토 대상은 저장 한도에 도달한 감사 기록과 전문 자료의 공백이다.
+
+### 2027-01-01 KST · 회의 상세와 후속 질문, 미저장 항목 구분
+
+- 790f971의 개인 프리뷰 파일 14개를 대조했다. 15시 40분 Bybit BTCUSDT 확정봉 200개와 기존 7명의 계산 30개가 일치했다. 뉴스 12건이 수신됐다. 국채는 HTTP 404, 최근 체결은 해당 봉 표본 없음, 별도 예측 모델은 만료였다. 15시 50분 봉을 받았을 때 모델은 검증을 통과했으며 원장에 사용하지 않았다.
+- 362ffbe에서 [FLOW의 실제 관측 간격](AGENT_CAPABILITIES.md), [재생 중 누른 버튼의 대상과 감사 저장 범위](MEETING_ENGINE.md)를 수정했다. [모바일 검사](MOBILE_QA.md), [사후 평가](PERFORMANCE_REPORT.md), [남은 출시 조건](RELEASE_CHECKLIST.md)을 구분해 기록했다.
+- 관련 오프라인 검사 111건이 통과했다. 기존 누적 브랜치 work/research-organization과 Draft #1082를 유지한다. 신규 API 비용은 없다. 다음 확인 대상은 완전히 가득 찬 기록의 읽기 전용 평가 보존과 장기 감사다. 사용자 보관 기록의 삭제나 자동 승격은 하지 않는다.
