@@ -434,6 +434,28 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   roomView.dispose();
   assert.equal(frames.size,0);
   console.log("CPU frame loop: hidden selections, pending zoom, animation clock and post-render touch OK");
+
+  // Before the first publication the desk-only monitor has no recorded
+  // speaker or chart. Keep the origin across a scheduler's two phases and
+  // drop it on an otherwise identical manual watch.
+  const live=createResearchOffice({append(node){node.isConnected=true;},clientWidth:600,clientHeight:500},
+    {workOnly:true,onError:()=>assert.fail("live monitor")});
+  intersection(true);
+  for (const [action,title] of [["research","첫 분석"],["review","의견 검산"]]) {
+    const info={action,source:"BYBIT",close_ms:1800000000000,roles:Object.fromEntries(
+      roster.map(name=>[name,name==="CHART"?"RUNNING":"WAITING"]))};
+    for (const scheduled of action==="research"?[false,true]:[true,false]) {
+      const state=workState(scheduled?{...info,scheduled:true}:info);
+      live.update(state);
+      draw();
+      assert.equal(submitted.at(-1)[0],"저장 전 · "+title+(scheduled?" · 예약 실행":""));
+      assert.equal(submitted.at(-1)[1],action==="research"?"분석 중 1명":"검산 중 1명");
+      assert.equal(assignmentSummary(state,null).calculation.includes("예약 실행"),scheduled);
+    }
+  }
+  live.dispose();
+  assert.equal(frames.size,0);
+  console.log("CPU live monitor: scheduled first round, review and manual return OK");
 }
 
 // At the turn into the meeting chairs a reply dot can project over a

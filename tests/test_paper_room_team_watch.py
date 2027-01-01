@@ -115,6 +115,15 @@ class TeamWatchTests(TestCase):
             self.accounts.handle(dict(action=action, account=self.owner), self.cookie, None)
             self.request(403)
 
+    def test_scheduled_origin_cannot_be_claimed_by_watch_or_work_requests(self):
+        self.request(400, body=dict(self.body, scheduled=True))
+        for action in ("research", "review", "revise"):
+            body = dict(action=action, owner=self.owner, expected=0, request_id="a"*32,
+                        source="BYBIT", close_ms=1700000100000, agent="ALL", scheduled=True)
+            self.request(400, body=body)
+        self.assertNotIn("activity", self.request(200))
+        self.assertEqual(self.store.read(self.cookie, self.owner), [])
+
     def test_expiry_at_read_completion_and_account_ttl(self):
         start = self.now
         end = int(start) + SESSION_TTL
@@ -220,12 +229,16 @@ class TeamWatchTests(TestCase):
             scheduled = pool.submit(worker.tick)
             try:
                 self.assertTrue(entered.wait(5))
-                for result, skipped in ((self.request(200), "NOVA"),
-                                        (self.request(200, body=watch, cookie=cookie), "WHALE")):
+                for who, result, skipped in ((self.owner, self.request(200), "NOVA"),
+                                             (owner, self.request(200, body=watch, cookie=cookie), "WHALE")):
                     self.assertEqual(result["version"], 1)
                     roles = result["activity"]["roles"]
-                    self.assertEqual(result["activity"], dict(action="review", source="BYBIT",
-                                                              close_ms=close, roles=roles))
+                    expected = dict(action="review", source="BYBIT", close_ms=close, roles=roles)
+                    self.assertEqual(worker.desk.activity.snapshot(who, 1), expected)
+                    if who == owner:
+                        self.assertIs(result["activity"]["scheduled"], True)
+                        expected["scheduled"] = True
+                    self.assertEqual(result["activity"], expected)
                     self.assertEqual(set(roles), set(ROLES))
                     self.assertEqual(roles[skipped], "EXCLUDED")
                     self.assertCountEqual(roles.values(), ["EXCLUDED"]+["RUNNING"]*4+["WAITING"]*10)
@@ -677,6 +690,16 @@ class WorkStatusTests(TestCase):
 
     def snapshot(self):
         return self.activity.snapshot("owner", 2)
+
+    def test_scheduled_tracking_requires_a_live_research_batch(self):
+        # The scheduler starts research only. Its review is a transition of
+        # the same unpublished job, not a second scheduling request.
+        for action, source, scheduled in (("research", "CSV", True), ("revise", "BYBIT", True),
+                                          ("review", "BYBIT", True), ("research", "BYBIT", 1)):
+            with self.subTest(action=action, source=source, scheduled=scheduled):
+                with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                    self.activity.track("owner", dict(self.body, action=action, source=source), scheduled=scheduled)
+        self.assertIsNone(self.snapshot())
 
     def test_actual_worker_states_are_isolated_and_never_copy_the_request(self):
         frozen = frame(self.market)

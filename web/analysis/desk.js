@@ -1,6 +1,6 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,speechText,workState} from './research-floor.js'
+import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,speechText,workState,workText} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   paperStatuses,paperSides,tradeReasons,orderFields,historyFields,cancelReasons,
   activeOrder,totalOf,near,validOrderHistory,encodePaperLibrary,
@@ -4260,9 +4260,10 @@ export function createDesk({time,decision,refresh}) {
       item.dataset.state=code
       item.lastElementChild.textContent=label
     }
-    const title=state.reviewing || state.verifying?state.title:actions[info.action.toUpperCase()]
+    const title=state.reviewing || state.verifying?state.title:
+      actions[info.action.toUpperCase()]+(state.scheduled?' · 예약 실행':'')
     const close=state.verifying?state.close:stamp(info.close_ms)
-    $('work-title').textContent=title+' · '+info.source+' BTC/USDT · '+close+' 마감'
+    workText($('work-title'),title+' · '+info.source+' BTC/USDT · '+close+' 마감')
     $('work-note').textContent=state.reviewing || state.verifying?state.note:'서버에서 확인한 계산 상태입니다. 의견과 근거는 저장 후 공개됩니다.'
     // Keep each count next to its label on narrow screens.
     const counts=state.counts.split(' · ').map(item=>item.replaceAll(' ','\u00a0')).join(' · ')

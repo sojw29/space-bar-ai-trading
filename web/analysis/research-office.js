@@ -245,12 +245,12 @@ function monitor(scene,workOnly) {
     ctx.fillText(label,384,y,745)
   }
   ctx.textAlign='center'
-  if (workOnly) return ({workers,reviewing})=>{
+  if (workOnly) return ({workers,reviewing,scheduled})=>{
     const codes=Object.values(workers)
     const count=state=>codes.filter(code=>code===state).length
     ctx.fillStyle='#091827'
     ctx.fillRect(0,0,image.width,image.height)
-    text(reviewing?'저장 전 · 의견 검산':'저장 전 · 첫 분석','#ffe394',60,reviewing?68:84)
+    text('저장 전 · '+(reviewing?'의견 검산':'첫 분석')+(scheduled?' · 예약 실행':''),'#ffe394',60,reviewing?68:84)
     text((reviewing?'검산 중 ':'분석 중 ')+count('RUNNING')+'명','#58ffb8',93,reviewing?174:214)
     text('대기 '+count('WAITING')+'명','#dbe8fb',62,reviewing?255:318)
     text('계산 종료 '+count('RETURNED')+'명','#84c8ff',52,reviewing?330:402)
@@ -517,7 +517,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         }
         if (workOnly) {
           // No chair, ballot, price or recorded movement exists yet.
-          current={workers:frame.workers,reviewing:frame.reviewing===true}
+          current={workers:frame.workers,reviewing:frame.reviewing===true,scheduled:frame.scheduled===true}
           lights.update(current.workers)
           paint(current)
           schedule()

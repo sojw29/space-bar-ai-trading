@@ -74,18 +74,23 @@ export function workState(info) {
       !positive(info.close_ms) || info.close_ms>253402300799999 || !info.roles || Array.isArray(info.roles) ||
       Object.keys(info.roles).length!==roles.length) return null
   const reviewing=info.action==='review', verifying=info.action==='verify'
+  // Only the server's Bybit scheduler can mark a running batch. Never infer
+  // the origin from the saved meeting or the owner's current schedule.
+  const scheduled=Object.hasOwn(info,'scheduled')
+  if (scheduled && (info.scheduled!==true || info.source!=='BYBIT' || !(reviewing || info.action==='research'))) return null
   const labels=verifying?verifyLabels:reviewing?reviewLabels:workLabels
   const codes=roles.map(name=>Object.hasOwn(info.roles,name)?info.roles[name]:null)
   if (!codes.every(code=>typeof code==='string' && Object.hasOwn(labels,code))) return null
   if (verifying && (!positive(info.round_seq) || !codes.some(code=>Object.hasOwn(workLabels,code)))) return null
-  const title=verifying?'독립 재계산 · 분석 #'+info.round_seq:reviewing?'의견 검산':info.action==='research'?'새 분석':'재분석'
+  const task=verifying?'독립 재계산 · 분석 #'+info.round_seq:reviewing?'의견 검산':info.action==='research'?'새 분석':'재분석'
+  const title=task+(scheduled?' · 예약 실행':'')
   const counts=Object.entries(labels).map(([code,label])=>label+' '+codes.filter(c=>c===code).length).join(' · ')
   const workers=Object.freeze(Object.fromEntries(roles.map((name,i)=>[name,codes[i]])))
   const note=verifying?'지정한 담당자의 당시 입력으로 계산합니다. 비교 결과는 저장 후 공개되며 기존 투표는 유지됩니다.':
     reviewing?'기존 분석 오류는 검산 제외로 표시합니다. 검토 결과는 저장 후 공개됩니다.':
     '계산이 끝난 의견은 검증과 저장 후 공개됩니다.'
   const close=kst(info.close_ms)
-  return {codes,title,counts,workers,reviewing,verifying,labels,note,close,source:info.source,
+  return {codes,title,counts,workers,reviewing,verifying,scheduled,labels,note,close,source:info.source,
     key:[info.action,title,info.source,info.close_ms,...codes].join('|'),
     text:'저장 전 · '+title+' · '+info.source+' · 기준 봉 '+close+'\n'+counts+'\n'+note}
 }
@@ -105,7 +110,7 @@ export function workTimes(work,scene) {
   })
 }
 
-const liveTitle=state=>'저장 전 · '+(state.reviewing?'의견 검산':'첫 분석')
+const liveTitle=state=>'저장 전 · '+(state.reviewing?'의견 검산':'첫 분석')+(state.scheduled?' · 예약 실행':'')
 
 export function citedAnswer({answer,reference}) {
   const suffix=' 의견 ID '+reference
@@ -259,6 +264,18 @@ function add(parent,tag,id,value) {
   if (tag==='button') node.type='button'
   parent.append(node)
   return node
+}
+
+// Narrow screens can split a time at the colon, making a saved close
+// indistinguishable from a later work slot. Keep the timestamp selectable.
+export function workText(node,value) {
+  node.replaceChildren(...value.split(/(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d KST)/).map((part,i)=>{
+    if (!(i%2)) return part
+    const stamp=document.createElement('bdi')
+    stamp.className='work-stamp'
+    stamp.textContent=part
+    return stamp
+  }))
 }
 
 export function speechText(parent,text) {
@@ -435,8 +452,8 @@ function graphics(host,listen,live,move,assignments) {
     if (frame.work) {
       const work=add(caption,'small','research-work',frame.work)
       if (frame.times) {
-        add(work,'span','research-work-close',frame.times.current)
-        add(work,'span','research-record-close',frame.times.recording)
+        workText(add(work,'span','research-work-close'),frame.times.current)
+        workText(add(work,'span','research-record-close'),frame.times.recording)
       }
       add(work,'span',null,workOnly?'책상 표시':
         '전체 보기에서 켜진 책상 표시등을 누르면 열어 둔 회차의 담당자 서면 의견을 볼 수 있습니다.')
@@ -581,12 +598,12 @@ export function createResearchFloor(root,options={}) {
         return add(card,'small')
       })
       refresh=()=>{
-        label.textContent=state.text
+        workText(label,state.text)
         cards.forEach((value,i)=>{
           value.parentElement.dataset.work=state.codes[i]
           value.textContent=state.labels[state.codes[i]]
         })
-        office?.update({workers:state.workers,work:state.text,reviewing:state.reviewing})
+        office?.update({workers:state.workers,work:state.text,reviewing:state.reviewing,scheduled:state.scheduled})
       }
       refresh()
     }
@@ -859,8 +876,7 @@ export function createResearchFloor(root,options={}) {
       syncAnswering()
       syncWork=()=>{
         workLabel.hidden=!work
-        workLabel.textContent=work?.text || ''
-        if (times) workLabel.textContent+='\n'+times.recording
+        workText(workLabel,work?work.text+(times?'\n'+times.recording:''):'')
         showWorkers()
         publish()
       }

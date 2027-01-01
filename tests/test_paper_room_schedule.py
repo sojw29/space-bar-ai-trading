@@ -152,6 +152,9 @@ class ScheduleTests(ScheduleFixture):
             current = self.scheduler.handle(self.cookie, watch)
         active, = seen
         self.assertEqual(active["version"], 0)
+        self.assertEqual(set(active["activity"]), {"action", "source", "close_ms", "roles", "scheduled"})
+        self.assertIs(active["activity"]["scheduled"], True)
+        self.assertEqual((active["activity"]["action"], active["activity"]["source"]), ("research", "BYBIT"))
         self.assertEqual(active["activity"]["roles"]["ATLAS"], "RUNNING")
         self.assertEqual(active["activity"]["close_ms"], self.close)
         self.assertNotIn("activity", current)
@@ -159,6 +162,7 @@ class ScheduleTests(ScheduleFixture):
         events = self.desk.journal.read(self.cookie, self.owner)
         self.assertEqual([e["kind"] for e in events], ["RESEARCH", "REVIEW", "FINISH"])
         self.assertNotIn("activity", events[0]["data"])
+        self.assertTrue(all("scheduled" not in event["data"] for event in events))
         self.assertEqual(self.source.calls, 1)
         self.assertEqual(json.dumps(self.source.data, sort_keys=True), before)
 

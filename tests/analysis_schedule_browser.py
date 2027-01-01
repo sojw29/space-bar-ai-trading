@@ -298,63 +298,113 @@ def exercise(browser, mobile, folder, capture=None):
                 for step in (8, 9):
                     advance(step)
                 clock[0] += timedelta(seconds=20)
-                # The scheduler batches research, review and finish. During the
-                # recalculation only the earlier committee is public to this desk.
+                # Both phases share one unpublished batch. Even when the same
+                # four roles are RUNNING the desk must change the work label.
                 prior = q("#team-conclusion").inner_text()
+
+                def scheduled_work(action):
+                    reviewing = action == "review"
+                    title = "의견 검산" if reviewing else "15명 독립 분석"
+                    label = "저장 전 · " + ("의견 검산" if reviewing else "새 분석") + " · 예약 실행"
+                    expect(q("#work-title")).to_contain_text(title+" · 예약 실행 · BYBIT", timeout=16000)
+                    expect(q("#desk-state")).to_have_text("검산 중" if reviewing else "분석 중")
+                    expect(q("#team-work [data-state=RUNNING]")).to_have_count(4)
+                    # Research may already have completed specialist jobs using
+                    # a separate worker. Review holds all four calculators.
+                    idle = "[data-state=WAITING]" if reviewing else ":is([data-state=WAITING],[data-state=RETURNED])"
+                    expect(q("#team-work "+idle)).to_have_count(11)
+                    with page.expect_response(lambda r: r.url.endswith("/api/desk")
+                                              and r.request.post_data_json["action"] == "watch") as poll:
+                        screenshot("scheduled-"+action, q("#team-work"))
+                    head = poll.value.json()
+                    assert poll.value.ok and head["version"] == enabled["version"]
+                    assert not {"team", "scene", "votes", "events", "schedule"}.intersection(head)
+                    work = head["activity"]
+                    assert set(work) == {"action", "source", "close_ms", "roles", "scheduled"}
+                    assert work["scheduled"] is True and work["action"] == action and work["source"] == "BYBIT"
+                    assert work["close_ms"] == app.report()["market"]["close_ms"]
+                    assert work["roles"] == dict(q("#work-roles [data-agent]").evaluate_all(
+                        "nodes=>nodes.map(n=>[n.dataset.agent,n.dataset.state])"))
+                    # The worker is on a different Bybit candle, not a
+                    # replay of #1. No provisional meeting number exists.
+                    assert work["close_ms"]-enabled["team"]["close_ms"] == 45*60_000
+                    active = "2025-01-01 21:45:00 KST"
+                    shown = "열어 둔 기록 · 분석 #1 · BYBIT · 2025-01-01 21:00:00 KST 마감"
+                    expect(q("#floor-work")).to_contain_text(label)
+                    expect(q("#floor-work")).to_contain_text(active)
+                    expect(q("#floor-work")).to_contain_text(shown)
+                    stamps = q("#floor-work .work-stamp")
+                    expect(stamps).to_have_text([active, "2025-01-01 21:00:00 KST"])
+                    assert stamps.evaluate_all("""nodes=>nodes.every(node=>{
+                        const range=document.createRange()
+                        range.selectNodeContents(node)
+                        return range.getClientRects().length===1 && node.scrollWidth<=node.clientWidth+1
+                    })""")
+                    assert q("#floor-turn").inner_text() == recorded
+                    if graphics:
+                        expect(q("#research-work")).to_contain_text(label)
+                        expect(q("#research-scope-work")).to_contain_text(label)
+                        expect(q("#research-work-close")).to_have_text("업무 기준 · BYBIT · "+active+" 마감")
+                        expect(q("#research-record-close")).to_have_text(shown)
+                        expect(q("#research-scope-closes")).to_have_text("업무 21:45 · 기록 #1 21:00 KST")
+                        lines = monitor.evaluate("p=>p.lines")
+                        assert any(label in s and "21:45 KST" in s for s in lines)
+                        assert any("BTC 5분 차트 21:00 KST" in s for s in lines)
+                    if reviewing:
+                        screenshot("scheduled-closes", q("#research-scope" if graphics else "#floor-work"))
+                    assert q("#team-conclusion").inner_text() == prior
+                    expect(q("#schedule-history")).not_to_contain_text("회의 #6")
+
+                watched = []
+
+                def remember_watch(response):
+                    if response.url.endswith("/api/desk") and response.request.post_data_json["action"] == "watch":
+                        watched.append(response)
+
+                page.on("response", remember_watch)
                 with page.expect_response(lambda r: r.url.endswith("/api/desk")
                                           and r.request.post_data_json["action"] == "view", timeout=32000) as synced:
                     worker = Thread(target=workspace.scheduler.tick)
                     with hold_workers(review=True):
-                        worker.start()
-                        expect(q("#work-title")).to_contain_text("의견 검산", timeout=16000)
-                        expect(q("#desk-state")).to_have_text("검산 중")
-                        expect(q("#team-work [data-state=RUNNING]")).to_have_count(4)
-                        expect(q("#team-work [data-state=WAITING]")).to_have_count(11)
-                        with page.expect_response(lambda r: r.url.endswith("/api/desk")
-                                                  and r.request.post_data_json["action"] == "watch") as poll:
-                            screenshot("scheduled-review", q("#team-work"))
-                        head = poll.value.json()
-                        assert poll.value.ok and head["version"] == enabled["version"]
-                        assert not {"team", "scene", "votes", "events", "schedule"}.intersection(head)
-                        work = head["activity"]
-                        assert work["action"] == "review" and work["source"] == "BYBIT"
-                        assert work["close_ms"] == app.report()["market"]["close_ms"]
-                        # The worker is on a different Bybit candle, not a
-                        # replay of #1. No provisional meeting number exists.
-                        assert work["close_ms"]-enabled["team"]["close_ms"] == 45*60_000
-                        active = "2025-01-01 21:45:00 KST"
-                        shown = "열어 둔 기록 · 분석 #1 · BYBIT · 2025-01-01 21:00:00 KST 마감"
-                        expect(q("#floor-work")).to_contain_text(active)
-                        expect(q("#floor-work")).to_contain_text(shown)
-                        assert q("#floor-turn").inner_text() == recorded
-                        if graphics:
-                            expect(q("#research-work-close")).to_have_text("업무 기준 · BYBIT · "+active+" 마감")
-                            expect(q("#research-record-close")).to_have_text(shown)
-                            expect(q("#research-scope-closes")).to_have_text("업무 21:45 · 기록 #1 21:00 KST")
-                            lines = monitor.evaluate("p=>p.lines")
-                            monitor.evaluate("p=>p.restore()")
-                            monitor.dispose()
-                            assert any("저장 전 · 의견 검산" in s and "21:45 KST" in s for s in lines)
-                            assert any("BTC 5분 차트 21:00 KST" in s for s in lines)
-                            screenshot("scheduled-closes", q("#research-scope"))
-                        else:
-                            screenshot("scheduled-closes", q("#floor-work"))
-                        assert q("#team-conclusion").inner_text() == prior
-                        expect(q("#schedule-history")).not_to_contain_text("회의 #6")
+                        with hold_workers():
+                            worker.start()
+                            scheduled_work("research")
+                        scheduled_work("review")
                     worker.join(timeout=10)
                     assert not worker.is_alive()
                     workspace.scheduler.tick()
+                page.remove_listener("response", remember_watch)
                 latest = synced.value.json()
                 assert latest["version"] == 7 and latest["team"]["seq"] == 5
+                committed = watched[-1].json()
+                assert committed["version"] == latest["version"] and "activity" not in committed
                 assert latest["team"]["finished"] and latest["scene"]["phase"] == "FINISHED"
                 assert latest["paper"] == saved["paper"] and latest["orders_enabled"] is False
                 assert latest["schedule"]["history"][0]["review_seq"] == 6
                 meeting(0, 5, "대기")
                 expect(q("#floor-phase")).to_contain_text("회의 종료")
                 expect(q("#team-work")).to_be_hidden()
+                expect(q("#work-title")).to_be_empty()
                 expect(q("#work-roles")).to_be_empty()
                 expect(q("#desk-state")).to_have_text("회의 종료")
                 expect(q("#floor-work,#research-work-close,#research-record-close,#research-scope-closes")).to_have_count(0)
+                expect(q("#research-floor")).not_to_contain_text("예약 실행")
+                assert "activity" not in latest and "scheduled" not in latest
+                if graphics:
+                    # The replacement recording starts closed. Inspect its own
+                    # monitor, not the retained lines from the disposed canvas.
+                    expect(q("#research-view canvas")).to_have_count(0)
+                    q("#research-floor>summary").tap()
+                    expect(q("#floor-round")).to_contain_text("기록 #5")
+                    q("#research-3d").tap()
+                    expect(q("#research-view canvas")).to_be_visible()
+                    expect(q("#research-caption")).to_contain_text("ATLAS")
+                    expect(q("#research-caption")).not_to_contain_text("예약 실행")
+                    lines = monitor.evaluate("p=>p.lines")
+                    monitor.evaluate("p=>p.restore()")
+                    monitor.dispose()
+                    assert "ATLAS" in lines and not any("예약 실행" in s for s in lines)
+                print("WebGL" if graphics else "Text", "scheduled research and review markers / cleared OK", flush=True)
                 print("WebGL" if graphics else "Text", "scheduled 21:45 KST vs saved #1 21:00 KST / cleared OK", flush=True)
                 assert set(requests) == {"watch", "view"} and requests.count("view") == 1, requests
                 print("Visible tab followed analysis #5 and meeting #6 without writing", flush=True)

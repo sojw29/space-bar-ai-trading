@@ -8,6 +8,7 @@
 #floor-follow-label:has(:checked){color:var(--signal,#73dfc3)}
 #research-floor #floor-follow{flex:none;width:22px;height:22px;min-height:22px;padding:0;margin:0;accent-color:var(--signal,#73dfc3);cursor:pointer}
 #floor-recent{margin-top:8px;word-break:keep-all}
+.work-stamp{display:inline-block;max-width:100%;font-variant-numeric:tabular-nums}
 #floor-recent b{color:#b7d5ff}
 :is(#research-floor,#research-live) :is(#floor-work:not([hidden]),#research-work){margin-top:6px;border-left:2px solid #ffe394;padding:4px 8px;color:#ffe394;white-space:pre-line;word-break:keep-all}
 #floor-agents button[data-work] span{display:block;margin-top:4px;border-top:1px solid #ffffff24;padding-top:4px;white-space:normal;word-break:keep-all;font-size:11px;color:#ffe394}

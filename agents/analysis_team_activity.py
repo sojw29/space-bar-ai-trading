@@ -64,7 +64,10 @@ class Activity:
         """Bind the request locally. Admission and data checks may still fail."""
         action, source = body["action"], body["source"]
         version, close = body["expected"], body["close_ms"]
+        # Only the scheduler starts a live batch. Its review stays under
+        # the same binding and enters through record_work's transition.
         if (action not in ("research", "revise", "review") or source not in ("BYBIT", "CSV")
+                or type(scheduled) is not bool or (scheduled and (action != "research" or source != "BYBIT"))
                 or type(version) is not int or version < 0
                 or type(close) is not int or not 0 < close < 2**53):
             raise ValueError("DESK_REQUEST_INVALID")
@@ -106,6 +109,8 @@ class Activity:
             work = self._active.get((owner, version))
             if work is not None and (work.scheduled or work.scope == scope):
                 result["activity"] = work.snapshot()
+                if work.scheduled:
+                    result["activity"]["scheduled"] = True
             rounds = self._answers.get((owner, version, scope))
             if rounds:
                 # Copy both views under the same lock. Never expose counts,

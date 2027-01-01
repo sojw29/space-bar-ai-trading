@@ -78,6 +78,30 @@ assert.equal(validateRoster([...roles].reverse()), true);
   const ordinary={...workers,WHALE:"WAITING"};
   const recheck=workState({...review,roles:ordinary});
   assert.equal(recheck.labels.RUNNING,"검산 중");
+  // A scheduled and manual calculation can cover the exact same candle
+  // and worker roster. Only the watch signal can distinguish their origin.
+  for (const [action,title] of [["research","새 분석"],["review","의견 검산"]]) {
+    const info={...review,action,roles:ordinary};
+    const manual=workState(info), scheduled=workState({...info,scheduled:true});
+    assert.equal(manual.scheduled,false);
+    assert.equal(manual.title,title);
+    assert.equal(scheduled.scheduled,true);
+    assert.equal(scheduled.title,title+" · 예약 실행");
+    assert.ok(scheduled.text.startsWith("저장 전 · "+scheduled.title+" · BYBIT"));
+    assert.notEqual(scheduled.key,manual.key);
+    assert.deepEqual(scheduled.workers,manual.workers);
+    assert.deepEqual(workTimes(scheduled,recording),workTimes(manual,recording));
+    assert.equal(workState({...info,source:"CSV",scheduled:true}),null);
+    for (const scheduled of [false,null,1,"true",undefined]) {
+      assert.equal(workState({...info,scheduled}),null);
+    }
+  }
+  for (const action of ["verify","revise"]) {
+    const info={...review,action,roles:ordinary,round_seq:1};
+    assert.ok(workState(info));
+    assert.equal(workState({...info,scheduled:true}),null);
+  }
+  console.log("Scheduled work: explicit Bybit research/review origin and unchanged chart times OK");
   for (const action of ["research","revise"]) {
     assert.equal(workState({...review,action}),null);
     const analysis=workState({...review,action,roles:ordinary});
