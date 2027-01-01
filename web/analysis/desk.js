@@ -2105,8 +2105,10 @@ export function createDesk({time,checkedAt,decision,refresh}) {
         '시세를 다시 확인하세요. 기준 봉이 바뀌면 새 회의를 소집하세요.':
         '최근 확정봉을 기다립니다. 만료된 근거로 새 회의를 열 수 없습니다.']
     if (!data.desk) return ['분석 대기','분석가 정보가 없는 서버 응답입니다. 프리뷰를 다시 여세요.']
-    if (data.desk.status!=='READY' || !row() || access==='error')
-      return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
+    if (data.desk.status!=='READY' || !row())
+      return ['분석 오류','분석 근거를 검증하지 못했습니다. ‘다시 확인’을 눌러 최신 근거를 불러오세요.']
+    if (access==='error')
+      return ['분석 오류','개인 기록을 불러오지 못했습니다. 보관함 연결을 확인한 뒤 다시 확인하세요.']
     if (op?.scheduling) return ['예약 저장 중','']
     if (op?.reply) return ['답변 요청 중','저장한 근거에 대한 답변을 기다립니다.']
     if (heading && tab==='team' && workHeading) return [workHeading,'']
@@ -5099,7 +5101,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     if (history) add(meta,'span','과거 검증용 · 현재 시장과 별개입니다.')
     const prompt=!data.sandbox?'개인 명령은 보관함이 설정된 비공개 서버에서 사용할 수 있습니다.':
       team && access==='login'?'내 보관함에 로그인하면 연구를 실행하고 결과를 다시 열 수 있습니다.':
-      access==='login'?'근거는 바로 볼 수 있습니다. 분석 요청과 회의는 내 보관함 로그인 후 자동 저장됩니다.':''
+      access==='login' && !why?'근거는 바로 볼 수 있습니다. 분석 요청과 회의는 내 보관함 로그인 후 자동 저장됩니다.':''
     text('notice',[why,message,prompt].filter(Boolean).join(' '))
     drawRisk()
     drawPaper()

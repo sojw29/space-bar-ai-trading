@@ -441,6 +441,7 @@ def check_seven_market_recovery(browser, base, mobile, current):
         assert failed.value.status == 503
         page.unroute("**/api/desk", reject_view)
         expect(state).to_have_text("분석 오류")
+        expect(q("#desk-notice")).to_contain_text("개인 기록을 불러오지 못했습니다")
         expect(meta).to_contain_text("참석 상태 확인 대기")
         expect(meta).not_to_contain_text("접속 중")
         expect(content.locator(".desk-speech")).to_have_count(0)

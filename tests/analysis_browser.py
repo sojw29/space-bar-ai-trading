@@ -1053,10 +1053,12 @@ def check_display_times(browser, app, url, mobile):
     q = page.locator
     missing = "시각 미상 · 새로고침하세요."
 
-    def read(first=False, *, reconnect=False, status="READY"):
+    def read(first=False, *, reconnect=False, retry=False, status="READY"):
         with page.expect_response("**/api/analysis") as response:
             if first:
                 page.goto(url)
+            elif retry:
+                q("#desk-retry").tap()
             elif reconnect:
                 # A reconnect refresh can finish while the modal covers the refresh button.
                 page.evaluate("window.dispatchEvent(new Event('online'))")
@@ -1104,13 +1106,16 @@ def check_display_times(browser, app, url, mobile):
                 assert failed["snapshot_id"] == body["snapshot_id"] and not failed["desk"]["rows"]
                 assert failed["desk"]["checked"] is body["desk"]["checked"] is None
                 expect(q("#desk-state")).to_have_text("분석 오류")
+                expect(q("#desk-notice")).to_contain_text("분석 근거를 검증하지 못했습니다")
+                expect(q("#desk-notice")).not_to_contain_text("근거는 바로")
                 expect(q("#desk-notice")).to_contain_text("다시 확인")
                 expect(q("#desk-content .desk-values, #desk-content .desk-compare")).to_have_count(0)
                 for name in NAMES[:-1]:
                     expect(q(f"#agents [data-agent={name}]")).not_to_contain_text(rows[name]["counter"])
-                restored = read(reconnect=True)
+                restored = read(reconnect=tab=="detail", retry=tab=="compare")
                 assert restored["snapshot_id"] == body["snapshot_id"] and restored["desk"]["rows"] == rows
                 expect(q("#desk-state")).to_have_text("분석 완료")
+                expect(q("#desk-notice")).not_to_contain_text("검증하지 못했습니다")
                 expect(q("#desk-content")).to_contain_text(rows["ATLAS"]["evidence"])
                 if tab == "compare":
                     expect(q("#desk-content .desk-compare")).to_have_count(7)

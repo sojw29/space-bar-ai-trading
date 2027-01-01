@@ -887,3 +887,5 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - 기존 프리뷰와 [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 기준 `31aa18c`에서 정적 응답 14개를 대조했다. 기반 브랜치는 `work/refresh-start-recovery`다. 7인 분석의 시세와 근거 검증 결과가 서로 다른 시점에 갱신되는 경로를 재현했다.
 - [상세·비교·홈 복구](MOBILE_QA.md#desk-recovery), [같은 봉의 거부 내역](RISK_MANAGEMENT.md#desk-recovery), [회차 기준 질문](MEETING_ENGINE.md#desk-recovery)을 연결했다. 서버 관련 시험 159건과 Chromium, 모바일 WebKit에서 핵심 경로를 확인했다. 추가 유료 서비스 비용은 없다.
 - 이전 프리뷰에서 위험 원장이 6봉 지연된 상태와 공개 관측 재개 후 같은 종가가 확인된 상태를 각각 기록했다. 다음 검증은 장기 관측 공백과 미완료 평가다. [미확인 조건](RELEASE_CHECKLIST.md#desk-recovery)을 유지한다.
+- `47a003d` 비공개 환경에서 07시 마감 BTC 5분봉으로 7인 개별 실행과 질문, 회의, 최종 제출, 재조회까지 검증했다. 수치 27개와 CHART 단순이동평균 4개를 별도로 대조했다. 모의 주문은 없었다. 15인 검토는 관망이었다. Bybit 비교 종목 요청 제한으로 HUNTER가 순위를 보류했고 미국 국채 자료는 HTTP 404였다.
+- 확정봉 200개를 별도로 재생해 같은 봉의 두 연구 회차와 7인 제출, 미승인 모의 매수 차단 및 재시작 후 평가 4건을 확인했다. 지연 조건과 시계는 시험용이다. [안내 문구 후속 수정과 WebKit 재시험](MOBILE_QA.md#desk-recovery)도 기록했다.
