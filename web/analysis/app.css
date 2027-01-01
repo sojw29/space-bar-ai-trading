@@ -562,6 +562,11 @@ summary.story-heading>small:after{content:"";display:inline-block;width:6px;heig
 @media print{#report-drawdown{break-inside:avoid}}
 :is(#folds,#filter-study) .fold-state{padding:6px 10px;background:#fff3d5;color:#895400;border-radius:7px;font-size:13px}
 #filter-study{overflow-wrap:anywhere}
+#filter-identity summary{display:flex;align-items:center;min-height:44px;cursor:pointer}
+#filter-identity summary::before{content:'▸';margin-right:6px}
+#filter-identity[open] summary::before{content:'▾'}
+#filter-identity b{display:block;margin-top:12px;font-size:14px}
+#filter-identity code{display:block;user-select:all;-webkit-user-select:all;word-break:break-all;font-size:13px}
 #filter-study p{margin-top:8px;color:#52647f}
 #filter-study #filter-period{color:#334c79;font-weight:600}
 #filter-study .filter-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin:14px 0}

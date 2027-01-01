@@ -12,6 +12,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from agents import analysis_filter_snapshot as snapshot
+from agents import analysis_filter_registration as registration
 from agents import paper_room_filter_study as study
 
 if __package__:
@@ -74,6 +75,7 @@ class FilterSnapshotTests(TestCase):
         for name in (HISTORICAL, FORWARD):
             backup, destination = self.root/name, self.root/(name+"-restored")
             saved = snapshot.freeze(name, backup)
+            self.assertEqual(saved["version_sha256"], registration.load()[name]["version_sha256"])
             self.assertEqual(saved["source_count"], 31)
             self.assertTrue(saved["paper_only"])
             for flag in ("orders_enabled", "live_trading_approved", "strategy_approved",

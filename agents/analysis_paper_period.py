@@ -6,6 +6,7 @@ import re
 
 from agents.analysis_entry_memory import flat_before_cost
 from agents.analysis_schedule_timing import _kst
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 
 _REALIZED = re.compile(
     r"(?:memory(?:에게|한테)?)?당시개인원장기준(?:누적|부분매도포함)실현(?:순)?손익"
@@ -17,11 +18,17 @@ _ALL_SUBMISSIONS = re.compile(
 )
 _ALIASES = {"금일": "오늘", "전일": "어제", "금주": "이번주", "전주": "지난주", "금월": "이번달", "전월": "지난달"}
 _CALENDAR = "|".join((*_ALIASES, *_ALIASES.values()))
+_ASK_END = r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
+_FILL_PERIOD = re.compile(
+    rf"(?:memory(?:에게|한테)?)?당시개인원장기준({_CALENDAR})(?:의)?"
+    r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:부분매도포함)?실현(?:순)?손익"
+    + _ASK_END
+)
 _REQUEST = re.compile(
     rf"(?:memory(?:에게|한테)?)?(당시개인원장기준)?({_CALENDAR})(?:의)?"
     r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:전량)?"
     r"(?:청산(?:원인|이유|내역)?|(?:청산|실현)?(?:순손익|손익|수익|손실(?:원인|이유|내역)?|비용|수수료|슬리피지|스프레드))"
-    r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
+    + _ASK_END
 )
 # An unsupported date must not fall through to the latest settlement. This
 # broader detector can decline a question, never select a ledger interval.
@@ -41,6 +48,10 @@ def requested_period(question):
         return "누적실현", True
     if _ALL_SUBMISSIONS.fullmatch(text):
         return "전체", True
+    # Only explicit personal-ledger realized P&L uses execution dates.
+    # Unqualified and full-close requests keep their settlement periods.
+    if match := _FILL_PERIOD.fullmatch(text):
+        return _ALIASES.get(match[1], match[1]), "SELL_FILLS"
     # An unqualified spread belongs to FLOW's book, not the owner's fills.
     if "스프레드" in text and not re.search("개인|모의|매매|거래|원장|청산|실현", text):
         return None
@@ -239,6 +250,71 @@ def _realized(events, cutoff):
     return text + f"{partial}. 누적 실현 순손익 {total:+.9g} USDT. 미실현 손익은 제외합니다."
 
 
+def _sell_fills(events, cutoff):
+    """Reconcile each sale before selecting a period, including reissued orders."""
+    from agents.analysis_trade_review import _outcomes
+
+    report, book = _outcomes(events, cutoff-1)
+    orders = {o["seq"]: o for o in report["orders"]}
+    closed = {r["submission"]: r for r in report["settlements"]}
+    # An order's last transition may post later than its first partial sale.
+    # A delayed sync can itself contain several fills across a KST boundary.
+    syncs = {bar["timestamp_ms"] + INTERVAL_MS: event for event in events if event["kind"] == "PAPER_SYNC"
+             for bar in event["data"]["bars"]}
+    rows = []
+    for item in report["items"]:
+        if not item["sold"]:
+            continue
+        # One buy per submission. All purchases precede the first sale.
+        # V147 allocates deferred entry fees in proportion to quantity sold.
+        # Spread and slippage are already in each executed price.
+        buys = orders[item["buy_seq"]]["history"]
+        average = fsum(h["price"] * h["quantity"] for h in buys) / item["bought"]
+        fees = fsum(h["fee"] for h in buys)
+        cycle = []
+        for seq in item["sell_seqs"]:
+            for fill in orders[seq]["history"]:
+                quantity = fill["quantity"]
+                if not quantity:
+                    continue  # Cancellation and expiry are never sales.
+                at = fill["at_ms"]
+                sync = syncs[at]
+                if not (seq < sync["seq"] <= orders[seq]["event_seq"] and at <= sync["created_ms"] < cutoff):
+                    raise ValueError("RESEARCH_REPLAY_MISMATCH")
+                entry_fee = fees * (quantity / item["bought"])
+                net = (fill["price"] - average) * quantity - entry_fee - fill["fee"]
+                cycle.append(dict(submission=item["seq"], sell=seq, at_ms=at, quantity=quantity,
+                                  entry_fee=entry_fee, exit_fee=fill["fee"], net=net,
+                                  sync_seq=sync["seq"], recorded_ms=sync["created_ms"]))
+        if item["state"] == "CLOSED":
+            settlement = closed[item["seq"]]
+            if (not isclose(fsum(r["net"] for r in cycle), settlement["net"], rel_tol=1e-12, abs_tol=1e-8)
+                    or cycle[-1]["sync_seq"] != settlement["sync_seq"]):
+                raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        rows.extend(cycle)
+    if not isclose(fsum(r["net"] for r in rows), book["realized"], rel_tol=1e-12, abs_tol=1e-8):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    return rows
+
+
+def _fill_report(events, cutoff, start, end):
+    rows = [row for row in _sell_fills(events, cutoff) if start <= _kst(row["at_ms"]) < end]
+    if not rows:
+        return "이 기간에 확인된 개인 모의 매도 체결이 없습니다."
+    last = max(rows, key=lambda r: r["at_ms"])
+
+    def total(key):
+        return fsum(row[key] for row in rows)
+
+    return (f'매도 체결 {len(rows)}건 · {total("quantity"):.9g} BTC · 실현 순손익 {total("net"):+.9g} USDT. '
+            f'배분 매수 수수료 {total("entry_fee"):.9g} USDT · 매도 수수료 {total("exit_fee"):.9g} USDT. '
+            '기간 내 매도분만 합산했습니다. 수수료는 순손익에, 스프레드와 슬리피지는 체결가에 반영했습니다. '
+            f'최근 체결 · 7인 제출 #{last["submission"]} · 매도 #{last["sell"]} · '
+            f'{_kst(last["at_ms"]):%Y-%m-%d %H:%M} KST · {last["quantity"]:.9g} BTC · '
+            f'{last["net"]:+.9g} USDT. 정산 기록 #{last["sync_seq"]} · '
+            f'{_kst(last["recorded_ms"]):%Y-%m-%d %H:%M:%S} KST. 미실현 손익은 제외합니다.')
+
+
 def answer(request, agent, data, history):
     """Only an explicit ledger query can go beyond retained MEMORY inputs.
 
@@ -272,6 +348,12 @@ def answer(request, agent, data, history):
         if ledger and period == "전체":
             return _overview(list(indexed.values()), cutoff)
         start, end = _bounds(period, cutoff)
+        label = period[:2] + " " + period[2:] if period.startswith("이번") else period
+        window = (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+                  f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 ')
+        if ledger == "SELL_FILLS":
+            return ("당시 개인 원장 기준 · " + window + "매도 체결 기준 · 부분 매도 포함. "
+                    + _fill_report(list(indexed.values()), cutoff, start, end))
         # The final fill determines the reporting period. The journal write
         # determines when the round can know it. Neither uses the ask time.
         rows = [r for r in review(list(indexed.values()), cutoff-1)["items"]
@@ -281,9 +363,7 @@ def answer(request, agent, data, history):
         outside = sum(retained.get(r["submission"]) != r["sync_seq"] for r in rows)
         if outside and not ledger:
             return unavailable + " ‘당시 개인 원장 기준’을 질문 앞에 붙이면 같은 마감 전 원장을 대조합니다."
-        label = period[:2] + " " + period[2:] if period.startswith("이번") else period
-        result = (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
-                  f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 청산 기준. ' + _describe(rows))
+        result = window + "청산 기준. " + _describe(rows)
         if ledger:
             result = "당시 개인 원장 기준 · " + result
             if rows:

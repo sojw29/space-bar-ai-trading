@@ -15,7 +15,7 @@ from pathlib import Path
 import re
 import stat
 
-from agents.analysis_filter_registration import _PINS
+from agents.analysis_filter_registration import _PINS, source_version
 
 
 _TREE = Path(__file__).resolve().parents[1]
@@ -80,7 +80,7 @@ def _collect(name, root, *, installed=False):
             files["agents/"+module+".py"] = _read(agents, module+".py", digest, 1024*1024)
     files.update({"plan.json": plan, "protocol.json": protocol})
     # The historical and forward samples can pin the same code version.
-    version = sha256(json.dumps(modules, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    version = source_version(modules)
     summary = dict(name=name, version_sha256=version, source_count=len(modules),
                    plan_sha256=spec["plan_sha256"], protocol_sha256=_PINS[name],
                    used_for_book=False, weights_changed=False, **_FLAGS)

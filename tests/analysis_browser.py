@@ -137,9 +137,16 @@ def check_filter_clock(browser, mobile):
             page.goto(f"http://127.0.0.1:{server.server_port}/#test")
             study = page.locator("#filter-study")
             expect(study).to_be_visible()
+            identity = study.locator("#filter-identity")
+            identity.locator("summary").tap()
+            values = identity.locator("code").all_text_contents()
+            assert len(values) == 4 and identity.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
             page.locator("#export").click()
             frozen = download()
             assert frozen["trials"][0]["filter_study"]["captured_ms"] == receipt
+            for key, value in zip(("version", "report", "capture", "input"), values, strict=True):
+                field = key+"_sha256"
+                assert value == frozen["trials"][0]["filter_study"][field] == frozen["filter_registration"]["artifact"][field]
             assert frozen["trial_digest"] == app.trial_path.split("/")[-1]
             now = captured - timedelta(milliseconds=1)
             page.locator("#refresh").click()

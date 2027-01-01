@@ -1139,10 +1139,32 @@ function impactTable(trials,impact,report=false) {
 // model. A malformed attachment must not disable the existing CSV backtest.
 const filterScenarios={base:'기본 비용',double_cost:'비용 2배'}
 const filterArms={rules:'V26',filtered:'필터'}
+// PAPER_FILTER_STUDY_1 projects the same policy in both registered windows.
+// Check the receipt only. These values never configure a desk or a paper order.
+const filterPolicy={allocation:.1,entry_cost_cap:.2,fee_bps:5.5,spread_bps:2,slippage_bps:3,
+  max_participation:.01,max_holding_bars:12,stop:.006,take:.018,daily_loss:.02,drawdown:.05}
+const filterRejects=['ENTRY_CAPACITY_REJECTED','ENTRY_PARTIAL_REJECTED','EXIT_CAPACITY_REJECTED',
+  'EXIT_PARTIAL_REJECTED','EXPOSURE_REJECTED']
 const studyClockNotice='서버 시각이 이전으로 돌아갔습니다. 시각을 다시 확인할 때까지 필터 비교와 새 보고서 작성을 보류합니다.'
 let studyClockHold=false
 function validFilterStudy(result) {
   const study=result.comparison, week=7*86400000
+  const record=data.filter_registration
+  // This is a projection, so it cannot reproduce the complete file digest.
+  // Match its identities against the server's independent analysis response.
+  const names=['plan','protocol','input','capture','version','report']
+  if (!names.every(name=>{
+    const key=name+'_sha256'
+    return typeof result[key]==='string' && /^[a-f0-9]{64}$/.test(result[key]) &&
+      record?.artifact?.[key]===result[key]
+  })) return false
+  if (record.report!=='LOCAL') {
+    const row=record.windows?.[record.report]
+    if (row?.state!=='ENDED' || row.timing!==result.timing || row.version_sha256!==result.version_sha256 ||
+        row.plan_sha256!==result.plan_sha256 || row.protocol_sha256!==result.protocol_sha256 ||
+        row.test_start_ms!==result.test_start_ms || row.end_exclusive_ms!==result.end_exclusive_ms ||
+        !Number.isSafeInteger(row.registered_ms) || row.registered_ms>result.captured_ms) return false
+  }
   const safe=r=>r.paper_only===true && ['used_for_book','orders_enabled','weights_changed','strategy_approved',
     'live_trading_approved','independent_oos_verified','validated_edge'].every(k=>r[k]===false)
   const integer=n=>Number.isSafeInteger(n) && n>=0
@@ -1155,47 +1177,101 @@ function validFilterStudy(result) {
       !integer(result.test_start_ms) || result.test_start_ms%86400000!==0 ||
       result.end_exclusive_ms!==result.test_start_ms+3*week || !integer(result.captured_ms) ||
       result.captured_ms<result.end_exclusive_ms || result.captured_ms>8640000000000000 ||
-      !['plan','protocol','input','capture'].every(key=>typeof result[key+'_sha256']==='string' &&
-        /^[a-f0-9]{64}$/.test(result[key+'_sha256'])) ||
       !Array.isArray(study.folds) || study.folds.length!==3 || !Array.isArray(study.failures) ||
       study.minimum_total_per_scenario!==100 || study.minimum_trades_per_fold!==30 ||
       study.timing.interval_ms!==300000 || study.timing.entry_offset_bars!==2 ||
       study.timing.exit_offset_bars!==8 || study.timing.price!=='OPEN' ||
-      !Number.isFinite(study.initial_equity_per_case) || study.initial_equity_per_case<=0 ||
-      !Number.isFinite(study.allocation) || study.allocation<=0 || study.allocation>1 ||
+      study.timing.volume_lag_bars!==2 || study.timing.lookback!==55 || study.timing.warmup_bars!==2016 ||
+      study.initial_equity_per_case!==10000 || study.allocation!==filterPolicy.allocation ||
+      !Object.entries(filterPolicy).every(([key,value])=>study.policy?.[key]===value) ||
       study.screen!==result.screen || result.screen!==(study.failures.length?'BLOCKED':'REVIEW_REQUIRED')) return false
   const {folds,totals}=study
-  const reasons=['LOW_SAMPLE','LOW_TOTAL_SAMPLE','NONPOSITIVE_RESULT','NO_COMPLETE_COMPARISON',
-    'NO_INCREMENTAL_RETURN','ENTRY_CAPACITY_REJECTED','ENTRY_PARTIAL_REJECTED','EXIT_CAPACITY_REJECTED',
-    'EXIT_PARTIAL_REJECTED','EXPOSURE_REJECTED']
-  if (study.failures.length>16 || !study.failures.every(f=>[null,1,2,3].includes(f.fold) &&
-      Object.keys(filterScenarios).includes(f.scenario) && Object.keys(filterArms).includes(f.arm) &&
-      Array.isArray(f.reasons) && f.reasons.length && f.reasons.every(k=>reasons.includes(k)))) return false
+  if (study.failures.length>16) return false
+  let failed=0
+  const sums=['opportunities','selected','closed_trades','rejected','wins','losses','flat','wins_erased_by_costs',
+    'gross_usdt','net_usdt','cost_usdt','fees_usdt','spread_usdt','slippage_usdt','loss_sum_usdt']
+  function validSummary(row,rules,parts) {
+    const n=row.closed_trades
+    if (![row.opportunities,row.selected,row.skipped,row.rejected,n,row.wins,row.losses,row.flat,
+          row.wins_erased_by_costs].every(integer) ||
+        row.selected+row.skipped!==row.opportunities || row.rejected+n!==row.selected ||
+        row.wins+row.losses+row.flat!==n || row.wins_erased_by_costs>row.losses+row.flat) return false
+    if (![row.fees_usdt,row.spread_usdt,row.slippage_usdt].every(v=>Number.isFinite(v) && v>=0) ||
+        !near(row.fees_usdt+row.spread_usdt+row.slippage_usdt,row.cost_usdt) || row.cost_usdt<0 ||
+        !Number.isFinite(row.gross_usdt) || !Number.isFinite(row.loss_sum_usdt) ||
+        !near(row.gross_usdt-row.cost_usdt,row.net_usdt)) return false
+    const drawdown=row.closed_curve_max_drawdown_usdt
+    if (n) {
+      if (!near(row.mean_net_usdt,row.net_usdt/n) || !Number.isFinite(drawdown) || drawdown<0) return false
+      // The full path isn't shipped. Its peak-to-trough loss must still
+      // cover every single loss, the final deficit and every weekly drop.
+      const minimum=Math.max(0,-row.net_usdt,-row.worst_loss_usdt,
+        ...(parts||[]).map(p=>p.closed_curve_max_drawdown_usdt??0))
+      if ((drawdown<minimum && !near(drawdown,minimum)) ||
+          (drawdown>-row.loss_sum_usdt && !near(drawdown,-row.loss_sum_usdt)) ||
+          (!row.losses && drawdown!==0) || (!row.wins && !near(row.net_usdt,row.loss_sum_usdt))) return false
+    } else if (row.mean_net_usdt!==null || row.closed_curve_max_drawdown_usdt!==null ||
+               row.cost_usdt!==0 || row.net_usdt!==0 || row.gross_usdt!==0) return false
+    if (row.losses) {
+      if (!Number.isFinite(row.worst_loss_usdt) || row.worst_loss_usdt>=0 ||
+          row.loss_sum_usdt>row.worst_loss_usdt) return false
+    } else if (row.worst_loss_usdt!==null || row.loss_sum_usdt!==0) return false
+
+    // Each rejected opportunity can have one cause on each leg. The filter
+    // selects a subset of the exact same quotes used by the baseline.
+    const rejected=row.rejection_reasons
+    if (!rejected || typeof rejected!=='object' || Array.isArray(rejected)) return false
+    let entries=0, exits=0
+    for (const [code,count] of Object.entries(rejected)) {
+      if (!filterRejects.includes(code) || !integer(count) || !count ||
+          count>(rules.rejection_reasons[code]??0)) return false
+      if (code.startsWith('EXIT_')) exits+=count
+      else entries+=count
+    }
+    if (entries>row.rejected || exits>row.rejected || entries+exits<row.rejected) return false
+    if (!parts) return true
+    return sums.every(key=>near(row[key],parts.reduce((sum,p)=>sum+p[key],0))) &&
+      filterRejects.every(k=>(rejected[k]??0)===parts.reduce((sum,p)=>sum+(p.rejection_reasons[k]??0),0)) &&
+      (!row.losses || row.worst_loss_usdt===Math.min(...parts.map(p=>p.worst_loss_usdt??Infinity)))
+  }
   if (!folds.every((f,i)=>f.index===i+1 && f.test_first_ms===result.test_start_ms+i*week &&
       f.test_last_ms===f.test_first_ms+week-300000 && integer(f.opportunities) && integer(f.selected) &&
       f.selected<=f.opportunities && !Object.hasOwn(f,'cases'))) return false
   for (const scenario of Object.keys(filterScenarios)) {
     for (const pair of [...folds,totals]) {
-      const {rules,filtered}=pair[scenario]
+      const comparison=pair[scenario], {rules,filtered}=comparison
+      const fold=pair===totals?null:pair.index
+      // A rejection makes the paired difference unknown, even if the filter skipped that trade.
+      const opportunities=rules.opportunities, complete=opportunities>0 && rules.closed_trades===opportunities
+      const delta=filtered.net_usdt-rules.net_usdt
       if (rules.opportunities!==filtered.opportunities || rules.selected!==rules.opportunities ||
+          filtered.closed_trades>rules.closed_trades || filtered.rejected>rules.rejected ||
+          comparison.paired_windows!==rules.closed_trades ||
+          (complete?!near(comparison.delta_net_usdt,delta) || !near(comparison.delta_per_opportunity_usdt,delta/opportunities):
+            comparison.delta_net_usdt!==null || comparison.delta_per_opportunity_usdt!==null) ||
           (pair!==totals && (pair.selected!==filtered.selected || pair.opportunities!==rules.opportunities))) return false
       for (const arm of Object.keys(filterArms)) {
-        const row=pair[scenario][arm], n=row.closed_trades
-        if (![row.opportunities,row.selected,row.skipped,row.rejected,n].every(integer) ||
-            row.selected+row.skipped!==row.opportunities || row.rejected+n!==row.selected ||
-            ![row.fees_usdt,row.spread_usdt,row.slippage_usdt].every(v=>Number.isFinite(v) && v>=0) ||
-            !near(row.fees_usdt+row.spread_usdt+row.slippage_usdt,row.cost_usdt) ||
-            ![row.gross_usdt,row.net_usdt,row.cost_usdt].every(Number.isFinite) || row.cost_usdt<0 ||
-            !near(row.gross_usdt-row.cost_usdt,row.net_usdt) ||
-            (n?!near(row.mean_net_usdt,row.net_usdt/n):row.mean_net_usdt!==null || row.net_usdt!==0)) return false
-        if (pair===totals && !['opportunities','selected','closed_trades','rejected','net_usdt','cost_usdt'].every(
-          key=>near(row[key],folds.reduce((sum,f)=>sum+f[scenario][arm][key],0)))) return false
-        if (study.screen==='REVIEW_REQUIRED' && (row.rejected || n<(pair===totals?100:30) ||
-            row.net_usdt<=0 || filtered.net_usdt<=rules.net_usdt)) return false
+        const row=comparison[arm], parts=pair===totals?folds.map(f=>f[scenario][arm]):null
+        if (!validSummary(row,rules,parts)) return false
+        const reasons=Object.keys(row.rejection_reasons).sort()
+        // Reproduce the fixed gates from the projected counts and net figures.
+        const minimum=parts?study.minimum_total_per_scenario:study.minimum_trades_per_fold
+        if (row.closed_trades<minimum) reasons.push(parts?'LOW_TOTAL_SAMPLE':'LOW_SAMPLE')
+        if (row.net_usdt<=0) reasons.push('NONPOSITIVE_RESULT')
+        if (arm==='filtered') {
+          if (!complete) reasons.push('NO_COMPLETE_COMPARISON')
+          else if (delta<=0) reasons.push('NO_INCREMENTAL_RETURN')
+        }
+        if (reasons.length) {
+          failed++
+          if (!study.failures.some(f=>f.fold===fold && f.scenario===scenario && f.arm===arm &&
+              Array.isArray(f.reasons) && f.reasons.length===reasons.length &&
+              reasons.every((k,i)=>f.reasons[i]===k))) return false
+        }
       }
     }
   }
-  return true
+  return failed===study.failures.length
 }
 
 function filterRegistration(result) {
@@ -1245,7 +1321,9 @@ function filterRegistration(result) {
       (row.state==='ENDED'?(match?' · 결과 불러옴':' · 결과 미확인'):'')
     put('p','준비 '+utc(w)+' · 평가 '+utc(s)+' ~ '+utc(e)+' 미포함 (UTC)')
   }
-  if (record?.report==='UNAVAILABLE') put('p','지정한 비교 결과를 확인할 수 없습니다.')
+  if (!result && data.trials?.[0]?.filter_study)
+    put('p','필터 비교 자료의 출처나 계산을 확인하지 못했습니다. 새로고침 후 다시 확인하세요. 이 결과는 보고서에서 제외합니다.')
+  else if (record?.report==='UNAVAILABLE') put('p','지정한 비교 결과를 확인할 수 없습니다.')
   put('p','시작 시 등록 자료를 대조합니다. 날짜는 검증 일정입니다. 수익성 미검증 · 자동 승격 없음')
   return pinned
 }
@@ -1336,6 +1414,14 @@ function filterStudy(result) {
     add(panel,'p','각 기회는 '+number(study.initial_equity_per_case,0)+' USDT에서 '+number(study.allocation*100,0)+
       '%를 새로 배정합니다. 신호 봉에서 두 봉 뒤 시가로 진입하고 여덟 봉 뒤 시가로 청산합니다. 연속 운용 수익률은 산출하지 않습니다.')
     add(panel,'p','새로운 독립 자료에서의 성과와 수익성은 아직 검증하지 않았습니다. 자동 승격, 원장 반영, 실제 주문은 없습니다.')
+    const identity=add(panel,'details')
+    identity.id='filter-identity'
+    add(identity,'summary','복원 자료 대조 · SHA-256')
+    add(identity,'p','복원한 소스 버전과 축약 전 결과 파일을 각각 대조하세요. 같은 버전도 평가 기간과 시세에 따라 결과가 달라집니다.')
+    for (const [key,label] of [['version','소스 버전'],['report','전체 결과 파일'],['capture','수집 원본'],['input','계산에 사용한 시세']]) {
+      add(identity,'b',label)
+      add(identity,'code',result[key+'_sha256'])
+    }
     displayedFilterStudy=result
     panel.hidden=false
   } catch {
@@ -3348,7 +3434,7 @@ function showReport() {
       status:chartFault?'UNVERIFIED':lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
       market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},
       trials:trials.map(t=>({...t,equity:undefined,filter_study:visibleFilterStudy(t.filter_study)})),
-      filter_registration:trials[0].filter_study?data.filter_registration:undefined,
+      filter_registration:visibleFilterStudy(trials[0].filter_study)?data.filter_registration:undefined,
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       chart_incidents:data.chart_incidents||{},chart_continuity:data.chart_continuity,

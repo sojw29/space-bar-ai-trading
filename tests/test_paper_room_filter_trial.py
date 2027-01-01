@@ -123,6 +123,8 @@ class RegisteredFilterTests(unittest.TestCase):
                 self.assertEqual(entries[key]["protocol_sha256"], digest)
                 stub = dict(entries[key], captured_ms=now)
                 self.assertEqual(registry.status(entries, now, stub)["report"], key)
+                other = dict(stub, version_sha256="0"*64)
+                self.assertEqual(registry.status(entries, now, other)["report"], "LOCAL")
                 self.assertEqual(registry.status(entries, now-1, stub)["report"], "UNAVAILABLE")
             entry = entries[name]
             parent = trial._read(self.root/name/"plan.json", entry["plan_sha256"], 32768)
@@ -158,7 +160,8 @@ class RegisteredFilterTests(unittest.TestCase):
                 app = Research(history(trial.TRAIN_BARS), clock=clock, filter_trial=args)
         workspace = handler(app)
         plain = json.loads(app.trial_bytes)
-        self.assertEqual(plain[0].pop("filter_study")["captured_ms"], captured)
+        study = plain[0].pop("filter_study")
+        self.assertEqual(study["captured_ms"], captured)
         for now, phase, visible in ((captured, "ENDED", True), (captured-1, "ENDED", False),
                                     (finish-1, "TESTING", False), (captured, "ENDED", True)):
             status, _, raw = _request(workspace, "/api/analysis")
@@ -166,6 +169,13 @@ class RegisteredFilterTests(unittest.TestCase):
             report = json.loads(raw)
             registration = report["filter_registration"]
             self.assertEqual(registration["report"], name if visible else "UNAVAILABLE")
+            if visible:
+                self.assertEqual(registration["artifact"], {k: study[k] for k in (
+                    "version_sha256", "plan_sha256", "protocol_sha256", "capture_sha256", "input_sha256", "report_sha256")})
+                self.assertEqual(registration["windows"][name]["version_sha256"], study["version_sha256"])
+            else:
+                self.assertNotIn("artifact", registration)
+                self.assertNotIn(study["report_sha256"].encode(), raw)
             self.assertEqual(registration["windows"][name]["state"], phase)
             path = report["trials_path"]
             self.assertEqual(path == app.trial_path, visible)
@@ -390,7 +400,9 @@ class FilterTrialTests(unittest.TestCase):
                 self.assertNotIn(text, json.dumps(projection))
             original, restored = self.root/"report", self.root/"restored"
             digest = trial._write_new(original, baseline)
+            self.assertEqual(projection["report_sha256"], digest)
             self.assertEqual(filters.restore(original, digest, restored, *self.args), digest)
+            self.assertEqual(sha256(restored.read_bytes()).hexdigest(), projection["report_sha256"])
             self.assertEqual(restored.read_bytes(), original.read_bytes())
             with self.assertRaises(FileExistsError):
                 filters.restore(original, digest, restored, *self.args)

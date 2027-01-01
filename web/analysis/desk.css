@@ -147,7 +147,7 @@
 }
 #team-ask :is(#whale-prompts,#pulse-prompts,#memory-prompts,#hunter-prompts,#flow-prompts){flex-wrap:wrap}
 :is(#pulse-prompts,#memory-prompts,#hunter-prompts) input{flex:1 1 90px;min-height:44px;min-width:0}
-#memory-prompts input{flex-basis:max(82px,calc(25% - 6px))}
+#memory-prompts input{flex-basis:max(116px,calc(33.333% - 4px))}
 @media(max-width:480px){#memory-prompts input{flex-basis:calc(50% - 4px)}}
 #team-ask #whale-prompts input{flex:1 1 202px;min-height:44px}
 #team-ask #whale-block-prompts{margin-top:6px}

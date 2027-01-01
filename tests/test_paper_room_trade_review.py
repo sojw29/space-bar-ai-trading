@@ -693,6 +693,7 @@ class OutcomeTests(TestCase):
 class SubmissionAnswerTests(TestCase):
     overview = "당시 개인 원장 기준 전체 제출 결과는?"
     realized = "당시 개인 원장 기준 누적 실현 순손익은?"
+    by_fill = "당시 개인 원장 기준 이번 달 부분 매도 포함 실현 순손익은?"
 
     def setUp(self):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
@@ -930,6 +931,9 @@ class SubmissionAnswerTests(TestCase):
         before_fill = self.ask(self.realized)
         self.assertIn("매도 체결 기록이 없습니다", before_fill)
         self.assertNotIn("USDT", before_fill)
+        empty = self.ask(self.by_fill)
+        self.assertIn("이 기간에 확인된 개인 모의 매도 체결이 없습니다", empty)
+        self.assertNotIn("USDT", empty)
         pending_overview = self.ask(self.overview)
         self.assertIn("매도 중 1건 · 청산 완료 0건", pending_overview)
         self.assertNotIn("미주문 내역", pending_overview)
@@ -955,6 +959,10 @@ class SubmissionAnswerTests(TestCase):
         earlier_total = brief(dict(agent="MEMORY", task="ASK", question=self.realized, round_seq=6,
                                    reply_seq=0), t.events)
         self.assertEqual(earlier_total["replies"][0]["answer"], before_fill)
+        earlier_fills = brief(dict(agent="MEMORY", task="ASK", question=self.by_fill, round_seq=6,
+                                   reply_seq=0), t.events)
+        self.assertEqual(earlier_fills["replies"][0]["answer"], empty)
+        self.assertIn("정산 기록 #5", self.ask(self.by_fill))
         self.assertIn("청산 기록 #5", self.ask(self.realized))
         self.assertIn("매도 중 0건 · 청산 완료 1건", self.ask(self.overview))
         self.assertIn("전량 체결", self.ask(sale))
@@ -994,6 +1002,102 @@ class SubmissionAnswerTests(TestCase):
                 else:
                     self.assertNotIn("실현 순손익", reply)
                     self.assertNotIn("USDT", self.ask(self.realized))
+
+    def test_sell_fills_split_one_delayed_sync_across_kst_day_week_and_month(self):
+        t = self.t
+        # Monday 00:00 starts three periods. Both sells become known in June.
+        stamp = datetime.fromisoformat("2026-05-31T23:55:00+09:00")
+        offset = int(stamp.timestamp()*1000) - t.bars[58]["timestamp_ms"] - I
+        for bar in t.bars:
+            bar["timestamp_ms"] += offset
+        t.bars[58]["volume"] = 100.
+        t.at(55)
+        t.buy()
+        t.at(57)
+        t.command("paper_sync")
+        t.command("paper_sell")
+        t.at(60)
+        t.command("paper_sync")
+        t.at(65)
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+        total = t.personal.book.snapshot()["realized"]
+        second, first, buy = t.personal.book.snapshot()["history"]
+        self.assertEqual(first["quantity"], 1.)
+        nets = []
+        for fill, when, periods in (
+                (first, "2026-05-31 23:55", ("지난달", "전월", "지난주", "전주", "어제", "전일")),
+                (second, "2026-06-01 00:00", ("이번 달", "금월", "이번 주", "금주", "오늘", "금일"))):
+            allocated = buy["fee"] * fill["quantity"] / buy["quantity"]
+            net = (fill["price"] - buy["price"]) * fill["quantity"] - allocated - fill["fee"]
+            nets.append(net)
+            for period in periods:
+                q = self.by_fill.replace("이번 달", period)
+                self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+                reply = self.ask(q)
+                for text in ("매도 체결 기준 · 부분 매도 포함", f'매도 체결 1건 · {fill["quantity"]:.9g} BTC',
+                             f'실현 순손익 {net:+.9g} USDT', f'배분 매수 수수료 {allocated:.9g} USDT',
+                             f'매도 수수료 {fill["fee"]:.9g} USDT', f'최근 체결 · 7인 제출 #1 · 매도 #4 · {when} KST',
+                             "정산 기록 #5 · 2026-06-01 00:00:10 KST", "미실현 손익은 제외"):
+                    self.assertIn(text, reply)
+                self.assertNotIn(f"{total:+.9g}", reply)
+                self.assertEqual(self.ask("MEMORY에게 당시 개인 원장 기준 " + period + " 실현순손익은?"), reply)
+        self.assertAlmostEqual(fsum(nets), total)
+        for q in ("이번 달 손익", "이번 달 실현 순손익", "당시 개인 원장 기준 오늘 청산", "당시 개인 원장 기준 이번 달 손실 원인"):
+            previous = self.ask(q)
+            self.assertIn("전량 청산 1건", previous)
+            self.assertIn(f"실현 순손익 {total:+.9g} USDT", previous)
+        self.assertEqual(before, canonical(t.events))
+
+    def test_period_fill_report_requires_explicit_ledger_and_reconciled_costs(self):
+        t = self.t
+        for bar in t.bars[56:59]:
+            bar["volume"] = 100.
+        t.buy()
+        t.at(59)
+        t.command("paper_sync")  # Three buy prices, then the remaining order expires.
+        t.command("paper_sell")
+        t.bars[60]["volume"] = 100.
+        t.at(61)
+        t.command("paper_sync")
+        t.at(62)
+        _append(t.events, t.market, "research")
+        selected = len(t.events)
+        sale, expired, *buys = t.personal.book.snapshot()["history"]
+        self.assertEqual(expired["status"], "EXPIRED")
+        amount = fsum(b["fee"] for b in buys) / 3
+        net = sale["price"] - fsum(b["price"] for b in buys) / 3 - amount - sale["fee"]
+        partial = self.ask(self.by_fill)
+        self.assertIn(f"매도 체결 1건 · 1 BTC · 실현 순손익 {net:+.9g} USDT", partial)
+        self.assertIn(f"배분 매수 수수료 {amount:.9g} USDT", partial)
+        self.assertIn("정산 기록 #5", partial)
+        self.assertNotIn("USDT", self.ask("당시 개인 원장 기준 이번 달 손익"))
+        self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", self.by_fill)["answer"])
+        for agent in ("AUDITOR", "ORG"):
+            replies = brief(dict(agent=agent, task="ASK", question=self.by_fill, round_seq=selected,
+                                 reply_seq=0), t.events)["replies"]
+            for reply in replies:
+                self.assertNotRegex(reply["answer"], "USDT|매도 #|정산 기록")
+        for q in ("이번 달 부분 매도 포함 실현손익", self.by_fill+" 주문해", self.by_fill+" #1",
+                  "당시 개인 원장 기준 어제와 오늘 실현 손익", "당시 개인 원장 기준 오늘 ETH 실현 손익"):
+            self.assertNotIn("USDT", self.ask(q))
+        t.command("paper_sync")
+        t.at(63)
+        _append(t.events, t.market, "research")
+        full = self.ask(self.by_fill)
+        self.assertIn(f'매도 체결 2건 · 3 BTC · 실현 순손익 {t.personal.book.snapshot()["realized"]:+.9g}', full)
+        self.assertIn("정산 기록 #7", full)
+        old = brief(dict(agent="MEMORY", task="ASK", question=self.by_fill, round_seq=selected,
+                         reply_seq=0), t.events)
+        self.assertEqual(old["replies"][0]["answer"], partial)
+        from agents.analysis_trade_review import _outcomes
+        for field in ("realized", "net"):
+            report, book = _outcomes(t.events[:-1], t.close-1)
+            target = book if field == "realized" else report["settlements"][0]
+            target[field] += .01
+            with patch("agents.analysis_trade_review._outcomes", return_value=(report, book)):
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                    self.ask(self.by_fill)
 
     def test_realized_total_reconciles_one_closed_sale_and_an_active_sale_at_each_cutoff(self):
         t = self.t
@@ -1237,6 +1341,10 @@ class SubmissionAnswerTests(TestCase):
             self.assertNotIn(f'잔량 {oldest["remaining"]:.10g} BTC', reply)
             total = self.ask(self.realized)
             self.assertIn(f'누적 실현 순손익 {t.personal.book.snapshot()["realized"]:+.9g} USDT', total)
+            period = self.ask(self.by_fill)
+            self.assertIn(f'매도 체결 {len(fills)}건', period)
+            self.assertIn(f'실현 순손익 {t.personal.book.snapshot()["realized"]:+.9g} USDT', period)
+            self.assertIn(f'최근 체결 · 7인 제출 #1 · 매도 #{6 if done else 5}', period)
             self.assertEqual("부분 매도 1.5 BTC" in total, not done)
             if done:
                 self.assertIn("전량 청산 기록 #8", reply)

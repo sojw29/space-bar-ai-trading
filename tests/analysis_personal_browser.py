@@ -23,6 +23,10 @@ from test_paper_room_observer import NOW, END, market
 from test_paper_room_review_memory import _local
 
 
+SAME_CLOSE_SHIELD = "주문 없는 상승 제출 중 SHIELD 기록 1건 · 공개 관측 심사 0건 · 같은 봉 15인 진입 제한 1건"
+SHIELD_NOTE = "주문하지 않은 이유나 가상 손익은 추정하지 않습니다."
+
+
 def check_ready_screen(card, block=None):
     expect(card).to_contain_text("제출 당시 사전 심사")
     expect(card).to_contain_text("사전 심사 통과")
@@ -167,6 +171,18 @@ def paper_reader(browser, mobile, base, files, capture):
                     assert abs(float(net.removesuffix(" USDT").replace(",",""))-row["settlement"]["net"])<1e-7
             expect(status).to_contain_text("파일을 열었습니다")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            veto = rows[0].get("screening",{}).get("block",{}).get("reason")=="SHIELD_VETO"
+            state.select_option("shield")
+            expect(cards).to_have_count(int(veto))
+            expect(totals).not_to_contain_text("순손익")
+            if veto:
+                expect(totals).to_contain_text(SAME_CLOSE_SHIELD)
+                expect(totals).to_contain_text(SHIELD_NOTE)
+                expect(cards).to_contain_text("거부 기록을 대조할 15인 회의 원본이 없습니다")
+                assert totals.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+            else:
+                expect(totals).not_to_contain_text("SHIELD 기록")
+            state.select_option("all")
             if rows[-1]["settlement"]:
                 match = "waiting" if rows[-1]["signal"]["status"]=="PENDING" else scored
                 compared.append(match)
@@ -244,6 +260,29 @@ def paper_reader(browser, mobile, base, files, capture):
             check_ready_screen(cards)
         print("Paper reader: impossible personal order and position rejected, valid history reopened OK",
               viewport["width"], flush=True)
+        # Synthetic V1 edge case. Keep the measured 30-minute window and
+        # model two rejected preflights with NO fills for that same window.
+        content = page.evaluate("""raw=>{
+            const doc=JSON.parse(raw).document
+            const {seq,signal}=doc.items.at(-1)
+            const row={seq,signal,state:'NO_ORDER',bought:0,sold:0,held:0,fees:0,duplicate:null,
+                orders:[],settlement:null,screening:{reason:'SHIELD_VETO',reasons:['POSITION_OPEN']}}
+            doc.items=[{...row,seq:seq+1,duplicate:seq},row]
+            return JSON.stringify(doc)
+        }""", files[-1].decode()).encode()
+        load(b'{"format":"SPACE_BAR_PAPER_FILE_V1","sha256":"'+sha256(content).hexdigest().encode()+
+             b'","document":'+content+b'}')
+        expect(cards).to_have_count(2)
+        state.select_option("shield")
+        expect(cards).to_have_count(2)
+        expect(totals).to_contain_text("SHIELD 기록 2건 · 공개 관측 심사 2건 · 같은 봉 15인 진입 제한 0건")
+        expect(totals).to_contain_text("상승 0건 · 보합 0건 · 하락 1건" if mobile else "상승 1건 · 보합 0건 · 하락 0건")
+        expect(totals).to_contain_text("미평가 0건 · 중복 제외 1건")
+        expect(totals).not_to_contain_text("순손익")
+        number.fill(str(json.loads(content)["items"][0]["seq"]))
+        expect(cards).to_have_count(1)
+        expect(totals).to_contain_text("공개 관측 심사 1건")
+        expect(totals).to_contain_text("BTC 30분 · 미평가 0건 · 중복 제외 1건")
         q("#paper-clear").tap()
         expect(status).to_contain_text("화면에서 자료를 지웠습니다")
         cleared()
@@ -527,12 +566,26 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(card).to_have_attribute("data-seq",str(row["seq"]))
                     text = check_ready_screen(card,block)
                     assert card.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+                    veto = reason=="SHIELD_VETO"
+                    outcome_filter(current["owner"],"shield","NO_ORDER" if veto else None)
+                    totals = q("#outcome-summary")
+                    if veto:
+                        expect(totals).to_contain_text(SAME_CLOSE_SHIELD)
+                        expect(totals).to_contain_text("BTC 30분 · 미평가 1건 · 중복 제외 0건")
+                        expect(totals).to_contain_text(SHIELD_NOTE)
+                        assert totals.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+                        expect(card).to_have_attribute("data-seq",str(row["seq"]))
+                    else:
+                        expect(totals).not_to_contain_text("SHIELD 기록")
+                        outcome_filter(current["owner"],"no_order","NO_ORDER")
                     if mobile:
                         screenshot("outcome-"+reason.lower(),card)
                     with page.expect_download() as file:
                         assert review("export",kind="outcome")==current
                     transcript = file.value.path().read_text(encoding="utf-8")
                     assert text in transcript and "진입 검토 가능" not in transcript
+                    assert (SAME_CLOSE_SHIELD in transcript)==veto and (SHIELD_NOTE in transcript)==veto
+                    expect(q("#outcome-filter")).to_have_value("shield" if veto else "no_order")
                     save_library(current)
 
                 def vetoed_submission():
@@ -1232,11 +1285,13 @@ def exercise(browser, mobile, folder, capture=None):
                     research = request("research",full=True)
                     q("#team-agent").select_option("MEMORY")
                     chips = q("#memory-prompts input")
-                    expect(chips).to_have_count(4)
+                    expect(chips).to_have_count(6)
                     realized = "당시 개인 원장 기준 누적 실현 순손익은?"
+                    monthly = "당시 개인 원장 기준 이번 달 부분 매도 포함 실현 순손익은?"
+                    previous = "당시 개인 원장 기준 지난달 부분 매도 포함 실현 순손익은?"
                     for index, prompt in enumerate(("당시 개인 원장 기준 이번 주 손익은?",
                                                     "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.",
-                                                    overview, realized)):
+                                                    overview, realized, monthly, previous)):
                         chip = chips.nth(index)
                         assert chip.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
                         assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
@@ -1402,6 +1457,30 @@ def exercise(browser, mobile, folder, capture=None):
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                     screenshot("ledger-realized",item)
                     print("MEMORY realized P&L from the earlier round, citations and reload OK",flush=True)
+                    # The sale belongs to the execution month, even when queried
+                    # from an earlier round after a later submission and score.
+                    current, fill_reply, fill_item = ask_memory(research,updated,monthly)
+                    sell_order, buy_order = settled["order_review"]["items"]
+                    entry_cost = sum(h["fee"] for h in buy_order["history"])
+                    exit_cost = sum(h["fee"] for h in sell_order["history"])
+                    for text in ("매도 체결 기준 · 부분 매도 포함", "매도 체결 1건", "실현 순손익 "+net,
+                                 f"배분 매수 수수료 {entry_cost:.9g} USDT", f"매도 수수료 {exit_cost:.9g} USDT",
+                                 f'최근 체결 · 7인 제출 #{row["submission"]} · 매도 #{sell_order["seq"]}',
+                                 f'정산 기록 #{row["sync_seq"]}', "미실현 손익은 제외"):
+                        expect(fill_item).to_contain_text(text)
+                    citations = fill_item.locator(".answer-citation").all_text_contents()
+                    assert net in citations and f'정산 기록 #{row["sync_seq"]}' in citations
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("memory-fill-month",fill_item)
+                    _, empty, empty_item = ask_memory(research,current,previous)
+                    assert "USDT" not in empty["answer"] and "정산 기록" not in empty["answer"]
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(empty_item).to_contain_text("이 기간에 확인된 개인 모의 매도 체결이 없습니다.")
+                    expect(fill_item).to_contain_text(fill_reply["answer"].split(" 의견 ID ")[0])
+                    expect(fill_item).not_to_contain_text(current["owner"])
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    print("MEMORY monthly sale fees, no ghost sale in previous month, reload OK",flush=True)
                     # Only a subsequent research round can include the later
                     # no-order submission. It cannot inherit the first exit.
                     advance(8)

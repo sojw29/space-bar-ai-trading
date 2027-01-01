@@ -731,6 +731,47 @@ export function screeningText(row) {
   return screenReasons[reason]+limit
 }
 
+// A public preflight and a same-close 15-role control record have different
+// sources. Neither proves why the owner never requested a BUY. Older files
+// may lack both, even when the final decision was LONG.
+export function shieldRecord(row) {
+  const {state,signal,screening}=row
+  if (state!=='NO_ORDER' || signal.source!=='BYBIT' || signal.decision!=='LONG') return null
+  if (screening?.reason==='SHIELD_VETO') return 'observer'
+  return screening?.reason==='READY' && screening.block?.reason==='SHIELD_VETO'?'same_close':null
+}
+
+export function shieldLines(rows) {
+  let observer=0, prior=0, unscored=0, duplicates=0, up=0, flat=0, down=0
+  let start=Infinity, overlaps=0
+  for (const row of rows) {
+    const record=shieldRecord(row)
+    if (!record) continue
+    if (record==='observer') observer++
+    else prior++
+    // The first scored ballot may be outside the filter. Never count a
+    // duplicate as a new outcome just because it is the only visible row.
+    const s=row.signal
+    if (s.status!=='SCORED') unscored++
+    else if (row.duplicate) duplicates++
+    // Both verified collections are newest first. A discarded overlap
+    // must not displace an earlier interval that touches the chosen one.
+    else if (s.end_ms>start) overlaps++
+    else {
+      start=s.start_ms
+      if (s.close>s.open) up++
+      else if (s.close<s.open) down++
+      else flat++
+    }
+  }
+  if (!observer && !prior) return []
+  const prices=up+flat+down?'상승 '+up+'건 · 보합 '+flat+'건 · 하락 '+down+'건 · ':''
+  return ['주문 없는 상승 제출 중 SHIELD 기록 '+(observer+prior)+'건 · 공개 관측 심사 '+observer+'건 · 같은 봉 15인 진입 제한 '+prior+'건',
+    'BTC 30분 · '+prices+'미평가 '+unscored+'건 · 중복 제외 '+duplicates+'건 · 겹침 제외 '+overlaps+'건',
+    '같은 구간은 첫 평가 제출만 사용하고, 겹치는 구간은 최신 제출부터 선택합니다.',
+    '주문하지 않은 이유나 가상 손익은 추정하지 않습니다.']
+}
+
 // Only compare a validated submission with its own settlement. An earlier
 // ballot in the same window can own the rate sample, never this trade.
 export function crossOutcome(r) {

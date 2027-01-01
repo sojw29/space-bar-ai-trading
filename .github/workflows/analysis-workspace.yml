@@ -86,6 +86,7 @@ jobs:
           node tests/research-avatar.mjs
           node tests/research-library.mjs
           node tests/research-startup.mjs
+          node tests/research-filter.mjs
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py
       - name: WebKit mobile viewport and touch input

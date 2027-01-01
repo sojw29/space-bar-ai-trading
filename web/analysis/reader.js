@@ -343,7 +343,7 @@
   const paperFile=$('paper-file'), paperStatus=$('paper-status')
   const paperFilter=$('paper-filter'), paperNumber=$('paper-number')
   for (const [state,label] of Object.entries(paperStates)) add(paperFilter,'option',label).value=state
-  for (const [value,label] of [['hit_loss','적중 후 순손실'],['miss_profit','오판 후 순이익'],['waiting','정산 후 방향 평가 대기']])
+  for (const [value,label] of [['shield','주문 없음 · SHIELD 기록'],['hit_loss','적중 후 순손실'],['miss_profit','오판 후 순이익'],['waiting','정산 후 방향 평가 대기']])
     add(paperFilter,'option',label).value=value
   function resetPaper() {
     paperPage=0
@@ -458,10 +458,11 @@
     }
     const byExit=Object.hasOwn(crossFilters,state)?crossFilters[state]:null
     const rows=paper.items.filter(r=>(!query || Number(query)===r.seq) &&
-      (byExit?byExit(savedCrossOutcome(r)):state==='all' || state===r.state))
+      (state==='shield'?shieldRecord(r):byExit?byExit(savedCrossOutcome(r)):state==='all' || state===r.state))
     const summary=$('paper-summary')
     when(summary,'보관 시각 · KST',paper.asof_ms)
     add(summary,'p','저장 당시 전체 제출 '+paper.items.length+'건 · 이 파일 한 개만 조회합니다.','meta')
+    for (const line of shieldLines(rows)) add(summary,'p',line,'meta')
     const closed=rows.filter(r=>r.settlement)
     if (closed.length) {
       const sum=key=>closed.reduce((total,r)=>total+r.settlement[key],0)

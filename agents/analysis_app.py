@@ -312,6 +312,11 @@ def _filter_comparison(folder, protocol_digest, capture_digest, now_ms):
         raise ValueError("INVALID_TRIAL_CAPTURE")
     result = filters.score(folder / "plan.json", plan_digest, protocol, protocol_digest,
                            folder / "archive.json", capture_digest)
+    # Bind the small browser projection to the exact full file accepted by
+    # filters.restore, before removing per-case details or adding metadata.
+    result["report_sha256"] = sha256(trial._json(result)).hexdigest()
+    result["version_sha256"] = analysis_filter_registration.source_version(
+        plan["source_sha256"] | saved["additional_source_sha256"])
     comparison = result["comparison"]
     del comparison["limitations"]
     for fold in comparison["folds"]:

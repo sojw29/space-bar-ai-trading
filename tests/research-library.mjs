@@ -3,8 +3,20 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 const source=readFileSync(new URL('../web/analysis/library.js',import.meta.url),'utf8')
-const {paperPeriods,paperPeriodText,libraryRoles,libraryAt,readLibrary,encodeLibrary,encodeMemoryReference,readMemoryReference,memoryBefore}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
+const {paperPeriods,paperPeriodText,shieldLines,libraryRoles,libraryAt,readLibrary,encodeLibrary,encodeMemoryReference,readMemoryReference,memoryBefore}=await import('data:text/javascript;charset=utf-8,'+encodeURIComponent(source))
 const t=1800000000000, step=300000
+{
+  const record=(i,close,fields={})=>({state:'NO_ORDER',screening:{reason:'SHIELD_VETO'},
+    signal:{source:'BYBIT',decision:'LONG',status:'SCORED',open:100,close,
+      start_ms:t+i*step,end_ms:t+(i+6)*step},...fields})
+  const blocked={screening:{reason:'READY',block:{reason:'SHIELD_VETO'}}}
+  const rows=[record(21,101,{duplicate:5}),record(12,102),record(8,101),record(6,99,blocked),
+    record(5,101),record(0,100),record(-6,98,{screening:{reason:'READY',block:{reason:'USED'}}})]
+  const lines=shieldLines(rows)
+  assert.match(lines[0],/SHIELD 기록 6건 · 공개 관측 심사 5건 · 같은 봉 15인 진입 제한 1건/)
+  assert.match(lines[1],/상승 1건 · 보합 1건 · 하락 1건 · 미평가 0건 · 중복 제외 1건 · 겹침 제외 2건/)
+  assert.deepEqual(shieldLines([rows.at(-1),record(1,101,{state:'CLOSED'})]),[])
+}
 const opening=60100.7, closing=60890.1
 const review={seq:2,initial_seq:1,finish_seq:3,created_ms:t+10,finished_ms:t+20,close_ms:t,
   regime:'UP',decision:'RISK_LIMIT',shield_veto:true,purposes:['MARKET','WEEKLY'],
