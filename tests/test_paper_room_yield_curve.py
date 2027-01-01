@@ -1,9 +1,11 @@
 """Same-slot US Treasury observations on an independent NOVA research input."""
 from copy import deepcopy
 from datetime import datetime, timezone
+from io import BytesIO
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from agents import analysis_sources as sources, analysis_team as team
 from agents import analysis_team_session as session, analysis_treasury as ust
@@ -22,13 +24,13 @@ if __package__:
     from .test_paper_room_rates import sample as matched
     from .test_paper_room_sources import response
     from .test_paper_room_team_controls import report
-    from .test_paper_room_treasury import CLOSE, RECEIVED, sample
+    from .test_paper_room_treasury import CLOSE, RECEIVED, _feed, sample
 else:
     from test_paper_room import candles
     from test_paper_room_rates import sample as matched
     from test_paper_room_sources import response
     from test_paper_room_team_controls import report
-    from test_paper_room_treasury import CLOSE, RECEIVED, sample
+    from test_paper_room_treasury import CLOSE, RECEIVED, _feed, sample
 
 
 class CurveCollector(TestCase):
@@ -81,6 +83,88 @@ class CurveCollector(TestCase):
             self.stamp += I
             fetch.return_value = sample()
             self.assertEqual(drain()["sources"]["treasury"]["received_ms"], self.stamp)
+
+
+class CurveAvailability(TestCase):
+    def setUp(self):
+        # January 1, 00:00 EST. The UTC year has already changed at the last December close.
+        self.midnight = int(datetime(2027, 1, 1, 5, tzinfo=timezone.utc).timestamp()*1000)
+        self.stamp = self.midnight+20_000
+        self.workers = self.enterContext(patch.object(sources, "Thread"))
+        self.read = self.enterContext(patch.object(sources, "build_opener")).return_value.open
+        self.enterContext(patch.object(sources, "monotonic", side_effect=lambda: self.stamp/1000))
+        self.reader = sources.Sources(self.clock, treasury=True)
+
+    def clock(self):
+        return datetime.fromtimestamp(self.stamp/1000, timezone.utc)
+
+    def poll(self):
+        return self.reader.poll(self.clock(), {}, blocked=True)
+
+    def collect(self, result, *, key="treasury"):
+        first = self.poll()["source_coverage"]
+        self.assertEqual(first[key], "COLLECTING")
+        self.assertNotIn("treasury_error", first)
+        task, = [c.kwargs for c in self.workers.call_args_list if c.kwargs["args"][0] == key]
+        self.workers.reset_mock()
+        if type(result) is int:
+            stream = BytesIO(b"private body")
+            self.read.side_effect = HTTPError("https://invalid.test", result, "untrusted", {}, stream)
+        else:
+            self.read.side_effect = None
+            stream = self.read.return_value = response(ust.url(self.stamp), result)
+        task["target"](*task["args"])
+        self.assertTrue(stream.closed)
+        return self.poll()
+
+    def test_new_york_month_rollover_404_expires_before_retry_and_recovery(self):
+        self.stamp -= I
+        previous = self.collect(sample("2026-12-31", "2026-12-31T20:46:01Z"))
+        self.assertEqual(previous["sources"]["treasury"]["date"], "2026-12-31")
+        self.assertTrue(self.read.call_args.args[0].full_url.endswith("=202612"))
+        self.stamp += I
+        missing = self.collect(404)
+        self.assertTrue(self.read.call_args.args[0].full_url.endswith("=202701"))
+        self.assertNotIn("treasury", missing["sources"])
+        coverage = missing["source_coverage"]
+        self.assertEqual((coverage["close_ms"], coverage["treasury"]), (self.midnight, "FAILED"))
+        self.assertEqual(coverage.get("treasury_error"), "HTTP_404")
+        public = json.loads(_analysis_response(dict(missing, observations={}), None)[0])
+        self.assertEqual(public, dict(source_coverage=coverage, observations={}))
+        self.assertNotRegex(json.dumps(public), "invalid.test|untrusted|private body|treasury.gov|two_pct")
+        self.assertEqual(self.poll(), missing)
+        self.assertEqual(self.read.call_count, 2)
+        self.stamp = self.midnight+I  # The next worker has not started yet.
+        self.assertNotIn("treasury_error", self.poll()["source_coverage"])
+        self.stamp += 20_000
+        empty = self.collect(_feed("2027-01-01T05:00:00Z"))
+        self.assertEqual(empty["source_coverage"]["treasury"], "EMPTY")
+        self.assertNotIn("treasury_error", empty["source_coverage"])
+        self.assertNotIn("treasury", empty["sources"])
+        self.stamp += I
+        self.assertEqual(self.collect(404)["source_coverage"]["treasury_error"], "HTTP_404")
+        self.stamp = int(datetime(2027, 1, 4, 22, 0, 20, tzinfo=timezone.utc).timestamp()*1000)
+        ready = self.collect(sample("2027-01-04", "2027-01-04T21:45:00Z"))
+        self.assertEqual(ready["source_coverage"]["treasury"], "READY")
+        self.assertNotIn("treasury_error", ready["source_coverage"])
+        self.assertEqual(ready["sources"]["treasury"]["date"], "2027-01-04")
+
+    def test_treasury_diagnostic_never_describes_other_failures(self):
+        cases = ((429, "RATE_LIMIT"), (503, "FAILED"), (b"<bad>", "INVALID"))
+        for index, (result, expected) in enumerate(cases):
+            with self.subTest(result=result):
+                self.stamp = self.midnight+2*index*I+20_000
+                self.assertEqual(self.collect(404)["source_coverage"].get("treasury_error"), "HTTP_404")
+                self.stamp += I
+                failed = self.collect(result)
+                self.assertEqual(failed["source_coverage"]["treasury"], expected)
+                self.assertNotIn("treasury_error", failed["source_coverage"])
+                self.assertNotIn("treasury", failed["sources"])
+
+    def test_macro_not_found_cannot_be_reported_as_a_treasury_failure(self):
+        other = self.collect(404, key="macro")
+        self.assertEqual(other["source_coverage"]["macro"], "FAILED")
+        self.assertNotIn("treasury_error", other["source_coverage"])
 
 
 class YieldRound(TestCase):
@@ -168,9 +252,12 @@ class YieldRound(TestCase):
         self.assertEqual(session.verify_saved(data, ["NOVA"]), {"NOVA":"MATCH"})
 
     def test_discard_future_expired_offline_and_inconsistent_inputs(self):
-        for diff in (dict(treasury="INVALID"), dict(close_ms=CLOSE-I), dict(treasury="WAITING")):
+        for diff in (dict(treasury="INVALID"), dict(close_ms=CLOSE-I), dict(treasury="WAITING"),
+                     dict(treasury="FAILED", treasury_error="HTTP_404")):
             view = dict(self.view, source_coverage=dict(self.coverage, **diff))
-            self.assertNotIn("treasury", session.frame(view)["inputs"])
+            inputs = session.frame(view)["inputs"]
+            self.assertNotIn("treasury", inputs)
+            self.assertNotIn("treasury_error", inputs)
         for state in ("HISTORY", "DELAYED"):
             self.assertNotIn("treasury", session.frame(dict(self.view, status=state))["inputs"])
         for receipt in (dict(self.receipt, received_ms=CLOSE+10001), dict(self.receipt, url="untrusted")):

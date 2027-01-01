@@ -204,6 +204,10 @@ class Sources:
                 reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
                 if exc.code == 429:
                     status = "RATE_LIMIT"
+                elif key == "treasury" and exc.code == 404:
+                    # A missing monthly resource is not a valid empty Atom feed.
+                    # Keep only this fixed diagnostic, never the error body or URL.
+                    status = "HTTP_404"
         except analysis_rates.RateDateGap as exc:
             status, gap = "INVALID", exc.receipt
         except ValueError as exc:
@@ -270,6 +274,9 @@ class Sources:
                     continue
                 if attempt == close and self._status.get(key) != "READY":
                     state = self._status[key]
+                    if key == "treasury" and state == "HTTP_404":
+                        states["treasury_error"] = state
+                        state = "FAILED"
                     if key == "trades" and state == "EMPTY":
                         if analysis_prints.valid_gap(self._trade_gap, close, cutoff):
                             states["trade_gap"] = deepcopy(self._trade_gap)

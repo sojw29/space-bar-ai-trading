@@ -960,6 +960,35 @@ def exercise(browser, mobile, folder):
             assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and
                        t["reference"] == row["opinion_id"] and "-12bp" in t["text"]
                        for t in reviewed["team"]["review"]["exchanges"])
+            # Change only the next meeting's feed at the same market close.
+            # A newly available +22 bp curve cannot replace NOVA's saved -12 bp.
+            warning = q("#team-treasury-error")
+            recovered = analysis_treasury.parse(raw, close2+9000)
+            for state, reason, label in (("FAILED", None, "수집 실패"),
+                                         ("FAILED", "HTTP_404", "수집 실패"),
+                                         ("READY", None, "수신 완료"),
+                                         ("FAILED", "HTTP_404", "수집 실패"),
+                                         ("EMPTY", "HTTP_404", "이번 달 자료 없음"),
+                                         ("FAILED", "HTTP_503", "수집 실패")):
+                live = dict(close_ms=close2, collecting=False, treasury=state)
+                if reason:
+                    live["treasury_error"] = reason
+                report.update(sources={"treasury": recovered} if state == "READY" else {}, source_coverage=live)
+                expect(q("#refresh")).to_be_enabled()
+                with page.expect_response(lambda r: r.url.endswith("/api/analysis")) as reply:
+                    q("#refresh").evaluate("button=>button.click()")
+                assert reply.value.ok and reply.value.json()["source_coverage"] == live
+                expect(feed).to_have_text("미국 국채 2년·10년 · " + label)
+                if state == "FAILED" and reason == "HTTP_404":
+                    expect(warning).to_be_visible()
+                    for phrase in ("HTTP 404", "다음 5분봉", "데이터 새로고침"):
+                        expect(warning).to_contain_text(phrase)
+                    assert warning.evaluate("n=>n.scrollWidth<=n.clientWidth")
+                else:
+                    expect(warning).to_have_count(0)
+                expect(curve).to_contain_text("-12 bp")
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("NOVA Treasury HTTP 404, recovery, stale error exclusion and frozen curve OK", flush=True)
             report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False, treasury="EMPTY"))
             page.reload()
             assert command(opener, "view")["team"] == reviewed["team"]

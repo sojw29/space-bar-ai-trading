@@ -3048,10 +3048,17 @@ export function createDesk({time,decision,refresh}) {
     for (const key of feeds) {
       const status=coverage[key]
       const text=key==='macro' && gap?'적용일 불일치':key==='trades' && status==='READY'?'일부 수신':
-        key==='treasury' && status==='EMPTY'?'이번 달 자료 없음':feedLabels[status]
+        key==='treasury' && status==='EMPTY'?'이번 달 자료 없음':
+        key==='treasury' && status==='FAILED'?'수집 실패':feedLabels[status]
       const label=add(box,'span',names[key]+' · '+text)
       label.dataset.feed=key
       label.dataset.status=status
+    }
+    const missingCurve=coverage.treasury==='FAILED' && coverage.treasury_error==='HTTP_404'
+    if (missingCurve) {
+      const note=add(box,'small','미국 재무부의 이번 달 국채 자료를 찾지 못했습니다(HTTP 404). 새 회의에는 이전 달 금리를 대신 넣지 않습니다.')
+      note.id='team-treasury-error'
+      add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
     }
     if (gap) {
       const note=add(box,'small','뉴욕 기준 적용일 · EFFR '+gap.effr_date+' / SOFR '+gap.sofr_date+
