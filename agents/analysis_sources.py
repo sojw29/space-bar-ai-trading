@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from agents import analysis_bls, analysis_chain, analysis_depth, analysis_perp, analysis_prints
-from agents import analysis_fx, analysis_rates, analysis_treasury
+from agents import analysis_fx, analysis_policy_rates, analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -23,9 +23,12 @@ from agents.paper_room_timing import slot_ms
 
 _FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
           "fx": (analysis_fx, analysis_fx.SIZE_LIMIT),
+          "ecb_policy": (analysis_policy_rates, analysis_policy_rates.SIZE_LIMIT),
           "trades": (analysis_prints, 1048576), "onchain": (analysis_chain, analysis_chain.SIZE_LIMIT),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
 _BLS = frozenset(analysis_bls.URLS)
+_ECB = frozenset(("fx", "ecb_policy"))
+_REUSABLE = _BLS | _ECB
 _BYBIT = frozenset(("trades", "depth", "perp"))
 _TIMEOUT = 6
 EARLY_START_MS = 2_000
@@ -35,6 +38,12 @@ EARLY_END_MS = (POLL_OFFSET - _TIMEOUT) * 1000
 class _FixedURL(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
+
+
+def _venue(key):
+    if key in _ECB:
+        return "ecb"
+    return "bls" if key in _BLS else key
 
 
 def _unique(pairs):
@@ -58,12 +67,12 @@ def _fetch(key, *, at_ms=None):
         module, limit = _FEEDS[key]
         url = module.url(at_ms) if key == "treasury" else module.URL
         mime = {"treasury": "application/atom+xml,application/xml",
-                "fx": "application/xml,text/xml"}.get(key, "application/json")
+                "fx": "application/xml,text/xml", "ecb_policy": "text/html"}.get(key, "application/json")
     request = Request(url, headers={"Accept": mime})
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
         if response.status != 200 or response.url != url:
             raise ValueError("SOURCE_RESPONSE_INVALID")
-        if key in _BLS or key in ("onchain", "fx"):
+        if key in _REUSABLE or key == "onchain":
             if (len(response.headers.get_all("Content-Type", [])) != 1
                     or response.headers.get_content_type() not in mime.split(",")
                     or response.headers.get_content_charset("utf-8") != "utf-8"):
@@ -71,7 +80,7 @@ def _fetch(key, *, at_ms=None):
         body = response.read(limit+1)
     if len(body) > limit:
         raise ValueError("SOURCE_TOO_LARGE")
-    if key in ("treasury", "fx") or key in _BLS:
+    if key == "treasury" or key in _REUSABLE:
         return body
     return json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_number, parse_float=_number)
 
@@ -109,7 +118,8 @@ def checked_peers(peers, observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False, fx=False):
+    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False,
+                 fx=False, ecb_policy=False):
         self._keys = ("macro", "trades")
         if treasury:
             self._keys += ("treasury",)
@@ -123,6 +133,8 @@ class Sources:
             self._keys += ("onchain",)
         if fx:
             self._keys += ("fx",)
+        if ecb_policy:
+            self._keys += ("ecb_policy",)
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -150,7 +162,7 @@ class Sources:
             # the prior pair. A failed refresh must not resurrect old rates.
             self._latest.pop(key, None)
             self._rate_gap = None
-        elif key in ("treasury", "onchain", "fx") or key in _BLS:
+        elif key in ("treasury", "onchain") or key in _REUSABLE:
             self._latest.pop(key, None)
         self._attempted[key] = close
         self._busy.add(key)
@@ -213,7 +225,7 @@ class Sources:
                                              provider_ms=raw["time"], received_ms=received, page_count=len(page),
                                              first_ms=int(page[-1]["time"]) if page else None,
                                              last_ms=int(page[0]["time"]) if page else None)
-                elif key in ("onchain", "fx"):
+                elif key == "onchain" or key in _ECB:
                     receipt = _FEEDS[key][0].parse(raw, received_ms=received, close_ms=close, asof_ms=received)
                 elif key in _BLS:
                     receipt = analysis_bls.parse(key, raw, received_ms=received, close_ms=close, asof_ms=received)
@@ -232,7 +244,7 @@ class Sources:
                     # A missing monthly resource is not a valid empty Atom feed.
                     # Keep only this fixed diagnostic, never the error body or URL.
                     status = "HTTP_404"
-        except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates):
+        except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates, analysis_policy_rates.ExpiredRates):
             status = "EXPIRED"
         except analysis_rates.RateDateGap as exc:
             status, gap = "INVALID", exc.receipt
@@ -246,7 +258,7 @@ class Sources:
         finally:
             with self._lock:
                 if delay:
-                    self._wait["bls" if key in _BLS else key] = monotonic() + delay, reason
+                    self._wait[_venue(key)] = monotonic() + delay, reason
                 if missed_prime:
                     # The early worker missed its window before any network
                     # request. Permit the ordinary first read at POLL_OFFSET.
@@ -270,7 +282,10 @@ class Sources:
             bar = None
         with self._lock:
             self._blocked = blocked is not False
-            for key in self._keys:
+            # After a shared cooldown, give the least recently tried ECB
+            # endpoint first access. Only configured readers can compete.
+            keys = sorted(self._keys, key=lambda k: self._attempted.get(k, 0) if k in _ECB else 0)
+            for key in keys:
                 attempt = self._attempted.get(key, 0)
                 if key == "macro" and attempt < close:
                     self._rate_gap = None
@@ -282,18 +297,20 @@ class Sources:
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
-                # FX fixes and BLS releases each retain their own receipt
+                # ECB observations and BLS releases each retain their own receipt
                 # timestamp. Recheck both age and calendar before reuse.
-                if (key in _BLS or key == "fx") and old and accepted(key, old, close, cutoff, bar):
+                if key in _REUSABLE and old and accepted(key, old, close, cutoff, bar):
                     rows[key], states[key] = deepcopy(old), "READY"
                     continue
-                venue = "bls" if key in _BLS else key
+                venue = _venue(key)
                 deadline, reason = self._bybit_wait() if key in _BYBIT else self._wait.get(venue, (0, None))
-                if (not old or available < close) and (
+                # A sibling's cooldown gates new reads, not the outcome
+                # of an ECB request already completed on this close.
+                if (not old or available < close) and not (key in _ECB and attempt == close) and (
                         (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
-                due = (key in _BYBIT or key in _BLS or key in ("onchain", "fx") or not old
+                due = (key in _BYBIT or key in _REUSABLE or key == "onchain" or not old
                        or cutoff-old["received_ms"] >= 3600000)
                 if key == "treasury" and old and not analysis_treasury.valid(old, close, cutoff):
                     due = True  # Refetch the new month's file after New York midnight.
@@ -301,7 +318,8 @@ class Sources:
                     # Preserve the short-lived trade sample first. A later
                     # poll can read the next feed once the venue is free.
                     if ((key in _BYBIT and not self._busy.isdisjoint(_BYBIT))
-                            or (key in _BLS and not self._busy.isdisjoint(_BLS))):
+                            or (key in _BLS and not self._busy.isdisjoint(_BLS))
+                            or (key in _ECB and not self._busy.isdisjoint(_ECB))):
                         states[key] = "WAITING"
                         continue
                     states[key] = self._start(key, close, cutoff)
@@ -324,7 +342,7 @@ class Sources:
                     states[key] = state
                 elif not old:
                     states[key] = "WAITING"
-                elif key == "fx" or key == "onchain" and analysis_chain.expired(old, cutoff):
+                elif key in _ECB or key == "onchain" and analysis_chain.expired(old, cutoff):
                     states[key] = "EXPIRED"
                 elif accepted(key, old, close, cutoff, bar):
                     rows[key] = deepcopy(old)

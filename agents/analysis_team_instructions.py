@@ -125,6 +125,12 @@ def route(question, *, provider: TopicClassifier | None = None):
     # No inferred text can start an order, change limits or release a halt.
     if any(key in text for key in ("출금", "입금", "실거래", "송금", "주문해", "매수해", "매도해",
                                     "정지해제", "한도변경", "거래재개", "정지풀어")):
+        # The name of the ECB facility contains the adjacent syllables
+        # 출금. Only a complete read-only question can open its brief.
+        if "한계대출금리" in text:
+            from agents.analysis_policy_evidence import lending_question
+            if lending_question(text.casefold()):
+                return _brief("NOVA", _topic(text, _TASKS) or "ASK")
         return dict(view="LOCKED")
     other = ("이더리움" in text or "솔라나" in text
              or re.search(r"(?<![A-Z])(?:ETH|SOL)(?:USDT)?(?![A-Z])", q))

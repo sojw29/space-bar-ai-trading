@@ -137,8 +137,8 @@
 #team-ask [data-prompt-for]:not([hidden]){display:flex;gap:6px}
 #team-ask [data-prompt-for] input{cursor:pointer;font-size:13px;font-weight:600;color:var(--signal);padding:6px 3px;border-color:#365576}
 #team-ask :is(#chart-prompts,#nova-prompts):not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr))}
-#team-ask #fx-prompts:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));margin-top:6px}
-:is(#chart-prompts,#nova-prompts,#fx-prompts) input{min-height:44px;min-width:0}
+#team-ask :is(#fx-prompts,#policy-prompts):not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));margin-top:6px}
+:is(#chart-prompts,#nova-prompts,#fx-prompts,#policy-prompts) input{min-height:44px;min-width:0}
 @media(max-width:480px){
   #team-ask #nova-prompts:not([hidden]){grid-template-columns:2fr 3fr}
   #nova-prompts input:last-child{grid-column:1/-1}
@@ -484,9 +484,10 @@
 #desk-team .source-report dl>div{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;
   justify-content:space-between;border-top:1px solid var(--line);padding:5px 0}
 #desk-team .source-report dd{font-size:14px;color:#b7d5ff;margin:0}
-#desk-team :is(.source-depth,.source-perp,.source-oi-change,.source-bls,.source-fx,.source-onchain) :is(time,dd){display:inline-block;max-width:100%;word-break:keep-all}
-#desk-team :is(.source-depth,.source-perp,.source-oi-change,.source-bls,.source-fx,.source-onchain) time{white-space:normal;font-size:12px}
-#desk-team .source-fx dl small{flex-basis:100%}
+#desk-team :is(.source-depth,.source-perp,.source-oi-change,.source-bls,.source-fx,.source-policy,.source-onchain) :is(time,dd){display:inline-block;max-width:100%;word-break:keep-all}
+#desk-team :is(.source-depth,.source-perp,.source-oi-change,.source-bls,.source-fx,.source-policy,.source-onchain) time{white-space:normal;font-size:12px}
+#desk-team :is(.source-fx,.source-policy) dl small{flex-basis:100%}
+#desk-team .source-policy [data-bp]{display:inline-block;color:#edf4ff;font-weight:650}
 #desk-team .source-report dd:is([data-fx=current],[data-depth=imbalance_pct],[data-perp=funding_pct],[data-change=delta_pct]){font-weight:650;color:#edf4ff}
 #memory-entry b,#memory-entry strong{display:block;margin-top:4px}
 #memory-entry strong{color:var(--signal)}

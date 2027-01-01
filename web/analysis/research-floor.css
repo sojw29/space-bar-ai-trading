@@ -1,5 +1,6 @@
 :is(#research-floor,#research-live){background:#14253b;color:#eef5ff;border:1px solid #365576;border-radius:12px;margin:10px 0;padding:0 12px;font-size:13px;overflow-wrap:anywhere}
-:is(#research-floor,#research-live)>summary{cursor:pointer;min-height:44px;padding:13px 0;font-weight:650}
+/* Leave room for pixel rounding when a citation scrolls back to the room. */
+:is(#research-floor,#research-live)>summary{cursor:pointer;min-height:44px;padding:13px 0;font-weight:650;scroll-margin-block:4px}
 #floor-phase{display:inline-block;color:var(--signal,#73dfc3);margin-left:4px}
 #floor-body{padding-bottom:12px}
 :is(#research-floor,#research-live) small{display:block;line-height:1.5;color:var(--soft,#acbdd2)}

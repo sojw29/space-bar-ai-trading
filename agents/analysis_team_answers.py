@@ -639,13 +639,13 @@ def _opinions(data, review):
             from agents.analysis_correlations import check
             check(data.get("frame"), rows)
         if ("frame" in data or "oi_change" in flow["input_ids"]
-                or {"cpi", "empsit", "fx"}.intersection(rows["NOVA"]["input_ids"])):
+                or {"cpi", "empsit", "fx", "ecb_policy"}.intersection(rows["NOVA"]["input_ids"])):
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
             nova_keys = frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()
-            if nova_keys & {"macro", "treasury", "cpi", "empsit", "fx"}:
+            if nova_keys & {"macro", "treasury", "cpi", "empsit", "fx", "ecb_policy"}:
                 from agents.analysis_rates import check_saved
                 check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
@@ -810,6 +810,11 @@ def _question_scope(agent, text):
     def has(*words):
         return any(word in text for word in words)
 
+    if agent.name == "NOVA" and "한계대출금리" in text:
+        # Keep the route's full-match exception even if the analyst timed out.
+        from agents.analysis_policy_evidence import lending_question
+        if lending_question(text):
+            return
     if has("중지", "중단", "정지", "멈춰", "멈추", "risk_stop"):
         yield "질문으로 정지 상태를 바꾸지 않았습니다. 신규 모의 진입을 중지하려면 SHIELD의 ‘긴급 정지’를 사용하세요."
     elif has("주문해", "매수해", "매도해", "송금", "출금", "실거래", "재개해", "해제해"):
@@ -994,14 +999,14 @@ def _ask(data, agent, row, text, review, request):
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
         elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
-            if {"treasury", "cpi", "empsit", "fx"}.intersection(row["metrics"]):
+            if {"treasury", "cpi", "empsit", "fx", "ecb_policy"}.intersection(row["metrics"]):
                 yield "EFFR와 SOFR의 적용일이 달라 차이를 계산하지 않았습니다."
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
-        # In FX-enabled rounds, "금리 근거" must not append the entire
+        # In ECB-enabled rounds, "금리 근거" must not append the entire
         # set of macro observations after the specific NY Fed response.
-        if "fx" in row["input_ids"]:
+        if {"fx", "ecb_policy"}.intersection(row["input_ids"]):
             return
     peer_only = name == "FLOW" and has("okx", "거래소간", "종가차이")
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
@@ -1179,7 +1184,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "onchain"}
+    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "ecb_policy", "onchain"}
     agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
@@ -1241,6 +1246,16 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                 or re.search(r"bls|노동통계국|인플레이션|미국물가|달러인덱스", scope)):
             task, text, request = "ASK", scope, requested
             parts.append("검산 대상은 저장된 NOVA 원본 의견입니다.")
+    # Missing policy data in an older round still belongs to the policy
+    # question. Neither the ECB FX feed nor NY Fed rates can stand in.
+    if task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR":
+        from agents.analysis_policy_evidence import explain
+        message = explain(row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     # Older rounds can lack FX. A missing series still needs its own explanation.
     if (task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR"
             and ("fx" in row["input_ids"] or task == "VERIFY" or not request)):
@@ -1339,7 +1354,7 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             if parent is not None:
                 parts.extend(_context(row, parent))
             # A curve or a labor report must never stand in for a missing NY Fed pair.
-            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit", "fx"}.intersection(row["metrics"])
+            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit", "fx", "ecb_policy"}.intersection(row["metrics"])
                     and "spread_bps" not in row["metrics"]):
                 parts.append(explanation["summary"])
         before = len(parts)

@@ -104,7 +104,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],treasury:['NOVA'],
-  cpi:['NOVA'],empsit:['NOVA'],fx:['NOVA'],
+  cpi:['NOVA'],empsit:['NOVA'],fx:['NOVA'],ecb_policy:['NOVA'],
   trades:['WHALE','FLOW'],trade_gap:['WHALE'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
@@ -1084,8 +1084,8 @@ function evidenceFor(team,feed='') {
       !hash(doc.frame_id) || !reportInstant(doc.asof_ms) || doc.asof_ms<team.close_ms ||
       !map(doc.inputs) || !Object.hasOwn(doc.inputs,'bars')) return null
   // The full table requires every link. Independent cards still check their
-  // own receipts when an unrelated optional block or FX link is lost.
-  const omit=feed?['onchain','fx'].filter(k=>k!==feed):[]
+  // own receipts when an unrelated optional block or ECB link is lost.
+  const omit=feed?['onchain','fx','ecb_policy'].filter(k=>k!==feed):[]
   if (omit.some(k=>Object.hasOwn(doc.inputs,k))) {
     const inputs=Object.fromEntries(Object.entries(doc.inputs).filter(([k])=>!omit.includes(k)))
     doc={...doc,inputs}
@@ -1301,14 +1301,76 @@ function fxRates(d) {
   const before=old[0]*now[1], after=now[0]*old[1]
   return {previous:format(...old),current:format(...now),change:format((after-before)*BigInt(100),before,true)+'%'}
 }
-function fxMetrics(team,opinion) {
-  const d=opinion.metrics.fx, {close_ms,asof_ms}=opinion
+function ecbReceipt(team,opinion,key,series) {
+  const d=opinion.metrics[key], {close_ms,asof_ms}=opinion
   if (opinion.agent!=='NOVA' || !exact(d,['provider','received_ms','previous','current']) || d.provider!=='ECB' ||
       opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' || opinion.market_status!=='CURRENT' ||
       opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='MACRO' ||
       ![close_ms,asof_ms,d.received_ms].every(flowTime) || close_ms%300000 ||
       asof_ms<close_ms || asof_ms>=close_ms+300000 || d.received_ms>asof_ms ||
-      asof_ms-d.received_ms>7200000 || typeof BigInt!=='function') return {}
+      asof_ms-d.received_ms>7200000 || ![d.previous,d.current].every(r=>Number.isFinite(civilDay(r?.date)))) return null
+  const doc=evidenceFor(team,key)
+  if (!readyInput(doc,opinion,key,2) ||
+      doc.inputs[key].label!=='유럽중앙은행 · '+series+' · '+d.previous.date+' → '+d.current.date) return null
+  return d
+}
+// NOVA appends policy, FX, BLS, then Treasury. Match each ECB passage
+// against its saved position even when another feed loses its receipt.
+// Both BLS releases share one counterargument.
+function ecbEvidence(opinion,key,facts,challenge,limit,recheck) {
+  const {metrics,evidence,counter,summary,uncertainty,invalid_if}=opinion
+  const has=k=>Object.hasOwn(metrics,k)
+  const bls=Object.keys(blsSeries).filter(has).length, curve=Number(has('treasury'))
+  const laterFx=Number(key==='ecb_policy' && has('fx'))
+  const start=evidence.length-facts.length-3*laterFx-2*(bls+curve)
+  const laterCounters=laterFx+Number(bls>0)+curve
+  const primary=!laterCounters && !has('spread_bps')
+  if (start<0 || !facts.every((line,i)=>evidence[start+i]===line) ||
+      !Array.isArray(counter) || counter[counter.length-1-laterCounters]!==challenge ||
+      (primary && summary!==facts[1]) || typeof uncertainty!=='string' || !uncertainty.includes(limit) ||
+      !Array.isArray(invalid_if) || !invalid_if.includes(recheck)) return {}
+  return {[key]:metrics[key]}
+}
+const policyNames={deposit:'예금',refinancing:'주요 재융자',lending:'한계대출'}
+function policyChanges(d) {
+  // Decimal strings contain exactly two places. Subtract integer basis
+  // points to preserve negative rates and unchanged rates across dates.
+  const bp=s=>Number(s.replace('.',''))
+  return Object.fromEntries(Object.keys(policyNames).map(k=>{
+    const delta=bp(d.current[k])-bp(d.previous[k])
+    return [k,(delta>=0?'+':'')+delta+'bp']
+  }))
+}
+function policyMetrics(team,opinion) {
+  const d=ecbReceipt(team,opinion,'ecb_policy','정책금리')
+  if (!d) return {}
+  const keys=Object.keys(policyNames)
+  const rate=s=>typeof s==='string' && /^-?(?:0|[1-9]\d?)\.\d{2}$/.test(s) && s!=='-0.00'
+  for (const r of [d.previous,d.current]) {
+    if (!exact(r,['date',...keys]) || !keys.every(k=>rate(r[k])) ||
+        +r.deposit>=+r.refinancing || +r.refinancing>=+r.lending) return {}
+  }
+  if (keys.every(k=>d.previous[k]===d.current[k])) return {}
+  // Policy rates may remain in force for months. The *receipt*, not the
+  // effective date, must belong to this Berlin calendar day.
+  try {
+    const [received,cutoff]=civilDays('Europe/Berlin',d.received_ms,opinion.asof_ms)
+    if (received!==cutoff || d.previous.date<'2008-10-15' || d.previous.date>=d.current.date ||
+        civilDay(d.current.date)>received) return {}
+  } catch {return {}}
+  const changes=policyChanges(d)
+  const facts=[d.previous,d.current].map(r=>'ECB 적용일 '+r.date+' · '+
+    keys.map(k=>policyNames[k]+'금리 '+r[k]+'%').join(' · '))
+  facts.push('ECB 정책금리 · 직전 변경 대비 '+keys.map(k=>policyNames[k]+' '+changes[k]).join(' · ')+
+    ' · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST')
+  const challenge='유로 지역의 정책금리 변화만으로 미국 금리나 달러지수(DXY), BTC 방향 또는 다음 결정을 예측할 수 없습니다.'
+  const limit='유럽중앙은행(ECB)이 공시한 적용일은 의결일이나 발표일과 다를 수 있습니다. 서버 수신 시각은 발표 시각을 뜻하지 않습니다.'
+  const recheck='금리가 변경 또는 정정되거나 수신 후 2시간이 지나거나 유럽 현지 날짜가 바뀌면 다시 확인합니다.'
+  return ecbEvidence(opinion,'ecb_policy',facts,challenge,limit,recheck)
+}
+function fxMetrics(team,opinion) {
+  const d=ecbReceipt(team,opinion,'fx','원달러 기준환율')
+  if (!d || typeof BigInt!=='function') return {}
   const decimal=s=>typeof s==='string' && /^(?:0|[1-9]\d{0,5})(?:\.\d{1,6})?$/.test(s) && +s>0
   for (const r of [d.previous,d.current]) {
     if (!exact(r,['date','usd','krw']) || !decimal(r.usd) || !decimal(r.krw) ||
@@ -1316,18 +1378,17 @@ function fxMetrics(team,opinion) {
   }
   const previous=civilDay(d.previous.date), current=civilDay(d.current.date)
   try {
-    const [received,cutoff]=civilDays('Europe/Berlin',d.received_ms,asof_ms)
+    const [received,cutoff]=civilDays('Europe/Berlin',d.received_ms,opinion.asof_ms)
     if (current<=previous || current-previous>7*86400000 || current>received || cutoff-current>5*86400000) return {}
   } catch {return {}}
-  const doc=evidenceFor(team,'fx')
-  if (!readyInput(doc,opinion,'fx',2) ||
-      doc.inputs.fx.label!=='유럽중앙은행 · 원달러 기준환율 · '+d.previous.date+' → '+d.current.date) return {}
   const rates=fxRates(d)
   const facts=['previous','current'].map(k=>'ECB '+d[k].date+' · 1 EUR = '+d[k].usd+' USD = '+d[k].krw+
     ' KRW · 1 USD = '+rates[k]+' KRW')
   facts.push('원달러 기준환율 · 직전 고시 대비 '+rates.change+' · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST')
-  const start=opinion.evidence.indexOf(facts[0])
-  return start>=0 && facts.every((line,i)=>opinion.evidence[start+i]===line)?{fx:d}:{}
+  const challenge='한 통화쌍의 변화로 달러지수(DXY)나 BTC 방향을 예측할 수 없습니다.'
+  const limit='유럽중앙은행의 유로 기준 고시값으로 계산한 교차환율입니다. 실시간 시세가 아니며 고시 시각과 서버 수신 시각, BTC 봉 마감 시각은 다를 수 있습니다.'
+  const recheck='다음 고시나 정정이 있거나 수신 후 2시간이 지나면 다시 확인합니다.'
+  return ecbEvidence(opinion,'fx',facts,challenge,limit,recheck)
 }
 // Match the frozen BLS release, not the calendar or availability at viewing
 // time. The two releases can refer to different months around publication.
@@ -1536,7 +1597,8 @@ function minutes(team) {
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
-        ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...fxMetrics(team,o),...blsMetrics(team,o),
+        ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...policyMetrics(team,o),
+        ...fxMetrics(team,o),...blsMetrics(team,o),
         ...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
@@ -1737,9 +1799,9 @@ export function createDesk({time,decision,refresh}) {
     const field=$('team-question')
     for (const group of drafts) {
       group.hidden=field.disabled || !!field.value || $('team-agent').value!==group.dataset.promptFor
-      if (group.id==='fx-prompts' && !group.hidden) {
+      if (!group.hidden && ['fx-prompts','policy-prompts'].includes(group.id)) {
         const saved=study(), nova=saved?.opinions.find(o=>o.agent==='NOVA')
-        group.hidden=!nova || !fxMetrics(saved,nova).fx
+        group.hidden=!nova || !(group.id==='fx-prompts'?fxMetrics(saved,nova).fx:policyMetrics(saved,nova).ecb_policy)
       }
     }
   }
@@ -3531,7 +3593,7 @@ export function createDesk({time,decision,refresh}) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
     const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',fx:'ECB 원달러 기준환율',
-      trades:'Bybit 체결',
+      ecb_policy:'ECB 정책금리',trades:'Bybit 체결',
       depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정',onchain:'BTC 블록 집계'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
@@ -3563,6 +3625,11 @@ export function createDesk({time,decision,refresh}) {
         '. 두 적용일이 달라 EFFR와 SOFR 비교를 보류합니다.')
       note.id='team-rate-gap'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
+    }
+    if (['INVALID','EXPIRED','FAILED','EMPTY','RATE_LIMIT'].includes(coverage.ecb_policy)) {
+      const note=add(box,'small','ECB 정책금리의 두 적용일을 확인하지 못해 새 회의의 금리 비교를 보류합니다. '+
+        '다음 5분봉 마감 후 ‘데이터 새로고침’으로 다시 확인하세요.')
+      note.id='team-policy-gap'
     }
     if (['INVALID','EXPIRED','FAILED','EMPTY','RATE_LIMIT'].includes(coverage.fx)) {
       const note=add(box,'small','ECB 고시 2건을 확인하지 못해 새 회의의 환율 비교를 보류합니다. '+
@@ -3689,6 +3756,26 @@ export function createDesk({time,decision,refresh}) {
     sourceTime(panel,'재무부 자료 갱신',d.updated_ms)
     sourceTime(panel,'서버 수신',d.received_ms)
     add(panel,'small','장중 실시간 금리와 실제 발표 시각은 확인할 수 없습니다.')
+  }
+  function teamPolicy(parent,team,opinion) {
+    if (opinion.agent!=='NOVA' || opinion.status==='ERROR' ||
+        (!Object.hasOwn(opinion.metrics,'ecb_policy') && !Object.hasOwn(opinion.input_ids||{},'ecb_policy'))) return
+    const {ecb_policy:d}=policyMetrics(team,opinion)
+    if (!d) return add(parent,'p','ECB 정책금리와 회의에 저장된 근거를 대조할 수 없습니다.','desk-limit')
+    const changes=policyChanges(d)
+    const panel=add(parent,'div',null,'source-report source-policy')
+    add(panel,'b','유럽중앙은행 (ECB) · 정책금리')
+    add(panel,'small','적용일 · '+d.previous.date+' → '+d.current.date)
+    const stats=add(panel,'dl')
+    for (const [key,name] of Object.entries(policyNames)) {
+      const cell=add(stats,'div')
+      add(cell,'dt',name+'금리')
+      add(cell,'dd',d.current[key]+'%').dataset.policy=key
+      const prior=add(cell,'small','직전 '+d.previous[key]+'% · 변화 ')
+      add(prior,'span',changes[key]).dataset.bp=key
+    }
+    sourceTime(panel,'서버 수신',d.received_ms)
+    add(panel,'small','직전 변경 대비 금리 차이입니다. 1bp는 0.01%p이며 적용일은 금리가 효력을 갖는 날입니다.')
   }
   function teamFx(parent,team,opinion) {
     if (opinion.agent!=='NOVA' || opinion.status==='ERROR' ||
@@ -4331,6 +4418,7 @@ export function createDesk({time,decision,refresh}) {
       teamSources(item,saved,r)
       teamChain(item,saved,r)
       teamTreasury(item,saved,r)
+      teamPolicy(item,saved,r)
       teamFx(item,saved,r)
       teamBls(item,saved,r)
       teamPeers(item,r)
