@@ -76,7 +76,8 @@ class Scheduler:
         self.accounts = desk.accounts
         self._lock = Lock()
         self._worker = None
-        self._awaited_close = None
+        self._primary_close = None
+        self._primary_remaining = 0
         self._awaited_peers = None
         self._stop = Event()
         with self.accounts._writer() as (db, _):
@@ -304,10 +305,14 @@ class Scheduler:
     def _primary(self, job, events, catchup):
         """Share the chart and in-flight observer's eight refreshes per close."""
         report = self.research.report()
-        if self._awaited_close == job.close:
-            return report
+        # tick() serializes claims. A chart-only job may finish before an
+        # older evaluation can use the observer, so carry spare reads over
+        # to that job. Never share events, reports or authority between jobs.
+        if self._primary_close != job.close:
+            self._primary_close = job.close
+            self._primary_remaining = 8
         oldest = None
-        for _ in range(8):
+        while self._primary_remaining:
             pending = report.get("pending", ())
             if report.get("status") == "CURRENT":
                 # A chart can arrive before the journal check. Only a due
@@ -328,7 +333,7 @@ class Scheduler:
                     break
             elif not {"bybit", "market"}.intersection(pending):
                 break
-            self._awaited_close = job.close
+            self._primary_remaining -= 1
             report = self._refresh(job)
         return report
 

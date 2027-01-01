@@ -167,6 +167,55 @@ class CatchUpTests(ScheduleFixture):
             self.assertEqual([(r["seq"], r["quote_submission_seq"]) for r in saved[-1]["data"]["records"]],
                              [(1, 5), (2, 5)])
 
+    def _grade_two_owners(self, *, stalled):
+        older = self.owner, self.cookie, self.code
+        account, header = self.accounts.handle(dict(action="create"), "", None)
+        recent = account["id"], header.split(";")[0], account["code"]
+        self.submit()
+        self.submit(7)
+        self.owner, self.cookie, self.code = recent
+        self.advance(200)
+        self.login_before_wake()
+        self.submit(201)
+        self.advance(208)
+        cold = dict(status="HISTORY", pending=["market"])
+        delayed = dict(self.source.data, pending=["bybit"], observations={"bybit": dict(status="DELAYED")})
+        with self.running():
+            users = []
+            for self.owner, self.cookie, self.code in (recent, older):
+                self.login_before_wake()
+                self.start()
+                users.append((self.owner, self.cookie, self.view()))
+            # Order the two jobs explicitly even if SQLite breaks ties differently.
+            with self.accounts._writer() as (db, _):
+                db.execute("UPDATE schedules SET ready_ms=ready_ms+1 WHERE owner=?", (older[0],))
+            self.now += 2
+            # One extra read for the chart, then at most seven for the
+            # second owner. Each job also has one initial report.
+            reports = [cold, delayed, delayed] + ([delayed] * 8 if stalled else [self.source.data])
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=reports) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+                self.scheduler.tick()
+            results = []
+            for self.owner, self.cookie, before in users:
+                after = self.view()
+                self.assertEqual(after["paper"], before["paper"])
+                self.assertEqual(after["risk"], before["risk"])
+                job = after["schedule"]["history"][0]
+                results.append((job["state"], job["attempts"], after["version"]))
+            return results, fetch.call_count, after
+
+    def test_second_owner_can_use_remaining_refreshes_for_a_late_observer(self):
+        results, count, after = self._grade_two_owners(stalled=False)
+        self.assertEqual((results, count), ([("DONE", 1, 3), ("DONE", 1, 5)], 4))
+        self.assertEqual(after["audit"]["items"][1]["quote_submission_seq"], 4)
+
+    def test_second_owner_cannot_restart_the_refresh_budget(self):
+        results, count, _ = self._grade_two_owners(stalled=True)
+        self.assertEqual((results, count), ([("DONE", 1, 3), ("SKIPPED", 1, 4)], 2+8))
+
     def test_direct_grading_does_not_wait_for_the_observer(self):
         self.submit()
         self.advance(7)
