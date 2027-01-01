@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
-from agents import analysis_flow_depth
+from agents import analysis_flow_depth, analysis_hunter_returns
 from agents import analysis_paper_period as periods
 from agents import analysis_whale_comparison as whale_comparison
 from agents.analysis_meeting_purposes import requested
@@ -743,8 +743,7 @@ def _ask(data, agent, row, text, review, request):
 
     name = agent.name
     yield from _question_scope(agent, text)
-    wanted = [symbol for symbol, aliases in (("ETHUSDT", ("이더리움", "eth")), ("SOLUSDT", ("솔라나", "sol")))
-              if has(*aliases)]
+    wanted = analysis_hunter_returns.requested_peers(text)
     if request and request[0] == "QUANT":
         if name == "QUANT":
             yield from _correlations(row, text, wanted)
@@ -1013,6 +1012,16 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
+    if (task in ("ASK", "VERIFY") and name == "HUNTER" and row["status"] != "ERROR"
+            and not correlation_question(text)):
+        message = analysis_hunter_returns.compare(data, row, text, _CANDLE.findall(text))
+        if message:
+            parts.extend(_question_scope(agent, text))
+            if task == "VERIFY":
+                parts.append("검산 대상은 원래 후보 선정 의견입니다.")
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name == "PULSE" and row["status"] != "ERROR":
         message = _news_day(data, row, text)
         if message:

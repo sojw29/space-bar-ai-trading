@@ -1,4 +1,5 @@
 """Authenticated peer comparisons at a frozen cutoff, with no network data provider."""
+from decimal import Decimal
 import json
 from math import isclose
 import os
@@ -56,6 +57,9 @@ def exercise(browser, mobile, folder):
 
     def change(rows):
         return (rows[-1]["close"]/rows[-6]["close"] - 1) * 100
+
+    def bucket_return(bars, n):
+        return 100 * (Decimal(str(bars[-1]["close"])) / Decimal(str(bars[-n]["open"])) - 1)
 
     btc = change(primary["bars"])
     eth = change(peers["universe"]["ETHUSDT"]["bars"])
@@ -171,6 +175,26 @@ def exercise(browser, mobile, folder):
             expect(quant).to_contain_text("작성 중인 질문")
             expect(q("#brief-agent")).to_have_value("HUNTER")
             expect(q("#brief-question")).to_have_value(prompt)
+            # This cutoff is the hour boundary. No current peer feed remains.
+            saved = {}
+            for label, n in (("5분봉", 1), ("15분봉", 3), ("1시간봉", 12), ("4시간봉", None)):
+                q("#brief-question").fill(f"HUNTER 이더리움과 비트코인 {label} 수익률 비교해줘")
+                result = command("#brief-send", "brief")
+                item = result["dialogue"]["items"][-1]
+                response, = item["replies"]
+                assert response["reference"] == rows["HUNTER"]["opinion_id"]
+                body = response["answer"].split(" 의견 ID ")[0]
+                assert "5봉" not in body and "SOLUSDT" not in body
+                if n:
+                    base_return = bucket_return(primary["bars"], n)
+                    peer_return = bucket_return(peers["universe"]["ETHUSDT"]["bars"], n)
+                    assert f"21:00 KST 마감 · 확정 {label}" in body and f"BTCUSDT {base_return:+.8g}%" in body
+                    assert f"ETHUSDT {peer_return:+.8g}% · BTC 대비 {peer_return-base_return:+.8g}%p" in body
+                else:
+                    assert "요청한 조건" in body and "%" not in body
+                expect(latest.locator(".brief-answer p")).to_have_text(body)
+                saved[item["seq"]] = body
+            q("#brief-question").fill(prompt)
             answer = command("#brief-send", "brief")
             reply = answer["dialogue"]["items"][-1]["replies"][0]
             assert reply["reference"] == rows["HUNTER"]["opinion_id"]
@@ -182,8 +206,24 @@ def exercise(browser, mobile, folder):
             q("#desk-tabs [value=team]").tap()
             expect(q("#team-coverage")).to_contain_text("비교 자료 미수신")
             cards(ranked)
+            q("#team-agent").select_option("HUNTER")
+            chips=q("#hunter-prompts")
+            question=q("#team-question")
+            for index, label in enumerate(("5분봉", "15분봉", "1시간봉")):
+                expect(chips).to_be_visible()
+                assert chips.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                chips.locator("input").nth(index).tap()
+                expect(question).to_have_value(f"BTC와 ETH, SOL {label} 변화율 비교해줘")
+                expect(chips).to_be_hidden()
+                question.fill("")
+            q("#team-agent").select_option("FLOW")
+            expect(chips).to_be_hidden()
             q("#brief-open").tap()
             expect(latest).to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
+            assert len(saved) == 4
+            for seq, body in saved.items():
+                expect(q(f'#brief-items details[data-seq="{seq}"] .brief-answer p')).to_have_text(body)
+            print("HUNTER 5m, 15m, 1h, unavailable 4h and stored replies after reload OK")
             q("#brief-agent").select_option("FLOW")
             q("#brief-question").fill("OKX 거래소와 종가 차이가 얼마야?")
             flow_data = command("#brief-send", "brief")

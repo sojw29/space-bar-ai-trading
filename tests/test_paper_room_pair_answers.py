@@ -7,6 +7,7 @@ from agents.analysis_committee_direction import REVISION_GUIDE
 from agents.analysis_desk_store import _answer
 from agents.analysis_team_answers import answer, replies
 from agents.analysis_team_instructions import route
+from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 
 if __package__:
     from .test_paper_room import candles
@@ -94,3 +95,93 @@ class CorrelationAnswers(TestCase):
         data["frame"]["inputs"]["paired"]["ETHUSDT"]["closes"][-1] = 300.
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             answer(data, "QUANT", "BTC와 ETH 상관계수")
+
+
+class HunterAnswers(TestCase):
+    def test_hour_uses_same_closed_bar_for_open_close_and_relative_change(self):
+        # At 11:45 KST exactly 12 of the 21 peer bars form the previous
+        # complete hour. The latest ETH close at 11:45 is outside that hour.
+        current = source()
+        bars, peers = current["market"]["bars"], current["peers"]["universe"]
+        for peer in peers.values():
+            peer["received_ms"] -= I
+            peer["provider_ms"] -= I
+            for bar in peer["bars"]:
+                bar["timestamp_ms"] -= I
+        for bar in bars:
+            bar["timestamp_ms"] -= I
+        bars[-21].update(open=80., low=80.)
+        eth = peers["ETHUSDT"]["bars"]
+        eth[0].update(open=80., low=80.)
+        eth[11].update(close=90., low=90.)
+        frozen = research.frame(dict(report(bars), peers=dict(universe=peers)))
+        data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        before = deepcopy(data)
+        q = "HUNTER 이더리움과 비트코인 1시간봉 수익률 비교해줘"
+        self.assertEqual(route(q), dict(view="BRIEF", agent="HUNTER", task="ASK"))
+        reply = answer(data, "HUNTER", q)
+        row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        self.assertEqual(reply["reference"], row["opinion_id"])
+        for value in ("2023-11-15 11:00 KST", "확정 1시간봉", "BTCUSDT +25%",
+                      "ETHUSDT +12.5% · BTC 대비 -12.5%p"):
+            self.assertIn(value, reply["answer"])
+        self.assertNotIn("SOLUSDT", reply["answer"])
+        self.assertNotIn("5봉", reply["answer"])
+        group = replies(data, "MARKET", "ASK", q)
+        member = next(r for r in group if r["agent"] == "HUNTER")
+        self.assertEqual(member["answer"], reply["answer"])
+        self.assertEqual(member["reference"], reply["reference"])
+        self.assertEqual(data, before)
+
+    def test_explicit_candles_do_not_change_legacy_rankings(self):
+        data = round_with(flat=True, legacy=True)
+        for q in ("이더리움과 비트코인을 비교해줘.", "BTC와 ETH 5봉 상대강도"):
+            self.assertIn("ETHUSDT 5봉 +2.0000%", answer(data, "HUNTER", q)["answer"])
+        last = answer(data, "HUNTER", "Bybit BTC와 ETH, SOL 5분봉 비교")["answer"]
+        self.assertIn("11:50 KST", last)
+        self.assertIn("ETHUSDT +2%", last)
+        self.assertIn("SOLUSDT -3%", last)
+        check, = replies(data, "HUNTER", "VERIFY", "BTC와 ETH 15분봉 등락률 검산")
+        self.assertIn("11:45 KST", check["answer"])
+        self.assertIn("ETHUSDT +0%", check["answer"])
+        self.assertNotIn("5봉", check["answer"])
+
+    def test_no_substitute_for_missing_market_interval_or_unverified_peer(self):
+        data = round_with()
+        for q in ("BTC와 ETH 1시간봉 비교", "BTC와 ETH 1 5분봉 비교", "BTC ETH 15분 비교",
+                  "BTC와 ETH 5분봉과 15분봉 비교", "1일봉 비교", "OKX BTC와 ETH 비교",
+                  "XRP와 BTC 비교", "어제 ETH와 비교", "Bybit 현물 BTC ETH 15분봉 비교"):
+            text = answer(data, "HUNTER", q)["answer"]
+            self.assertNotIn("%", text)
+            self.assertNotIn("1위", text)
+            self.assertRegex(text, "보류|요청한 조건")
+        for subset in ((), ("ETHUSDT",)):
+            text = answer(round_with(symbols=subset), "HUNTER", "BTC와 SOL 15분봉 비교")["answer"]
+            self.assertIn("보류", text)
+            self.assertNotIn("%", text)
+
+    def test_modified_frame_or_rehashed_opinion_cannot_be_quoted(self):
+        data = round_with()
+        bad = deepcopy(data)
+        bad["frame"]["inputs"]["universe"]["ETHUSDT"]["bars"][-1]["open"] = 101.
+        row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        row["metrics"]["universe"][0]["rank"] = 9
+        row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
+        for original in (bad, data):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                answer(original, "HUNTER", "BTC와 ETH 15분봉 비교")
+
+    def test_rejects_other_return_bases_and_cross_prices_before_quoting(self):
+        data = round_with(flat=True, legacy=True)
+        for text in ("BTC와 ETH 5분봉 종가 대비 시가 변화율 비교", "BTC와 ETH 5분봉 가격 차이",
+                     "ETH 대비 SOL 5분봉 수익률 차이", "ETH/SOL 5분봉 수익률 비교",
+                     "BTC와 ETH 5분봉 종가 차이", "BTC와 ETH 5분봉 시가 비교",
+                     "이더리움 기준 BTC 5분봉 변화율", "ETH 대비 SOL 수익률 비교",
+                     "ETH와 SOL 5분봉 수익률 차이"):
+            with self.subTest(text):
+                held = answer(data, "HUNTER", text)["answer"]
+                self.assertNotIn("%", held)
+                self.assertIn("요청한 조건", held)
+        for text in ("BTC/USDT 대비 ETH/USDT 5분봉 시가 대비 종가 변화율",
+                     "BTC와 ETH, SOL 5분봉 변화율 비교해줘", "비트코인 기준 이더리움 5분봉 등락률"):
+            self.assertIn("ETHUSDT +2%", answer(data, "HUNTER", text)["answer"])
