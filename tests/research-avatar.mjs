@@ -226,7 +226,7 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   const canvas=Object.assign(new EventTarget(),{style:{},isConnected:true,
     setAttribute(){},remove(){this.isConnected=false;},
     getBoundingClientRect:()=>({left:0,top:0,width:600,height:500})});
-  const frames=new Map(), submitted=[], selected=[], labels=[], motion={matches:true};
+  const frames=new Map(), submitted=[], activity=[], selected=[], labels=[], motion={matches:true};
   let blocked=false, camera, intersection, id=0, clock=0;
   const gl={TIMEOUT_EXPIRED:1,WAIT_FAILED:2,clientWaitSync:()=>blocked?1:0,
     isContextLost:()=>false,deleteSync(){},fenceSync:()=>({}),flush(){}};
@@ -237,6 +237,11 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
         view.updateMatrixWorld();
         scene.updateMatrixWorld();
         submitted.push(labels.slice());
+        const visible=scene.children.filter(m=>m.visible && m.isInstancedMesh);
+        activity.push({
+          dots:visible.find(m=>m.geometry.type==="SphereGeometry")?.count || 0,
+          desks:visible.some(m=>m.geometry.parameters.width===1.32)
+        });
       }};
   }
   const test={makeRenderer,devicePixelRatio:1,performance:{now:()=>clock},
@@ -308,6 +313,39 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   roomView.update({...recording,speaker:"WHALE"});
   assert.notEqual(canvas.style.opacity,"0","ordinary visible selections must not flicker");
   draw();
+  // A watch may lose a reply, a computation, or both while a valid
+  // recording remains selected. Its saved receipt is independent of them.
+  roomView.focus(false);
+  const saved={...recording,phase:"REVIEWED",speaker:"CHART",receipt:9};
+  const work={workers:verify.workers,work:"CHART 재계산 중",verifying:true};
+  const reply={answering:["CHART","MEMORY"],answerRound:"현재 분석 #1"};
+  for (const [next,dots,desks] of [[work,0,true],[reply,2,false],[{},0,false]]) {
+    roomView.update({...saved,...work,...reply});
+    draw();
+    assert.deepEqual(activity.at(-1),{dots:2,desks:true});
+    const prior=submitted.length;
+    blocked=true;
+    roomView.update({...saved,...work,...reply,speaker:"MEMORY",receipt:null});
+    draw();
+    assert.notEqual(canvas.style.opacity,"0","same rosters can remain visible while selecting a record");
+    roomView.update({...saved,...next});
+    draw();
+    assert.equal(submitted.length,prior);
+    assert.equal(canvas.style.opacity,"0","expired live indicators outlived the watch on a busy GPU");
+    tap("CHART");
+    assert.deepEqual(selected,[]);
+    blocked=false;
+    draw();
+    assert.notEqual(canvas.style.opacity,"0");
+    assert.deepEqual(activity.at(-1),{dots,desks});
+    const screen=submitted.at(-1).join(" ");
+    assert.ok(screen.includes("저장된 개인 답변 #9"));
+    assert.equal(screen.includes("답변 담당"),!!dots);
+    assert.equal(screen.includes("재계산 중"),desks);
+    tap("CHART");
+    assert.deepEqual(selected.splice(0),["CHART"]);
+  }
+  console.log("Delayed draw: expired replies, desk lights and joint expiry hidden; saved receipt preserved");
   // A new choice during a delayed animation must not restart its clock.
   motion.matches=false;
   roomView.focus(false);

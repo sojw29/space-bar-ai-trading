@@ -372,7 +372,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   function schedule() {
     if (stopped || !current) return
     // While offscreen, retain the layout but never reveal superseded pixels
-    // on re-entry. Visible playback keeps its last frame until the next draw.
+    // on re-entry. Ordinary playback can keep its last frame between draws.
     if (!visible) {
       if (drawn!==current) canvas.style.opacity='0'
       return
@@ -501,6 +501,13 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
           if (!Object.values(frame.workers).every(code=>typeof code==='string' && Object.hasOwn(workColors,code) &&
               (code!=='EXCLUDED' || frame.reviewing===true) &&
               (!['UNASSIGNED','UNAVAILABLE'].includes(code) || frame.verifying===true))) throw Error()
+        }
+        // A watch can expire while the GPU fence still blocks submissions.
+        // Never leave its old lights or dots visible. The floor reuses the
+        // same immutable rosters across polls and ordinary speaker changes.
+        if ((current?.workers && current.workers!==frame.workers) ||
+            (current?.answering?.length && current.answering!==frame.answering)) {
+          canvas.style.opacity='0'
         }
         if (workOnly) {
           // No chair, ballot, price or recorded movement exists yet.
