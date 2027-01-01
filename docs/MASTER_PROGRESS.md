@@ -1,6 +1,6 @@
 # SPACE BAR · 개발 현황
 
-[최근 작업과 검증 결과](#2027-01-01-kst--두-화면의-회의-동기화와-chart-검산) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+[최근 작업과 검증 결과](#2027-01-01-kst--관측-원장과-회의-근거) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
 
 ## PHASE 1 · 2026-12-29 UTC
 
@@ -699,3 +699,11 @@ PHASE 9·10·11·13. `work/research-organization`의 [Draft PR #1082](https://gi
 - `78981b8`과 `1fc9b58`에서 CHART가 다른 시장 질문에 BTC 수치를 답하는 사례를 수정했다. [5분봉 검산 결과](PERFORMANCE_REPORT.md)와 [사용법](AGENT_CAPABILITIES.md)을 참조한다. MEMORY가 후속 시세가 없는 미평가 건을 평가 가능으로, 매수 심사 대상이 아닌 제출을 거부 사례로 오인하지 않게 했다.
 - `08111d9`에서 다른 탭의 7인 회의 제출, 절전 후 만료된 상태, 그리기 지연 중 지난 투표가 남는 문제를 수정했다. [두 탭 동작](MEETING_ENGINE.md)과 [검증 범위](MOBILE_QA.md)를 참조한다. 7명은 ATLAS·ORBIT·ECHO·PULSE·QUANT·APEX·COMMANDER다.
 - 변경 관련 서버 188건과 통합 시나리오에 연결한 Python 17건, Node 3종을 로컬에서 통과했다. 추가 비용 0원. 공개 배포·실거래·main 병합은 없다. [완료 조건](RELEASE_CHECKLIST.md)은 16/20이다. 다음은 전문 자료의 범위, 장기 실관측과 귀속, 독립 검증·복구, 실물 iPhone 검증이다. 상시 가동과 수익성은 미검증이다.
+
+## 2027-01-01 KST · 관측 원장과 회의 근거
+
+- PHASE 3·5·6·7·8·11·13. 기존 [초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `9381d2b`에 이어 `a8eb430`을 추가했다. 기준은 `work/refresh-start-recovery`의 `f12a2db`다. 직전 버전의 PR 워크플로 137건이 성공했다. 작업은 143건 성공, PR 대상 외 2건이었다. [분석 1,011건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53112625651)과 [모의 1,712건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53112625587)은 겹친다.
+- 기존 개인 프리뷰 파일 14개를 직전 버전과 대조했다. 차트가 갱신돼도 별도 수집기가 멈춰 있으면 SHIELD·EXECUTOR·AUDITOR의 검증 자료가 비는 상황을 재현했다. [관측 재개](PAPER_TRADING.md) 후 [7인 회의와 15인 검토](MEETING_ENGINE.md)를 별도 임시 계정으로 실행했다. 개인 주문은 0건이며 확인 후 임시 계정을 삭제했다.
+- 분석가 데스크 → 연구 → 관측 원장에서 지연 폭과 조치 방법을 확인할 수 있다. 신규 모의 매수와 정지 해제 전 재검사를 추가했다. [복구 조건](RISK_MANAGEMENT.md)과 [저장 의견 해석](AGENT_CAPABILITIES.md)을 참조한다.
+- 로컬 서버 시험 93·74·113건, 시나리오용 Python 17건과 Node 3종을 확인했다. 첫 113건 실행 중 독립 계산 한 건이 시간 제한에 걸렸다. 브라우저와 분리하고 제한을 유지한 재실행에서 모두 통과했다. 새 답변의 다음 봉 안내를 추가한 뒤 답변 시험 25건을 재검사했다. [WebKit 결과](MOBILE_QA.md)는 실물폰과 구분한다. 현재 커밋의 GitHub 결과는 별도 집계한다.
+- [전체 조건](RELEASE_CHECKLIST.md)은 16/20이다. 전문 원자료, 장기 귀속, 사전 등록 기간 및 복구, 실물폰 검증을 계속한다. 추가 비용 0원. 외부 배포·실거래·main 병합은 없다.
