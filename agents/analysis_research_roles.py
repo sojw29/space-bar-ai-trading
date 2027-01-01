@@ -14,7 +14,8 @@ ROLES = dict(team.ROLES,
 
 ROLES.update({name: replace(team.ROLES[name], sources=(*team.ROLES[name].sources, "rss"))
               for name in ("NOVA", "PULSE", "SECRETARY")})
-ROLES["NOVA"] = replace(ROLES["NOVA"], sources=(*ROLES["NOVA"].sources, "treasury", "cpi", "empsit", "fx", "ecb_policy"))
+ROLES["NOVA"] = replace(ROLES["NOVA"], sources=(*ROLES["NOVA"].sources, "treasury", "cpi", "empsit", "fx", "ecb_policy",
+                                               "broad_dollar"))
 
 
 class ResearchAgent(team.Agent):

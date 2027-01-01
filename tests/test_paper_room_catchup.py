@@ -1,17 +1,21 @@
 """Opt-in forward grading on closed Bybit bars, independent of new committees."""
-from datetime import datetime
+from datetime import datetime, timezone
 from threading import Lock
 from unittest.mock import Mock, patch
 
 from agents.analysis_app import Research
+from agents.analysis_observers import observation_status
+from agents.paper_room_advisors import TRAIN_BARS
 from agents.analysis_schedule import RETRY_MS, EARLY_START_MS
 from agents.analysis_schedule_timing import INTERVAL_MS, LAG_MS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 if __package__:
+    from .test_paper_room_advisors import history
     from .test_paper_room_schedule import BASE, ScheduleFixture
     from .test_paper_room import candles
     from .test_paper_room_team_controls import report
 else:
+    from test_paper_room_advisors import history
     from test_paper_room_schedule import BASE, ScheduleFixture
     from test_paper_room import candles
     from test_paper_room_team_controls import report
@@ -136,6 +140,90 @@ class CatchUpTests(ScheduleFixture):
             self.assertEqual(after["paper"], before["paper"])
             self.assertEqual(after["risk"], before["risk"])
             self.assertEqual(after["version"], 5)
+
+    def test_inflight_recheck_after_a_failed_local_read_unlocks_the_old_submission(self):
+        self.submit()
+        self.submit(7)
+        self.advance(208)
+        self.login_before_wake()
+        # Research keeps the previous failure while the next worker is
+        # active. Use its real publication logic but control both reads.
+        archive = history(TRAIN_BARS)
+        for bar in archive:
+            bar["timestamp_ms"] -= TRAIN_BARS*INTERVAL_MS
+        app = Research(archive, public=True, clock=lambda: datetime.fromtimestamp(self.now/1000, timezone.utc))
+        app.latest = self.source.data["market"]
+        app.next_attempt.update(news=float("inf"), bybit=0)
+        verified = dict(self.source.data["observations"]["bybit"], incident=None,
+                        _price_window=(app.latest["bars"], 200, 0))
+        del verified["chart_check"]
+        reader = app.observers["bybit"] = Mock()
+        reader.read.side_effect = [OSError(), verified]
+        with self.assertLogs(level="WARNING"):
+            app.update("bybit")
+        with patch("agents.analysis_app.Thread") as worker:
+            pending = app.report()
+            worker.return_value.start.assert_called_once()
+            self.assertEqual((pending["pending"], pending["failed"]), (["bybit"], ["bybit"]))
+            self.assertEqual(pending["observations"]["bybit"], dict(status="UNVERIFIED"))
+            app.update("bybit")
+            fresh = app.report()
+            self.assertEqual(fresh["observations"]["bybit"]["chart_check"]["status"], "MATCHED")
+        with self.running():
+            self.start()
+            before = self.view()
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[pending, fresh]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+                self.scheduler.tick()
+            after = self.view()
+            job = after["schedule"]["history"][0]
+            self.assertEqual((job["state"], job["attempts"], fetch.call_count), ("DONE", 1, 2))
+            self.assertEqual((after["version"], after["audit"]["items"][1]["quote_submission_seq"]), (5, 4))
+            self.assertEqual(after["paper"], before["paper"])
+            self.assertEqual(after["risk"], before["risk"])
+
+    def test_failed_incident_needs_an_active_recheck_and_a_new_positive_match(self):
+        self.submit()
+        self.submit(7)
+        self.advance(208)
+        self.login_before_wake()
+        with self.running():
+            self.start()
+            original = self.events()
+            wait = self.scheduler._stop.wait
+            for step in range(208, 215):
+                self.advance(step)
+                current = self.source.data
+                incident = dict(current["observations"]["bybit"], incident=dict(recovery="PENDING"))
+                del incident["chart_check"]
+                failed = observation_status(incident, datetime.fromisoformat(current["asof"]))
+                self.assertEqual(failed["status"], "FAILED")
+                busy = dict(current, pending=["bybit"], observations={"bybit": failed})
+                idle = dict(busy, pending=[])
+                cases = {
+                    208: [idle],
+                    209: [dict(busy, market_waits={"bybit": dict(reason="RATE_LIMIT")})],
+                    210: [busy, idle],
+                    211: [busy]*9,
+                    212: [dict(busy, observations={"bybit": dict(status="UNVERIFIED")}, failed=["news"])],
+                    213: [dict(idle, observations={"bybit": dict(status="UNVERIFIED")}, failed=["bybit"])],
+                    214: [busy, current],
+                }
+                reports = cases[step]
+                with patch.object(self.source, "report", side_effect=reports) as fetch, \
+                        patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                    self.scheduler.tick()
+                self.assertEqual(fetch.call_count, len(reports))
+                after = self.view()
+                job = after["schedule"]["history"][0]
+                if step < 214:
+                    self.assertEqual((job["state"], job["attempts"]), ("SKIPPED", 1))
+                    self.assertEqual(self.events(), original)
+                else:
+                    self.assertEqual((job["state"], job["audit_seq"]), ("DONE", 5))
+                    self.assertEqual(after["audit"]["items"][1]["quote_submission_seq"], 4)
 
     def test_old_research_and_review_share_chart_grace_without_retrying_a_stalled_observer(self):
         self.advance(0)

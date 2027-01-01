@@ -104,7 +104,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],treasury:['NOVA'],
-  cpi:['NOVA'],empsit:['NOVA'],fx:['NOVA'],ecb_policy:['NOVA'],
+  cpi:['NOVA'],empsit:['NOVA'],fx:['NOVA'],ecb_policy:['NOVA'],broad_dollar:['NOVA'],
   trades:['WHALE','FLOW'],trade_gap:['WHALE'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
@@ -1143,7 +1143,7 @@ function evidenceFor(team,feed='') {
       !map(doc.inputs) || !Object.hasOwn(doc.inputs,'bars')) return null
   // The full table requires every link. Independent cards still check their
   // own receipts when an unrelated optional block or ECB link is lost.
-  const omit=feed?['onchain','fx','ecb_policy'].filter(k=>k!==feed):[]
+  const omit=feed?['onchain','fx','ecb_policy','broad_dollar'].filter(k=>k!==feed):[]
   if (omit.some(k=>Object.hasOwn(doc.inputs,k))) {
     const inputs=Object.fromEntries(Object.entries(doc.inputs).filter(([k])=>!omit.includes(k)))
     doc={...doc,inputs}
@@ -1384,35 +1384,69 @@ function fxRates(d) {
   const before=old[0]*now[1], after=now[0]*old[1]
   return {previous:format(...old),current:format(...now),change:format((after-before)*BigInt(100),before,true)+'%'}
 }
-function ecbReceipt(team,opinion,key,series) {
+function macroReceipt(team,opinion,key,series) {
   const d=opinion.metrics[key], {close_ms,asof_ms}=opinion
-  if (opinion.agent!=='NOVA' || !exact(d,['provider','received_ms','previous','current']) || d.provider!=='ECB' ||
+  const dollar=key==='broad_dollar', keys=['provider','received_ms','previous','current']
+  if (dollar) keys.push('series')
+  if (opinion.agent!=='NOVA' || !exact(d,keys) ||
+      (dollar?d.provider!=='FRED' || d.series!=='DTWEXBGS':d.provider!=='ECB') ||
       opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' || opinion.market_status!=='CURRENT' ||
       opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='MACRO' ||
       ![close_ms,asof_ms,d.received_ms].every(flowTime) || close_ms%300000 ||
       asof_ms<close_ms || asof_ms>=close_ms+300000 || d.received_ms>asof_ms ||
       asof_ms-d.received_ms>7200000 || ![d.previous,d.current].every(r=>Number.isFinite(civilDay(r?.date)))) return null
   const doc=evidenceFor(team,key)
-  if (!readyInput(doc,opinion,key,2) ||
-      doc.inputs[key].label!=='유럽중앙은행 · '+series+' · '+d.previous.date+' → '+d.current.date) return null
+  const label=dollar?dollarLabel(d):'유럽중앙은행 · '+series+' · '+d.previous.date+' → '+d.current.date
+  if (!readyInput(doc,opinion,key,2) || doc.inputs[key].label!==label) return null
   return d
 }
-// NOVA appends policy, FX, BLS, then Treasury. Match each ECB passage
+// NOVA appends H.10, ECB policy, FX, BLS, then Treasury. Match each passage
 // against its saved position even when another feed loses its receipt.
 // Both BLS releases share one counterargument.
-function ecbEvidence(opinion,key,facts,challenge,limit,recheck) {
+function macroEvidence(opinion,key,facts,challenge,limit,recheck) {
   const {metrics,evidence,counter,summary,uncertainty,invalid_if}=opinion
   const has=k=>Object.hasOwn(metrics,k)
   const bls=Object.keys(blsSeries).filter(has).length, curve=Number(has('treasury'))
-  const laterFx=Number(key==='ecb_policy' && has('fx'))
-  const start=evidence.length-facts.length-3*laterFx-2*(bls+curve)
-  const laterCounters=laterFx+Number(bls>0)+curve
+  const laterECB=Number(key==='broad_dollar' && has('ecb_policy'))+Number(key!=='fx' && has('fx'))
+  const start=evidence.length-facts.length-3*laterECB-2*(bls+curve)
+  const laterCounters=laterECB+Number(bls>0)+curve
   const primary=!laterCounters && !has('spread_bps')
   if (start<0 || !facts.every((line,i)=>evidence[start+i]===line) ||
       !Array.isArray(counter) || counter[counter.length-1-laterCounters]!==challenge ||
       (primary && summary!==facts[1]) || typeof uncertainty!=='string' || !uncertainty.includes(limit) ||
       !Array.isArray(invalid_if) || !invalid_if.includes(recheck)) return {}
   return {[key]:metrics[key]}
+}
+// H.10 reports daily observations on a weekly schedule. Keep both dates
+// separate from the receiving server's clock, including during replay.
+const dollarLabel=d=>'연준 H.10 · FRED DTWEXBGS · '+d.previous.date+' → '+d.current.date
+function dollarChange(d) {
+  // Both published levels have exactly four decimals. Use millionths
+  // of the ratio to round the percentage once to four decimal places.
+  const [previous,current]=[d.previous,d.current].map(r=>BigInt(r.value.replace('.','')))
+  const diff=current-previous
+  const digits=String(((diff<0?-diff:diff)*BigInt(1000000)+previous/BigInt(2))/previous).padStart(5,'0')
+  return (diff<0?'-':'+')+digits.slice(0,-4)+'.'+digits.slice(-4)+'%'
+}
+function dollarMetrics(team,opinion) {
+  const d=macroReceipt(team,opinion,'broad_dollar')
+  if (!d || typeof BigInt!=='function') return {}
+  for (const r of [d.previous,d.current]) {
+    if (!exact(r,['date','value']) || typeof r.value!=='string' || r.value.length>9 ||
+        !/^(?:0|[1-9]\d{0,3})\.\d{4}$/.test(r.value) || +r.value<=0 || r.date<'2006-01-02' ||
+        ![1,2,3,4,5].includes(new Date(civilDay(r.date)).getUTCDay())) return {}
+  }
+  const first=civilDay(d.previous.date), last=civilDay(d.current.date)
+  try {
+    const [received,cutoff]=civilDays('America/New_York',d.received_ms,opinion.asof_ms)
+    if (!(last>first && last-first<=7*86400000 && last<received && cutoff-last<=12*86400000)) return {}
+  } catch { return {} }
+  const facts=[dollarLabel(d)+' · '+d.previous.value+' → '+d.current.value,
+    '명목 광의 달러지수 · 직전 관측 대비 '+dollarChange(d)+' · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST']
+  const challenge='교역 상대국 가중치와 공표 시차 때문에 이 변화만으로 BTC 방향이나 자금 이동을 판단할 수 없습니다.'
+  const limit='연준 H.10의 일별 관측값을 주간 단위로 확인합니다. DXY와 다른 지수이며 실시간 시세와 발표 시각은 확인할 수 없습니다.'
+  const recheck='다음 H.10 공표나 정정 시 또는 수신 후 2시간이 지나면 광의 달러지수를 다시 확인합니다.'
+  return macroEvidence(opinion,'broad_dollar',facts,challenge,limit,recheck)
 }
 const policyNames={deposit:'예금',refinancing:'주요 재융자',lending:'한계대출'}
 function policyChanges(d) {
@@ -1425,7 +1459,7 @@ function policyChanges(d) {
   }))
 }
 function policyMetrics(team,opinion) {
-  const d=ecbReceipt(team,opinion,'ecb_policy','정책금리')
+  const d=macroReceipt(team,opinion,'ecb_policy','정책금리')
   if (!d) return {}
   const keys=Object.keys(policyNames)
   const rate=s=>typeof s==='string' && /^-?(?:0|[1-9]\d?)\.\d{2}$/.test(s) && s!=='-0.00'
@@ -1449,10 +1483,10 @@ function policyMetrics(team,opinion) {
   const challenge='유로 지역의 정책금리 변화만으로 미국 금리나 달러지수(DXY), BTC 방향 또는 다음 결정을 예측할 수 없습니다.'
   const limit='유럽중앙은행(ECB)이 공시한 적용일은 의결일이나 발표일과 다를 수 있습니다. 서버 수신 시각은 발표 시각을 뜻하지 않습니다.'
   const recheck='금리가 변경 또는 정정되거나 수신 후 2시간이 지나거나 유럽 현지 날짜가 바뀌면 다시 확인합니다.'
-  return ecbEvidence(opinion,'ecb_policy',facts,challenge,limit,recheck)
+  return macroEvidence(opinion,'ecb_policy',facts,challenge,limit,recheck)
 }
 function fxMetrics(team,opinion) {
-  const d=ecbReceipt(team,opinion,'fx','원달러 기준환율')
+  const d=macroReceipt(team,opinion,'fx','원달러 기준환율')
   if (!d || typeof BigInt!=='function') return {}
   const decimal=s=>typeof s==='string' && /^(?:0|[1-9]\d{0,5})(?:\.\d{1,6})?$/.test(s) && +s>0
   for (const r of [d.previous,d.current]) {
@@ -1471,7 +1505,7 @@ function fxMetrics(team,opinion) {
   const challenge='한 통화쌍의 변화로 달러지수(DXY)나 BTC 방향을 예측할 수 없습니다.'
   const limit='유럽중앙은행의 유로 기준 고시값으로 계산한 교차환율입니다. 실시간 시세가 아니며 고시 시각과 서버 수신 시각, BTC 봉 마감 시각은 다를 수 있습니다.'
   const recheck='다음 고시나 정정이 있거나 수신 후 2시간이 지나면 다시 확인합니다.'
-  return ecbEvidence(opinion,'fx',facts,challenge,limit,recheck)
+  return macroEvidence(opinion,'fx',facts,challenge,limit,recheck)
 }
 // Match the frozen BLS release, not the calendar or availability at viewing
 // time. The two releases can refer to different months around publication.
@@ -1695,7 +1729,7 @@ function minutes(team) {
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
         ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...policyMetrics(team,o),
-        ...fxMetrics(team,o),...blsMetrics(team,o),
+        ...fxMetrics(team,o),...dollarMetrics(team,o),...blsMetrics(team,o),
         ...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
@@ -1914,9 +1948,10 @@ export function createDesk({time,decision,refresh}) {
         const saved=study(), whale=saved?.opinions.find(o=>o.agent==='WHALE')
         group.hidden=!whale || !chainMetrics(saved,whale).onchain
       }
-      if (!group.hidden && ['fx-prompts','policy-prompts'].includes(group.id)) {
+      if (!group.hidden && ['fx-prompts','policy-prompts','dollar-prompts'].includes(group.id)) {
         const saved=study(), nova=saved?.opinions.find(o=>o.agent==='NOVA')
-        group.hidden=!nova || !(group.id==='fx-prompts'?fxMetrics(saved,nova).fx:policyMetrics(saved,nova).ecb_policy)
+        group.hidden=!nova || !(group.id==='fx-prompts'?fxMetrics(saved,nova).fx:
+          group.id==='dollar-prompts'?dollarMetrics(saved,nova).broad_dollar:policyMetrics(saved,nova).ecb_policy)
       }
     }
   }
@@ -3721,7 +3756,7 @@ export function createDesk({time,decision,refresh}) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
     const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',fx:'ECB 원달러 기준환율',
-      ecb_policy:'ECB 정책금리',trades:'Bybit 체결',
+      ecb_policy:'ECB 정책금리',broad_dollar:'연준 광의 달러지수',trades:'Bybit 체결',
       depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정',onchain:'BTC 블록 집계'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
@@ -3761,6 +3796,11 @@ export function createDesk({time,decision,refresh}) {
         '. 두 적용일이 달라 EFFR와 SOFR 비교를 보류합니다.')
       note.id='team-rate-gap'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
+    }
+    if (['INVALID','EXPIRED','FAILED','EMPTY','RATE_LIMIT'].includes(coverage.broad_dollar)) {
+      const note=add(box,'small','FRED에서 광의 달러지수 두 관측값을 확인하지 못했습니다. '+
+        '다음 5분봉 마감 후 새로고침하세요. 최신 관측일이 오래됐다면 다음 주간 공표를 기다려야 합니다.')
+      note.id='team-dollar-gap'
     }
     if (['INVALID','EXPIRED','FAILED','EMPTY','RATE_LIMIT'].includes(coverage.ecb_policy)) {
       const note=add(box,'small','ECB 정책금리의 두 적용일을 확인하지 못해 새 회의의 금리 비교를 보류합니다. '+
@@ -3892,6 +3932,26 @@ export function createDesk({time,decision,refresh}) {
     sourceTime(panel,'재무부 자료 갱신',d.updated_ms)
     sourceTime(panel,'서버 수신',d.received_ms)
     add(panel,'small','장중 실시간 금리와 실제 발표 시각은 확인할 수 없습니다.')
+  }
+  function teamDollar(parent,team,opinion) {
+    if (opinion.agent!=='NOVA' || opinion.status==='ERROR' ||
+        (!Object.hasOwn(opinion.metrics,'broad_dollar') && !Object.hasOwn(opinion.input_ids||{},'broad_dollar'))) return
+    const {broad_dollar:d}=dollarMetrics(team,opinion)
+    if (!d) return add(parent,'p','광의 달러지수와 회의에 저장된 근거를 대조할 수 없습니다.','desk-limit')
+    const panel=add(parent,'div',null,'source-report source-dollar')
+    add(panel,'b','명목 광의 달러지수')
+    add(panel,'small','연준 H.10 · FRED DTWEXBGS · 2006년 1월 기준 100')
+    const stats=add(panel,'dl')
+    for (const key of ['current','previous']) {
+      const cell=add(stats,'div'), row=d[key]
+      add(cell,'dt',row.date+' 관측')
+      add(cell,'dd',row.value).dataset.dollar=key
+    }
+    const delta=add(stats,'div')
+    add(delta,'dt','직전 관측 대비')
+    add(delta,'dd',dollarChange(d)).dataset.dollar='change'
+    sourceTime(panel,'서버 수신',d.received_ms)
+    add(panel,'small','주간 공표 자료로 시차가 있습니다. DXY와 구성 통화 및 가중치가 다릅니다.')
   }
   function teamPolicy(parent,team,opinion) {
     if (opinion.agent!=='NOVA' || opinion.status==='ERROR' ||
@@ -4074,7 +4134,8 @@ export function createDesk({time,decision,refresh}) {
     const {universe,peer}=peerMetrics(opinion)
     if (!universe && !peer) return add(parent,'p','저장된 비교 자료를 확인할 수 없습니다.','desk-limit')
     const panel=add(parent,'div',null,'peer-report')
-    const signed=n=>(n>0?'+':'')+n.toFixed(4)
+    // Keep small, nonzero return differences distinguishable from tied ranks.
+    const signed=n=>(n>0?'+':'')+(n && Math.abs(n)<0.00005 ? n.toPrecision(4) : n.toFixed(4))
     const multiple=n=>n.toLocaleString('ko-KR',{maximumFractionDigits:4})
     add(panel,'b',universe?'HUNTER · 5봉 변화율 순위':'FLOW · 거래소별 BTC 종가 비교')
     add(panel,'small','회의 기록 · '+stamp(opinion.close_ms)+' 마감')
@@ -4556,6 +4617,7 @@ export function createDesk({time,decision,refresh}) {
       teamSources(item,saved,r)
       teamChain(item,saved,r)
       teamTreasury(item,saved,r)
+      teamDollar(item,saved,r)
       teamPolicy(item,saved,r)
       teamFx(item,saved,r)
       teamBls(item,saved,r)

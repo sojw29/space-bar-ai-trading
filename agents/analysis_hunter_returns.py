@@ -67,22 +67,39 @@ def _windows(close, count):
             f"최근 {middle:%Y-%m-%d %H:%M}~{end:%Y-%m-%d %H:%M} KST.")
 
 
+def five_bar_ratios(bars):
+    """Keep the same exact closes for rankings and relative-strength answers."""
+    start, middle, end = (Fraction(str(bars[i]["close"])) for i in (-11, -6, -1))
+    return middle / start, end / middle
+
+
+def check_saved(frame, row):
+    """Generic evidence and group briefings can quote the same stored ranking."""
+    if not any("universe" in item for item in (row["metrics"], row["input_ids"], (frame or {}).get("inputs", {}))):
+        return
+    if not row["verifiable"]:
+        # A genuine worker failure has no findings. Never rerun it or
+        # accept a changed status as a way to retain unverified evidence.
+        from agents.analysis_team import unavailable
+        failure = unavailable(row["missing"][0], error=row["status"] == "ERROR")
+        if any(row[key] != value for key, value in failure.items()):
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        return
+    from agents.analysis_peer_frame import _reproduces
+    if not frame or not _reproduces("HUNTER", frame, row):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+
+
 def _relative_shift(series, wanted, close):
     """Compare the two original five-bar signals without rounding or reranking."""
     def side(value):
         return "우위" if value > 0 else "열위" if value < 0 else "동률"
 
-    def ratios(bars):
-        # Use the validated decimal closes. Equal returns can differ by a
-        # float ulp if the two markets quote prices at different scales.
-        start, middle, end = (Fraction(str(bars[i]["close"])) for i in (-11, -6, -1))
-        return middle / start, end / middle
-
-    btc_before, btc_after = ratios(series["BTCUSDT"])
+    btc_before, btc_after = five_bar_ratios(series["BTCUSDT"])
     output = ["Bybit USDT 무기한 · BTC 대비 5봉 상대강도. 각 25분 구간의 5분봉 종가 기준으로 "
               "종목 수익률에서 BTCUSDT 수익률을 뺐습니다.", _windows(close, 5)]
     for symbol in wanted:
-        prior, recent = ratios(series[symbol])
+        prior, recent = five_bar_ratios(series[symbol])
         previous, current = 100 * (prior - btc_before), 100 * (recent - btc_after)
         values = previous, current, current - previous
         before, after, delta = map(float, values)

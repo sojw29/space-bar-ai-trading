@@ -64,6 +64,7 @@ jobs:
             test_paper_room_bls test_paper_room_bls_sources test_paper_room_bls_integration test_paper_room_bls_questions \
             test_paper_room_chain test_paper_room_chain_sources test_paper_room_chain_integration \
             test_paper_room_chain_delta test_paper_room_chain_comparison \
+            test_paper_room_broad_dollar test_paper_room_broad_dollar_integration \
             test_paper_room_fx test_paper_room_fx_sources test_paper_room_fx_integration \
             test_paper_room_policy_rates test_paper_room_policy_rates_sources test_paper_room_policy_rates_integration \
             test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \

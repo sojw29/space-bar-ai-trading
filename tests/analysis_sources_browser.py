@@ -1667,6 +1667,101 @@ def exercise(browser, mobile, folder):
                     q("#team-agent").select_option("WHALE")
                     assert block_prompt.is_visible() == (broken != "onchain")
             assert not errors, errors
+            # A fresh H.10 receipt must not be projected into the earlier meeting.
+            dollar = dict(provider="FRED", series="DTWEXBGS", received_ms=close2+9000,
+                          previous=dict(date="2024-12-26", value="125.7082"),
+                          current=dict(date="2024-12-27", value="125.3748"))
+            report.update(sources=dict(nova_sources, broad_dollar=dollar), source_coverage=dict(
+                close_ms=close2, collecting=False, cpi="READY", empsit="READY", fx="READY", ecb_policy="READY",
+                broad_dollar="READY"))
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            dollar_feed = q("#team-sources [data-feed=broad_dollar]")
+            dollar_card = nova.locator(".source-dollar")
+            dollar_prompts = q("#dollar-prompts")
+            expect(dollar_feed).to_have_text("연준 광의 달러지수 · 수신 완료")
+            expect(dollar_card).to_have_count(0)
+            q("#team-agent").select_option("NOVA")
+            expect(dollar_prompts).to_be_hidden()
+            meeting = command("#desk-research", "research")
+            proof = evidence(meeting)["broad_dollar"]
+            row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
+            assert proof["status"] == "READY" and proof["count"] == 2
+            assert proof["id"] == row["input_ids"]["broad_dollar"] and row["metrics"]["broad_dollar"] == dollar
+            assert row["direction"] == "WAIT" and row["status"] == "PARTIAL"
+            expect(q("#evidence-rows [data-input=broad_dollar]")).to_have_count(1)
+            panel.locator("summary").tap()
+            nova.locator("summary").tap()
+            for card in (dollar_card, policy_card, fx_card, cpi, jobs):
+                expect(card).to_be_visible()
+            for text in ("명목 광의 달러지수", "연준 H.10 · FRED DTWEXBGS", "2024-12-26", "2024-12-27",
+                         "2025-01-01 21:10:09.000 KST", "DXY"):
+                expect(dollar_card).to_contain_text(text)
+            for key, value in (("previous", "125.7082"), ("current", "125.3748"), ("change", "-0.2652%")):
+                expect(dollar_card.locator(f"dd[data-dollar={key}]")).to_have_text(value)
+            assert dollar_card.evaluate("n=>n.scrollWidth<=n.clientWidth")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            reviewed = command("#desk-review", "review")
+            turns = reviewed["team"]["review"]["exchanges"]
+            assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and t["reference"] == row["opinion_id"]
+                       and "FRED DTWEXBGS" in t["text"] and "125.7082 → 125.3748" in t["text"] for t in turns)
+            assert any(t["speaker"] == "NOVA" and t["target"] == "DEVIL" and t["reference"] == row["opinion_id"]
+                       and "-0.2652%" in t["text"] and "DXY" in t["text"] for t in turns)
+            q("#team-agent").select_option("NOVA")
+            question = "광의 달러지수 변화율"
+            prompt = dollar_prompts.locator("input")
+            expect(prompt).to_have_count(1)
+            expect(prompt).to_be_visible()
+            expect(prompt).to_have_attribute("data-question", question)
+            assert prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            prompt.tap()
+            expect(q("#team-question")).to_have_value(question)
+            expect(dollar_prompts).to_be_hidden()
+            reply = command("#team-ask button", "consult")
+            message = reply["team"]["questions"][-1]
+            assert message["question"] == question and message["reference"] == row["opinion_id"]
+            assert all(s in message["answer"] for s in ("FRED DTWEXBGS", "125.7082 → 125.3748", "-0.2652%",
+                                                         "21:10:09.000 KST", "DXY"))
+            assert "ECB 적용일" not in message["answer"] and "1328.3514 KRW" not in message["answer"]
+            assert reply["team"]["opinions"] == meeting["team"]["opinions"]
+            assert reply["team"]["review"] == reviewed["team"]["review"] and reply["paper"] == meeting["paper"]
+            report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False, broad_dollar="EXPIRED"))
+            page.reload()
+            assert command(opener, "view")["team"] == reply["team"]
+            team.tap()
+            expect(dollar_feed).to_contain_text("자료 만료")
+            expect(q("#team-dollar-gap")).to_contain_text("새로고침")
+            expect(dollar_card).to_have_count(1)
+            expect(q("#team-questions")).to_contain_text("-0.2652%")
+            assert export_metrics("NOVA")["broad_dollar"] == dollar
+
+            def damaged_dollar(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    item = next(o for o in data["team"]["opinions"] if o["agent"] == "NOVA")
+                    item["metrics"]["broad_dollar"]["current"]["value"] = "125.3749"
+                return data
+
+            broken, damage = "broad_dollar", "id"
+            for test_handler in (damaged_dollar, broken_optional_link):
+                with patch.object(Scheduler, "handle", new=test_handler):
+                    q("#desk-close").tap()
+                    command(opener, "view")
+                    team.tap()
+                    expect(dollar_card).to_have_count(0)
+                    q("#team-agent").select_option("NOVA")
+                    expect(dollar_prompts).to_be_hidden()
+                    expect(fx_prompts).to_be_visible()
+                    expect(policy_prompts).to_be_visible()
+                    for card in (fx_card, policy_card, cpi, jobs):
+                        expect(card).to_have_count(1)
+                    saved_nova = export_metrics("NOVA")
+                    assert "broad_dollar" not in saved_nova
+                    assert all(saved_nova.get(k) == v for k, v in nova_sources.items())
+                    expect(q("#risk-stop")).to_be_visible()
+            assert not errors, errors
+            print("NOVA FRED DTWEXBGS, DEVIL, saved answer, reload and export OK")
             print("NOVA ECB policy rates, effective dates, basis points, DEVIL, two questions, reload and export OK")
             print("NOVA ECB USD/KRW fixings, DEVIL, two questions, reload, export and isolated damage OK")
             print("WHALE missing or mismatched block receipt isolated from prints and two US releases OK")

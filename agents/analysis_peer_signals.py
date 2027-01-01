@@ -5,6 +5,7 @@ studies. Never give a supplemental feed a vote or a second evidence family.
 """
 from math import isfinite
 
+from agents.analysis_hunter_returns import five_bar_ratios
 from agents.analysis_peer_receipt import SYMBOLS as _SYMBOLS, valid
 from agents.analysis_team import calculate as original
 from agents.analysis_team_signals import _hunter
@@ -71,11 +72,22 @@ def _universe(obs, base):
     if len(rows) == 1:
         return dict(base, missing=missing)
 
-    rows.sort(key=lambda r: (-r["change5_pct"], r["symbol"]))
+    changes = {r["symbol"]: r["change5_pct"] for r in rows}
+    if not obs.get("legacy_ranking"):
+        # Rank the quoted decimal returns, not binary quotients rounded
+        # separately at each price scale. Leave V26 candidate flags alone.
+        for row in rows:
+            symbol = row["symbol"]
+            bars = inputs["bars"] if symbol == "BTCUSDT" else universe[symbol]["bars"]
+            earlier, latest = five_bar_ratios(bars)
+            changes[symbol] = 100 * (latest - 1)
+            row.update(previous5_pct=float(100 * (earlier - 1)), change5_pct=float(changes[symbol]),
+                       relative_pct=float(changes[symbol] - changes["BTCUSDT"]))
+    rows.sort(key=lambda r: (-changes[r["symbol"]], r["symbol"]))
     evidence, selected = [], []
     for i, row in enumerate(rows):
         # A tie shares a rank. Alphabetical display order has no bearing on selection.
-        row["rank"] = (rows[i-1]["rank"] if i and row["change5_pct"] == rows[i-1]["change5_pct"]
+        row["rank"] = (rows[i-1]["rank"] if i and changes[row["symbol"]] == changes[rows[i-1]["symbol"]]
                        else i+1)
         if row["candidate"]:
             selected.append(row["symbol"])

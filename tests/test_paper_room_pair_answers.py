@@ -3,6 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 
 from agents import analysis_peer_frame as research
+from agents import analysis_team_session as session
 from agents.analysis_committee_direction import REVISION_GUIDE
 from agents.analysis_desk_store import _answer
 from agents.analysis_team_answers import answer, replies
@@ -127,7 +128,8 @@ class HunterAnswers(TestCase):
         self.assertEqual([r["answer"] for r in group if "증감" in r["answer"]], [reply["answer"]])
         self.assertEqual(data, original)
 
-    def test_equal_decimal_returns_at_different_price_scales_do_not_imply_a_lead(self):
+    @staticmethod
+    def _scaled_prices():
         current = source()
         btc = current["market"]["bars"]
         eth = current["peers"]["universe"]["ETHUSDT"]["bars"]
@@ -135,10 +137,60 @@ class HunterAnswers(TestCase):
         for bars, closes in ((btc, (100., 101., 102.01)), (eth, (93., 93.93, 94.8693))):
             for index, value in zip((-11, -6, -1), closes):
                 bars[index].update(open=value, high=value, low=value, close=value)
-        frozen = research.frame(dict(report(btc), peers=current["peers"]))
+        return dict(report(btc), peers=current["peers"])
+
+    def test_equal_decimal_returns_at_different_price_scales_do_not_imply_a_lead(self):
+        current = self._scaled_prices()
+        frozen = research.frame(current)
         data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        table = next(r for r in data["opinions"] if r["agent"] == "HUNTER")["metrics"]["universe"]
+        self.assertEqual([r["rank"] for r in table], [1, 1, 3])
+        self.assertEqual([r["candidate"] for r in table], [False, True, False])
+        self.assertEqual([r["relative_pct"] for r in table], [0., 0., -4.])
+        self.assertEqual([r["change5_pct"] for r in table], [1., 1., -3.])
+        self.assertEqual([r["previous5_pct"] for r in table[:2]], [1., 1.])
+        ranking = answer(data, "HUNTER", "BTC와 ETH 순위")["answer"]
+        self.assertIn("ETHUSDT 5봉 +1.0000% · BTC 대비 +0.0000%p · 1위", ranking)
         reply = answer(data, "HUNTER", "BTC 대비 ETH 5봉 상대강도 변화")
         self.assertIn("ETHUSDT +0%p → +0%p · 증감 +0%p · 동률 → 동률", reply["answer"])
+
+    def test_different_closes_with_identical_binary_returns_keep_distinct_ranks(self):
+        current = self._scaled_prices()
+        end = 94.86930000000001
+        self.assertEqual(end / 93.93, 102.01 / 101.)
+        current["peers"]["universe"]["ETHUSDT"]["bars"][-1].update(high=end, close=end)
+        frozen = research.frame(current)
+        data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        table = row["metrics"]["universe"]
+        self.assertEqual([(r["symbol"], r["rank"]) for r in table],
+                         [("ETHUSDT", 1), ("BTCUSDT", 2), ("SOLUSDT", 3)])
+        self.assertGreater(table[0]["relative_pct"], 0.)
+        self.assertIn("BTC 대비 +1.065e-14%p · 1위", answer(data, "HUNTER", "BTC와 ETH 순위")["answer"])
+
+    def test_rank_version_preserves_saved_reviews_and_isolated_verification(self):
+        current = self._scaled_prices()
+        frozen = research.frame(current)
+        previous = deepcopy(frozen)
+        previous.pop("hunter_ranking")
+        previous["id"] = research.team.identity({k: v for k, v in previous.items() if k != "id"})
+        votes = []
+        for frame, rank in ((previous, 2), (frozen, 1)):
+            data = dict(frame=frame, opinions=research.first_round(frame, research.calculate),
+                        source=frame["source"], close_ms=frame["close_ms"])
+            original = deepcopy(data)
+            saved = answer(data, "HUNTER", "BTC와 ETH 순위")["answer"]
+            self.assertIn(f"{rank}위 · 재검토", saved)
+            self.assertIn("BTC 대비 -0.0000%p" if rank == 2 else "BTC 대비 +0.0000%p", saved)
+            self.assertIn("동률 → 동률", answer(data, "HUNTER", "BTC 대비 ETH 5봉 상대강도 변화")["answer"])
+            self.assertEqual(session.verify_saved(data, ["HUNTER"]), {"HUNTER": "MATCH"})
+            votes.append(session._review(data, current)["votes"])
+            self.assertEqual(data, original)
+        self.assertEqual(votes[0], votes[1])
+        frozen["hunter_ranking"] = "UNKNOWN"
+        frozen["id"] = research.team.identity({k: v for k, v in frozen.items() if k != "id"})
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            research.first_round(frozen, research.calculate, names=["HUNTER"])
 
     def test_relative_strength_handles_ties_single_peer_and_legacy_inputs(self):
         data = round_with(flat=True, legacy=True)
@@ -298,9 +350,35 @@ class HunterAnswers(TestCase):
         row["metrics"]["universe"][0]["rank"] = 9
         row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
         for original in (bad, data):
-            for q in ("BTC와 ETH 15분봉 비교", "BTC와 ETH 변동성 변화", "BTC 대비 ETH 5봉 상대강도 전환"):
+            for q in ("BTC와 ETH 15분봉 비교", "BTC와 ETH 변동성 변화", "BTC 대비 ETH 5봉 상대강도 전환",
+                      "BTC와 ETH 순위", "후보 선정 근거"):
                 with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
                     answer(original, "HUNTER", q)
+
+    def test_generic_questions_and_group_briefings_must_verify_ranking_evidence(self):
+        data = round_with()
+        row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        row["evidence"][0] = "99위 ETHUSDT"
+        row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
+        for channel, task, question in (("HUNTER", "ASK", "근거"), ("HUNTER", "VERIFY", "검산"),
+                                        ("MARKET", "ASK", "이유"), ("ORG", "ASK", "오늘 업무 보고해줘")):
+            with self.subTest(channel=channel, task=task), self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                replies(data, channel, task, question)
+
+    def test_failed_hunter_does_not_block_market_briefing_or_retain_a_rank(self):
+        data = round_with()
+        row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        row.update(research.team.unavailable("TIMEOUT", error=True), verifiable=False)
+        row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
+        group = replies(data, "MARKET", "ASK", "근거")
+        self.assertEqual(len(group), 6)
+        failed = next(r for r in group if r["agent"] == "HUNTER")
+        self.assertEqual(failed["status"], "ERROR")
+        self.assertNotIn("1위", failed["answer"])
+        row["evidence"] = ["1위 ETHUSDT"]
+        row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "HUNTER", "근거")
 
     def test_rejects_other_return_bases_and_cross_prices_before_quoting(self):
         data = round_with(flat=True, legacy=True)

@@ -51,6 +51,11 @@ def _describe(key, frame):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "비트코인 블록 집계 검증 실패", "UNAVAILABLE")
         return _item(len(value["blocks"]), label(value))
+    if key == "broad_dollar":
+        from agents.analysis_dollar_evidence import label as dollar_label
+        if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
+            return _item(0, "광의 달러지수 검증 실패", "UNAVAILABLE")
+        return _item(2, dollar_label(value))
     if key == "ecb_policy":
         from agents.analysis_policy_evidence import label as policy_label
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):

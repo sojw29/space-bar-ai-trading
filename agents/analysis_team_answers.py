@@ -248,7 +248,7 @@ def source_question(text):
         )),
         ("NOVA", (
             ("국채 수익률", r"국채|재무부|treasury|(?<![a-z])ust(?![a-z])|\d+년물"),
-            ("달러 지수", r"달러지수|dxy"),
+            ("달러 지수", r"달러지수|광의달러인덱스|dxy|dtwexbgs|dollarindex"),
             ("환율", r"환율|원/?달러|달러/?원|usd/?krw"),
             ("고용 지표", r"고용|실업률|비농업"),
             ("물가 지표", r"물가지수|소비자물가|생산자물가|물가상승률|cpi|pce"),
@@ -635,17 +635,18 @@ def _opinions(data, review):
             raise ValueError()
         flow = rows["FLOW"]
         check_confirmed_prints(data.get("frame"), rows)
+        analysis_hunter_returns.check_saved(data.get("frame"), rows["HUNTER"])
         if "paired" in rows["QUANT"]["input_ids"] or "paired" in data.get("frame", {}).get("inputs", {}):
             from agents.analysis_correlations import check
             check(data.get("frame"), rows)
         if ("frame" in data or "oi_change" in flow["input_ids"]
-                or {"cpi", "empsit", "fx", "ecb_policy"}.intersection(rows["NOVA"]["input_ids"])):
+                or {"cpi", "empsit", "fx", "ecb_policy", "broad_dollar"}.intersection(rows["NOVA"]["input_ids"])):
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
             nova_keys = frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()
-            if nova_keys & {"macro", "treasury", "cpi", "empsit", "fx", "ecb_policy"}:
+            if nova_keys & {"macro", "treasury", "cpi", "empsit", "fx", "ecb_policy", "broad_dollar"}:
                 from agents.analysis_rates import check_saved
                 check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
@@ -918,7 +919,10 @@ def _ask(data, agent, row, text, review, request):
             for item in peers:
                 change = f'{item["symbol"]} 5봉 {item["change5_pct"]:+.4f}%'
                 if item["symbol"] != "BTCUSDT":
-                    change += f' · BTC 대비 {item["relative_pct"]:+.4f}%p'
+                    relative = item["relative_pct"]
+                    # Preserve the sign of a small lead without changing archived replies.
+                    tiny = "hunter_ranking" in data["frame"] and 0 < abs(relative) < 0.00005
+                    change += f" · BTC 대비 {relative:{'+.4g' if tiny else '+.4f'}}%p"
                 yield change + f' · {item["rank"]}위 · {item["reason"]}'
         else:
             yield "이 회차에는 BTCUSDT와 같은 시각에 검증된 비교 자료는 없습니다."
@@ -999,14 +1003,14 @@ def _ask(data, agent, row, text, review, request):
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
         elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
-            if {"treasury", "cpi", "empsit", "fx", "ecb_policy"}.intersection(row["metrics"]):
+            if {"treasury", "cpi", "empsit", "fx", "ecb_policy", "broad_dollar"}.intersection(row["metrics"]):
                 yield "EFFR와 SOFR의 적용일이 달라 차이를 계산하지 않았습니다."
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
         # In ECB-enabled rounds, "금리 근거" must not append the entire
         # set of macro observations after the specific NY Fed response.
-        if {"fx", "ecb_policy"}.intersection(row["input_ids"]):
+        if {"fx", "ecb_policy", "broad_dollar"}.intersection(row["input_ids"]):
             return
     peer_only = name == "FLOW" and has("okx", "거래소간", "종가차이")
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
@@ -1213,7 +1217,7 @@ def _case_comparison(data, row, text):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "ecb_policy", "onchain"}
+    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "ecb_policy", "broad_dollar", "onchain"}
     agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
@@ -1298,6 +1302,15 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                 or re.search(r"bls|노동통계국|인플레이션|미국물가|달러인덱스", scope)):
             task, text, request = "ASK", scope, requested
             parts.append("검산 대상은 저장된 NOVA 원본 의견입니다.")
+    if (task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR"
+            and ("broad_dollar" in row["input_ids"] or "dtwexbgs" in text or "광의달러" in text)):
+        from agents.analysis_dollar_evidence import explain
+        message = explain(row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     # Missing policy data in an older round still belongs to the policy
     # question. Neither the ECB FX feed nor NY Fed rates can stand in.
     if task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR":
@@ -1406,7 +1419,7 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             if parent is not None:
                 parts.extend(_context(row, parent))
             # A curve or a labor report must never stand in for a missing NY Fed pair.
-            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit", "fx", "ecb_policy"}.intersection(row["metrics"])
+            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit", "fx", "ecb_policy", "broad_dollar"}.intersection(row["metrics"])
                     and "spread_bps" not in row["metrics"]):
                 parts.append(explanation["summary"])
         before = len(parts)

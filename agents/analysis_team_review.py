@@ -105,6 +105,9 @@ def _validated_round(opinions):
             expected = "PARTIAL" if "onchain" in metrics else "INSUFFICIENT"
             if "trades" in ids or metrics.keys() - {"onchain"} or row["status"] not in (expected, "ERROR"):
                 raise ValueError("INCONSISTENT_EVIDENCE")
+        if "broad_dollar" in ids or "broad_dollar" in metrics:
+            from agents.analysis_dollar_evidence import check as check_dollar
+            check_dollar(row)
         if "ecb_policy" in ids or "ecb_policy" in metrics:
             from agents.analysis_policy_evidence import check as check_policy
             check_policy(row)
@@ -336,6 +339,9 @@ def review(opinions):
     if "spread_bps" in rows["NOVA"]["metrics"]:
         exchanges.extend(_exchange(rows, "ATLAS", "NOVA",
                                    "두 금리의 적용일과 수신 시각, 차이를 해석할 때의 한계는 무엇입니까?"))
+    if "broad_dollar" in rows["NOVA"]["metrics"]:
+        from agents.analysis_dollar_evidence import exchange as dollar_exchange
+        exchanges.extend(dollar_exchange(rows))
     if "ecb_policy" in rows["NOVA"]["metrics"]:
         from agents.analysis_policy_evidence import exchange as policy_exchange
         exchanges.extend(policy_exchange(rows))

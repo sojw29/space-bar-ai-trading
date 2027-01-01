@@ -342,7 +342,7 @@ class Research:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
         self.sources = (Sources(clock, depth=True, perp=True, treasury=True, bls=True, onchain=True, fx=True,
-                                ecb_policy=True)
+                                ecb_policy=True, broad_dollar=True)
                         if research_sources else None)
         self.peers = Peers(clock) if compare_peers else None
         self.reference = None

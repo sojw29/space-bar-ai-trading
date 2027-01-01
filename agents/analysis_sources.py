@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_bls, analysis_chain, analysis_depth, analysis_perp, analysis_prints
+from agents import analysis_bls, analysis_broad_dollar, analysis_chain, analysis_depth, analysis_perp, analysis_prints
 from agents import analysis_fx, analysis_policy_rates, analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
@@ -22,13 +22,14 @@ from agents.paper_room_timing import slot_ms
 
 
 _FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
+          "broad_dollar": (analysis_broad_dollar, analysis_broad_dollar.SIZE_LIMIT),
           "fx": (analysis_fx, analysis_fx.SIZE_LIMIT),
           "ecb_policy": (analysis_policy_rates, analysis_policy_rates.SIZE_LIMIT),
           "trades": (analysis_prints, 1048576), "onchain": (analysis_chain, analysis_chain.SIZE_LIMIT),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
 _BLS = frozenset(analysis_bls.URLS)
 _ECB = frozenset(("fx", "ecb_policy"))
-_REUSABLE = _BLS | _ECB
+_REUSABLE = _BLS | _ECB | {"broad_dollar"}
 _BYBIT = frozenset(("trades", "depth", "perp"))
 _TIMEOUT = 6
 EARLY_START_MS = 2_000
@@ -70,6 +71,7 @@ def _fetch(key, *, at_ms=None, previous=False):
         else:
             url = module.URL
         mime = {"treasury": "application/atom+xml,application/xml",
+                "broad_dollar": "application/csv,text/csv",
                 "fx": "application/xml,text/xml", "ecb_policy": "text/html"}.get(key, "application/json")
     request = Request(url, headers={"Accept": mime})
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
@@ -137,7 +139,7 @@ def checked_peers(peers, observations):
 
 class Sources:
     def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False,
-                 fx=False, ecb_policy=False):
+                 fx=False, ecb_policy=False, broad_dollar=False):
         self._keys = ("macro", "trades")
         if treasury:
             self._keys += ("treasury",)
@@ -153,6 +155,8 @@ class Sources:
             self._keys += ("fx",)
         if ecb_policy:
             self._keys += ("ecb_policy",)
+        if broad_dollar:
+            self._keys += ("broad_dollar",)
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -287,7 +291,8 @@ class Sources:
                     status = "HTTP_404"
             if status == "HTTP_404":
                 history, delay, reason = self._previous_curve(exc.geturl(), close, before)
-        except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates, analysis_policy_rates.ExpiredRates):
+        except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates, analysis_policy_rates.ExpiredRates,
+                analysis_broad_dollar.ExpiredIndex):
             status = "EXPIRED"
         except analysis_rates.RateDateGap as exc:
             status, gap = "INVALID", exc.receipt
@@ -350,7 +355,7 @@ class Sources:
                     if analysis_treasury.valid_previous(self._treasury_history, close, cutoff):
                         states["treasury_history"] = deepcopy(self._treasury_history)
                     continue
-                # ECB observations and BLS releases each retain their own receipt
+                # ECB, FRED and BLS data each retain their own receipt
                 # timestamp. Recheck both age and calendar before reuse.
                 if key in _REUSABLE and old and accepted(key, old, close, cutoff, bar):
                     rows[key], states[key] = deepcopy(old), "READY"
@@ -392,7 +397,7 @@ class Sources:
                     states[key] = state
                 elif not old:
                     states[key] = "WAITING"
-                elif key in _ECB or key == "onchain" and analysis_chain.expired(old, cutoff):
+                elif key in _ECB or key == "broad_dollar" or key == "onchain" and analysis_chain.expired(old, cutoff):
                     states[key] = "EXPIRED"
                 elif accepted(key, old, close, cutoff, bar):
                     rows[key] = deepcopy(old)

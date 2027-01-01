@@ -51,7 +51,8 @@ def calculate(obs, base):
                    scenarios=[*base["scenarios"], "다음 고시에서 원달러 교차환율의 변화를 다시 비교합니다."],
                    invalid_if=[*base["invalid_if"], _RECHECK],
                    uncertainty=(base["uncertainty"]+" " if base["status"] == "PARTIAL" else "") + _LIMIT,
-                   missing=[*base["missing"], "고시와 같은 시각의 BTC 가격 반응 및 달러지수"],
+                   missing=[*base["missing"], "고시와 같은 시각의 BTC 가격 반응" if "broad_dollar" in base["metrics"]
+                            else "고시와 같은 시각의 BTC 가격 반응 및 달러지수"],
                    family="MACRO", status="PARTIAL")
 
 

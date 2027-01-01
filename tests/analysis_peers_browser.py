@@ -65,6 +65,10 @@ def exercise(browser, mobile, folder):
         return 100 * (Decimal(str(bars[-1]["close"])) / Decimal(str(bars[-n]["open"])) - 1)
 
     btc = change(primary["bars"])
+    # A small but genuine gap must survive the four-decimal display.
+    sol = peers["universe"]["SOLUSDT"]["bars"]
+    last = sol[-6]["close"] * (1 + (btc - 0.00001234) / 100)
+    sol[-1].update(open=last, close=last, high=last+.02, low=last-.02)
     eth = change(peers["universe"]["ETHUSDT"]["bars"])
     okx = peers["flow"]["bars"][-1]["close"]
     spread = (primary["bars"][-1]["close"]/okx - 1) * 10000
@@ -117,6 +121,7 @@ def exercise(browser, mobile, folder):
                     expect(card).to_contain_text("BYBIT 수신 · 2025-01-01 21:00:08 KST")
                     expect(card).to_contain_text("거래소 시각 · 2025-01-01 21:00:07 KST")
             expect(hunter).to_contain_text(f"BTC 대비 {eth-btc:+.4f}%p")
+            expect(hunter.locator('.peer-row[data-symbol="SOLUSDT"]')).to_contain_text("BTC 대비 -0.00001234%p")
             flow.locator("summary").tap()
             card = flow.locator('.peer-row[data-source="OKX"]')
             expect(card).to_contain_text(f"{okx:g} USDT")

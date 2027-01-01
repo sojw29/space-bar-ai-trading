@@ -318,8 +318,17 @@ class Scheduler:
                 # A chart can arrive before the journal check. Only a due
                 # window outside that chart needs a matched observer to
                 # recover older evidence. Never wait for a new observation.
-                if (not catchup or "bybit" not in pending or "bybit" in report.get("market_waits", {})
-                        or report.get("observations", {}).get("bybit", {}).get("status") not in ("PENDING", "DELAYED")):
+                if not catchup or "bybit" not in pending or "bybit" in report.get("market_waits", {}):
+                    break
+                # A retry keeps the previous read error or poll incident
+                # visible until it finishes. Wait only for this active worker.
+                # A future-dated observation is also UNVERIFIED, but has no
+                # corresponding read error and must not consume the budget.
+                observer = report.get("observations", {}).get("bybit", {})
+                status = observer.get("status")
+                if not (status in ("PENDING", "DELAYED")
+                        or (status == "UNVERIFIED" and "bybit" in report.get("failed", ()))
+                        or (status == "FAILED" and (observer.get("incident") or {}).get("recovery") == "PENDING")):
                     break
                 now = self._now()
                 close, _, bars = audit.validated_market(report, now)
