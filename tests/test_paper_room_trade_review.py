@@ -5,16 +5,16 @@ from math import fsum
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_audit import audit_history, plan, prepare, readiness, verify_pending
+from agents.analysis_audit import audit_history, conflicts_with_history, plan, prepare, readiness, verify_pending
 from agents.analysis_desk_evidence import run
-from agents.analysis_paper_session import Personal, _check
+from agents.analysis_paper_session import Personal, _check, attach_check
 from agents.analysis_risk_policy import change, state
 from agents.analysis_team import canonical
 from agents.analysis_team_answers import answer
 from agents.analysis_team_dialogue import prepare as brief, summary
 from agents.analysis_team_instructions import route
 from agents.analysis_team_session import research
-from agents.analysis_trade_review import order_review, outcomes, paper_windows, review, submission_cycle
+from agents.analysis_trade_review import _screening, order_review, outcomes, paper_windows, review, submission_cycle
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room import INITIAL_EQUITY
 
@@ -363,6 +363,113 @@ class OutcomeTests(TestCase):
         for reasons in ([], ["PRIVATE_"], ["DAILY_STOP"]*2, ["READY"], "DAILY_STOP", [False]):
             data["paper_check"] = dict(veto, reasons=reasons)
             self.assertIsNone(screen(), reasons)
+
+    def test_unsubstantiated_private_denials_cannot_change_no_order_attribution(self):
+        t = _Tape()
+        t.submit()
+        t.audit()
+        data = t.events[0]["data"]
+        quote = data["paper_check"]
+        original = self.document(t)
+        self.assertEqual(original["items"][0].pop("screening"), dict(reason="READY", reasons=[]))
+        self.assertEqual(original["audit"]["scored"], 1)
+        self.assertFalse(original["orders"])
+        for reason in ("POSITION_OPEN", "CAPACITY_REJECTED", "EXPOSURE_REJECTED",
+                       "DAILY_STOP", "DRAWDOWN_HALT", "INVALID_LEDGER", "ORDER_PENDING"):
+            with self.subTest(reason=reason):
+                data["paper_check"] = dict(quote, eligible=False, quantity=0., estimate=0.,
+                                           reason=reason, reasons=[reason])
+                # A contradiction removes only this optional explanation.
+                self.assertEqual(self.document(t), original)
+        t.at(63)
+        _append(t.events, t.market, "research")
+        request = dict(agent="MEMORY", task="ASK", question="7인 제출 #1의 주문 거부 이유는?",
+                       round_seq=len(t.events), reply_seq=0)
+        text = brief(request, t.events)["replies"][0]["answer"]
+        self.assertIn("근거를 확인할 수 없습니다", text)
+        self.assertNotIn("대기 주문 존재", text)
+
+    def test_direct_rejections_use_the_same_owner_check_and_exact_reason(self):
+        # Isolate the private check at publication. An observer can pass
+        # despite different private funds, quantities or owner loss floors.
+        gain = dict(cash=11000., equity=11000., peak=11000., realized=1000.)
+        loss = dict(cash=9900., equity=9900., realized=-100.)
+        for reason, changes, fields in (
+            ("ORDER_PENDING", {}, dict(pending={"side": "BUY"})),
+            ("POSITION_OPEN", {}, dict(quantity=.25)),
+            ("INVALID_LEDGER", {}, dict(price=1.)),
+            ("CAPACITY_REJECTED", dict(participation_bps=50), gain),
+            ("DAILY_STOP", dict(daily_bps=100), loss),
+            ("DRAWDOWN_HALT", dict(drawdown_bps=100), loss),
+            ("EXPOSURE_REJECTED", dict(exposure_bps=1000), {}),
+        ):
+            with self.subTest(reason=reason):
+                t = _Tape()
+                if changes:
+                    limits = dict(state([])["limits"], **changes)
+                    t.append("RISK_SET", change(dict(action="risk_set", limits=limits), t.events, None, None))
+                snapshot = dict(t.personal.book.snapshot(), close_ms=t.close, price=t.bars[54]["close"])
+                snapshot.update(fields)
+                quote = _check(t.market, state(t.events), snapshot)
+                seq = t.submit()
+                data = t.events[-1]["data"]
+                data["paper_check"] = quote
+                if reason == "EXPOSURE_REJECTED":
+                    # Today the public check reaches this cap first. Keep
+                    # its nested reason intact and separately exercise the
+                    # compatible direct code against the same private limit.
+                    self.assertEqual(quote["reason"], "SHIELD_VETO")
+                    self.assertEqual(_screening(t.events, seq, snapshot),
+                                     dict(reason="SHIELD_VETO", reasons=[reason]))
+                    data["paper_check"] = quote = dict(quote, reason=reason)
+                self.assertEqual(quote["reason"], reason)
+                self.assertEqual(_screening(t.events, seq, snapshot), dict(reason=reason, reasons=[reason]))
+                data["paper_check"] = dict(quote, price=0.)
+                self.assertIsNone(_screening(t.events, seq, snapshot))
+                other = "DAILY_STOP" if reason != "DAILY_STOP" else "DRAWDOWN_HALT"
+                data["paper_check"] = dict(quote, reason=other, reasons=[other])
+                self.assertIsNone(_screening(t.events, seq, snapshot))
+
+    def test_observer_invalid_ledger_is_not_a_private_rejection(self):
+        t = _Tape()
+        t.market["observations"]["bybit"]["ledger"]["costs"]["total"] += 1.
+        t.submit()
+        self.assertEqual(self.document(t)["items"][0]["screening"],
+                         dict(reason="SHIELD_VETO", reasons=["INVALID_LEDGER"]))
+
+    def test_revised_old_mark_can_block_entry_beyond_retained_window(self):
+        t = _Tape()
+        t.buy()
+        t.exit()
+        snapshot = t.personal.book.snapshot()
+        self.assertEqual(snapshot["close_ms"], t.bars[58]["timestamp_ms"] + I)
+        for n in (113, 114):
+            with self.subTest(n=n):
+                t.bars = candles(n)
+                t.bars[58]["close"] += .01
+                t.bars[-1]["volume"] = 4000.
+                t.at(n)
+                data = fixture(t.bars)[1]["data"]
+                attach_check(data, t.market, t.events, t.now)
+                self.assertEqual(data["paper_check"]["reason"], "INVALID_LEDGER")
+                conflict = conflicts_with_history(t.events, data["audit_bars"])
+                if n == 113:
+                    # Last mark is the first saved bar. Preflight is reproducible
+                    # but publication must already reject the disputed history.
+                    self.assertTrue(conflict)
+                    prefix = t.events + [dict(data=data)]
+                    self.assertEqual(_screening(prefix, len(prefix), snapshot),
+                                     dict(reason="INVALID_LEDGER", reasons=["INVALID_LEDGER"]))
+                else:
+                    # The live check also saw one older bar, which is no longer
+                    # in the 55 saved bars. Never infer a denial or approval.
+                    self.assertFalse(conflict)
+                    t.append("SUBMIT", data)
+                    doc = self.document(t)
+                    self.assertEqual(doc["items"][0]["state"], "NO_ORDER")
+                    self.assertNotIn("screening", doc["items"][0])
+                    self.assertEqual(len(doc["settlements"]), 1)
+                    self.assertEqual(t.events[-1]["data"]["paper_check"], data["paper_check"])
 
     def test_same_close_prior_buy_distinct_from_later_no_order(self):
         t = _Tape()

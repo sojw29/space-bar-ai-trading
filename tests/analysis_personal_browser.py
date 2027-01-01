@@ -226,6 +226,24 @@ def paper_reader(browser, mobile, base, files, capture):
         expect(cards).to_have_attribute("data-state","NO_ORDER")
         expect(comparison).to_have_count(0)
         expect(totals).not_to_contain_text("순손익")
+        # The first submission has no preceding BUY. Rebuild the envelope
+        # for both variants so that only the reason's scope can differ.
+        for reason in ("ORDER_PENDING", "POSITION_OPEN"):
+            content = page.evaluate("""([raw,reason])=>{
+                const doc=JSON.parse(raw).document
+                doc.items[0].screening={reason,reasons:[reason]}
+                return JSON.stringify(doc)
+            }""", [files[0].decode(),reason]).encode()
+            load(b'{"format":"SPACE_BAR_PAPER_FILE_V1","sha256":"'+sha256(content).hexdigest().encode()+
+                 b'","document":'+content+b'}')
+            expect(status).to_contain_text("파일을 열 수 없습니다")
+            cleared()
+            load(files[0])
+            expect(status).to_contain_text("파일을 열었습니다")
+            expect(cards).to_have_count(1)
+            check_ready_screen(cards)
+        print("Paper reader: impossible personal order and position rejected, valid history reopened OK",
+              viewport["width"], flush=True)
         q("#paper-clear").tap()
         expect(status).to_contain_text("화면에서 자료를 지웠습니다")
         cleared()

@@ -161,6 +161,10 @@ for (const [reason,reasons,label] of [
 ]) {
   const screening={reason,reasons}
   assert.equal(screeningText({screening}),label)
+  if (['POSITION_OPEN','ORDER_PENDING'].includes(reason)) {
+    await assert.rejects(screened(screening)) // no prior BUY
+    continue
+  }
   const saved=await read(new Blob([await screened(screening)]))
   assert.equal(screeningText(saved.items[0]),label)
   assert.deepEqual(saved.items[0].screening,screening)
@@ -180,6 +184,78 @@ const ready={reason:'READY',reasons:[]}
 await assert.rejects(encode([{...closed,screening:ready},noOrder],asof,9))
 await assert.rejects(encode([{...ungraded,signal:{...ungraded.signal,decision:'WAIT'},screening:ready}],t+1,1))
 console.log('Paper library: optional submission-time checks, veto reasons, no retroactive attribution OK')
+
+{
+  const pending='ORDER_PENDING', held='POSITION_OPEN', flat='READY'
+  const check=reason=>({reason,reasons:reason===flat?[]:[reason]})
+  // The authenticated report and an independently checksummed V1 file
+  // share the same link validation, even without a same-slot block.
+  const {linkOutcomes}=await import('../web/analysis/outcomes.js')
+  const {activeOrder,totalOf,near}=await import('../web/analysis/library.js')
+  const exact=(r,keys)=>Object.keys(r).length===keys.length && keys.every(k=>Object.hasOwn(r,k))
+  const first={audit:{items:[{...ungraded.signal,kind:'SUBMIT',seq:1}]},orders:[],settlements:[],
+    items:[{seq:1,state:'NO_ORDER',bought:0,sold:0,held:0,fees:0,buy_seq:null,sell_seqs:[],settlement_seq:null}]}
+  for (const reason of [flat,pending,held]) {
+    first.items[0].screening=check(reason)
+    assert.equal(!!linkOutcomes(first,{exact,activeOrder,totalOf,near}),reason===flat)
+  }
+  async function verify(cycle,seq,at,possible) {
+    const close=Math.floor(at/step)*step, end=close+7*step
+    const signal={...ungraded.signal,close_ms:close,published_ms:at,start_ms:close+step,
+      end_ms:end,status:end<=asof?'READY':'PENDING'}
+    const file=reason=>encode([{...ungraded,signal,seq,screening:check(reason)},cycle],asof,12)
+    const packet=JSON.parse(await file(possible[0]))
+    for (const reason of [pending,held,flat,'EXPOSURE_REJECTED','DAILY_STOP','DRAWDOWN_HALT',
+        'CAPACITY_REJECTED','INVALID_LEDGER']) {
+      if (possible.includes([pending,held].includes(reason)?reason:flat)) {
+        const saved=await read(new Blob([await file(reason)]))
+        assert.deepEqual(saved.items[0].screening,check(reason))
+      } else {
+        await assert.rejects(file(reason))
+        packet.document.items[0].screening=check(reason)
+        packet.sha256=createHash('sha256').update(JSON.stringify(packet.document)).digest('hex')
+        await assert.rejects(read(new Blob([JSON.stringify(packet)])))
+      }
+    }
+  }
+  const when=t+2*step+2
+  await verify(cancelled(1,t,t+3),5,t+3,[pending,flat])
+  await verify(cancelled(1,t,t+3),5,t+4,[flat])
+  const partial=cancelled(1,t,when), buy=partial.orders[0]
+  const lot={...fill(2,'BUY',t+2*step,100.04),status:'PARTIAL'}
+  Object.assign(partial,{state:'HELD',bought:1,held:1,fees:lot.fee})
+  buy.quantity=2
+  buy.history.unshift(lot)
+  await verify(partial,5,when-1,[pending])
+  await verify(partial,5,when,[pending,held])
+  await verify(partial,5,when+1,[held])
+  buy.history.pop()
+  for (const status of ['PARTIAL','SETTLE_FIRST']) {
+    buy.status=status
+    await verify(partial,5,t+5*step,[pending]) // no sync even after expiry
+  }
+  const cycle=structuredClone(closed)
+  cycle.signal={...ungraded.signal,status:'READY'}
+  cycle.duplicate=null
+  cycle.orders[1].seq=cycle.orders[1].history[0].seq=8
+  Object.assign(cycle.settlement,{sync_seq:10,created_ms:t+5*step})
+  await verify(cycle,4,when-1,[pending]) // no intervening event after BUY #3
+  await verify(cycle,5,when-1,[pending,held]) // BUY fill may be recorded late
+  await verify(cycle,9,t+5*step,[pending]) // SELL fill recorded at #10
+  await verify(cycle,11,t+5*step,[flat]) // same millisecond, after settlement
+  // Before SELL #8 the same BUY cannot go back to pending or finish
+  // without a free journal slot for the synchronization.
+  const report=(seq,reason)=>({...ungraded,seq,signal:{...ungraded.signal,close_ms:t+2*step,
+    published_ms:when-1,start_ms:t+3*step,end_ms:t+9*step},screening:check(reason)})
+  const batch=(...rows)=>encode([...rows,cycle],asof,12)
+  await batch(report(6,held),report(5,held))
+  await batch(report(6,held),report(4,pending))  // #5 may synchronize
+  await batch(report(6,pending),report(5,pending))
+  await assert.rejects(batch(report(6,pending),report(5,held)))
+  await assert.rejects(batch(report(5,held),report(4,pending)))
+  await assert.rejects(batch(report(6,held),report(5,'MISSING_LEDGER'),report(4,pending)))
+  console.log('Paper screens: prior order, partial fill, cancellation, delayed sync and settlement order OK')
+}
 
 {
   const {paperPeriods,paperPeriodText}=await import('../web/analysis/library.js')

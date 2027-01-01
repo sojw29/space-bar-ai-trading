@@ -9,7 +9,7 @@ from re import fullmatch
 
 from agents.analysis_audit import _merge, _pin_orders, _pin_published, audit_history, recorded
 from agents.analysis_audit_score import parse
-from agents.analysis_paper_guard import _personal
+from agents.analysis_paper_guard import _Denied, _personal
 from agents.analysis_paper_session import KINDS, Personal, _proposal, _veto
 from agents.analysis_risk_policy import state
 from agents.analysis_team import canonical, verified_outcome
@@ -360,14 +360,20 @@ _SHARED = {"ADMIN_STOP", "CALCULATION_FAILED", "CAPACITY_REJECTED", "DAILY_STOP"
            "INVALID_POLICY", "MISSING_LEDGER", "POSITION_OPEN", "STALE_MARKET"}
 _VETO_REASONS = _SHARED | {"INVALID_RISK", "MISSING_BARS", "MISSING_RISK", "VOLATILITY_VETO"}
 _DIRECT_REASONS = _SHARED | {"ORDER_PENDING"}
+_PRIVATE_DENIALS = {"ORDER_PENDING", "POSITION_OPEN", "DAILY_STOP", "DRAWDOWN_HALT",
+                    "CAPACITY_REJECTED", "EXPOSURE_REJECTED", "INVALID_LEDGER"}
 
 
 def _screening(events, seq, snapshot):
     """Report the original quote and any prior same-slot block, never owner intent.
 
-    The authenticated SUBMIT owns this optional record. Its observer inputs
-    cannot be reconstructed from the price audit. Ignore unsupported versions
-    or contradictory fields without discarding the verified price outcome.
+    Replay direct personal limits on the ledger immediately before SUBMIT.
+    A legitimate INVALID_LEDGER can concern a revised mark older than the
+    retained bars. Omit it when not reproducible, never infer an approval.
+    The same codes under SHIELD_VETO concern the independent observer. Its
+    original balance and the complete input to evidence_id cannot be rebuilt
+    from this price audit. Ignore contradictory or unsupported explanations
+    without changing the stored submission, its price score or any order.
     """
     data = events[seq-1]["data"]
     quote = data.get("paper_check")
@@ -412,6 +418,15 @@ def _screening(events, seq, snapshot):
                          and len(details) == len(set(details)))
             else:
                 _require(reason in _DIRECT_REASONS and details == [reason])
+                if reason in _PRIVATE_DENIALS:
+                    _require(price)
+                    try:
+                        _personal(snapshot, data["audit_bars"], policy["limits"])
+                    except _Denied as rejection:
+                        _require(str(rejection) == reason)
+                    else:
+                        # A passing replay cannot stand in for a recorded denial.
+                        return None
         return dict(reason=reason, reasons=list(details))
     except _ERRORS:
         return None

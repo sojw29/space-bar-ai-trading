@@ -603,6 +603,69 @@ export function validScreening(row,signal) {
     reasons.length===1 && reasons[0]===reason
 }
 
+// The full account includes every BUY, SELL and final settlement. V1 omits
+// sync times for individual fills, so a past candle alone cannot clear a
+// pending order. Never attribute the public SHIELD's reasons to this book.
+function validPersonalScreens(rows,audit) {
+  const fixed=new Set()
+  for (const {seq,signal,screening} of rows) {
+    fixed.add(seq)
+    if (signal.audit_seq) fixed.add(signal.audit_seq)
+    if (screening?.block) fixed.add(screening.block.seq)
+  }
+  for (const item of audit??[]) {
+    fixed.add(item.seq)
+    if (item.audit_seq) fixed.add(item.audit_seq)
+  }
+  let cycle=null, index=0, observed=null, confirmed=false, after=0
+  for (let i=rows.length-1;i>=0;i--) {
+    const row=rows[i], reason=row.screening?.reason
+    if (row.orders.length) {
+      cycle=row
+      index=0
+      continue
+    }
+    const pending=reason==='ORDER_PENDING', held=reason==='POSITION_OPEN'
+    if (!pending && !held && !['READY','EXPOSURE_REJECTED','CAPACITY_REJECTED',
+        'DAILY_STOP','DRAWDOWN_HALT','INVALID_LEDGER'].includes(reason)) continue
+    if (!cycle || cycle.settlement?.sync_seq<row.seq) {
+      if (pending || held) return false
+      continue
+    }
+    while (cycle.orders[index+1]?.seq<row.seq) index++
+    const order=cycle.orders[index], last=order.history.at(-1), at=row.signal.published_ms
+    if (observed!==order) {
+      observed=order
+      confirmed=false
+      after=order.seq
+    }
+    if (pending) {
+      if (confirmed) return false
+      after=row.seq
+      // Explicit user cancellation is synchronous. A timestamp tie leaves
+      // the order of the two events unknown in this projection.
+      if (last?.reason==='USER_CANCEL' && last.at_ms<at) return false
+      continue
+    }
+    // A pending order has priority even after a partial fill. A final SELL
+    // and its settlement share one journal event, possibly recorded late.
+    // A fill or cancellation needs an event after the last pending
+    // observation. An unrelated submission or audit cannot serve as one.
+    if (!confirmed) {
+      let slot=after+1
+      while (slot<row.seq && fixed.has(slot)) slot++
+      if (slot>=row.seq) return false
+      confirmed=true
+    }
+    if (activeOrder(order) || last.at_ms>at ||
+        (order.side==='SELL' && order.status==='FILLED')) return false
+    // Between BUY and settlement, a cycle with any fills must be either
+    // pending or held. A zero-fill cycle cannot produce a position.
+    if (held!==(cycle.bought>0)) return false
+  }
+  return true
+}
+
 // Only the complete, linked collection can establish which BUY owns a candle.
 // A cancellation never frees that candle. Older V1 files have no block field.
 export function validScreeningLinks(rows,audit=null) {
@@ -610,6 +673,7 @@ export function validScreeningLinks(rows,audit=null) {
   // submission, even when the timestamps tie. Later ballots cannot reassign
   // an existing position or its sales. This also applies to pre-screen files.
   if (rows.some((r,i)=>i && r.orders.length && r.orders[0].seq>=rows[i-1].seq)) return false
+  if (!validPersonalScreens(rows,audit)) return false
   if (!rows.some(r=>r.screening?.block)) return true
   const buys=new Map(), occupied=new Set(), vetoes=new Map(), firstVeto=new Map()
   const subjects=audit && new Map(audit.map(s=>[s.seq,s]))
