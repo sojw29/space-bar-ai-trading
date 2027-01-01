@@ -9,8 +9,9 @@ import re
 
 from agents.analysis_audit_score import parse, score_parsed
 from agents.analysis_audit_stats import statistics
+from agents.analysis_desk_evidence import NAMES, discussion
 from agents.analysis_sources import chart_conflict
-from agents.analysis_team import _ms, _paper, identity
+from agents.analysis_team import _ms, _paper, canonical, identity
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I, validate_candles
 from agents.paper_room import LOOKBACK
 
@@ -345,18 +346,22 @@ def _project(by_seq, graded, now, *, complete):
                 statistics=statistics(graded.values()), paper_only=True, orders_enabled=False, used_for_book=False)
 
 
+def _snapshot(events, now):
+    """Check the entire journal against one inclusive read timestamp."""
+    _check(type(now) is int and 0 < now < 2**53 and type(events) in (list, tuple))
+    last = 0
+    for seq, event in enumerate(events, 1):
+        stamp = event["created_ms"]
+        _check(type(event["seq"]) is int and event["seq"] == seq and type(stamp) is int
+               and 0 < stamp <= now and last <= stamp)
+        last = stamp
+    return _verified(events)
+
+
 def _summary(events, now, *, complete):
     # Both views count every saved score, even outside the latest 30 items.
-    # Check the entire snapshot against the same inclusive read timestamp.
     try:
-        _check(type(now) is int and 0 < now < 2**53 and type(events) in (list, tuple))
-        last = 0
-        for seq, event in enumerate(events, 1):
-            stamp = event["created_ms"]
-            _check(type(event["seq"]) is int and event["seq"] == seq and type(stamp) is int
-                   and 0 < stamp <= now and last <= stamp)
-            last = stamp
-        by_seq, _, graded = _verified(events)
+        by_seq, _, graded = _snapshot(events, now)
         return _project(by_seq, graded, now, complete=complete)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
@@ -369,6 +374,33 @@ def summary(events, now):
 def audit_history(events, now):
     """Project every subject from a verified owner snapshot, without fetching prices."""
     return dict(asof_ms=now, audit=_summary(events, now, complete=True))
+
+
+def submission_evidence(events, now, seq):
+    """Open exactly one scored V26 submission, independent of the recent desk window."""
+    try:
+        _check(type(seq) is int and 0 < seq <= len(events) and events[seq-1]["kind"] == "SUBMIT")
+        by_seq, _, graded = _snapshot(events, now)
+        grade, data = graded[seq], by_seq[seq]["data"]
+        _check(grade["kind"] == "SUBMIT" and grade["source"] == "BYBIT" and grade["status"] == "SCORED")
+        # Receipt replay already checked these rows against the pinned bars.
+        # Preserve the exact UTF-8 input to each reference across JSON clients
+        # that would otherwise reformat floating-point values.
+        fields = {"agent", "task", "decision", "status", "metrics", "result", "evidence",
+                  "counter", "risk", "invalid_if"}
+        rows = {}
+        for name, vote in zip(NAMES, grade["rows"], strict=True):
+            row = data["rows"][name]
+            _check(row.keys() == fields and vote["agent"] == name and identity(row) == vote["reference"])
+            rows[name] = canonical(row)
+        # A row digest does not authenticate the transcript. Only return the
+        # fixed-format debate if it exactly matches what was recorded.
+        lines = discussion(data["rows"])
+        _check(lines == data["discussion"])
+        return dict(seq=seq, audit_seq=grade["audit_seq"], asof_ms=now, close_ms=grade["close_ms"],
+                    published_ms=grade["published_ms"], rows=rows, discussion=lines)
+    except _ERRORS:
+        raise ValueError("AUDIT_MISMATCH") from None
 
 
 def validated_market(report, now):

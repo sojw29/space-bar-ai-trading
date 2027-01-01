@@ -114,16 +114,16 @@
 #desk-content{margin-top:15px;border-top:1px solid var(--line);padding-top:14px}
 #desk-content details{border-bottom:1px solid var(--line);padding:5px 0}
 #desk-content summary{color:#b7d5ff;padding:10px 0;cursor:pointer;font-size:13px}
-#desk-content .desk-heading strong{flex-shrink:0;border-radius:6px;background:var(--line);padding:4px 10px;color:#fff}
-#desk-content .LONG{color:var(--signal)!important}
-#desk-content .SHORT{color:#ffa2ab!important}
-#desk-content .desk-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:var(--line)}
-#desk-content .desk-values div{padding:10px 12px;background:var(--card)}
-#desk-content .desk-values div:last-child:nth-child(odd){grid-column:1/-1}
-#desk-content dd{margin:3px 0 0;font-size:16px;font-weight:650}
-#desk-content .desk-line,#desk-content .desk-speech{margin:10px 0 0}
-#desk-content .desk-line span,#desk-content .desk-compare span{display:block;color:#cad9eb;font-size:13px;font-weight:400;margin-top:3px}
-#desk-content .desk-line b,#desk-content .desk-speech b{color:#a3caff;font-size:13px}
+:is(#desk-content,.submission-evidence) .desk-heading strong{flex-shrink:0;border-radius:6px;background:var(--line);padding:4px 10px;color:#fff}
+:is(#desk-content,.submission-evidence) .LONG{color:var(--signal)!important}
+:is(#desk-content,.submission-evidence) .SHORT{color:#ffa2ab!important}
+:is(#desk-content,.submission-evidence) .desk-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:var(--line)}
+:is(#desk-content,.submission-evidence) .desk-values div{padding:10px 12px;background:var(--card)}
+:is(#desk-content,.submission-evidence) .desk-values div:last-child:nth-child(odd){grid-column:1/-1}
+:is(#desk-content,.submission-evidence) dd{margin:3px 0 0;font-size:16px;font-weight:650}
+:is(#desk-content,.submission-evidence) .desk-line,:is(#desk-content,.submission-evidence) .desk-speech{margin:10px 0 0}
+:is(#desk-content,.submission-evidence) .desk-line span,:is(#desk-content,.submission-evidence) .desk-compare span{display:block;color:#cad9eb;font-size:13px;font-weight:400;margin-top:3px}
+:is(#desk-content,.submission-evidence) .desk-line b,:is(#desk-content,.submission-evidence) .desk-speech b{color:#a3caff;font-size:13px}
 #desk-content .desk-compare{text-align:left;width:100%;display:block;background:var(--card);margin:8px 0}
 #research-desk #desk-tabs button{min-width:0;white-space:nowrap}
 #desk-controls :is(#desk-review,#team-revise):enabled,#desk-controls #desk-research:enabled:has(+ #desk-review:disabled + #team-revise:disabled){color:#092736;background:var(--signal);border-color:transparent}
@@ -418,7 +418,16 @@
 #team-audit :is(.recall-ask,.recall-revision-ask):enabled{color:var(--signal)}
 #team-audit :is(.recall-ask,.recall-revision-ask):disabled{cursor:default}
 #recall-items [role=status]{color:#ffce87}
-#team-audit .recall-link{display:block;width:100%;margin:6px 0;font-size:13px}
+#team-audit .submission-evidence:not(:empty){padding:10px 0;border-block:1px solid var(--line);margin:8px 0}
+#team-audit .submission-evidence>small{margin:0 0 8px;color:#b7d5ff}
+#team-audit .submission-evidence .desk-line span{word-break:keep-all;overflow-wrap:anywhere}
+#team-audit .submission-evidence .submission-grade{margin:12px 0 0;border-top:1px solid var(--line);padding-top:8px;color:#b7d5ff}
+#team-audit .submission-evidence select{width:100%;max-width:100%;min-height:44px;font-size:16px;margin-bottom:10px}
+#team-audit .submission-evidence .desk-heading{flex-wrap:wrap;font-size:13px}
+#team-audit .submission-evidence .desk-values div{padding:8px;font-variant-numeric:tabular-nums}
+#team-audit .submission-evidence .desk-values dd{font-size:14px}
+#team-audit .submission-open{min-height:44px;color:var(--signal)}
+#team-audit .submission-open,#team-audit .recall-link{display:block;width:100%;margin:6px 0;font-size:13px}
 #history-panel #history-close{color:var(--soft);background:transparent}
 #history-items:not(:empty){margin-top:10px}
 #history-items details{overflow-wrap:anywhere}

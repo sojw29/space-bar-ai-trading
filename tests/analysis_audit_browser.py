@@ -497,6 +497,92 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             signals = [e for e in all_records["items"] if e["kind"] == "SUBMIT"]
             oldest = signals[-1]
             assert oldest["status"] == "SCORED" and oldest not in recent["items"]
+            # The underlying submission has also left the thirty-event desk.
+            assert oldest["seq"] not in {e["seq"] for e in current["events"]}
+            box = history_items.last
+            original = box.locator(".submission-open")
+            panel = box.locator(".submission-evidence")
+            action = analysis_audit.submission_evidence
+
+            def invalid_original(events, now, seq):
+                doc = action(events, now, seq)
+                # Equivalent JSON, different bytes from the graded reference.
+                doc["rows"]["ATLAS"] += " "
+                return doc
+
+            def invalid_target(events, now, seq):
+                doc = action(events, now, seq)
+                doc["discussion"][6]["target"] = "COMMANDER"
+                return doc
+
+            for altered in (invalid_original, invalid_target):
+                with patch.object(analysis_audit, "submission_evidence", side_effect=altered):
+                    with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"] == "submission_evidence"):
+                        original.tap()
+                    expect(original).to_contain_text("다시 조회")
+                    expect(panel).to_be_empty()
+                    expect(box).to_contain_text("조회 실패")
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "submission_evidence") as lookup:
+                original.tap()
+            response = lookup.value
+            assert response.ok and response.headers["cache-control"] == "no-store"
+            assert response.request.post_data_json == dict(action="submission_evidence", owner=current["owner"],
+                                                           expected=current["version"], submission_seq=oldest["seq"])
+            doc = response.json()["submission_evidence"]
+            assert len(doc["rows"]) == 7 and doc["audit_seq"] == oldest["audit_seq"]
+            expect(original).to_have_attribute("aria-expanded", "true")
+            select = panel.locator("select")
+            expect(select.locator("option")).to_have_count(8)
+            for vote in oldest["rows"]:
+                name = vote["agent"]
+                row = doc["rows"][name]
+                assert sha256(row.encode()).hexdigest() == vote["reference"]
+                detail = json.loads(row)
+                select.select_option(name)
+                expect(panel.locator(".desk-heading b")).to_contain_text(name)
+                expect(panel.locator(".desk-line span")).to_have_text(
+                    [detail[k] for k in ("evidence", "counter", "risk", "invalid_if")])
+                expect(panel.locator(".desk-values dt")).to_have_text(list(detail["metrics"]))
+                expect(panel.locator(".submission-grade")).to_contain_text(
+                    "방향 평가 제외" if vote["hit"] is None else "적중" if vote["hit"] else "오판")
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("seven-original", panel)
+            select.select_option("discussion")
+            assert len(doc["discussion"]) == 13
+            expect(panel.locator(".desk-speech p")).to_have_text([line["text"] for line in doc["discussion"]])
+            expect(panel).not_to_contain_text("CHART")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            box.locator("summary").tap()
+            expect(panel).to_be_empty()
+            box.locator("summary").tap()
+            expect(original).to_have_attribute("aria-expanded", "false")
+
+            # A completed HTTP response can still be waiting for JSON decoding
+            # when the user retracts the lookup. It must not reopen the panel.
+            page.evaluate("""() => {
+              const decode = Response.prototype.json
+              Response.prototype.json = async function() {
+                const result = await decode.call(this)
+                if (!result.submission_evidence) return result
+                Response.prototype.json = decode
+                return new Promise(resolve => {
+                  window.finishEvidence = () => resolve(result)
+                  document.body.dataset.decoded = 'waiting'
+                })
+              }
+            }""")
+            original.tap()
+            expect(q("body")).to_have_attribute("data-decoded", "waiting")
+            original.tap()
+            page.evaluate("() => {window.finishEvidence(); delete window.finishEvidence; delete document.body.dataset.decoded}")
+            expect(history_export).to_be_enabled()
+            expect(panel).to_be_empty()
+            expect(original).to_have_attribute("aria-expanded", "false")
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "archived submission: seven original reports, debate, tamper block and close reset OK", flush=True)
+
             cards = q("#outcome-items > details")
             count_label = q("#outcome-count")
             history_items.last.locator("button.recall-link").tap()

@@ -287,16 +287,28 @@ export function speechText(parent,text) {
   // A minute-only close and a unitless RSI must not split at ':' or '.'.
   const chart=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:RSI\(14\)|ATR\(14\)|rsi14|atr14) \d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?: USDT)?|[+-]\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?%)/g
   const share=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|\d{1,18}(?:\.\d{1,18})?(?: BTC|%))/g
-  const pattern=text.startsWith('WHALE 규칙 기반 답변 ·') && text.includes('거래량 비중은 약 ')?share:
+  const volatility=/(?:\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?%p?)/g
+  const pattern=text.startsWith('HUNTER 규칙 기반 답변 ·') && text.includes('변동성(RMS)')?volatility:
+    text.startsWith('WHALE 규칙 기반 답변 ·') && text.includes('거래량 비중은 약 ')?share:
     text.startsWith('CHART 규칙 기반 답변 ·') && text.includes(' KST 마감 · ')?chart:amount
+  appendAmounts(body,text,pattern,'span')
+  return body
+}
+
+// Both current and archived seven-seat reports keep the original wording.
+// Keep a decimal ratio together even when Safari wraps after the period.
+export function ruleText(body,text) {
+  if (typeof text==='string')
+    appendAmounts(body,text,/[-+]?\d{1,18}\.\d{1,18}(?:e[+-]?\d{1,3})?(?:%p?|배| USDT)?/g,'bdi')
+}
+function appendAmounts(body,text,pattern,tag) {
   let start=0
   for (const match of text.matchAll(pattern)) {
     body.append(text.slice(start,match.index))
-    add(body,'span',null,match[0]).className='answer-amount'
+    add(body,tag,null,match[0]).className='answer-amount'
     start=match.index+match[0].length
   }
   body.append(text.slice(start))
-  return body
 }
 
 // The wide view shows unlabeled desk lights, while zoom excludes many

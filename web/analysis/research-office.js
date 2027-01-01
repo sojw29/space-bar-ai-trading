@@ -313,6 +313,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
   let fence=null, drawn=null, unbindSelection, pickRevision=0
+  let shownReceiptRevision=null
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -461,6 +462,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       }
       renderer.render(scene,camera)
       drawn=current
+      shownReceiptRevision=current.receipt==null?null:current.seatRevision
       if (canvas.style.opacity) canvas.style.opacity=''
       fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
       gl.flush()
@@ -511,7 +513,11 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         // A watch can expire while the GPU fence still blocks submissions.
         // Never leave its old lights or dots visible. The floor reuses the
         // same immutable rosters across polls and ordinary speaker changes.
-        if ((current?.workers && current.workers!==frame.workers) ||
+        // A newer journal can replace or evict a personal reply while an
+        // unrelated speaker is queued. Check the submitted monitor, not
+        // the pending selection. Playback alone keeps the same revision.
+        if ((shownReceiptRevision!=null && shownReceiptRevision!==frame.seatRevision) ||
+            (current?.workers && current.workers!==frame.workers) ||
             (current?.answering?.length && current.answering!==frame.answering)) {
           canvas.style.opacity='0'
         }

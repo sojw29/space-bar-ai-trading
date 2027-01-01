@@ -98,6 +98,64 @@ class CorrelationAnswers(TestCase):
 
 
 class HunterAnswers(TestCase):
+    def test_volatility_uses_returns_not_rank_or_the_five_bar_move(self):
+        data = round_with(flat=True, legacy=True)
+        original = deepcopy(data)
+        question = "BTC와 ETH, SOL 5분봉 변동성 변화 비교해줘"
+        for q in (question, "변동성 변화", "최근 10봉 변동성 변화"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="HUNTER", task="ASK"))
+            result = answer(data, "HUNTER", q)
+            row = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+            self.assertEqual(result["reference"], row["opinion_id"])
+            # Each peer has nine zero returns and one last move (+2%, -3%).
+            for phrase in ("변동성(RMS)", "이전 2023-11-15 10:10~2023-11-15 11:00 KST",
+                           "최근 2023-11-15 11:00~2023-11-15 11:50 KST",
+                           "BTCUSDT 0% → 0% · 증감 +0%p", "ETHUSDT 0% → 0.63245553% · 증감 +0.63245553%p",
+                           "SOLUSDT 0% → 0.94868330% · 증감 +0.94868330%p", "후보 순위와 투표는 유지"):
+                self.assertIn(phrase, result["answer"])
+            self.assertNotIn("1위", result["answer"])
+        group = replies(data, "MARKET", "ASK", question)
+        self.assertEqual([r["answer"] for r in group if "변동성(RMS)" in r["answer"]], [result["answer"]])
+        self.assertEqual(data, original)
+        self.assertIn("ETHUSDT 5봉 +2.0000%", answer(data, "HUNTER", "BTC와 ETH 5봉 상대강도")["answer"])
+
+    def test_earliest_close_and_the_window_boundary_are_not_skipped(self):
+        current = source()
+        eth = current["peers"]["universe"]["ETHUSDT"]["bars"]
+        eth[0].update(close=50., low=50.)
+        eth[-1].update(close=100.)
+        frozen = research.frame(current)
+        data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        question = "Bybit ETHUSDT 5분봉 변동성 증감 검산"
+        self.assertEqual(route(question), dict(view="BRIEF", agent="HUNTER", task="VERIFY"))
+        reply, = replies(data, "HUNTER", "VERIFY", question)
+        self.assertIn("ETHUSDT 31.622777% → 0% · 증감 -31.622777%p", reply["answer"])
+        self.assertNotIn("SOLUSDT", reply["answer"])
+        self.assertNotIn("BTCUSDT", reply["answer"])
+
+    def test_volatility_never_substitutes_a_foreign_or_missing_series(self):
+        data = round_with(symbols=("ETHUSDT",))
+        for q in ("BTC와 SOL 5분봉 변동성 변화", "BTC와 ETH, SOL 변동성 변화", "어제 이더리움 변동성",
+                  "BTC와 ETH 15분봉 변동성", "XRP 변동성", "ETH/BTC 변동성", "BTC와 비트코인 변동성",
+                  "OKX BTC 변동성", "Bybit 현물 BTC와 ETH 변동성", "ETH 수익률과 변동성 변화",
+                  "BTC 1 0봉 변동성", "ETH 연율화 변동성", "5분봉 표준편차", "5봉 변동성 순위"):
+            text = answer(data, "HUNTER", q)["answer"]
+            self.assertIn("보류", text, q)
+            self.assertNotIn("%", text, q)
+            self.assertNotIn("1위", text, q)
+        self.assertIn("ETHUSDT", answer(data, "HUNTER", "이더리움 변동성 변화")["answer"])
+        self.assertEqual(route("이더리움 변동성 회의 열어줘")["view"], "NO_MARKET")
+        self.assertEqual(route("ETH 변동성 보고 매수해")["view"], "LOCKED")
+        data = round_with(symbols=())
+        self.assertIn("보류", answer(data, "HUNTER", "변동성 변화")["answer"])
+        self.assertIn("BTCUSDT", answer(data, "HUNTER", "BTC 변동성 변화")["answer"])
+
+    def test_volatility_rejects_a_mismatched_round_cutoff(self):
+        data = round_with()
+        data["asof"] = "2023-11-15T02:50:11+00:00"
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            answer(data, "HUNTER", "비트코인과 이더리움 변동성 변화")
+
     def test_hour_uses_same_closed_bar_for_open_close_and_relative_change(self):
         # At 11:45 KST exactly 12 of the 21 peer bars form the previous
         # complete hour. The latest ETH close at 11:45 is outside that hour.
@@ -168,8 +226,9 @@ class HunterAnswers(TestCase):
         row["metrics"]["universe"][0]["rank"] = 9
         row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
         for original in (bad, data):
-            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
-                answer(original, "HUNTER", "BTC와 ETH 15분봉 비교")
+            for q in ("BTC와 ETH 15분봉 비교", "BTC와 ETH 변동성 변화"):
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                    answer(original, "HUNTER", q)
 
     def test_rejects_other_return_bases_and_cross_prices_before_quoting(self):
         data = round_with(flat=True, legacy=True)

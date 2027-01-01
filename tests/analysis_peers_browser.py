@@ -1,9 +1,10 @@
 """Authenticated peer comparisons at a frozen cutoff, with no network data provider."""
 from decimal import Decimal
 import json
-from math import isclose
+from math import isclose, sqrt
 import os
 from pathlib import Path
+import re
 from statistics import correlation
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -54,6 +55,7 @@ def exercise(browser, mobile, folder):
     coverage = dict(symbols=list(peers["universe"]), okx=True, collecting=False, close_ms=primary["close_ms"])
     report.update(peers={}, peer_coverage=pending)
     prompt = "이더리움과 비트코인을 비교해줘."
+    volatility = "BTC와 ETH, SOL 5분봉 변동성 변화 비교해줘"
 
     def change(rows):
         return (rows[-1]["close"]/rows[-6]["close"] - 1) * 100
@@ -194,6 +196,25 @@ def exercise(browser, mobile, folder):
                     assert "요청한 조건" in body and "%" not in body
                 expect(latest.locator(".brief-answer p")).to_have_text(body)
                 saved[item["seq"]] = body
+            q("#brief-question").fill(volatility)
+            result = command("#brief-send", "brief")
+            assert result["team"] == first["team"] and result["paper"] == first["paper"]
+            item = result["dialogue"]["items"][-1]
+            response, = item["replies"]
+            assert response["reference"] == rows["HUNTER"]["opinion_id"]
+            body = response["answer"].split(" 의견 ID ")[0]
+            assert "변동성(RMS)" in body and "최근 2025-01-01 20:10~2025-01-01 21:00 KST" in body
+            for symbol, receipt in {"BTCUSDT": primary, **peers["universe"]}.items():
+                moves = returns(receipt["bars"])
+                before, after = (100*sqrt(sum(x*x for x in part)/10) for part in (moves[:10], moves[10:]))
+                match = re.search(symbol + r" (\S+)% → (\S+)% · 증감 (\S+)%p", body)
+                assert match and all(isclose(float(v), expected, rel_tol=1e-7, abs_tol=1e-12)
+                                     for v, expected in zip(match.groups(), (before, after, after-before)))
+            expect(latest.locator(".brief-answer p")).to_have_text(body)
+            assert latest.locator(".brief-answer p").text_content() == body
+            expect(latest.locator(".answer-pattern").filter(has_text="증감 ")).to_have_count(3)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            saved[item["seq"]] = body
             q("#brief-question").fill(prompt)
             answer = command("#brief-send", "brief")
             reply = answer["dialogue"]["items"][-1]["replies"][0]
@@ -216,14 +237,18 @@ def exercise(browser, mobile, folder):
                 expect(question).to_have_value(f"BTC와 ETH, SOL {label} 변화율 비교해줘")
                 expect(chips).to_be_hidden()
                 question.fill("")
+            chips.locator("input").nth(3).tap()
+            expect(question).to_have_value(volatility)
+            question.fill("")
             q("#team-agent").select_option("FLOW")
             expect(chips).to_be_hidden()
             q("#brief-open").tap()
             expect(latest).to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
-            assert len(saved) == 4
+            assert len(saved) == 5
             for seq, body in saved.items():
                 expect(q(f'#brief-items details[data-seq="{seq}"] .brief-answer p')).to_have_text(body)
             print("HUNTER 5m, 15m, 1h, unavailable 4h and stored replies after reload OK")
+            print("HUNTER RMS change across two ten-return windows and three saved markets after reload OK")
             q("#brief-agent").select_option("FLOW")
             q("#brief-question").fill("OKX 거래소와 종가 차이가 얼마야?")
             flow_data = command("#brief-send", "brief")
@@ -273,6 +298,10 @@ def exercise(browser, mobile, folder):
             expect(latest).to_contain_text("검증된 비교 자료")
             expect(latest).to_contain_text("순위에서 제외했습니다")
             expect(latest).not_to_contain_text(f"ETHUSDT 5봉 {eth:+.4f}%")
+            q("#brief-question").fill(volatility)
+            command("#brief-send", "brief")
+            expect(latest).to_contain_text("비교를 보류합니다")
+            expect(latest.locator(".brief-answer p")).not_to_contain_text("%")
             q("#brief-agent").select_option("QUANT")
             q("#brief-question").fill("BTC와 ETH의 상관관계는?")
             command("#brief-send", "brief")

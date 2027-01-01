@@ -127,7 +127,7 @@ export function validLibrary(doc) {
 
 // A checksum catches copy errors. It is not proof of origin. Files are never
 // submitted to the service, restored to the journal, or used to make decisions.
-async function checksum(text) {
+export async function checksum(text) {
   const bytes=new TextEncoder().encode(text)
   const hash=await crypto.subtle.digest('SHA-256',bytes)
   return [...new Uint8Array(hash)].map(n=>n.toString(16).padStart(2,'0')).join('')

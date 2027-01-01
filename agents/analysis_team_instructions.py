@@ -9,6 +9,7 @@ from typing import Protocol
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
 from agents.analysis_desk_evidence import NAMES
+from agents.analysis_hunter_returns import volatility_assets
 from agents.analysis_meeting_purposes import invitation
 from agents.analysis_paper_period import requested_period, scoped as period_scope
 from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, paper_submission, personal_fill,
@@ -126,6 +127,8 @@ def route(question, *, provider: TopicClassifier | None = None):
              or re.search(r"(?<![A-Z])(?:ETH|SOL)(?:USDT)?(?![A-Z])", q))
     # A saved BTC research round may include peer observations. These are
     # never valid symbols for convening a committee or a simulated order.
+    if volatility_assets(text.casefold()):
+        return _brief("HUNTER", _topic(text, _TASKS) or "ASK")
     correlation = correlation_question(text)
     if other and (any(word in text for word in ("소집", "회의열", "회의를열"))
                   or not (correlation or any(word in text for word in ("비교", "상대강도", "순위", "후보", "차이", "HUNTER")))):

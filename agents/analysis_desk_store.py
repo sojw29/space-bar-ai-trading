@@ -35,7 +35,7 @@ RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
-EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check",
+EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check", "submission_evidence",
            "recall", "recall_library", "outcomes", "library")
 
 
@@ -56,6 +56,10 @@ def _validate(body):
         fields = {"action", "owner", "expected"}
         if action == "audit_history" and body.get("calls") is True:
             fields.add("calls")
+        if action == "submission_evidence":
+            fields.add("submission_seq")
+            if type(body.get("submission_seq")) is not int or not 0 < body["submission_seq"] < 2**53:
+                raise ValueError("DESK_REQUEST_INVALID")
         if action == "audit_check" and body.get("preview") is True:
             fields.add("preview")
             if audit.valid_preview_page(body.get("preview_page"), body.get("expected")):
@@ -349,6 +353,8 @@ class DeskStore:
                 render = {"archive": committees.archive, "library": committees.library, "trade_review": trades.review,
                           "outcomes": trades.outcomes,
                           "order_review": trades.order_review, "audit_history": audit.audit_history,
+                          "submission_evidence": lambda rows, stamp: audit.submission_evidence(
+                              rows, stamp, body["submission_seq"]),
                           "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"]),
                           "recall_library": lambda rows, stamp: committees.recall_library(rows, stamp, body["round_seq"])}
                 try:

@@ -389,6 +389,33 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   // recording remains selected. Its saved receipt is independent of them.
   roomView.focus(false);
   const saved={...recording,phase:"REVIEWED",speaker:"CHART",receipt:9};
+  // Another tab replaces the selected analyst's personal answer, then
+  // older answers leave the history window. Neither changes live rosters.
+  roomView.update({...saved,seatRevision:3});
+  draw();
+  for (const [seatRevision,previous,receipt] of [[4,9,10],[5,10,null]]) {
+    const prior=submitted.length;
+    assert.ok(submitted.at(-1).includes("저장된 개인 답변 #"+previous));
+    blocked=true;
+    if (!receipt) {
+      // The last submission still shows CHART, even though the pending
+      // selection has no receipt. A speaker change alone must not flicker.
+      roomView.update({...saved,seatRevision:4,speaker:"MEMORY",receipt:null});
+      draw();
+      assert.notEqual(canvas.style.opacity,"0");
+    }
+    roomView.update({...saved,seatRevision,receipt});
+    draw();
+    assert.equal(submitted.length,prior);
+    assert.equal(canvas.style.opacity,"0","stale personal receipt visible on a busy GPU");
+    tap("CHART");
+    assert.deepEqual(selected,[]);
+    blocked=false;
+    draw();
+    assert.notEqual(canvas.style.opacity,"0");
+    assert.deepEqual(submitted.at(-1).filter(t=>t?.includes("개인 답변")),receipt?["저장된 개인 답변 #"+receipt]:[]);
+  }
+  console.log("Delayed draw: replaced and evicted answers hidden until the next submission");
   for (const [next,dots,desks] of [[work,0,true],[reply,2,false],[{},0,false]]) {
     roomView.update({...saved,...work,...reply});
     draw();

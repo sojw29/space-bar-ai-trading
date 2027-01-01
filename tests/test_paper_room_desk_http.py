@@ -456,6 +456,13 @@ class DeskHTTPTests(unittest.TestCase):
     def test_complete_audit_history_cannot_delay_stop_or_leak_old_results(self):
         self.check_concurrent_stop("audit_history", audit)
 
+    def test_submission_evidence_discards_stale_read_during_protective_stop(self):
+        self._submissions(200)
+        self._current(candles(207))
+        self.request(200, dict(action="audit", owner=self.owner, expected=2, request_id="c"*32))
+        self.check_concurrent_stop("submission_evidence", audit,
+                                   dict(action="submission_evidence", owner=self.owner, expected=3, submission_seq=2))
+
     def test_recall_shares_export_budget_and_discards_results_after_emergency_stop(self):
         self.check_concurrent_stop("recall", committees, self._recall_target())
 
@@ -620,6 +627,46 @@ class DeskHTTPTests(unittest.TestCase):
                 self.request(200, dict(action=action, agent="ALL", source=self.source, owner=self.owner,
                                        close_ms=self.market["close_ms"], expected=expected,
                                        request_id=f"{expected:032x}"))
+
+    def test_submission_evidence_is_one_read_only_owned_replay_without_current_prices(self):
+        self._submissions(200)
+        action = "submission_evidence"
+        body = dict(action=action, owner=self.owner, expected=2, submission_seq=2)
+        self.assertEqual(self.request(400, body)[0], dict(reason="AUDIT_MISMATCH"))
+        self._current(candles(207))
+        before, _ = self.request(200, dict(action="audit", owner=self.owner, expected=2, request_id="c"*32))
+        self.request(409, body)
+        body["expected"] = 3
+        other = self.accounts.handle({"action": "create"}, "", None)[1].split(";")[0]
+        with patch.object(self, "report", side_effect=AssertionError("unexpected market read")):
+            for headers in ({"Cookie": None}, {"Cookie": other}, {"Origin": "https://other.example"},
+                            {"Sec-Fetch-Site": "cross-site"}):
+                self.request(403, body, headers=headers)
+            self.request(403, dict(body, owner="other"))
+            self.request(400, dict(action=action, owner=self.owner, expected=3))
+            for bad in (None, False, True, 0, -1, 2.0, "2", 2**53):
+                self.request(400, dict(body, submission_seq=bad))
+            for field in ("audit_seq", "request_id", "rows", "agent", "bars", "discussion"):
+                self.request(400, dict(body, **{field: "PRIVATE_INJECTION"}))
+            for bad in (1, 3, 4):
+                self.assertEqual(self.request(400, dict(body, submission_seq=bad))[0], dict(reason="AUDIT_MISMATCH"))
+            result, _ = self.request(200, body)
+            doc = result.pop(action)
+            self.assertEqual(result, dict(owner=self.owner, version=3, paper_only=True, orders_enabled=False))
+            self.assertEqual((doc["seq"], doc["audit_seq"]), (2, 3))
+            saved = before["events"][-1]["data"]
+            self.assertEqual(doc["discussion"], saved["discussion"])
+            self.assertEqual({k: json.loads(v) for k, v in doc["rows"].items()}, saved["rows"])
+            self.assertEqual(self.request(200, dict(action="view"))[0], before)
+            original = audit.submission_evidence
+
+            def revoke(*args):
+                result = original(*args)
+                self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+                return result
+
+            with patch.object(audit, action, side_effect=revoke):
+                self.request(403, body)
 
     def test_blocked_audit_preview_is_explicit_owned_and_revocable(self):
         self._submissions(200)

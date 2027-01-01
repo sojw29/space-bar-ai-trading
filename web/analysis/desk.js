@@ -1,10 +1,10 @@
 // Public rule evidence is always available independently of the optional
 // models and the private journal. Only a signed-in session can write minutes.
-import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,speechText,workState,workText} from './research-floor.js'
+import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,ruleText,speechText,workState,workText} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   paperStatuses,paperSides,tradeReasons,orderFields,historyFields,cancelReasons,
   activeOrder,totalOf,near,validOrderHistory,encodePaperLibrary,
-  purposes, validPurposes, validCommitteeRows, archiveState, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
+  purposes, validPurposes, validCommitteeRows, archiveState, checksum, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
 
@@ -374,6 +374,45 @@ const reportTime=ms=>reportClock(ms+kstOffset)+' KST ('+reportClock(ms)+' UTC)'
 function validReport(result,journal,key) {
   return Number.isFinite(journal.session_expires) && exact(result,['owner','version','paper_only','orders_enabled',key]) &&
     result.owner===journal.owner && result.version===journal.version && result.paper_only===true && result.orders_enabled===false
+}
+// Compare each original UTF-8 record to its audited reference before parsing.
+// JSON.stringify would silently change decimal spellings such as 1.0.
+async function submissionEvidence(result,journal,entry,since) {
+  if (!validReport(result,journal,'submission_evidence')) return
+  const doc=result.submission_evidence
+  if (!exact(doc,['seq','audit_seq','asof_ms','close_ms','published_ms','rows','discussion']) ||
+      !['seq','audit_seq','close_ms','published_ms'].every(k=>doc[k]===entry[k]) ||
+      !reportInstant(doc.asof_ms) || doc.asof_ms<since || doc.asof_ms>=journal.session_expires*1000 ||
+      !exact(doc.rows,names) || !Array.isArray(doc.discussion)) return
+  const rows={}
+  for (const name of names) {
+    const text=doc.rows[name], grade=entry.rows.find(r=>r.agent===name)
+    if (typeof text!=='string' || await checksum(text)!==grade?.reference) return
+    const r=JSON.parse(text)
+    if (r?.agent!==name || r.status!==grade.status || r.decision!==grade.direction) return
+    rows[name]=r
+  }
+  // The server regenerates the discussion from the verified bars. Also bind
+  // these lines to the exact speakers, opening evidence and final conclusion.
+  const lines=doc.discussion, chair=rows.COMMANDER
+  if (lines.length!==(chair.status==='COMPLETE'?13:7) ||
+      !lines.every(l=>exact(l,['agent','text','target']) && names.includes(l.agent) &&
+        typeof l.text==='string' && l.text && (l.target===null || names.includes(l.target))) ||
+      !names.slice(0,-1).every((name,i)=>lines[i].agent===name && lines[i].target===null &&
+        lines[i].text===rows[name].result+' '+rows[name].evidence) ||
+      lines.at(-1).agent!=='COMMANDER' || lines.at(-1).target!==null ||
+      lines.at(-1).text!==chair.evidence+' '+chair.result+' '+chair.risk) return
+  if (chair.status==='COMPLETE') {
+    const pairs=[['ATLAS','ORBIT'],['PULSE','ECHO'],['QUANT','APEX']]
+    for (const [i,[left,right]] of pairs.entries()) {
+      const question=lines[6+i*2], reply=lines[7+i*2]
+      const quoted=left==='QUANT'?rows[left].counter:rows[left].evidence
+      if (question.agent!==left || question.target!==right || reply.agent!==right || reply.target!==left ||
+          !question.text.startsWith(quoted+' ') ||
+          !reply.text.endsWith(' '+rows[right].evidence+' '+rows[right].counter)) return
+    }
+  }
+  return {rows,discussion:lines}
 }
 // Check the validated recent projection without relying on JSON property order.
 function sameAudit(a,b) {
@@ -1406,6 +1445,9 @@ function answerText(parent,reply) {
   } else if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
     groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|(?:잔여|보유량) [\d.])/,
       /(?:7인 제출|매수|전량 청산 기록) #\d+|\d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
+  } else if (reply.agent==='HUNTER' && body.includes('변동성(RMS).') && body.includes('증감 ')) {
+    groupAnswer(/ (?=이전 \d{4}-|최근 \d{4}-|(?:BTC|ETH|SOL)USDT |각 종목의 최근 값)/,
+      /\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|(?:증감 )?[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?%p?/g)
   } else if (reply.agent==='FLOW' && body.includes('펀딩비율 증감 ') && body.includes('%p.')) {
     groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |정산 전 공개 비율)/,
       /\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d\.\d{3} KST|[+-]\d+(?:\.\d+)?%p?|\d+\.\d{3}초/g)
@@ -2859,18 +2901,85 @@ export function createDesk({time,decision,refresh}) {
     add(prices,'span',display(e.change_pct)+'%','audit-move')
     if (e.kind==='REVIEW') add(box,'p','최종 검토 뒤의 가격 변화만 표시합니다. 담당자 표본에 다시 포함하지 않습니다.')
   }
+  const directionGrade=value=>value===null?'방향 평가 제외':value?'적중':'오판'
   function auditRows(box,rows,seven) {
-    const hit=value=>value===null?'방향 평가 제외':value?'적중':'오판'
     for (const r of rows) {
       const row=add(box,'div',null,'audit-row')
       row.dataset.agent=r.agent
       const observed=r.status===(seven?'COMPLETE':'OBSERVED')
       const state=(seven?labels:findings)[r.status]
-      add(row,'b',r.agent+' · '+(observed?decision[r.direction]:state)+' · '+hit(r.hit),
+      add(row,'b',r.agent+' · '+(observed?decision[r.direction]:state)+' · '+directionGrade(r.hit),
         r.hit===null?'':r.hit?'correct':'missed')
-      if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+hit(r.previous_hit))
+      if (r.previous) add(row,'p','같은 구간의 이전 의견 · '+decision[r.previous]+' · '+directionGrade(r.previous_hit))
       if (observed || r.reference) add(row,'small',(observed?state:'')+
         (r.reference?(observed?' · ':'')+'참조 '+r.reference.slice(0,12):''))
+    }
+  }
+  function addSubmissionEvidence(box,entry) {
+    const label='제출 #'+entry.seq+' 당시 7인 분석과 토론 보기'
+    const button=add(box,'button',label,'submission-open')
+    button.type='button'
+    button.setAttribute('aria-expanded','false')
+    const status=add(box,'p')
+    status.setAttribute('role','status')
+    const panel=add(box,'div',null,'submission-evidence')
+    const history=fullAudit
+    let turn=null
+    function reset() {
+      turn?.task?.abort()
+      turn=null
+      status.textContent=''
+      panel.replaceChildren()
+      button.setAttribute('aria-expanded','false')
+      button.textContent=label
+    }
+    box.addEventListener('toggle',()=>{if (!box.open) reset()})
+    button.onclick=event=>{
+      if (!event.isTrusted || !box.open) return
+      if (turn) return reset()
+      if (archiveTask || !archiveAllowed() || fullAudit!==history) return
+      const notice=text=>{status.textContent=text}
+      const active=()=>turn===view && box.open && box.isConnected && history===fullAudit
+      const view={entry,active,notice,show(doc) {
+        notice('제출 #'+entry.seq+' · 감사 #'+entry.audit_seq+'와 7명 원본 대조 완료')
+        add(panel,'small','7인 제출 #'+entry.seq+' · '+stamp(entry.close_ms)+' 기준')
+        const select=add(panel,'select')
+        select.setAttribute('aria-label','제출 #'+entry.seq+' 분석 담당자 또는 토론')
+        for (const name of names) {
+          const r=doc.rows[name]
+          add(select,'option',name+' · '+(r.status==='COMPLETE'?decision[r.decision]:labels[r.status])).value=name
+        }
+        add(select,'option','토론과 결론 · '+doc.discussion.length+'개 발언').value='discussion'
+        const report=add(panel,'div')
+        const show=()=>{
+          report.replaceChildren()
+          if (!active()) return
+          if (select.value==='discussion') transcript(report,doc)
+          else {
+            const grade=entry.rows.find(r=>r.agent===select.value)
+            if (!grade) return
+            detail(report,doc.rows[select.value])
+            add(report,'p','사후 평가 · 30분 가격 변화 '+display(entry.change_pct)+'% · '+directionGrade(grade.hit),'submission-grade')
+          }
+        }
+        select.onchange=async()=>{
+          report.replaceChildren()
+          const name=select.value
+          const ready=()=>active() && archiveAllowed() && select.value===name
+          if (ready() && await signedIn() && ready()) show()
+        }
+        show()
+        button.textContent='당시 분석과 토론 접기'
+        button.setAttribute('aria-expanded','true')
+      }}
+      turn=view
+      button.textContent='조회 취소'
+      readReport(button,null,view).finally(()=>{
+        if (active() && !panel.childElementCount) {
+          turn=null
+          button.textContent='당시 7인 분석 다시 조회'
+        }
+      })
     }
   }
   function auditItems(rows,items=$('audit-items')) {
@@ -2958,6 +3067,7 @@ export function createDesk({time,decision,refresh}) {
           original===e.seq?'같은 구간에서 평가된 첫 제출입니다. 상승·하락만 적중률에 반영합니다.':
           '제출 #'+original+'와 중복된 구간입니다. 아래 결과는 적중률에서 제외합니다.')
       }
+      if (archived && seven && e.source==='BYBIT') addSubmissionEvidence(box,e)
       if (seven) submissionPrediction(box,e,audit,archived)
       auditRows(box,e.rows,seven)
     }
@@ -3810,7 +3920,7 @@ export function createDesk({time,decision,refresh}) {
     const head=add(parent,'div',null,'desk-heading')
     add(head,'b',r.agent+' · '+r.task)
     add(head,'strong',decision[r.decision],r.decision)
-    add(parent,'p',r.result,'desk-verdict')
+    ruleText(add(parent,'p',null,'desk-verdict'),r.result)
     const list=add(parent,'dl',null,'desk-values')
     for (const [key,value] of Object.entries(r.metrics)) {
       const item=add(list,'div')
@@ -3820,14 +3930,14 @@ export function createDesk({time,decision,refresh}) {
     for (const [title,key] of [['판단 근거','evidence'],['반대 근거','counter'],['위험 요소','risk'],['재검토 조건','invalid_if']]) {
       const line=add(parent,'div',null,'desk-line')
       add(line,'b',title)
-      add(line,'span',r[key])
+      ruleText(add(line,'span'),r[key])
     }
   }
   function transcript(parent,d) {
     for (const line of d.discussion) {
       const block=add(parent,'div',null,'desk-speech')
       add(block,'b',line.agent+(line.target?' → '+line.target:''))
-      add(block,'p',line.text)
+      ruleText(add(block,'p'),line.text)
     }
   }
   function drawContent() {
@@ -4704,7 +4814,7 @@ export function createDesk({time,decision,refresh}) {
     recallRead,recallSave,recallReference,recallBallots,outcomes.review,outcomes.download,outcomes.library]) button.onclick=event=>{
     if (event.isTrusted) readReport(event.currentTarget)
   }
-  async function readReport(button,requested=null) {
+  async function readReport(button,requested=null,evidence=null) {
     if (archiveTask || !archiveAllowed() || button.hidden || button.disabled) return
     const orders=button===orderButton || button===orderExport
     const trades=button===tradeButton || button===tradeExport
@@ -4729,12 +4839,16 @@ export function createDesk({time,decision,refresh}) {
     const download=[libraryButton,tradeExport,orderExport,historyExport,submissionLibrary,recallSave,recallReference,outcomes.download,outcomes.library,archiveFiltered].includes(button)
     const index=history && download?page:recall && (download || compareRoles)?recallPage:0
     const choices=history && download?historySelection():null
-    const action=compareRoles?'recall_library':checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
-    const notice=checking?checkNotice:orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
+    const action=evidence?'submission_evidence':compareRoles?'recall_library':checking?'audit_check':library?'library':comparison?'outcomes':orders?'order_review':trades?'trade_review':history?'audit_history':recall?'recall':'archive'
+    const notice=evidence?evidence.notice:checking?checkNotice:orders?(text,retry)=>orderNotice((retry && requested!==null?'주문 #'+requested+' · ':'')+text,retry):
       trades?tradeNotice:history?historyNotice:recall?recallNotice:comparison?outcomes.notice:archiveNotice
     const verb=button===archiveButton || download?'저장':'조회'
     const current=journal, task=new AbortController()
     const request={action,owner:current.owner,expected:current.version}
+    if (evidence) {
+      evidence.task=task
+      request.submission_seq=evidence.entry.seq
+    }
     if (action==='archive') request.coverage=true
     if (action==='audit_history') request.calls=true
     if (checking) {
@@ -4756,11 +4870,11 @@ export function createDesk({time,decision,refresh}) {
       recallTask=task
     }
     const active=()=>archiveTask===task && journal===current && archiveAllowed() &&
-      (!checking || inspected===fullAudit) &&
+      (!evidence || evidence.active()) && (!checking || inspected===fullAudit) &&
       (!recall || (recallPanel.open && !recallEditing && Number(recallRound.value)===request.round_seq))
     archiveTask=task
     archiveControls()
-    notice(checking?'마감된 미평가 기록의 시세를 대조하고 있습니다.':history?'전체 감사 기록과 집계를 확인하고 있습니다.':orders || comparison?'모의 주문과 7인 제출 기록을 대조하고 있습니다.':
+    notice(evidence?'당시 분석과 감사 기록을 대조하고 있습니다.':checking?'마감된 미평가 기록의 시세를 대조하고 있습니다.':history?'전체 감사 기록과 집계를 확인하고 있습니다.':orders || comparison?'모의 주문과 7인 제출 기록을 대조하고 있습니다.':
       trades?'모의 청산과 7인 제출 기록을 대조하고 있습니다.':'종료 회의와 평가 기록을 대조하고 있습니다.')
     if (comparison) $('outcome-status').scrollIntoView({block:'nearest'})
     const timeout=setTimeout(()=>task.abort(),30000)
@@ -4791,6 +4905,12 @@ export function createDesk({time,decision,refresh}) {
       if (!response.ok) throw Error()
       const result=await response.json()
       if (!active()) return
+      if (evidence) {
+        const doc=await submissionEvidence(result,current,evidence.entry,inspected.asof_ms)
+        if (!active() || !await signedIn() || !active()) return
+        if (task.signal.aborted || !doc) throw Error()
+        return evidence.show(doc)
+      }
       if (checking) {
         if (!await signedIn() || !active()) return
         if (task.signal.aborted || !paperCurrent() || !validCheck(result,current,inspected,data.market,requested)) throw Error()

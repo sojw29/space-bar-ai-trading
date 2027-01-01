@@ -1,9 +1,11 @@
 """Full owner audit history over independently calculated local committee records."""
 from copy import deepcopy
+from hashlib import sha256
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_audit import audit_history, prepare, recorded, summary
+from agents.analysis_audit import audit_history, prepare, recorded, submission_evidence, summary
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_desk_store import _active, _analyze
 from agents.analysis_paper_session import attach_check
@@ -107,6 +109,55 @@ class AuditHistoryTests(TestCase):
         self.assertEqual(first["items"][-1]["seq"], 2)
         self.assertNotIn("rows", first["items"][0])
         self.assertNotIn("change_pct", first["items"][0])
+
+    def test_submission_evidence_reopens_the_original_seven_beyond_recent_history(self):
+        before = canonical(self.scored)
+        oldest = audit_history(self.scored, self.now)["audit"]["items"][-1]
+        doc = submission_evidence(self.scored, self.now, 2)
+        data = self.scored[1]["data"]
+        self.assertEqual(doc.keys(), {"seq", "audit_seq", "asof_ms", "close_ms", "published_ms", "rows", "discussion"})
+        self.assertEqual(doc["asof_ms"], self.now)
+        for k in ("seq", "audit_seq", "close_ms", "published_ms"):
+            self.assertEqual(doc[k], oldest[k])
+        self.assertEqual(doc["discussion"], data["discussion"])
+        self.assertEqual(list(doc["rows"]), list(NAMES))
+        for vote in oldest["rows"]:
+            name = vote["agent"]
+            raw = doc["rows"][name]
+            self.assertEqual(json.loads(raw), data["rows"][name])
+            self.assertEqual(sha256(raw.encode()).hexdigest(), vote["reference"])
+        for private in ("PRIVATE_", "request_id", "meeting_id", "audit_bars", "paper_check", "digest",
+                        "question", "answer", "timestamp_ms", "quote_id", "settlement_id"):
+            self.assertNotIn(private, canonical(doc))
+        doc["discussion"][0]["text"] = "local edit"
+        self.assertEqual(canonical(self.scored), before)
+
+    def test_submission_evidence_requires_exact_scored_sequence_and_matching_debate(self):
+        events = []
+        for _ in range(2):
+            _committee(events, report(self.bars[:55]))
+        self.assertEqual(_grade(events, self.final), 2)
+        first, second = [submission_evidence(events, self.now, seq) for seq in (2, 4)]
+        self.assertEqual(second, dict(first, seq=4))
+
+        def reject(rows, seq=2, now=self.now):
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                submission_evidence(rows, now, seq)
+
+        for bad in (0, True, -1, 1, "2", 2.0, 5, 6):
+            reject(events, bad)
+        reject(events[:-1])
+        reject(events, now=self.now-1)
+        damaged = deepcopy(events)
+        damaged[1]["data"]["discussion"][0]["text"] = "PRIVATE_INJECTED"
+        reject(damaged)
+        self.assertEqual(submission_evidence(damaged, self.now, 4), second)
+        damaged = deepcopy(events)
+        damaged[1]["data"]["rows"]["ORBIT"]["metrics"]["private"] = "PRIVATE_INJECTED"
+        reject(damaged)
+        damaged = deepcopy(events)
+        damaged[-1]["data"]["records"][1]["digest"] = "0"*64
+        reject(damaged)
 
     def test_team_original_revision_both_reviews_and_questions_are_separated(self):
         events = []

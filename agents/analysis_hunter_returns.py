@@ -17,6 +17,16 @@ _WORDS = re.compile(
 _LEGACY = re.compile(r"5봉|후보|순위|다른종목|투자|종목|선정|제외|근거|이유|왜|조건|거래량")
 _GUIDE = ("요청한 조건의 비교 자료를 확인할 수 없습니다. Bybit USDT 무기한 기준으로 "
           "‘BTC와 ETH 1시간봉 변화율 비교해줘’처럼 5분봉·15분봉·1시간봉 중 하나를 지정하세요.")
+_SYMBOL = r"(?:(?:btc|eth|sol)(?:/?usdt)?|비트코인|이더리움|솔라나)"
+_VOLATILITY = re.compile(
+    r"(?:(?:hunter|헌터)(?:에게|한테)?)?(?:(?:bybit|바이비트)(?:의|에서)?)?"
+    rf"(?P<assets>{_SYMBOL}(?:(?:와|과|및|,|·){_SYMBOL}){{0,2}})?"
+    r"(?:무기한)?(?:의)?(?:5분봉)?(?:최근)?(?:10봉)?(?:의)?(?:rms)?변동성"
+    r"(?:의)?(?:변화|증감)?(?:폭)?(?:를|을|은|는)?(?:비교|계산|검산)?"
+    r"(?:해줘|알려줘|알려주세요|보여줘|어때|얼마야)?[.?？!]*"
+)
+_VOLATILITY_GUIDE = ("요청한 조건의 변동성 비교를 보류합니다. "
+                     "‘BTC와 ETH, SOL 5분봉 변동성 변화 비교해줘’처럼 종목과 구간을 지정하세요.")
 
 
 def requested_peers(text):
@@ -24,8 +34,50 @@ def requested_peers(text):
             if alias in text or symbol[:3].lower() in text]
 
 
+def volatility_assets(text):
+    """Only an explicit, single-market comparison can be routed as research."""
+    match = _VOLATILITY.fullmatch(text)
+    if not match:
+        return None
+    assets = match["assets"]
+    if not assets:
+        return ["BTCUSDT", *SYMBOLS]
+    selected = requested_peers(assets)
+    if "btc" in assets or "비트코인" in assets:
+        selected.insert(0, "BTCUSDT")
+    return selected if len(re.findall(_SYMBOL, assets)) == len(selected) else None
+
+
+def _volatility(series, close):
+    """Two disjoint sets of ten returns, sharing only the boundary close."""
+    start, middle, end = (datetime.fromtimestamp((close-n*I)//1000, timezone(timedelta(hours=9)))
+                          for n in (20, 10, 0))
+    output = ["Bybit USDT 무기한 · 5분봉 종가 단순 수익률 10개씩의 변동성(RMS).",
+              f"이전 {start:%Y-%m-%d %H:%M}~{middle:%Y-%m-%d %H:%M} KST, "
+              f"최근 {middle:%Y-%m-%d %H:%M}~{end:%Y-%m-%d %H:%M} KST."]
+    with localcontext() as ctx:
+        ctx.prec = 48
+        for symbol, bars in series.items():
+            prices = [Decimal(str(b["close"])) for b in bars[-21:]]
+            if len(prices) != 21:
+                raise ValueError()
+            # Same RMS definition as APEX, with shorter windows for this
+            # read-only comparison. No annualization or risk threshold.
+            squares = [((b-a)*100/a)**2 for a, b in zip(prices, prices[1:])]
+            before, after = ((sum(group)/10).sqrt() for group in (squares[:10], squares[10:]))
+            output.append(f"{symbol} {before.normalize():.8g}% → {after.normalize():.8g}% · "
+                          f"증감 {(after-before).normalize():+.8g}%p.")
+    output.append("각 종목의 최근 값에서 이전 값을 뺐습니다. 연율화하지 않았으며 기존 후보 순위와 투표는 유지합니다.")
+    return " ".join(output)
+
+
 def compare(data, row, text, periods):
     """Leave ordinary five-bar rankings alone. Never use them as bucket returns."""
+    if re.search(r"변동성|volatility|rms|표준편차", text):
+        assets = volatility_assets(text)
+        if not assets:
+            return _VOLATILITY_GUIDE
+        return _compare(data, row, assets)
     wanted = requested_peers(text)
     if wanted or periods or "비교" in text:
         # Token lists alone cannot tell opening/closing order or the
@@ -41,32 +93,39 @@ def compare(data, row, text, periods):
         return _GUIDE if _WORDS.sub("", _LEGACY.sub("", text)) else None
     if len(periods) != 1 or periods[0] not in _COUNTS or _WORDS.sub("", text.replace(periods[0], "", 1)):
         return _GUIDE
-    label = periods[0]
-    count = _COUNTS[label]
-    wanted = wanted or SYMBOLS
+    return _compare(data, row, ["BTCUSDT", *(wanted or SYMBOLS)], label=periods[0])
+
+
+def _compare(data, row, assets, *, label=None):
+    """Both studies require the same verified, time-aligned evidence."""
+    wanted = [s for s in assets if s != "BTCUSDT"]
     if (row["source"] != "BYBIT" or row["market_status"] != "CURRENT"
-            or not row["verifiable"] or "universe" not in row["input_ids"]):
+            or not row["verifiable"] or (wanted and "universe" not in row["input_ids"])):
         return "이 회차에 같은 마감 시각의 검증된 Bybit 종목 자료가 없어 비교를 보류합니다."
 
     from agents.analysis_audit_score import _round
     from agents.analysis_peer_frame import _reproduces
+    from agents.analysis_team import _ms
     try:
         asof, close = row["asof_ms"], row["close_ms"]
         original = {"source": row["source"], "close_ms": close, **data}
-        bars, _ = _round(original, asof, "CURRENT")
-        universe = data["frame"]["inputs"]["universe"]
+        bars, _ = _round(original, _ms(data["asof"]) if "asof" in data else asof, "CURRENT")
+        universe = data["frame"]["inputs"].get("universe", {})
         if not _reproduces("HUNTER", data["frame"], row):
             raise ValueError()
         verified = {r["symbol"] for r in row["metrics"].get("universe", ())}
         missing = [s for s in wanted if s not in verified]
         if missing:
             return f"{', '.join(missing)} · 같은 시각에 검증된 자료가 없어 비교를 보류합니다."
-        series = {"BTCUSDT": bars}
+        series = {"BTCUSDT": bars} if "BTCUSDT" in assets else {}
         for symbol in wanted:
             if not valid(universe[symbol], "BYBIT", symbol, close, asof):
                 raise ValueError()
             series[symbol] = universe[symbol]["bars"]
 
+        if label is None:
+            return _volatility(series, close)
+        count = _COUNTS[label]
         end = close - close % (count * I)
         changes = {}
         with localcontext() as ctx:
