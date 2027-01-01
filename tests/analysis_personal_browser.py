@@ -735,6 +735,45 @@ def exercise(browser, mobile, folder, capture=None):
                           "MEMORY sell fees, remaining quantity, original round and reload OK",flush=True)
                     return saved
 
+                overview = "당시 개인 원장 기준 전체 제출 결과는?"
+
+                def consult_overview(research, settlement):
+                    q("#brief-direct").tap()
+                    q("#team-agent").select_option("MEMORY")
+                    chip = q("#memory-prompts input").nth(2)
+                    expect(chip).to_have_value("전체 제출")
+                    expect(chip).to_be_visible()
+                    assert chip.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+                    chip.tap()
+                    expect(q("#team-question")).to_have_value(overview)
+                    expect(q("#memory-prompts")).to_be_hidden()
+                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                                              r.request.post_data_json["action"]=="consult") as response:
+                        q("#team-ask button").tap()
+                    assert response.value.ok and response.value.headers["cache-control"]=="no-store"
+                    saved = response.value.json()
+                    assert saved["team"]["seq"]==research["team"]["seq"]
+                    assert saved["team"]["opinions"]==research["team"]["opinions"]
+                    assert saved["paper_only"] and not saved["orders_enabled"] and saved["paper"]==research["paper"]
+                    item, = saved["team"]["questions"]
+                    assert item["agent"]=="MEMORY" and item["question"]==overview
+                    assert item["reference"]==next(o["opinion_id"] for o in research["team"]["opinions"]
+                                                   if o["agent"]=="MEMORY")
+                    node = q("#team-questions .desk-speech")
+                    cutoff = datetime.fromtimestamp(research["team"]["close_ms"]/1000, timezone(timedelta(hours=9)))
+                    net = f'{settlement["net"]:+.9g} USDT'
+                    for text in (f"전체 7인 제출 1건 · {cutoff:%Y-%m-%d %H:%M} KST 마감 전 기록 기준",
+                                 "출처 · Bybit 1건 · CSV 0건", "주문 없음 0건", "매도 중 0건 · 청산 완료 1건",
+                                 "가격 평가 · 완료 0건 · 기간 대기 1건", "방향 표본 없음",
+                                 f'7인 제출 #{settlement["submission"]} · 청산 기록 #{settlement["sync_seq"]}',
+                                 "실현 순손익 "+net):
+                        expect(node).to_contain_text(text)
+                    expect(node).not_to_contain_text(saved["owner"])
+                    assert net in node.locator(".answer-citation").all_text_contents()
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("ledger-overview",node)
+                    return item["answer"]
+
                 def ask_about_period(research, settlement, latest):
                     saved, reply, node = ask_memory(research, latest, "이번 달 손실 원인을 분석해줘.")
                     # Use the verified paper settlement, never the later six-bar price result.
@@ -784,6 +823,7 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(node).to_contain_text(receipt["answer"].removesuffix("의견 ID "+receipt["reference"]).strip())
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY ledger period draft, verified settlement, later grade excluded and reload OK", flush=True)
+                    return full
 
                 def review_entry(research, reference):
                     reviewed = request("review",full=True)
@@ -1009,7 +1049,7 @@ def exercise(browser, mobile, folder, capture=None):
                     research = request("research",full=True)
                     q("#team-agent").select_option("MEMORY")
                     chips = q("#memory-prompts input")
-                    expect(chips).to_have_count(2)
+                    expect(chips).to_have_count(3)
                     for index, prompt in enumerate(("당시 개인 원장 기준 이번 주 손익은?",
                                                     "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.")):
                         chip = chips.nth(index)
@@ -1027,8 +1067,10 @@ def exercise(browser, mobile, folder, capture=None):
                     answer = question_about_entry(research,settled["order_review"]["items"][-1],
                                                   (first_sync if mobile else next_sync)["version"])
                     review_entry(research,answer["reference"])
+                    frozen_overview = consult_overview(research,pending_review)
                     advance(7)
                     reopen()
+                    expect(q("#team-questions")).to_contain_text(frozen_overview.split(" 의견 ID ")[0])
                     q("#brief-open").tap()
                     expect(q("#brief-items .brief-answer")).to_contain_text(
                         answer["answer"].removesuffix("의견 ID "+answer["reference"]).strip())
@@ -1148,7 +1190,18 @@ def exercise(browser, mobile, folder, capture=None):
                     q("#team-audit > summary").tap()
                     check_comparison(latest,row)
                     after_sale = ask_about_sale(research,settled,latest)
-                    ask_about_period(research,row,after_sale)
+                    after_period = ask_about_period(research,row,after_sale)
+                    # An intervening price assessment and a second submission must
+                    # not alter a new question addressed to the earlier round.
+                    saved, reply, node = ask_memory(research,after_period,overview)
+                    assert reply["answer"]==frozen_overview
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(node).to_contain_text(frozen_overview.split(" 의견 ID ")[0])
+                    expect(node).not_to_contain_text(saved["owner"])
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    print("WebKit 320" if mobile else "Chromium 1320",
+                          "MEMORY overview chip, frozen price and order counts, reask and reload OK",flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)

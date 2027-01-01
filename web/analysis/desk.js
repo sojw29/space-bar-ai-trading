@@ -1342,7 +1342,10 @@ function answerText(parent,reply) {
       paragraph.append(body.slice(offset))
     }
   }
-  if (reply.agent==='MEMORY' && body.includes('KST 전까지 청산 기준.')) {
+  if (reply.agent==='MEMORY' && /당시 개인 원장 기준 · 전체 7인 제출 \d+건 · /.test(body)) {
+    groupAnswer(/ (?=출처 · |주문 없음 \d+건|가격 평가 · |평가 구간 · |COMMANDER · |전량 청산 손익은 |개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
+      /(?:7인 제출|평가|청산 기록) #\d+|\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:(?:주문 없음|매수 대기|미체결 종료|보유|매도 중|청산 완료) )?\d+(?:\/\d+)?건|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
+  } else if (reply.agent==='MEMORY' && body.includes('KST 전까지 청산 기준.')) {
     groupAnswer(/ (?=개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분|제출 원본이 |청산한 거래의 |대조 사례 · )/,
       /(?:7인 제출|제출|평가|청산 기록) #\d+|\d{4}-\d\d-\d\d(?: \d\d:\d\d KST)?|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
   } else if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
