@@ -667,6 +667,78 @@ export function screeningText(row) {
   return screenReasons[reason]+limit
 }
 
+// Only compare a validated submission with its own settlement. An earlier
+// ballot in the same window can own the rate sample, never this trade.
+export function crossOutcome(r) {
+  const e=r?.signal, t=r?.settlement
+  if (r?.state!=='CLOSED' || !t || !Number.isFinite(t.gross) || !Number.isFinite(t.net) ||
+      e?.kind!=='SUBMIT' || e.source!=='BYBIT' || e.decision!=='LONG' || r.seq!==e.seq ||
+      t.submission!==e.seq || t.grade!==e.status) return null
+  if (e.status==='PENDING' || e.status==='READY') return 'waiting'
+  if (e.status!=='SCORED' || !Array.isArray(e.rows)) return 'excluded'
+  const chair=e.rows.find(a=>a.agent==='COMMANDER')
+  if (chair?.status!=='COMPLETE' || chair.direction!=='LONG' || typeof chair.hit!=='boolean') return 'excluded'
+  return classifyExit(t,chair.hit)
+}
+
+// A V1 file contains the score window, not an authenticated analyst ballot.
+// Use only prices already checked by checkPaperWindow and checkPaperCycle.
+export function savedCrossOutcome(r) {
+  const s=r?.signal, t=r?.settlement
+  if (r?.state!=='CLOSED' || !t || s?.source!=='BYBIT' || s.decision!=='LONG' ||
+      !Number.isFinite(t.net) || !Number.isFinite(t.gross)) return null
+  if (s.status==='PENDING' || s.status==='READY') return 'waiting'
+  if (s.status!=='SCORED' || ![s.open,s.close].every(n=>Number.isFinite(n) && n>0) ||
+      s.change_pct!==100*(s.close/s.open-1)) return 'excluded'
+  return classifyExit(t,s.change_pct>0)
+}
+
+function classifyExit(t,hit) {
+  const result=t.net===0?'flat':t.net>0?'profit':priceLoss(t)?'price_loss':'cost_loss'
+  return (hit?'hit_':'miss_')+result
+}
+
+export const crossFilters={
+  hit_loss:code=>code==='hit_price_loss' || code==='hit_cost_loss',
+  miss_profit:code=>code==='miss_profit',
+  waiting:code=>code==='waiting'
+}
+
+export function crossSummary(rows, classify=crossOutcome) {
+  const counts={hit_price_loss:0,hit_cost_loss:0,hit_profit:0,hit_flat:0,
+    miss_price_loss:0,miss_cost_loss:0,miss_profit:0,miss_flat:0,
+    waiting:0,excluded:0,compared:0,duplicates:0,hit_loss:0}
+  for (const r of rows) {
+    const code=classify(r)
+    if (!code) continue
+    counts[code]++
+    if (code==='waiting' || code==='excluded') continue
+    counts.compared++
+    if (r.duplicate) counts.duplicates++
+  }
+  counts.hit_loss=counts.hit_price_loss+counts.hit_cost_loss
+  return counts
+}
+
+export function crossLabel(code) {
+  if (code==='waiting') return '정산 후 방향 평가 대기'
+  if (code==='excluded') return '방향 근거 미확인 · 비교 제외'
+  const direction=code.startsWith('hit_')?'적중':'오판'
+  const result=code.endsWith('_flat')?'손익 없음':code.endsWith('_profit')?'순이익':'순손실'
+  return '6봉 방향 '+direction+' · '+result
+}
+
+export function crossLines(rows, classify=crossOutcome) {
+  const c=crossSummary(rows,classify)
+  return ['6봉 방향과 청산 손익 비교 '+c.compared+'건 · 중복 구간 '+c.duplicates+'건 포함',
+    '적중 후 순손실 '+c.hit_loss+'건 · 가격 하락 '+c.hit_price_loss+'건 · 비용 손실 '+c.hit_cost_loss+'건',
+    '오판 후 순이익 '+c.miss_profit+'건 · 정산 후 방향 평가 대기 '+c.waiting+'건 · 비교 제외 '+c.excluded+'건',
+    '6봉 평가 기간과 보유 기간은 다를 수 있습니다. 중복 제출은 적중률에서 제외하고 실제 모의 청산은 제출별로 비교합니다.']
+}
+
+// A tiny negative round-off before a material net loss is a cost loss.
+export const priceLoss=r=>r.gross<0 && !(r.gross>=-1e-8 && r.net < -1e-8)
+
 // Both callers have reconciled the final sell fill with its submission.
 // A delayed journal write can fall in a different week or month.
 const periodNote='검색한 모든 쪽의 전량 청산만 집계합니다. 마지막 매도 체결일 기준이며 한국 시간으로 월요일에 한 주가 시작됩니다. 주간과 월간은 같은 거래를 포함합니다.'
@@ -687,7 +759,7 @@ export function paperPeriods(rows) {
   return [...buckets.keys()].sort((a,b)=>a.length-b.length || b.localeCompare(a)).map(start=>{
     const group=buckets.get(start)
     const losses=group.filter(r=>r.settlement.net<0)
-    const priceLosses=losses.filter(({settlement:t})=>t.gross<0 && !(Math.abs(t.gross)<=1e-8 && t.net< -1e-8))
+    const priceLosses=losses.filter(r=>priceLoss(r.settlement))
     const cited=losses.length?losses.sort(({settlement:a},{settlement:b})=>a.net-b.net || a.sync_seq-b.sync_seq)[0]:
       group.sort(({settlement:a},{settlement:b})=>b.closed_ms-a.closed_ms || b.sync_seq-a.sync_seq)[0]
     const result={start,kind:start.length===7?'month':'week',count:group.length,losses:losses.length,

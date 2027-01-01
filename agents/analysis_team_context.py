@@ -10,8 +10,30 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 NAMES = ("PULSE", "NOVA", "WHALE", "SECRETARY", "MEMORY")
 
 
-def _coverage(obs, *, published_on=None):
-    """Validate the complete feed before an optional, answer-only publication day filter."""
+def news_asset(text):
+    """Read-only, compact Korean news requests. Never guess a ticker from a substring."""
+    if not re.search(r"뉴스|기사|rss", text):
+        return None
+    # Allow only one named asset and a known question vocabulary. Unknown
+    # tickers (including Korean names) must not produce the BTC summary.
+    aliases = {"비트코인": "BTC", "bitcoin": "BTC", "이더리움": "ETH", "ethereum": "ETH",
+               "ether": "ETH", "솔라나": "SOL", "solana": "SOL"}
+    from agents.news_taxonomy_v128 import ASSETS
+    aliases.update({symbol.lower(): symbol for symbol in ASSETS})
+    terms = re.findall("|".join(aliases), text)
+    rest = re.sub("|".join(aliases), "", text)
+    rest = re.sub(r"pulse|오늘|어제|뉴스|기사|rss|제목|언급|관련|보도|출처|표본|집계|중복(?:제외)?|묶음|"
+                  r"보안|규제|etf|가장|중요한|중요|근거|총|몇|얼마나|건수|건|개|수|있어|있나요|"
+                  r"주요|브리핑|요약|정리|있었어|있었나요|어때|알려|보여줄래|보여|말해|물어봐|"
+                  r"해줘|해주세요|해|주세요|줘|뭐야|이야|인가요|인지|야|지|였어|"
+                  r"에게|에서|은|는|이|가|의|을|를|만|[?!？。.,·:]", "", rest)
+    if rest or len(terms) > 1:
+        return "UNSUPPORTED"
+    return aliases[terms[0]] if terms else None
+
+
+def _coverage(obs, *, published_on=None, asset=None):
+    """Validate the complete feed before answer-only publication day and asset filters."""
     feed = obs["inputs"].get("news")
     if obs["status"] != "CURRENT" or not isinstance(feed, list):
         return None
@@ -46,6 +68,8 @@ def _coverage(obs, *, published_on=None):
             # Group only within the requested date. A repost on the other
             # side of midnight must not absorb one of this day's mentions.
             if published_on is not None and published.astimezone(published_on.tzinfo).date() != published_on.date():
+                continue
+            if asset is not None and asset not in labels["explicit_title_asset_mentions"]:
                 continue
             articles[uid] = dict(article_id=uid, title=title, source=item["source"],
                                  categories=labels["categories"], assets=labels["explicit_title_asset_mentions"],

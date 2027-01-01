@@ -341,6 +341,81 @@ def specialist(data, name="FLOW"):
     return next(o for o in data["opinions"] if o["agent"] == name)
 
 
+class BasisChange(TestCase):
+    question = "직전 관측 대비 괴리율 변화"
+
+    def quotes(self, before="100", after="99.9", n=69):
+        events = []
+        a, b = regular(n-1, previous=True), regular(n)
+        a["sources"]["perp"]["index_price"] = before
+        b["sources"]["perp"]["index_price"] = after
+        _append(events, a, "research", "review")
+        _append(events, b, "revise", "review")
+        return events
+
+    def test_two_index_denominators_signed_basis_and_actual_observation_interval(self):
+        events = self.quotes()
+        original = btc.canonical(events)
+        data = events[2]["data"]
+        with patch.object(sources, "_fetch", side_effect=AssertionError):
+            for q in (self.question, "Bybit BTCUSDT 무기한 직전 관측 대비 표시가격과 지수가격의 괴리율 증감은?",
+                      "FLOW에게 직전 관측 대비 BTC 괴리율 변화 알려줘"):
+                self.assertEqual(route(q), dict(view="BRIEF", agent="FLOW", task="ASK"))
+                result = answer(data, "FLOW", q, review=events[3]["data"]["review"])
+                self.assertEqual(result["reference"], specialist(data)["opinion_id"])
+                for fragment in ("직전 분석 #1", "12:55:07.000 KST · 표시가격 99.9 USDT · 지수가격 100 USDT · -10 bp",
+                                 "13:00:01.500 KST · 표시가격 99.9 USDT · 지수가격 99.9 USDT · +0 bp",
+                                 "실제 관측 간격 294.500초", "괴리율 증감 +10 bp"):
+                    self.assertIn(fragment, result["answer"])
+                self.assertNotIn("%", result["answer"])
+                self.assertNotIn("0.003 BTC", result["answer"])
+        self.assertEqual(original, btc.canonical(events))
+
+    def test_signed_changes_and_settlement_boundary(self):
+        for before, after, delta in (("100", "100", "+0"), ("100", "90", "+1110"), ("90", "100", "-1110")):
+            data = self.quotes(before, after)[2]["data"]
+            self.assertIn(f"괴리율 증감 {delta} bp", answer(data, "FLOW", self.question)["answer"])
+        # The two instantaneous prices still exist on either side of the
+        # scheduled funding boundary. This does not join two funding periods.
+        data = self.quotes(n=117)[2]["data"]
+        body = answer(data, "FLOW", self.question)["answer"]
+        self.assertIn("괴리율 증감 +10 bp", body)
+        self.assertIn("예정 정산 시각이 지났습니다", body)
+        self.assertIn("정산 예정 시각이 달라", answer(data, "FLOW", "직전 관측 대비 펀딩비율 변화")["answer"])
+
+    def test_unpaired_mixed_or_wrong_scope_has_no_numbers(self):
+        events = self.quotes()
+        missing = answer(events[0]["data"], "FLOW", self.question)["answer"]
+        self.assertIn("연속된 두 마감", missing)
+        self.assertNotIn(" bp", missing)
+        data = events[2]["data"]
+        for q in ("ETH 괴리율 변화", "OKX BTC 괴리율 변화", "BTC 현물 괴리율 변화",
+                  "어제 괴리율 변화", "5분 전 괴리율 변화", "1시간 괴리율 차이", "괴리율 변화율",
+                  "괴리율과 OI 증감", "호가와 괴리율 변화", "펀딩비율과 괴리율 변화"):
+            body = answer(data, "FLOW", q)["answer"]
+            self.assertNotIn("bp", body, q)
+            self.assertNotIn("%", body, q)
+            self.assertNotIn("0.003 BTC", body, q)
+
+    def test_preserve_legacy_consult_and_new_reference_after_reload(self):
+        events = self.quotes()
+        data = events[2]["data"]
+        request = dict(action="consult", source="BYBIT", close_ms=data["close_ms"], agent="FLOW",
+                       question=self.question)
+        reference = specialist(data)["opinion_id"]
+        prior = "FLOW 규칙 기반 답변 · 표시가격과 지수가격의 두 시점 간 증감은 확인할 수 없습니다. 의견 ID " + reference
+        legacy = dict(agent="FLOW", source="BYBIT", close_ms=data["close_ms"], asof=data["asof"], initial_seq=3,
+                      question=self.question, answer=prior, reference=reference)
+        stamp = events[-1]["created_ms"]
+        events.append(dict(kind="CONSULT", seq=5, created_ms=stamp+1, data=legacy))
+        newer = session.research(request, None, events)
+        events.append(dict(kind="CONSULT", seq=6, created_ms=stamp+2, data=newer))
+        first, second = session.summary(json.loads(btc.canonical(events)))["questions"]
+        self.assertEqual(first["answer"], prior)
+        self.assertEqual(first["reference"], second["reference"])
+        self.assertIn("괴리율 증감 +10 bp", second["answer"])
+
+
 class FundingChange(TestCase):
     question = "직전 관측 대비 펀딩비율 변화"
 
@@ -407,8 +482,9 @@ class FundingChange(TestCase):
                 flow = specialist(data)
                 flow["summary"] = "altered"
                 flow["opinion_id"] = btc.identity({k:v for k,v in flow.items() if k != "opinion_id"})
-            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH", msg=altered):
-                answer(data, "FLOW", self.question)
+            for question in (self.question, BasisChange.question):
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH", msg=altered):
+                    answer(data, "FLOW", question)
 
 
 class AdjacentQuotes(TestCase):

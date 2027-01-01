@@ -212,3 +212,34 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
   }
   console.log('KST final fill: same March settlement across PENDING, READY and SCORED in April OK')
 }
+
+// Offline V1 has no sealed COMMANDER hit flag. Count the actual BUY owner's
+// exit using only the checked score window, including a second same-bar ballot.
+{
+  const {savedCrossOutcome: classify,crossSummary,crossFilters,crossOutcome} =
+    await import('../web/analysis/library.js')
+  const [exit,skipped]=doc.items
+  assert.equal(crossOutcome(exit),null)
+  assert.equal(classify(exit),'hit_price_loss')
+  assert.equal(classify(skipped),null)
+  assert.equal(crossSummary(doc.items,classify).duplicates,1)
+  assert.equal(crossSummary(doc.items,classify).hit_loss,1)
+  assert.equal(crossFilters.hit_loss(classify(exit)),true)
+  assert.equal(crossFilters.miss_profit(classify(exit)),false)
+  const flat={...closed,duplicate:null,signal:{...signal,change_pct:0,close:100}}
+  const same=await read(new Blob([await encode([flat],asof,9)]))
+  assert.equal(classify(same.items[0]),'miss_price_loss')
+  const early={...closed,duplicate:null,signal:{...ungraded.signal}}
+  for (const [when,status] of [[t+5*step,'PENDING'],[asof,'READY'],[asof,'UNPINNED']]) {
+    const record={...early,signal:{...early.signal,status}}
+    const loaded=await read(new Blob([await encode([record],when,9)]))
+    const code=classify(loaded.items[0])
+    assert.equal(code,status==='UNPINNED'?'excluded':'waiting')
+    assert.equal(crossFilters.waiting(code),status!=='UNPINNED')
+    assert.equal(crossSummary(loaded.items,classify).compared,0)
+  }
+  for (const signal of [{...exit.signal,open:null},{...exit.signal,close:99},{...exit.signal,change_pct:0}])
+    assert.equal(classify({...exit,signal}),'excluded')
+  assert.equal(classify({...exit,state:'EXITING'}),null)
+  console.log('Paper V1 rechecked six-bar comparisons, matching prices, waiting and duplicate ownership OK')
+}

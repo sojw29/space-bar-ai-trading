@@ -83,6 +83,9 @@ def paper_reader(browser, mobile, base, files, capture):
     page.on("pageerror",lambda exc: errors.append(str(exc)))
     q = page.locator
     picker, status, cards = q("#paper-file"), q("#paper-status"), q("#paper-items > li")
+    state, number = q("#paper-filter"), q("#paper-number")
+    comparison = q("#paper-summary [data-cross-summary]")
+    scored = "miss_profit" if mobile else "hit_loss"
 
     def load(raw):
         picker.set_input_files(dict(name="paper.json", mimeType="application/json", buffer=raw))
@@ -93,6 +96,22 @@ def paper_reader(browser, mobile, base, files, capture):
         expect(q("#paper-result")).to_be_hidden()
         expect(picker).to_have_value("")
 
+    def check_cross(row):
+        waiting = row["signal"]["status"]=="PENDING"
+        assert waiting or row["signal"]["status"]=="SCORED"
+        code = "waiting" if waiting else "miss_profit" if mobile else "hit_cost_loss"
+        card = q(f'#paper-items > li[data-seq="{row["seq"]}"]')
+        expect(card).to_have_attribute("data-cross",code)
+        expect(card).to_contain_text("정산 후 방향 평가 대기" if waiting else
+                                     "6봉 방향 오판 · 순이익" if mobile else "6봉 방향 적중 · 순손실")
+        expect(comparison).to_be_visible()
+        expect(comparison).to_contain_text("저장 가격으로 재계산")
+        loss, profit = int(not waiting and not mobile), int(not waiting and mobile)
+        for text in (f"적중 후 순손실 {loss}건", f"비용 손실 {loss}건",
+                     f"오판 후 순이익 {profit}건", f"정산 후 방향 평가 대기 {int(waiting)}건"):
+            expect(comparison).to_contain_text(text)
+        assert comparison.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+
     try:
         response = page.goto(entry)
         assert response.ok and "connect-src 'none'" in response.headers["content-security-policy"]
@@ -101,17 +120,22 @@ def paper_reader(browser, mobile, base, files, capture):
             page.context.set_offline(True)
         assert len(files)==9
         blocks = []
+        compared = []
         for raw in files:
             load(raw)
             rows = json.loads(raw)["document"]["items"]
             expect(cards).to_have_count(len(rows))
+            expect(state).to_have_value("all")
+            expect(number).to_have_value("")
             totals=q("#paper-summary")
             check_periods(totals,rows[-1]["seq"],rows[-1]["settlement"])
             if any(row["settlement"] for row in rows):
                 expect(totals).to_contain_text("청산 1건 · 순손익")
                 expect(totals).to_contain_text("청산 거래 총비용")
+                check_cross(rows[-1])
             else:
                 expect(totals).not_to_contain_text("순손익")
+                expect(comparison).to_have_count(0)
             for i,row in enumerate(rows):
                 card = cards.nth(i)
                 expect(card).to_have_attribute("data-seq",str(row["seq"]))
@@ -134,6 +158,7 @@ def paper_reader(browser, mobile, base, files, capture):
                     expect(direction).to_contain_text("마감 대기")
                 if row["settlement"] is None:
                     expect(card).not_to_contain_text("순손익")
+                    assert card.get_attribute("data-cross") is None
                 else:
                     settled = card.locator(".paper-settlement")
                     for text in (f'정산 #{row["settlement"]["sync_seq"]}',"순손익","비용 전 손익","수수료","스프레드","슬리피지"):
@@ -142,13 +167,27 @@ def paper_reader(browser, mobile, base, files, capture):
                     assert abs(float(net.removesuffix(" USDT").replace(",",""))-row["settlement"]["net"])<1e-7
             expect(status).to_contain_text("파일을 열었습니다")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            if rows[-1]["settlement"]:
+                match = "waiting" if rows[-1]["signal"]["status"]=="PENDING" else scored
+                compared.append(match)
+                for value in ("hit_loss","miss_profit","waiting"):
+                    state.select_option(value)
+                    expect(cards).to_have_count(int(value==match))
+                    if value==match:
+                        check_cross(rows[-1])
+                        expect(totals).to_contain_text("청산 1건 · 순손익")
+                    else:
+                        expect(comparison).to_have_count(0)
+                        expect(totals).not_to_contain_text("순손익")
 
         assert blocks==[("USED",3),("SHIELD_VETO",1)]
-        q("#paper-filter").select_option("NO_ORDER")
+        assert compared==["waiting",scored]
+        state.select_option("NO_ORDER")
         expect(cards).to_have_count(1)
         expect(totals).not_to_contain_text("순손익")
+        expect(comparison).to_have_count(0)
         check_periods(totals)
-        q("#paper-filter").select_option("CLOSED")
+        state.select_option("CLOSED")
         check_periods(totals,rows[-1]["seq"],rows[-1]["settlement"])
         if capture:
             totals.locator(".paper-periods").evaluate("n=>n.scrollIntoView({block:'start'})")
@@ -172,6 +211,21 @@ def paper_reader(browser, mobile, base, files, capture):
         cleared()
         load(files[-1])
         expect(cards).to_have_count(2)
+        check_cross(rows[-1])
+        # A later orderless submission and a different file cannot inherit the trade.
+        state.select_option(scored)
+        number.fill(str(rows[0]["seq"]))
+        expect(cards).to_have_count(0)
+        expect(comparison).to_have_count(0)
+        number.fill(str(rows[-1]["seq"]))
+        check_cross(rows[-1])
+        load(files[0])
+        expect(status).to_contain_text("파일을 열었습니다")
+        expect(state).to_have_value("all")
+        expect(number).to_have_value("")
+        expect(cards).to_have_attribute("data-state","NO_ORDER")
+        expect(comparison).to_have_count(0)
+        expect(totals).not_to_contain_text("순손익")
         q("#paper-clear").tap()
         expect(status).to_contain_text("화면에서 자료를 지웠습니다")
         cleared()
@@ -195,6 +249,12 @@ def exercise(browser, mobile, folder, capture=None):
         for row in raw["result"]["list"]:
             if int(row[0]) == END + INTERVAL_MS:
                 row[5] = 25.
+            # Two deterministic paths with opposite mismatches. Change only
+            # synthetic OHLC, never the ledger, ballot or calculated grade.
+            if not mobile and int(row[0]) == END + 4*INTERVAL_MS:
+                row[1:5] = [100.24, 100.27, 100.23, 100.25]  # Fees erase the gain.
+            if mobile and int(row[0]) == END + 6*INTERVAL_MS:
+                row[1:5] = [99.99, 100.02, 99.98, 100.]  # Reversal after the sale.
         clock[0] = NOW + timedelta(minutes=5*step)
         if step:
             with patch("test_paper_room_observation_log.market", return_value=raw):
@@ -253,6 +313,27 @@ def exercise(browser, mobile, folder, capture=None):
                     return body
 
                 outcome_cards = q("#outcome-items > details")
+                cross_summary = q("#outcome-summary [data-cross-summary] > small")
+
+                def compare_lines(scored, waiting):
+                    hit_loss, miss_profit = int(scored and not mobile), int(scored and mobile)
+                    return [f"6봉 방향과 청산 손익 비교 {int(scored)}건 · 중복 구간 0건 포함",
+                            f"적중 후 순손실 {hit_loss}건 · 가격 하락 0건 · 비용 손실 {hit_loss}건",
+                            f"오판 후 순이익 {miss_profit}건 · 정산 후 방향 평가 대기 {int(waiting)}건 · 비교 제외 0건",
+                            "6봉 평가 기간과 보유 기간은 다를 수 있습니다. 중복 제출은 적중률에서 제외하고 실제 모의 청산은 제출별로 비교합니다."]
+
+                def outcome_filter(owner, value, state):
+                    with page.expect_response(lambda r:r.url.endswith("/api/sandbox") and
+                                              r.request.post_data_json["action"]=="check_session") as session_check:
+                        q("#outcome-filter").select_option(value)
+                    assert session_check.value.request.post_data_json==dict(action="check_session",account=owner)
+                    assert session_check.value.ok and session_check.value.json()["signed_in"] is True
+                    expect(outcome_cards).to_have_count(int(state is not None))
+                    expect(q("#outcome-periods .paper-periods")).to_have_count(int(state=="CLOSED"))
+                    if state:
+                        expect(outcome_cards).to_have_attribute("data-state",state)
+                    else:
+                        expect(q("#outcome-count")).to_contain_text("해당하는 제출이 없습니다")
 
                 def save_library(current):
                     with page.expect_download() as download:
@@ -328,6 +409,9 @@ def exercise(browser, mobile, folder, capture=None):
                     labels = {"NO_ORDER":"주문 없음","PENDING":"체결 대기","UNFILLED":"미체결 종료",
                               "HELD":"보유 중","EXITING":"청산 진행","CLOSED":"청산 완료"}
                     expect(outcome_cards).to_have_count(len(ids))
+                    scored = bool(settlement and settlement["grade"]=="SCORED")
+                    waiting = bool(settlement and not scored)
+                    expect(cross_summary).to_have_text(compare_lines(scored, waiting))
                     check_periods(q("#outcome-periods"),seq,settlement)
                     if latest:
                         screenshot("outcome-periods",q("#outcome-periods"))
@@ -347,6 +431,21 @@ def exercise(browser, mobile, folder, capture=None):
                             assert "screening" not in row
                         signal=submissions[i]
                         ballots=card.locator(".line[data-agent]")
+                        if row["state"]!="CLOSED":
+                            assert card.get_attribute("data-cross") is None
+                            expect(card).not_to_contain_text("6봉 방향")
+                            expect(card).not_to_contain_text("정산 후 방향 평가 대기")
+                        elif waiting:
+                            expect(card).to_have_attribute("data-cross","waiting")
+                            expect(card).to_contain_text("정산 후 방향 평가 대기")
+                            expect(card).not_to_contain_text("6봉 방향 적중")
+                            expect(card).not_to_contain_text("6봉 방향 오판")
+                        else:
+                            assert signal["status"]=="SCORED" and signal["decision"]=="LONG"
+                            assert signal["change_pct"]<0 if mobile else signal["change_pct"]>0
+                            assert settlement["gross"]>0 and (settlement["net"]>0 if mobile else settlement["net"]<0)
+                            expect(card).to_have_attribute("data-cross","miss_profit" if mobile else "hit_cost_loss")
+                            expect(card).to_contain_text("6봉 방향 오판 · 순이익" if mobile else "6봉 방향 적중 · 순손실")
                         if signal["status"]!="SCORED":
                             expect(ballots).to_have_count(0)
                             continue
@@ -375,7 +474,13 @@ def exercise(browser, mobile, folder, capture=None):
                         screenshot("outcome-comparison",q("#outcome-status"))
                     else:
                         screenshot("outcome-"+state.lower(),outcome_cards.last)
+                        if waiting:
+                            for value in ("hit_loss","miss_profit","waiting"):
+                                outcome_filter(current["owner"],value,"CLOSED" if value=="waiting" else None)
+                            expect(outcome_cards).to_have_attribute("data-cross","waiting")
                         save_library(current)
+                        if waiting:
+                            expect(q("#outcome-filter")).to_have_value("waiting")
                     return current
 
                 def check_same_close(latest, reason, seq):
@@ -439,20 +544,22 @@ def exercise(browser, mobile, folder, capture=None):
                     current = check_outcome("CLOSED",closed,sale,buy,settlement=settlement,latest=latest)
                     version, owner = current["version"], current["owner"]
                     fields = dict(owner=owner,expected=version)
-                    for value,state in (("closed","CLOSED"),("active",None),("no_order","NO_ORDER")):
-                        with page.expect_response(lambda r:r.url.endswith("/api/sandbox") and
-                                                  r.request.post_data_json["action"]=="check_session") as session_check:
-                            q("#outcome-filter").select_option(value)
-                        assert session_check.value.request.post_data_json==dict(action="check_session",account=owner)
-                        assert session_check.value.ok and session_check.value.json()["signed_in"] is True
-                        expect(outcome_cards).to_have_count(int(state is not None))
-                        expect(q("#outcome-periods .paper-periods")).to_have_count(int(state=="CLOSED"))
-                        if state:
-                            expect(outcome_cards).to_have_attribute("data-state",state)
+                    for value,state in (("closed","CLOSED"),("active",None),("waiting",None),
+                                        ("hit_loss",None if mobile else "CLOSED"),
+                                        ("miss_profit","CLOSED" if mobile else None),("no_order","NO_ORDER")):
+                        outcome_filter(owner,value,state)
+                        if state=="CLOSED":
+                            expect(outcome_cards).to_have_attribute("data-seq",str(settlement["submission"]))
+                            expect(outcome_cards).to_have_attribute("data-cross","miss_profit" if mobile else "hit_cost_loss")
+                        expect(cross_summary).to_have_text(compare_lines(True,False))
                     with page.expect_download() as download:
                         assert review("export",kind="outcome")==current
                     assert download.value.suggested_filename==f"space-bar-outcomes-v{version}.txt"
                     raw = download.value.path().read_text(encoding="utf-8")
+                    for line in compare_lines(True,False):
+                        assert raw.count(line)==1
+                    cross = "6봉 방향 오판 · 순이익" if mobile else "6봉 방향 적중 · 순손실"
+                    assert raw.count(cross)==1 and cross in raw.partition(f'제출 #{settlement["submission"]} · COMMANDER')[-1]
                     assert "주별·월별 청산 손익" in raw and raw.count(f'청산 기록 #{settlement["sync_seq"]} · ')==2
                     seq = settlement["submission"]
                     for value in (f"제출 #{version}",f"제출 #{seq}","주문 없음","청산 완료",str(settlement["net"])+" USDT"):

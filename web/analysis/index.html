@@ -414,13 +414,16 @@
         <button id="outcome-refresh" type="button" hidden>개인 기록 새로고침</button>
         <div id="outcome-summary"></div>
         <div id="outcome-controls" hidden>
-          <label for="outcome-filter">모의 처리 상태</label>
+          <label for="outcome-filter">모의 처리 상태와 방향 평가</label>
           <select id="outcome-filter" aria-controls="outcome-items" disabled>
             <option value="all">전체 제출</option>
             <option value="no_order">주문 없음</option>
             <option value="unfilled">미체결 종료</option>
             <option value="active">체결 대기 · 보유 · 청산 진행</option>
             <option value="closed">청산 완료</option>
+            <option value="hit_loss">적중 후 순손실</option>
+            <option value="miss_profit">오판 후 순이익</option>
+            <option value="waiting">정산 후 방향 평가 대기</option>
           </select>
           <small id="outcome-count" role="status"></small>
         </div>
@@ -713,10 +716,13 @@
         <span id="pulse-prompts" data-prompt-for="PULSE" role="group" aria-label="회의 당시 한국 날짜별 뉴스 질문 작성" hidden>
           <input type="button" data-question="오늘 가장 중요한 뉴스가 뭐야?" value="오늘 뉴스" aria-label="회의 기준 오늘 뉴스 질문 작성">
           <input type="button" data-question="어제 뉴스는 몇 건이야?" value="어제 뉴스" aria-label="회의 기준 어제 뉴스 질문 작성">
+          <input type="button" data-question="오늘 ETH 뉴스 몇 건이야?" value="ETH 뉴스" aria-label="회의 기준 오늘 이더리움 뉴스 언급 건수 질문 작성">
+          <input type="button" data-question="오늘 SOL 뉴스 몇 건이야?" value="SOL 뉴스" aria-label="회의 기준 오늘 솔라나 뉴스 언급 건수 질문 작성">
         </span>
-        <span id="flow-prompts" data-prompt-for="FLOW" role="group" aria-label="호가 평균가와 펀딩비율 변화 질문 작성" hidden>
+        <span id="flow-prompts" data-prompt-for="FLOW" role="group" aria-label="호가 평균가와 펀딩비율 및 괴리율 변화 질문 작성" hidden>
           <input type="button" data-question="5단계 호가에서 1 BTC 매수·매도 평균가는?" value="1 BTC 호가 평균가" aria-label="5단계 호가에서 1 BTC 매수·매도 평균가 질문 작성">
           <input type="button" data-question="직전 관측 대비 펀딩비율 변화" value="펀딩비율 변화" aria-label="직전 관측 대비 펀딩비율 변화 질문 작성">
+          <input type="button" data-question="직전 관측 대비 괴리율 변화" value="괴리율 변화" aria-label="직전 관측 대비 표시가격과 지수가격의 괴리율 변화 질문 작성">
         </span>
         <span id="whale-prompts" data-prompt-for="WHALE" role="group" aria-label="체결 표본 질문 작성" hidden>
           <input type="button" data-question="5분봉 거래량 중 체결 표본 비중은?" value="5분봉 거래량 중 체결 표본 비중" aria-label="5분봉 거래량 중 체결 표본 비중 질문 작성">

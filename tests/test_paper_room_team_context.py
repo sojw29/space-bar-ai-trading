@@ -282,7 +282,57 @@ class ResearchNewsTests(unittest.TestCase):
         yesterday = answer(data, "PULSE", "어제 보안 기사")["answer"]
         self.assertIn("기사 1건 · 중복 후보를 묶은 1건", yesterday)
         self.assertIn("보안 1건", yesterday)
+        for ask, expected in (("오늘 주요 뉴스 알려줘", today), ("오늘 뉴스 요약", today),
+                              ("어제 뉴스 몇 건 있었어?", yesterday), ("어제 뉴스 정리해 주세요", yesterday)):
+            with self.subTest(ask=ask):
+                self.assertEqual(answer(data, "PULSE", ask)["answer"], expected)
         self.assertIn("하루만 지정", answer(data, "PULSE", "오늘과 어제 뉴스")["answer"])
+
+    def test_pulse_asset_counts_filter_verified_titles_before_deduplication(self):
+        midnight = timedelta(hours=21, seconds=10)
+        self.collect({"coindesk": [("Ethereum ETF PRIVATE_TEXT", midnight),
+                                   ("Ethereum ETF PRIVATE_TEXT", midnight+timedelta(seconds=1)),
+                                   "Bitcoin phishing", "SOL hack", "ETH and Solana", "Ether rally"],
+                      "cointelegraph": [("Ethereum ETF PRIVATE_TEXT", midnight)]})
+        data = self.day_data()
+        before = canonical(data)
+        pulse = next(r for r in data["opinions"] if r["agent"] == "PULSE")
+        self.assertEqual(pulse["metrics"]["btc_mentions"], 1)
+        self.assertNotIn("eth_mentions", pulse["metrics"])
+        for question, facts in (
+            ("PULSE 오늘 ETH 뉴스 몇 건이야?", ("기사 4건", "ETH 언급 3건", "보안 0건", "ETF 1건")),
+            ("오늘 ETH 뉴스 요약", ("기사 4건", "ETH 언급 3건")),
+            ("어제 이더리움 관련 기사", ("2024-12-31 어제", "기사 1건", "ETH 언급 1건")),
+            ("오늘 sol 뉴스", ("SOL 언급 1건", "SOL 단독 표기는 제외", "보안 0건", "ETF 0건")),
+            ("PULSE 어제 솔라나 기사 언급은 몇 건이야?", ("SOL 언급 0건", "어제 21:00:10부터")),
+            ("솔라나 RSS 언급", ("최근 24시간", "SOL 언급 1건")),
+        ):
+            with self.subTest(question=question):
+                message, = replies(data, "PULSE", "ASK", question)
+                self.assertEqual(message["reference"], pulse["opinion_id"])
+                for fact in facts:
+                    self.assertIn(fact, message["answer"])
+                self.assertNotRegex(message["answer"], "BTC 언급|PRIVATE_TEXT|Bitcoin phishing")
+        self.assertEqual(canonical(data), before)
+
+    def test_no_btc_substitution_for_unavailable_ambiguous_or_mixed_news(self):
+        self.collect({"coindesk": ["Bitcoin ETF"]}, NOW-timedelta(minutes=5))
+        message = answer(self.day_data(), "PULSE", "오늘 ETH 뉴스 몇 건?")["answer"]
+        self.assertIn("RSS 수신 지연", message)
+        self.assertNotIn("ETH 언급 0건", message)
+        self.collect({"coindesk": ["Bitcoin ETF", "ETH phishing"]})
+        data = self.day_data()
+        for question in ("오늘 XRP 뉴스", "오늘 리플 뉴스", "ETH와 SOL 뉴스 몇 건?", "비트코인 이더리움 기사",
+                         "오늘 WETH 기사", "오늘 ETHBTC 뉴스", "SOLUSDT 뉴스", "DOGE와 ETH 관련 뉴스",
+                         "오늘 ETH 제외 뉴스"):
+            with self.subTest(question=question):
+                message = answer(data, "PULSE", question)["answer"]
+                self.assertIn("한 종목씩", message)
+                self.assertNotRegex(message, r"\d+건|BTC 언급")
+        self.market["news"]["articles"][0]["assets"] = ["SOL"]
+        message = answer(self.day_data(), "PULSE", "오늘 SOL 뉴스")["answer"]
+        self.assertIn("집계를 보류", message)
+        self.assertNotRegex(message, r"\d+건|BTC 언급")
 
     def test_empty_date_is_distinct_from_an_unavailable_or_expired_receipt(self):
         self.collect({"coindesk": ["Bitcoin phishing"]}, NOW-timedelta(minutes=5))

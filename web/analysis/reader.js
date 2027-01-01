@@ -343,6 +343,8 @@
   const paperFile=$('paper-file'), paperStatus=$('paper-status')
   const paperFilter=$('paper-filter'), paperNumber=$('paper-number')
   for (const [state,label] of Object.entries(paperStates)) add(paperFilter,'option',label).value=state
+  for (const [value,label] of [['hit_loss','적중 후 순손실'],['miss_profit','오판 후 순이익'],['waiting','정산 후 방향 평가 대기']])
+    add(paperFilter,'option',label).value=value
   function resetPaper() {
     paperPage=0
     paperFilter.value='all'
@@ -421,6 +423,11 @@
     const signal=row.signal
     add(card,'p',signal.source+' · COMMANDER '+directions[signal.decision],'meta')
     when(card,'제출',signal.published_ms)
+    const cross=savedCrossOutcome(row)
+    if (cross) {
+      card.dataset.cross=cross
+      add(card,'p',crossLabel(cross),'meta')
+    }
     if (row.settlement) paperSettlement(card,row.settlement)
     else if (row.orders.length) {
       const box=add(card,'div',null,'paper-position')
@@ -449,7 +456,9 @@
       $('paper-count').setAttribute('data-error','')
       return
     }
-    const rows=paper.items.filter(r=>(state==='all' || state===r.state) && (!query || Number(query)===r.seq))
+    const byExit=Object.hasOwn(crossFilters,state)?crossFilters[state]:null
+    const rows=paper.items.filter(r=>(!query || Number(query)===r.seq) &&
+      (byExit?byExit(savedCrossOutcome(r)):state==='all' || state===r.state))
     const summary=$('paper-summary')
     when(summary,'보관 시각 · KST',paper.asof_ms)
     add(summary,'p','저장 당시 전체 제출 '+paper.items.length+'건 · 이 파일 한 개만 조회합니다.','meta')
@@ -459,6 +468,10 @@
       const net=sum('net'), cost=sum('fees')+sum('slippage')+sum('spread')
       entry(summary,'검색 결과 중 청산 '+closed.length+'건 · 순손익',usdt(net),net<0?'warn':net>0?'match':'')
       entry(summary,'청산 거래 총비용',usdt(cost))
+      const comparison=add(summary,'div')
+      comparison.dataset.crossSummary=''
+      add(comparison,'b','검색 결과 기준 · 6봉 방향은 저장 가격으로 재계산')
+      for (const line of crossLines(closed,savedCrossOutcome)) add(comparison,'p',line,'meta')
       renderPaperPeriods(summary,closed)
       add(summary,'p','여러 쪽에 걸친 검색 결과를 합산합니다. 보유 중인 수량과 미체결 주문은 제외합니다.','meta')
     }

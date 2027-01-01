@@ -138,11 +138,17 @@
 #team-ask [data-prompt-for] input{cursor:pointer;font-size:13px;font-weight:600;color:var(--signal);padding:6px 3px;border-color:#365576}
 #team-ask #chart-prompts:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr))}
 #chart-prompts input{min-height:44px;min-width:0}
-#team-ask :is(#whale-prompts,#pulse-prompts,#memory-prompts,#hunter-prompts){flex-wrap:wrap}
+#team-ask :is(#whale-prompts,#pulse-prompts,#memory-prompts,#hunter-prompts,#flow-prompts){flex-wrap:wrap}
 :is(#pulse-prompts,#memory-prompts,#hunter-prompts) input{flex:1 1 90px;min-height:44px;min-width:0}
 #memory-prompts input{flex-basis:max(82px,calc(25% - 6px))}
 @media(max-width:480px){#memory-prompts input{flex-basis:calc(50% - 4px)}}
-#team-ask :is(#whale-prompts,#flow-prompts) input{flex:1 1 202px;min-height:44px}
+#team-ask #whale-prompts input{flex:1 1 202px;min-height:44px}
+#team-ask #flow-prompts input{flex:1 1 108px;min-height:44px;min-width:0}
+#team-ask #flow-prompts input:first-child{flex-basis:135px}
+@media(max-width:480px){
+  #team-ask #flow-prompts input:first-child{flex-basis:100%}
+  #team-ask #pulse-prompts input{flex-basis:calc(50% - 4px)}
+}
 #team-count{display:inline-block;color:var(--signal)}
 #team-questions .desk-speech{border-left:2px solid #365576;padding-left:10px}
 #team-questions .desk-speech small{display:block;margin:5px 0}

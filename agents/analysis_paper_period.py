@@ -93,7 +93,7 @@ def _describe(rows):
     return details + "미체결·보유·부분 매도는 제외합니다."
 
 
-def _attribution(rows, outside):
+def _attribution(rows, outside=None):
     """A full exit belongs to exactly one authenticated LONG entry.
 
     Count the price result once per exit, even when the same candle has
@@ -102,12 +102,16 @@ def _attribution(rows, outside):
     scored = [r for r in rows if r["grade"] == "SCORED"]
     pending = sum(r["grade"] in ("PENDING", "READY") for r in rows)
     old = len(rows) - len(scored) - pending
-    text = f"제출 원본이 최근 기억 밖 {outside}건 · 평가 전 {pending}건 · 평가 기준 미확인 {old}건."
+    prefix = "청산 거래 중 " if outside is None else f"제출 원본이 최근 기억 밖 {outside}건 · "
+    text = prefix + f"평가 전 {pending}건 · 평가 기준 미확인 {old}건."
     if scored:
         hits = [r for r in scored if r["change_pct"] > 0]
-        losses = sum(r["net"] < 0 for r in hits)
+        losses = [r for r in hits if r["net"] < 0]
+        price = sum(r["gross"] < 0 and not flat_before_cost(r) for r in losses)
+        reversals = sum(r["change_pct"] <= 0 and r["net"] > 0 for r in scored)
         example = min(hits or scored, key=lambda r: (r["net"], r["sync_seq"]))
-        text += (f" 청산한 거래의 6봉 상승 적중 {len(hits)}/{len(scored)}건 · 적중 후 순손실 {losses}건."
+        text += (f" 청산한 거래의 6봉 상승 적중 {len(hits)}/{len(scored)}건 · 적중 후 순손실 {len(losses)}건."
+                 f" 이 중 가격 하락 {price}건 · 비용 손실 {len(losses)-price}건. 오판 후 순이익 {reversals}건."
                  f' 대조 사례 · 제출 #{example["submission"]} · 평가 #{example["audit_seq"]} '
                  f'({example["change_pct"]:+.7g}%) · 청산 기록 #{example["sync_seq"]} '
                  f'({example["net"]:+.9g} USDT). 가격 평가 구간과 보유 기간은 다를 수 있습니다.')
@@ -199,6 +203,7 @@ def _overview(events, cutoff):
         f'COMMANDER · 평가 완료 중 관망 {neutral}건 · 최신 방향 우선 · {accuracy}. '
         '전량 청산 손익은 가격 평가와 별도로 제출별 실제 모의 체결만 합산합니다. '
         + _describe(report["settlements"])
+        + (" " + _attribution(report["settlements"]) if report["settlements"] else "")
     )
 
 

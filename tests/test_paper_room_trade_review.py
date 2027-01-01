@@ -636,6 +636,37 @@ class SubmissionAnswerTests(TestCase):
         t.append("BRIEF", old)
         self.assertEqual(summary(t.events)["items"][-1]["replies"], old["replies"])
 
+    def test_closed_comparisons_use_owner_of_fill_and_separate_6_bar_forecast(self):
+        for move, reverse, price, costs, profits in (
+                (-.10, False, 1, 0, 0), (.10, False, 0, 1, 0), (1., True, 0, 0, 1)):
+            with self.subTest(move=move):
+                t = self.t = _Tape()
+                exit_price = t.bars[56]["close"] + move
+                t.bars[58].update(low=min(exit_price, t.bars[58]["low"]),
+                                  high=max(exit_price, t.bars[58]["high"]), close=exit_price)
+                if reverse:
+                    # Exactly flat at evaluation is a miss for a LONG.
+                    target = t.bars[56]["open"]
+                    t.bars[61].update(low=min(target, t.bars[61]["low"]), close=target)
+                t.submit()
+                t.buy()
+                t.submit()
+                t.exit()
+                t.audit()
+                t.at(65)
+                _append(t.events, t.market, "research")
+                row, = t.items()
+                self.assertEqual(row["net"] > 0, bool(profits))
+                if reverse:
+                    self.assertEqual(row["change_pct"], 0)
+                for question in (self.overview, "당시 개인 원장 기준 오늘 청산"):
+                    reply = self.ask(question)
+                    for text in (f"상승 적중 {int(not reverse)}/1건", f"적중 후 순손실 {price+costs}건",
+                                 f"이 중 가격 하락 {price}건 · 비용 손실 {costs}건", f"오판 후 순이익 {profits}건",
+                                 "대조 사례 · 제출 #2 · 평가 #8", "청산 기록 #7"):
+                        self.assertIn(text, reply)
+                    self.assertNotIn("…", reply)
+
     def test_period_loss_all_costs_and_direct_only(self):
         t = self.t
         price = t.bars[56]["close"]

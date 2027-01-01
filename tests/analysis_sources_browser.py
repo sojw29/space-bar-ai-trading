@@ -554,10 +554,16 @@ def exercise(browser, mobile, folder):
             # The live feed cannot fill in absent RSS for the saved PULSE statement.
             q("#team-agent").select_option("PULSE")
             today = q("#pulse-prompts input").first
-            yesterday = q("#pulse-prompts input").last
+            yesterday = q('#pulse-prompts input[value="어제 뉴스"]')
             expect(today).to_be_visible()
             for button in (today, yesterday):
                 assert button.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            for symbol in ("ETH", "SOL"):
+                prompt = q(f'#pulse-prompts input[value="{symbol} 뉴스"]')
+                assert prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+                prompt.tap()
+                expect(q("#team-question")).to_have_value(f"오늘 {symbol} 뉴스 몇 건이야?")
+                q("#team-question").fill("")
             yesterday.tap()
             expect(q("#team-question")).to_have_value("어제 뉴스는 몇 건이야?")
             expect(today).to_be_hidden()
@@ -576,6 +582,17 @@ def exercise(browser, mobile, folder):
             expect(q("#team-questions")).to_contain_text("날짜별 집계를 보류합니다")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("PULSE day prompts, missing RSS held, unchanged ballots and reload OK", flush=True)
+            q("#team-agent").select_option("PULSE")
+            q('#pulse-prompts input[value="ETH 뉴스"]').tap()
+            scoped = command("#team-ask button", "consult")
+            asset = scoped["team"]["questions"][-1]
+            assert asset["reference"] == roles["PULSE"]["opinion_id"]
+            assert "보류" in asset["answer"] and "0건" not in asset["answer"]
+            assert scoped["team"]["opinions"] == reported["team"]["opinions"] and scoped["paper"] == reported["paper"]
+            page.reload()
+            assert command(opener, "view")["team"]["questions"][-1] == asset
+            team.tap()
+            print("PULSE ETH and SOL prompts and missing-feed hold after reload OK", flush=True)
             # A successful but empty later page can reuse the same owner's
             # checked same-close sample. Other supplements remain missing.
             reused = command("#desk-research", "research")
@@ -711,7 +728,7 @@ def exercise(browser, mobile, folder):
             # Same owner's immediately preceding close has one saved quote.
             # A later same-close report had no ticker. It cannot replace it.
             fresh = perp(end)
-            fresh.update(oi_btc="20", oi_value_usdt="1998.00", funding_rate="0.000008",
+            fresh.update(oi_btc="20", oi_value_usdt="1998.00", funding_rate="0.000008", index_price="99.9",
                          provider_ms=end+6500, received_ms=end+6880)
             report["sources"] = {"perp": fresh}
             report["source_coverage"].update(perp="READY", trades="EMPTY")
@@ -777,6 +794,25 @@ def exercise(browser, mobile, folder):
                 }""")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("FLOW funding change from saved observations / reply after reload / paper unchanged OK", flush=True)
+            q("#team-agent").select_option("FLOW")
+            basis = q('#flow-prompts input[value="괴리율 변화"]')
+            expect(basis).to_be_visible()
+            assert basis.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            basis.tap()
+            expect(q("#team-question")).to_have_value("직전 관측 대비 괴리율 변화")
+            asked = command("#team-ask button", "consult")
+            last = asked["team"]["questions"][-1]
+            assert last["reference"] == row["opinion_id"] and asked["paper"] == restored["paper"]
+            assert asked["team"]["opinions"] == reviewed["team"]["opinions"]
+            for value in ("-10 bp", "+0 bp", "괴리율 증감 +10 bp", "305.000초"):
+                assert value in last["answer"]
+            page.reload()
+            assert command(opener, "view")["team"]["questions"][-1] == last
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("괴리율 증감 +10 bp")
+            expect(q("#team-questions .answer-citation").filter(has_text="+10 bp")).to_have_text("+10 bp")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("FLOW saved signed basis change, paper and original ballots unchanged OK", flush=True)
             with page.expect_download() as out:
                 q("#team-export").tap()
             doc = json.loads(out.value.path().read_bytes())

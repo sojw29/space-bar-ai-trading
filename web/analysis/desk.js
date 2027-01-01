@@ -3,7 +3,7 @@
 import {analysisErrors,answerPlan,citedAnswer,createResearchFloor,failureReason,ruleText,speechText,workState,workText} from './research-floor.js'
 import {libraryRoles as researchers, libraryRegimes as regimes, libraryDecisions as conclusions,
   paperStatuses,paperSides,tradeReasons,orderFields,historyFields,cancelReasons,
-  activeOrder,totalOf,near,validOrderHistory,encodePaperLibrary,
+  activeOrder,totalOf,near,validOrderHistory,encodePaperLibrary,priceLoss,
   purposes, validPurposes, validCommitteeRows, archiveState, checksum, encodeLibrary, encodeSubmissionLibrary, encodeMemoryReference, validLibrary, libraryGrade} from './library.js'
 import {createSchedule} from './schedule.js'
 import {createOutcomes,linkOutcomes} from './outcomes.js'
@@ -747,7 +747,6 @@ function validCutoff(doc,journal,round) {
 const tradeCost=r=>r.fees+r.spread+r.slippage
 // Gross is reconstructed from net plus costs. A flat round trip can leave a
 // sub-cent residual. Use the same USDT tolerance as settlement reconciliation.
-const priceLoss=r=>r.gross<0 && !(r.gross>=-1e-8 && r.net < -1e-8)
 const tradeCause=r=>priceLoss(r)?'가격 하락 손실':r.net<0?'비용 손실':r.net>0?'비용 차감 후 이익':'손익 없음'
 const signalGrades=['audit_seq','start_ms','end_ms','change_pct']
 const reportInstant=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
@@ -1454,13 +1453,13 @@ function answerText(parent,reply) {
     }
   }
   if (reply.agent==='MEMORY' && /당시 개인 원장 기준 · 전체 7인 제출 \d+건 · /.test(body)) {
-    groupAnswer(/ (?=출처 · |주문 없음 \d+건|미주문 내역 · |상승 미주문 심사 · |가격 평가 · |평가 구간 · |COMMANDER · |전량 청산 손익은 |개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
+    groupAnswer(/ (?=출처 · |주문 없음 \d+건|미주문 내역 · |상승 미주문 심사 · |가격 평가 · |평가 구간 · |COMMANDER · |전량 청산 손익은 |청산 거래 중 |청산한 거래의 |이 중 가격 하락 |대조 사례 · |개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
       /(?:7인 제출|평가|청산 기록) #\d+|\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:(?:주문 없음|매수 대기|미체결 종료|보유|매도 중|청산 완료) )?\d+(?:\/\d+)?건|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
   } else if (reply.agent==='MEMORY' && body.includes('당시 개인 원장 기준 · ') && body.includes('누적 실현 순손익 ')) {
     groupAnswer(/ (?=전량 청산 \d+건|최근 청산 · |미종결|누적 실현 순손익 |미실현 손익은 )/,
       /(?:7인 제출|청산 기록|매도|체결 기록) #\d+|\d{4}-\d\d-\d\d \d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
   } else if (reply.agent==='MEMORY' && body.includes('KST 전까지 청산 기준.')) {
-    groupAnswer(/ (?=개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분|제출 원본이 |청산한 거래의 |대조 사례 · )/,
+    groupAnswer(/ (?=개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분|제출 원본이 |청산한 거래의 |이 중 가격 하락 |대조 사례 · )/,
       /(?:7인 제출|제출|평가|청산 기록) #\d+|\d{4}-\d\d-\d\d(?: \d\d:\d\d KST)?|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
   } else if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
     groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|(?:잔여|보유량) [\d.])/,
@@ -1468,6 +1467,9 @@ function answerText(parent,reply) {
   } else if (reply.agent==='HUNTER' && (body.includes('변동성(RMS).') || body.includes('5봉 상대강도.')) && body.includes('증감 ')) {
     groupAnswer(/ (?=이전 \d{4}-|최근 \d{4}-|(?:BTC|ETH|SOL)USDT |각 종목의 최근 값|우위는 BTC 대비)/,
       /\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|(?:증감 )?[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?%p?/g)
+  } else if (reply.agent==='FLOW' && body.includes('괴리율 증감 ') && body.includes(' bp.')) {
+    groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |각 시점의 괴리율)/,
+      /직전 분석 #\d+|\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d\.\d{3} KST|[+-]?\d+(?:\.\d+)? (?:bp|USDT)|\d+\.\d{3}초/g)
   } else if (reply.agent==='FLOW' && body.includes('펀딩비율 증감 ') && body.includes('%p.')) {
     groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |정산 전 공개 비율)/,
       /\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d\.\d{3} KST|[+-]\d+(?:\.\d+)?%p?|\d+\.\d{3}초/g)

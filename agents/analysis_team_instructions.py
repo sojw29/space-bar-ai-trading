@@ -14,6 +14,7 @@ from agents.analysis_meeting_purposes import invitation
 from agents.analysis_paper_period import requested_period, scoped as period_scope
 from agents.analysis_team_answers import (CHANNELS, TASKS, correlation_question, paper_submission, personal_fill,
                                          meeting_query, seven_query, source_question, whale_share_question)
+from agents.analysis_team_context import news_asset
 from agents.analysis_team_roles import ROLES
 
 
@@ -125,6 +126,13 @@ def route(question, *, provider: TopicClassifier | None = None):
         return dict(view="LOCKED")
     other = ("이더리움" in text or "솔라나" in text
              or re.search(r"(?<![A-Z])(?:ETH|SOL)(?:USDT)?(?![A-Z])", q))
+    # Only a complete read-only headline query may bypass the peer-market
+    # restriction. Orders, meeting requests and mixed symbols cannot match.
+    asset = news_asset(text.casefold())
+    if asset in ("BTC", "ETH", "SOL"):
+        return _brief("PULSE", "ASK")
+    if other and asset == "UNSUPPORTED":
+        return dict(view="NO_MARKET")
     # A saved BTC research round may include peer observations. These are
     # never valid symbols for convening a committee or a simulated order.
     if volatility_assets(text.casefold()):

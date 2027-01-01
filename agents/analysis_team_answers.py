@@ -60,11 +60,17 @@ _FUNDING_MARKET = (r"(?:(?:bybit|바이비트)(?:의|에서)?)?"
                    r"(?:(?:btc(?:/?usdt)?|비트코인)(?:무기한)?(?:의)?)?")
 _PRIOR_QUOTE = r"(?:직전|이전)관측(?:값)?(?:대비|에비해|과비교한|과비교해)?"
 _RATE_NAME = r"(?:펀딩비율|펀딩률|펀딩율|펀딩금리|fundingrate)(?:의|이|은|는)?"
-_FUNDING_CHANGE = re.compile(
+_QUOTE_SCOPE = (
     r"(?:flow(?:에게|한테)?)?"
     rf"(?:{_FUNDING_MARKET}(?:{_PRIOR_QUOTE})?|{_PRIOR_QUOTE}{_FUNDING_MARKET})"
-    rf"{_RATE_NAME}(?:증감|변화|변동|차이)(?:폭)?(?:는|은|가|를|을)?"
+)
+_QUOTE_CHANGE = (
+    r"(?:증감|변화|변동|차이)(?:폭)?(?:는|은|가|를|을)?"
     r"(?:얼마(?:야|인가요)?|알려줘|알려주세요|보여줘)?[.?？!]*"
+)
+_FUNDING_CHANGE = re.compile(_QUOTE_SCOPE + _RATE_NAME + _QUOTE_CHANGE)
+_BASIS_CHANGE = re.compile(
+    _QUOTE_SCOPE + r"(?:괴리율|(?:표시가격|마크가격)(?:과|·|및)지수가격(?:의)?괴리율?)(?:의|이|은|는)?" + _QUOTE_CHANGE
 )
 _RATE_COMPARISON = re.compile(rf"(?:{_RATE_NAME}|펀딩비|funding)(?:차이|비교)")
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
@@ -721,18 +727,49 @@ def _flow_topics(request):
     return labels + (text.split("·") if text else [])
 
 
-def _funding_change(data, row, text):
+def _basis_change(previous, current):
+    """Measure a change in signed basis points, without rounding either quote first."""
+    from agents.analysis_perp import _kst
+
+    def quote(tick):
+        mark, index = Decimal(tick["mark_price"]), Decimal(tick["index_price"])
+        return mark, index, 10_000 * (mark-index) / index
+
+    def bp(value):
+        return f'{Decimal(format(value, ".10g")).normalize():+f} bp'
+
+    prior = previous["receipt"]
+    m0, i0, before = quote(prior)
+    m1, i1, after = quote(current)
+    # Each price has at most 14 significant digits. Subtract exact cross
+    # products first so similar ratios retain even a very small difference.
+    delta = 10_000 * (m1*i0 - m0*i1) / (i0*i1)
+    elapsed = current["provider_ms"] - prior["provider_ms"]
+    boundary = " 두 관측 사이에 예정 정산 시각이 지났습니다." if prior["next_funding_ms"] != current["next_funding_ms"] else ""
+    return ("Bybit BTCUSDT 무기한 · 표시가격과 지수가격의 괴리율. "
+            f"직전 분석 #{previous['previous_seq']} · {_kst(prior['provider_ms'])} · "
+            f"표시가격 {m0:f} USDT · 지수가격 {i0:f} USDT · {bp(before)}. "
+            f"이번 관측 · {_kst(current['provider_ms'])} · 표시가격 {m1:f} USDT · 지수가격 {i1:f} USDT · {bp(after)}. "
+            f"실제 관측 간격 {elapsed // 1000}.{elapsed % 1000:03d}초 · 괴리율 증감 {bp(delta)}.{boundary} "
+            "각 시점의 괴리율은 (표시가격 − 지수가격) ÷ 지수가격 × 10,000입니다. 두 관측 사이의 경로는 확인할 수 없습니다.")
+
+
+def _ticker_change(data, row, text, *, basis=False):
     """Read two validated quotes already paired by this round's OI analysis."""
     from agents.analysis_audit_score import _round
     from agents.analysis_peer_frame import reproduces_flow
     from agents.analysis_perp import _kst
     from agents.analysis_team import _ms
 
-    if not _FUNDING_CHANGE.fullmatch(text):
+    if basis and not _BASIS_CHANGE.fullmatch(text):
+        return ("요청한 조건의 괴리율 비교를 보류합니다. "
+                "‘직전 관측 대비 괴리율 변화’처럼 Bybit BTCUSDT 무기한의 한 항목만 질문하세요.")
+    if not basis and not _FUNDING_CHANGE.fullmatch(text):
         return ("같은 계약의 정산 전 펀딩비율 두 건만 비교합니다. "
                 "‘직전 관측 대비 펀딩비율 변화’처럼 한 항목만 질문하세요.")
     if row["status"] == "ERROR":
-        return "이 회차의 FLOW 분석 오류로 펀딩비율 비교를 보류합니다. 새 분석을 요청하세요."
+        label = "괴리율" if basis else "펀딩비율"
+        return f"이 회차의 FLOW 분석 오류로 {label} 비교를 보류합니다. 새 분석을 요청하세요."
     if ("oi_change" not in row["metrics"] or row["market_status"] != "CURRENT"
             or row["source"] != "BYBIT" or row["symbol"] != "BTCUSDT"):
         return ("이 회차에 비교할 Bybit BTCUSDT 무기한 관측분 두 건이 없습니다. "
@@ -750,6 +787,8 @@ def _funding_change(data, row, text):
         prior = previous["receipt"]
     except (LookupError, TypeError, ValueError, ArithmeticError, OSError, AttributeError):
         raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
+    if basis:
+        return _basis_change(previous, current)
     if prior["next_funding_ms"] != current["next_funding_ms"]:
         return "두 관측의 정산 예정 시각이 달라 비교를 보류합니다. 같은 정산 구간의 다음 관측 후 다시 분석하세요."
     before, after = (100 * Decimal(q["funding_rate"]) for q in (prior, current))
@@ -781,11 +820,17 @@ def _fed_question(text):
 
 def _news_day(data, row, text):
     """Bound a PULSE query to the selected round's KST day, never the viewer's clock."""
+    from agents.analysis_team_context import _coverage, news_asset
+
     dates = re.findall(r"오늘|어제", text)
-    if not dates or not re.search(r"뉴스|기사|rss", text):
+    asset = news_asset(text)
+    if not re.search(r"뉴스|기사|rss", text) or (not dates and not asset):
         return None
-    if len(dates) != 1 or re.search(r"그제|그저께|내일|지난|이번주|이번달|최근|일주일|\d+(?:시|분|일|월|년)|utc|뉴욕", text):
+    if len(dates) > 1 or re.search(r"그제|그저께|내일|지난|이번주|이번달|최근|일주일|\d+(?:시|분|일|월|년)|utc|뉴욕", text):
         return "회의 당시 한국 시각으로 오늘 또는 어제 중 하루만 지정해 주세요."
+    if asset == "UNSUPPORTED":
+        return ("요청한 종목이나 조건으로는 뉴스 집계를 확인할 수 없습니다. "
+                "BTC, ETH, SOL 중 한 종목씩 ‘오늘 ETH 뉴스 몇 건이야?’처럼 질문하세요.")
     limit = "제목 집계만으로 중요도 순위, 사건의 진위나 가격 영향을 판단할 수 없습니다."
     frame = data.get("frame")
     if not frame or row["market_status"] != "CURRENT" or row["source"] != "BYBIT":
@@ -793,7 +838,6 @@ def _news_day(data, row, text):
 
     from agents.analysis_peer_frame import calculate
     from agents.analysis_research_news import valid
-    from agents.analysis_team_context import _coverage
 
     # Recheck both the frozen input IDs and this analyst's actual statement.
     # Never infer a fresh poll from a cached article list or a legacy summary.
@@ -804,9 +848,13 @@ def _news_day(data, row, text):
     if not valid(obs):
         return "이 회차에 검증된 RSS 수신 기록이 없어 날짜별 집계를 보류합니다. " + limit
     now = datetime.fromtimestamp(obs["asof_ms"] / 1000, timezone(timedelta(hours=9)))
-    day = now - timedelta(days=1) if dates[0] == "어제" else now
-    parts = [f"회의 기준 한국 시각 · {day:%Y-%m-%d} {dates[0]}."]
-    if dates[0] == "어제":
+    day = now - timedelta(days=1) if dates == ["어제"] else now if dates else None
+    parts = []
+    if day:
+        parts.append(f"회의 기준 한국 시각 · {day:%Y-%m-%d} {dates[0]}.")
+    if day is None:
+        parts.append(f"회의 기준 한국 시각 · {now:%Y-%m-%d %H:%M:%S}까지 최근 24시간 표본입니다.")
+    elif dates[0] == "어제":
         parts.append(f"최근 24시간 중 어제 {day:%H:%M:%S}부터 자정 전까지만 포함합니다.")
     else:
         parts.append(f"자정부터 회의 시각 {now:%H:%M:%S}까지의 표본입니다.")
@@ -815,12 +863,20 @@ def _news_day(data, row, text):
         # EMPTY, delayed and unavailable receipts have no usable headlines.
         # Their earlier per-source state is not a current collection result.
         return " ".join([*parts, *row["missing"], "날짜별 집계를 보류합니다.", limit])
-    news = _coverage(obs, published_on=day)
+    news = _coverage(obs, published_on=day, asset=asset)
+    if asset:
+        parts.append(f"{asset} 영문 제목 언급만 집계합니다.")
+        if asset == "SOL":
+            parts.append("Solana 표기만 인정하며 SOL 단독 표기는 제외합니다.")
     if news:
         n = news["counts"]
+        mentions = f'{asset} 언급 {news["groups"]}건' if asset else f'BTC 언급 {n["btc"]}건'
         parts.extend([f'게시일 표기 기준 기사 {news["total"]}건 · 중복 후보를 묶은 {news["groups"]}건.',
-                      f'BTC 언급 {n["btc"]}건 · 보안 {n["security"]}건 · 규제 {n["REGULATION"]}건 · ETF {n["ETF"]}건.',
-                      "분류는 겹칠 수 있습니다. 해당 날짜의 출처 · " + ", ".join(news["sources"]) + "."])
+                      f'{mentions} · 보안 {n["security"]}건 · 규제 {n["REGULATION"]}건 · ETF {n["ETF"]}건.',
+                      ("분류는 겹칠 수 있습니다. 해당 표본의 출처 · " if asset else
+                       "분류는 겹칠 수 있습니다. 해당 날짜의 출처 · ") + ", ".join(news["sources"]) + "."])
+    elif asset:
+        parts.append(f"수신 표본의 해당 기간에서 {asset} 언급 0건입니다.")
     else:
         parts.append("게시일 표기 기준 기사 0건입니다. 수신 표본에 해당 날짜의 기사가 없습니다.")
     labels = {"OK": "정상", "PARTIAL": "일부 수신", "EMPTY": "기사 없음",
@@ -1168,9 +1224,12 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                         answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name in ("WHALE", "FLOW"):
         if name == "FLOW":
-            if (_PERP_LABELS[0] in _flow_topics(request)
-                    and (_CHANGE.search(text) or _RATE_COMPARISON.search(text))):
-                message = _funding_change(data, row, text)
+            topics = _flow_topics(request)
+            if _PERP_LABELS[0] in topics and (_CHANGE.search(text) or _RATE_COMPARISON.search(text)):
+                message = _ticker_change(data, row, text)
+            elif _PERP_LABELS[2] in topics and "괴리" in text and (
+                    _CHANGE.search(text) or re.search(r"괴리율?(?:차이|비교)", text)):
+                message = _ticker_change(data, row, text, basis=True)
             else:
                 message = analysis_flow_depth.describe(data, row, question)
         else:

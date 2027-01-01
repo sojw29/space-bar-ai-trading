@@ -162,3 +162,78 @@ const corrupted=structuredClone(series)
 corrupted.items[1].close++
 assert.throws(()=>submissionPatterns(corrupted,'ORBIT'))
 console.log('7-person comparisons: exclusive cutoff, adjacent, shared, overlapping, flat, neutrality and repeated misses OK')
+
+// The forecast uses six full bars. A two-bar paper exit can lose money
+// despite an accurate direction, including on a duplicate submission.
+{
+  const {linkOutcomes}=await import('../web/analysis/outcomes.js')
+  const {crossOutcome,crossSummary}=await import('../web/analysis/library.js')
+  const {activeOrder,near,totalOf}=await import('../web/analysis/library.js')
+  const exact=(o,keys)=>Object.keys(o).length===keys.length && keys.every(k=>Object.hasOwn(o,k))
+  function forecast(seq,hit) {
+    const r=item(seq,t,seq+6,t+8*step+1,100,hit?101:99)
+    r.decision='LONG'
+    for (const i of [0,1,3,6]) Object.assign(r.rows[i],{direction:'LONG',hit})
+    return r
+  }
+  const owner=forecast(2,true), earlier=item(1,t,8,t+8*step+1,100,101)
+  const leg=(seq,side,n,price)=>({seq,side,submission:2,signal_ms:t,settled_seq:6,
+    status:'FILLED',grade:'SCORED',created_ms:t+(n-2)*step+11000,exit_reason:side==='SELL'?'USER_EXIT':null,
+    history:[{seq,side,quantity:1,status:'FILLED',reason:'MARKET',at_ms:t+n*step,price,fee:price*.00055}]})
+  const buy=leg(3,'BUY',2,100.04), sale=leg(5,'SELL',4,98.9604)
+  const fees=(100.04+98.9604)*.00055
+  const settlement={sync_seq:6,submission:2,signal_ms:t,grade:'SCORED',created_ms:t+4*step+1,
+    opened_ms:t+2*step,closed_ms:t+4*step,reason:'USER_EXIT',fees,gross:-1,net:-1-.0796-fees,
+    spread:.0199,slippage:.0597}
+  const closed={seq:2,state:'CLOSED',buy_seq:3,sell_seqs:[5],settlement_seq:6,bought:1,sold:1,held:0,fees}
+  const none={seq:1,state:'NO_ORDER',buy_seq:null,sell_seqs:[],settlement_seq:null,bought:0,sold:0,held:0,fees:0}
+  const rows=linkOutcomes({items:[closed,none],audit:{items:[owner,earlier]},orders:[sale,buy],
+    settlements:[settlement]},{exact,activeOrder,near,totalOf})
+  assert.ok(rows)
+  assert.equal(rows[0].duplicate,1)
+  assert.equal(crossOutcome(rows[0]),'hit_price_loss')
+  assert.equal(crossOutcome(rows[1]),null)
+  assert.equal(crossSummary(rows).compared,1)
+  assert.equal(crossSummary(rows).duplicates,1)
+  const mismatched=linkOutcomes({items:[closed,none],audit:{items:[owner,earlier]},orders:[sale,buy],
+    settlements:[{...settlement,submission:1}]},{exact,activeOrder,near,totalOf})
+  assert.equal(mismatched,null)
+
+  const exit=(seq,hit,gross,net)=>({seq,state:'CLOSED',duplicate:null,signal:forecast(seq,hit),
+    settlement:{...settlement,submission:seq,sync_seq:seq+4,gross,net}})
+  const cases=[rows[0],exit(3,true,.05,-.14),exit(4,true,1,.81),exit(5,true,.19,0),
+    exit(6,false,-1,-1.19),exit(7,false,.05,-.14),exit(8,false,1,.81),exit(9,false,.19,0)]
+  assert.deepEqual(cases.map(crossOutcome),['hit_price_loss','hit_cost_loss','hit_profit','hit_flat',
+    'miss_price_loss','miss_cost_loss','miss_profit','miss_flat'])
+  // Keep the same tiny negative-gross tolerance as the paper trade review.
+  assert.equal(crossOutcome(exit(3,true,-1e-8,-.19)),'hit_cost_loss')
+  assert.equal(crossOutcome(exit(3,true,-1.000001e-8,-.19)),'hit_price_loss')
+  assert.equal(crossOutcome(exit(3,true,-1e-9,-1e-8)),'hit_price_loss')
+  assert.equal(crossOutcome(exit(3,false,0,-.19)),'miss_cost_loss')
+  const ungraded=(seq,status)=>({seq,state:'CLOSED',signal:{...forecast(seq,true),status,rows:undefined},
+    settlement:{...settlement,submission:seq,sync_seq:seq+4,grade:status}})
+  const waiting=[ungraded(10,'READY'),ungraded(11,'PENDING')]
+  assert.deepEqual(waiting.map(crossOutcome),['waiting','waiting'])
+  const missing=exit(12,true,1,.81), abstained=exit(13,true,1,.81)
+  missing.signal.rows.pop()
+  abstained.signal.rows.at(-1).hit=null
+  const excluded=[missing,abstained,ungraded(14,'UNPINNED')]
+  assert.deepEqual(excluded.map(crossOutcome),['excluded','excluded','excluded'])
+  const ignored=['NO_ORDER','UNFILLED','PENDING','HELD','EXITING'].map(state=>({...rows[0],state}))
+  ignored.push(rows[1],{...rows[0],settlement:null},exit(15,true,NaN,-1),exit(16,true,1,Infinity))
+  for (const change of [{kind:'RESEARCH'},{source:'CSV'},{decision:'SHORT'},{seq:1}])
+    ignored.push({...rows[0],signal:{...owner,...change}})
+  for (const change of [{submission:1},{grade:'READY'}])
+    ignored.push({...rows[0],settlement:{...settlement,...change}})
+  assert.ok(ignored.every(r=>crossOutcome(r)===null))
+  const all=[...cases,...waiting,...excluded,...ignored]
+  const before=structuredClone(all)
+  const totals={hit_price_loss:1,hit_cost_loss:1,hit_profit:1,hit_flat:1,
+    miss_price_loss:1,miss_cost_loss:1,miss_profit:1,miss_flat:1,
+    waiting:2,excluded:3,compared:8,duplicates:1,hit_loss:2}
+  assert.deepEqual(crossSummary(all),totals)
+  assert.deepEqual(crossSummary([...all].reverse()),totals)
+  assert.deepEqual(crossSummary([]),Object.fromEntries(Object.keys(totals).map(k=>[k,0])))
+  assert.deepEqual(all,before)
+}
+console.log('Paper exits: six-bar direction, execution costs, duplicate ownership and excluded grades OK')

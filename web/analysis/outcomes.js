@@ -1,4 +1,5 @@
-import {validPaperCosts,validScreening,validScreeningLinks,screeningText,renderPaperPeriods,paperPeriodText} from './library.js'
+import {validPaperCosts,validScreening,validScreeningLinks,screeningText,renderPaperPeriods,paperPeriodText,
+  crossFilters,crossOutcome,crossLabel,crossLines} from './library.js'
 
 // Private BTC submission history. Only the seven-person final ballot can own a
 // personal order. Fifteen-person reviews may share a window but never a fill.
@@ -6,7 +7,8 @@ const stateLabels={NO_ORDER:'주문 없음',PENDING:'체결 대기',UNFILLED:'�
   HELD:'보유 중',EXITING:'청산 진행',CLOSED:'청산 완료'}
 const ballotStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
 const filters={all:()=>true,no_order:r=>r.state==='NO_ORDER',unfilled:r=>r.state==='UNFILLED',
-  active:r=>['PENDING','HELD','EXITING'].includes(r.state),closed:r=>r.state==='CLOSED'}
+  active:r=>['PENDING','HELD','EXITING'].includes(r.state),closed:r=>r.state==='CLOSED',
+  ...Object.fromEntries(Object.entries(crossFilters).map(([key,match])=>[key,r=>match(crossOutcome(r))]))}
 const pageSize=10
 const $=id=>document.getElementById('outcome-'+id)
 
@@ -139,6 +141,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       ['비용 전 손익',usdt(t.gross)],['총비용',usdt(tradeCost(t))],['수수료',usdt(t.fees)],
       ['스프레드',usdt(t.spread)],['슬리피지',usdt(t.slippage)],'청산 사유 · '+explainPaper(t.reason),
       ['첫 매수 체결',at(t.opened_ms)],['전량 매도 체결',at(t.closed_ms)]])
+    const cross=crossOutcome(r)
+    if (cross) parts[0].push(crossLabel(cross))
     parts.push(price)
     if (!r.orders.length) {
       const reason=e.source==='CSV'?'과거 CSV 자료로는 모의 매수를 요청할 수 없습니다.':
@@ -179,6 +183,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
   function render(index,selected=null) {
     const {filtered}=records
     $('periods').replaceChildren()
+    if (filter.value!=='all' && filtered.some(r=>r.settlement))
+      add($('periods'),'small','선택한 조건에 맞는 모든 쪽의 청산 내역을 합산합니다.')
     renderPaperPeriods($('periods'),filtered)
     const pages=Math.ceil(filtered.length/pageSize)
     page=Math.max(0,Math.min(index,pages-1))
@@ -188,6 +194,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     for (const [i,r] of filtered.slice(page*pageSize,(page+1)*pageSize).entries()) {
       const card=add(items,'details')
       Object.assign(card.dataset,{seq:r.seq,state:r.state})
+      const cross=crossOutcome(r)
+      if (cross) card.dataset.cross=cross
       card.open=selected===null?i===0:r.seq===selected
       const heading=add(card,'summary',title(r))
       add(heading,'small',r.signal.source+' · '+shortReport(r.signal.published_ms))
@@ -218,7 +226,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       '같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 이후 중복 제출도 각각의 결과를 표시합니다.',
       '전량 청산한 모의 거래만 손익을 표시합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
       '개인 보관용 평문입니다. 계정이나 원장을 복원할 수 없습니다.']
-    lines.push(...paperPeriodText(rows))
+    lines.push(...crossLines(rows),...paperPeriodText(rows))
     for (const r of rows) {
       lines.push('',title(r),r.signal.source+' · 제출 '+reportTime(r.signal.published_ms))
       for (const section of sections(r,reportTime,String))
@@ -240,6 +248,10 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     status.textContent=(selected>=0?title(rows[selected]):'7인 최종 제출 '+rows.length+'건')+saved
     add(summary,'b',counts)
     add(summary,'small','가격 평가 '+assessed.length+'건 중 중복 '+duplicates+'건')
+    add(summary,'b','전체 제출 기준 · Bybit BTCUSDT 모의 청산')
+    const comparison=add(summary,'div')
+    comparison.dataset.crossSummary=''
+    for (const line of crossLines(rows)) add(comparison,'small',line)
     add(summary,'small',shortReport(asof)+' 기준')
     add(summary,'small','같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 미체결 수량의 가상 손익은 계산하지 않습니다.')
     $('controls').hidden=$('hint').hidden=download.hidden=library.hidden=false
