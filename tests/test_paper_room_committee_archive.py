@@ -413,6 +413,8 @@ class CommitteeArchiveTests(unittest.TestCase):
         self.assertEqual(prior["archive"]["items"][0]["assessment"]["audit_seq"], 4)
 
     def test_recall_counts_but_never_exports_private_order_or_settlement(self):
+        from agents import analysis_audit, analysis_trade_review
+
         tape = _Tape()
         tape.buy()
         tape.exit()
@@ -420,10 +422,27 @@ class CommitteeArchiveTests(unittest.TestCase):
         _append(tape.events, report(candles(65)), "research", "review", "finish")
         _append(tape.events, report(candles(66)), "research")
         now = tape.events[-1]["created_ms"]
-        prior = recall(tape.events, now, 10)
+        with patch.object(analysis_audit, "_verified", wraps=analysis_audit._verified) as audit, \
+                patch.object(analysis_trade_review, "_replay", wraps=analysis_trade_review._replay) as ledger:
+            prior = recall(tape.events, now, 10)
+            audit.assert_called_once_with(tape.events[:9])
+            ledger.assert_called_once()
+            prefix, stamp = ledger.call_args.args
+            self.assertIs(prefix, audit.call_args.args[0])
+            self.assertEqual(stamp, prior["cutoff_ms"] - 1)
         self.assertEqual((prior["memory_count"], prior["included"], prior["assessed"]), (3, [8], []))
         for secret in ("PAPER", "quantity", "fees", "net", "submission", "entry_order", "outcome"):
             self.assertNotIn(secret, json.dumps(prior))
+        # A second request at the same cutoff must still check both sources.
+        for kind in ("AUDIT", "PAPER_BUY"):
+            broken = deepcopy(tape.events)
+            data = next(e["data"] for e in broken if e["kind"] == kind)
+            if kind == "AUDIT":
+                data["records"][0]["digest"] = "0"*64
+            else:
+                data["quantity"] += .25
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                recall(broken, now, 10)
         for path, key in (("outcome", "net"), ("entry_order", "fees")):
             broken = deepcopy(tape.events)
             data = broken[-1]["data"]

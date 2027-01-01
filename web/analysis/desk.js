@@ -450,6 +450,19 @@ function validPreview(preview,eligible,audit,bars) {
   })
 }
 const checkLimit=24
+// Only the server can confirm that the ordinary journal is full. Require
+// the same owner's emergency stop to still be the very last record.
+function stoppedAuditBook({version,risk,paper},stopVersion) {
+  const stop=risk?.history?.[0]
+  return stopVersion>0 && validRisk(risk,version) && risk.halted && risk.version===stopVersion &&
+    stop?.action==='risk_stop' && stop.halted && stop.version===stopVersion &&
+    stop.effective_ms===risk.effective_ms && sameAudit(stop.limits,risk.limits) &&
+    validPaper(paper,version) && paper.quantity===0 && paper.pending===null && !paper.proposal?.eligible
+}
+function finalAuditReady(journal,count) {
+  return !journal.audit_sealed && count>=1 && count<=checkLimit && journal.audit?.pending===count &&
+    stoppedAuditBook(journal,journal.version)
+}
 function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},turn) {
   if (!validReport(result,journal,'audit_check')) return false
   const doc=result.audit_check
@@ -479,9 +492,16 @@ function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},t
   if (due.length!==items.length || !items.every((item,i)=>accept(item,due[i]))) return false
   if (!blocked) return true
   if (!eligible.length) return false
-  if (offered && (!exact(doc.prefix,['count','token']) || !Number.isSafeInteger(doc.prefix.count) ||
-      doc.prefix.count<1 || doc.prefix.count>=eligible.length || typeof doc.prefix.token!=='string' ||
-      !/^[a-f0-9]{64}$/.test(doc.prefix.token))) return false
+  if (offered) {
+    const {prefix}=doc, final=prefix?.final===true
+    if (!exact(prefix,final?['count','token','final']:['count','token']) ||
+        !Number.isSafeInteger(prefix.count) || prefix.count<1 ||
+        typeof prefix.token!=='string' || !/^[a-f0-9]{64}$/.test(prefix.token)) return false
+    if (final) {
+      if (prefix.count!==eligible.length || eligible.length!==items.length || items.length!==audit.pending ||
+          !finalAuditReady(journal,prefix.count)) return false
+    } else if (prefix.count>=eligible.length) return false
+  }
   if (turn) {
     // The queued subjects are still pending in the original journal. Only
     // accept the exact requested slice, including gaps and conflicts.
@@ -1666,12 +1686,13 @@ export function createDesk({time,decision,refresh}) {
     return [labels[row().status],row().status==='INSUFFICIENT'?row().invalid_if:'']
   }
   function canWrite(status) {
-    return journal && !op && !pendingSeven() && ['분석 완료','판단 유보'].includes(status)
+    return journal && !journal.audit_sealed && !op && !pendingSeven() && ['분석 완료','판단 유보'].includes(status)
   }
   function teamAllowed(action) {
     if (tab!=='team' || !journal || op || access || health.lost || document.hidden) return false
     const saved=study()
     if (action==='export') return !!saved
+    if (journal.audit_sealed) return false
     if (storedActions.includes(action)) {
       if (!saved || saved.finished) return false
       if (action==='finish') return true
@@ -1698,7 +1719,7 @@ export function createDesk({time,decision,refresh}) {
     return result
   }
   function riskAllowed(action) {
-    if (tab!=='team' || !journal || access || document.hidden) return false
+    if (tab!=='team' || !journal || journal.audit_sealed || access || document.hidden) return false
     const risk=journal.risk
     if (action==='risk_stop') return !risk.halted && watchable()
     if (op) return false
@@ -1770,7 +1791,7 @@ export function createDesk({time,decision,refresh}) {
     $('risk-resume').hidden=!risk.halted
     $('risk-stop').disabled=!riskAllowed('risk_stop')
     $('risk-resume').disabled=!riskAllowed('risk_resume')
-    for (const key of Object.keys(riskCaps)) limits.namedItem(key).disabled=!!op
+    for (const key of Object.keys(riskCaps)) limits.namedItem(key).disabled=!!op || !!journal.audit_sealed
     // A market refresh must not overwrite a partially edited limit.
     if (shownPolicy!==risk.version) {
       shownPolicy=risk.version
@@ -1793,6 +1814,7 @@ export function createDesk({time,decision,refresh}) {
         add(li,'p',Object.keys(riskCaps).map(k=>riskLabels[k]+' '+percent(item.limits[k])+'%').join(' · '))
       }
     }
+    if (journal.audit_sealed) $('risk-note').textContent=sealedGuide
     $('risk-set').disabled=!riskAllowed('risk_set')
   }
 
@@ -1828,7 +1850,7 @@ export function createDesk({time,decision,refresh}) {
     return observerReady()?'':'현재 관측 원장과 최신 기록을 다시 확인하세요.'
   }
   function paperAllowed(action) {
-    if (tab!=='team' || !journal || op || access || document.hidden ||
+    if (tab!=='team' || !journal || journal.audit_sealed || op || access || document.hidden ||
         !validPaper(journal.paper,journal.version)) return false
     const book=journal.paper
     if (action==='paper_cancel') return book.pending?.side==='BUY' &&
@@ -2150,9 +2172,11 @@ export function createDesk({time,decision,refresh}) {
   let fullAudit=null, page=0, checkedPrices=null
   // Only remember a checked batch for this owner snapshot and price close.
   const fullBatches=new WeakMap()
+  const sealedGuide='마지막 평가 저장 완료 · SHIELD 긴급 정지 유지 · 개인 기록은 읽기 전용입니다.'
   const spaceGuide='개인 기록 한도 초과로 전체 묶음을 저장할 수 없습니다. 전체 감사 조회에서 ‘미평가 사유 확인’을 누르면 미저장 평가 첫 쪽에서 일부 저장 가능 여부를 확인할 수 있습니다. 기존 감사 JSON을 내보내도 저장 공간은 늘지 않습니다.'
   const noAuditSpace=()=>journal && fullBatches.has(journal) && fullBatches.get(journal)===data.market?.close_ms
   function checkNotice(text='',retry=false) {
+    const offered=checkedPrices?.prefix
     checkedPrices=null
     diagnosis.hidden=true
     diagnosis.replaceChildren()
@@ -2160,6 +2184,7 @@ export function createDesk({time,decision,refresh}) {
     delete checkStatus.dataset.blocked
     $('history-refresh').hidden=!retry
     for (const node of historyItems.querySelectorAll('[data-check],[data-check-info]')) node.remove()
+    if (offered && journal?.audit && tab==='team') updateAuditAction(journal.audit)
   }
   // Take all dates and kinds from the same
   // validated, unfiltered owner snapshot, including rows beyond the first page.
@@ -2186,7 +2211,8 @@ export function createDesk({time,decision,refresh}) {
     const count=windows.reduce((sum,w)=>sum+w.rows.length,0)
     const heading=direct?(noAuditSpace()?'직접 시세 만료 임박 ':'직접 평가 우선 '):'시세 공백 '
     add(panel,'summary',(queued?'현재 페이지 · ':'')+heading+groups.size+'구간 · '+count+'건')
-    add(panel,'small',direct && noAuditSpace()?'현재 차트에서 곧 빠질 수 있는 구간입니다. 개인 기록 한도로 전체 묶음을 저장할 수 없습니다.':direct?
+    add(panel,'small',direct && checkedPrices?.prefix?.final?'현재 차트에서 곧 빠질 수 있습니다. 미저장 평가에서 마지막 평가를 확인하세요.':
+      direct && noAuditSpace()?'현재 차트에서 곧 빠질 수 있는 구간입니다. 개인 기록 한도로 전체 묶음을 저장할 수 없습니다.':direct?
       '현재 차트는 최대 200봉입니다. 실제로는 더 일찍 빠질 수 있으니 위의 ‘성과 평가’로 지금 다시 검증하세요.':
       '발표 중인 1봉과 다음 6봉을 연속으로 확인하지 못했습니다. 아래는 필요한 전체 구간이며 누락된 봉의 수는 알 수 없습니다.')
     if (direct) add(panel,'small','발표 중인 1봉은 검증에만 쓰고 다음 6봉의 가격 변화를 평가합니다.')
@@ -2220,8 +2246,10 @@ export function createDesk({time,decision,refresh}) {
     add(panel,'summary','미저장 평가 '+preview.length+'건')
     add(panel,'small','발표 중인 봉을 제외한 다음 6개 확정봉의 가격 변화입니다. 적중률·감사 파일·모의 손익에는 반영하지 않습니다.')
     if (prefix) {
-      add(panel,'small','남은 공간에 아래 목록의 앞 '+prefix.count+'건을 순서대로 저장할 수 있습니다. 나머지는 미평가로 남습니다.')
-      const save=add(panel,'button','앞 '+prefix.count+'건 평가 저장')
+      add(panel,'small',prefix.final?
+        '남은 미평가 기록을 한 번에 모두 저장합니다. SHIELD 긴급 정지는 유지되며 모의 주문을 만들지 않습니다. 보호 주문과 정산을 위한 저장 공간은 별도입니다.':
+        '남은 공간에 아래 목록의 앞 '+prefix.count+'건을 순서대로 저장할 수 있습니다. 나머지는 미평가로 남습니다.')
+      const save=add(panel,'button',prefix.final?'마지막 평가 '+prefix.count+'건 저장':'앞 '+prefix.count+'건 평가 저장')
       save.id='preview-save'
       save.type='button'
       save.disabled=true
@@ -2264,7 +2292,8 @@ export function createDesk({time,decision,refresh}) {
       const box=add(panel,'details')
       box.dataset.previewSeq=e.seq
       const title=add(box,'summary','#'+e.seq+' · '+auditKinds[e.kind])
-      if (prefix) add(title,'small',offered.has(e.seq)?'앞 '+prefix.count+'건에 포함':'이번 저장에서 제외')
+      if (prefix) add(title,'small',prefix.final?'마지막 평가에 포함':
+        offered.has(e.seq)?'앞 '+prefix.count+'건에 포함':'이번 저장에서 제외')
       add(title,'small','30분 가격 변화 '+display(score.change_pct)+'%')
       add(box,'small','Bybit BTCUSDT · '+checkLabels[states.get(e.seq)].split(' · ')[1])
       add(box,'small',stamp(e.start_ms)+' ~ '+stamp(e.end_ms))
@@ -2295,7 +2324,8 @@ export function createDesk({time,decision,refresh}) {
     const offered=new Set(doc.prefix?doc.preview.slice(0,doc.prefix.count).map(e=>e.seq):[])
     const result={close:doc.close_ms,prefix:doc.prefix,offered,queuedPage:!!doc.page,
       bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
-    if (doc.prefix) lines.push('앞 '+doc.prefix.count+'건은 미저장 평가에서 묶어서 저장할 수 있습니다.')
+    if (doc.prefix) lines.push(doc.prefix.final?'남은 '+doc.prefix.count+'건 전부를 마지막 평가로 저장할 수 있습니다.':
+      '앞 '+doc.prefix.count+'건은 미저장 평가에서 묶어서 저장할 수 있습니다.')
     const {gaps,urgent}=checkWindows(result)
     if (urgent.size) lines.push((blocked?'직접 시세 만료 임박 ':'직접 평가 우선 ')+urgent.size+'구간 · 200봉 한도 임박')
     if (gap) lines.push('확정봉 누락 '+gap+'건 · 시세 공백 '+gaps.size+'구간')
@@ -2973,15 +3003,17 @@ export function createDesk({time,decision,refresh}) {
     return audit.pending>visible.length?null:false
   }
   function auditAllowed(prefix) {
-    return tab==='team' && !op && !access && !document.hidden && journal?.audit &&
+    return tab==='team' && !op && !access && !document.hidden && journal?.audit && !journal.audit_sealed &&
       paperCurrent() && auditDue(journal.audit)!==false && (prefix?
-        noAuditSpace() && checkedPrices?.prefix===prefix && !archiveTask && archiveAllowed():!noAuditSpace())
+        noAuditSpace() && checkedPrices?.prefix===prefix && !archiveTask && archiveAllowed() &&
+          !newerHeads.has(journal) && (!prefix.final || finalAuditReady(journal,prefix.count)):!noAuditSpace())
   }
   function updateAuditAction(audit) {
     $('audit-run').disabled=!auditAllowed()
     const due=auditDue(audit)
-    $('audit-guide').textContent=!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
+    $('audit-guide').textContent=journal?.audit_sealed?sealedGuide:!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
       !audit.pending?'새로 평가할 회의가 없습니다.':!paperCurrent()?'최신 Bybit 시세가 필요합니다.':
+      noAuditSpace() && checkedPrices?.prefix?.final?'긴급 정지 상태입니다. 미저장 평가에서 마지막 '+checkedPrices.prefix.count+'건을 함께 저장할 수 있습니다.':
       noAuditSpace() && checkedPrices?.prefix?'전체 묶음은 저장 공간이 부족합니다. 미저장 평가에서 앞 '+checkedPrices.prefix.count+'건을 저장할 수 있습니다.':
       noAuditSpace()?spaceGuide:
       due===null?'최근 30건보다 앞선 미평가 기록이 있습니다. 전체 감사 조회에서 마감 여부를 확인하세요.':
@@ -3136,7 +3168,8 @@ export function createDesk({time,decision,refresh}) {
       if (check) {
         const held=noAuditSpace()
         const included=held && checkedPrices.offered.has(e.seq)
-        const capacity=included?'앞 '+checkedPrices.prefix.count+'건 묶음 저장 가능':
+        const capacity=included && checkedPrices.prefix.final?'마지막 평가 저장 가능':
+          included?'앞 '+checkedPrices.prefix.count+'건 묶음 저장 가능':
           checkedPrices.queuedPage?'전체 묶음 저장 불가':'저장 불가'
         const label=held && check==='QUEUED'?'대조 대기':held?checkLabels[check].replace('평가 가능',capacity):checkLabels[check]
         const badge=add(title,'small',label)
@@ -3318,6 +3351,23 @@ export function createDesk({time,decision,refresh}) {
       openBrief({agent:'MEMORY',question:'이 회의 이전의 마지막 모의 매수 주문은 어떻게 처리됐어?'})
     }
   }
+  // Match analysis_prints.valid_gap at this dashboard cutoff. The row count
+  // includes duplicates and block trades and is never a count of fills.
+  function tradeGapLabel({close_ms:close,trade_gap:g},asof) {
+    if (!exact(g,['source','symbol','status','provider_ms','received_ms','page_count','first_ms','last_ms']) ||
+        g.source!=='BYBIT' || g.symbol!=='BTCUSDT' || g.status!=='NO_CLOSED_PRINTS' ||
+        typeof asof!=='string' || !/(?:Z|[+-]\d\d:\d\d)$/.test(asof)) return null
+    const cutoff=Date.parse(asof)
+    const {provider_ms:provider,received_ms:received,page_count:n,first_ms:first,last_ms:last}=g
+    if (![close,provider,received,cutoff].every(flowTime) || close%300000 || provider<close ||
+        provider>received || received>cutoff || cutoff>=close+300000 ||
+        !Number.isSafeInteger(n) || n<0 || n>1000) return null
+    if (!n) return first===null && last===null?'조회 목록이 비었습니다':null
+    if (!flowTime(first) || !flowTime(last) || first>last || last>provider || (n===1 && first!==last)) return null
+    if (first>=close) return '조회한 '+n+'행이 모두 다음 봉에 속합니다'
+    if (last<close-300000) return '조회한 '+n+'행이 모두 대상 봉보다 앞섭니다'
+    return '조회한 '+n+'행에 직전 봉의 일반 체결이 없습니다'
+  }
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
@@ -3330,8 +3380,11 @@ export function createDesk({time,decision,refresh}) {
     box.id='team-sources'
     add(box,'span','새 회의 자료')
     const gap=rateDateGap(coverage,data.asof)
+    const reason=coverage.trades==='EMPTY' && tradeGapLabel(coverage,data.asof)
+    const invalidGap=coverage.trades==='EMPTY' && (Object.hasOwn(coverage,'trades_origin') ||
+      Object.hasOwn(coverage,'trade_gap') && !reason)
     for (const key of feeds) {
-      const status=coverage[key]
+      const status=key==='trades' && invalidGap?'INVALID':coverage[key]
       const text=key==='macro' && gap?'적용일 불일치':key==='trades' && status==='READY'?'일부 수신':
         key==='treasury' && status==='EMPTY'?'이번 달 자료 없음':
         key==='treasury' && status==='FAILED'?'수집 실패':feedLabels[status]
@@ -3353,8 +3406,18 @@ export function createDesk({time,decision,refresh}) {
     }
     if (coverage.trades==='READY' && coverage.trades_origin==='PRE_CLOSE')
       add(box,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 수신한 일부 표본을 이번 봉에서만 사용합니다.')
-    if (coverage.trades==='EMPTY') {
-      add(box,'small','최근 최대 1,000건 중 직전 5분봉에 해당하는 일반 체결을 찾지 못했습니다. 거래량이 0이라는 뜻은 아닙니다.')
+    if (coverage.trades==='INVALID' && coverage.trades_error==='CHART_CONFLICT')
+      add(box,'small','Bybit BTCUSDT 차트와 관측 기록의 일치를 확인할 수 없어 체결 표본을 사용하지 않습니다. 차트 대조가 끝나면 다시 확인하세요.')
+    if (invalidGap)
+      add(box,'small','체결 조회 기록을 검증하지 못했습니다. 다음 5분봉 마감 후 데이터를 새로고침하세요.')
+    else if (coverage.trades==='EMPTY') {
+      if (reason) {
+        const note=add(box,'small','Bybit BTCUSDT · '+reason+'. 서버 수신 · ')
+        note.id='team-trade-gap'
+        const ms=coverage.trade_gap.received_ms
+        add(note,'time',reportClock(ms+kstOffset)+' KST').dateTime=new Date(ms).toISOString()
+        add(note,'span','. 거래량이 0이라는 뜻은 아닙니다.')
+      } else add(box,'small','최근 최대 1,000건 중 직전 5분봉에 해당하는 일반 체결을 찾지 못했습니다. 거래량이 0이라는 뜻은 아닙니다.')
       add(box,'small','같은 봉에서 내 회의에 저장한 표본이 있으면 다시 검증해 사용할 수 있습니다.')
       add(box,'small','다음 5분봉이 마감될 때 대시보드를 열어 두고, 체결 수신 후 새 회의를 시작하세요.')
     }
@@ -3605,7 +3668,7 @@ export function createDesk({time,decision,refresh}) {
     return briefData?.rounds.find(r=>r.seq===Number(roundSelect.value))
   }
   function briefEnabled(round) {
-    return tab==='team' && journal && briefActive && !op && !access && !document.hidden && round &&
+    return tab==='team' && journal && !journal.audit_sealed && briefActive && !op && !access && !document.hidden && round &&
       round.remaining>0 && !(round.seq===study()?.seq && study().paused)
   }
   function updateBrief() {
@@ -3619,7 +3682,7 @@ export function createDesk({time,decision,refresh}) {
     errorNote.textContent=parent?'후속 질문을 해제한 뒤 회고를 준비하세요.':''
     const group=briefData.channels[agentSelect.value]
     $('brief-members').textContent=group?group.members.join(' · '):''
-    $('brief-count').textContent=round.seq===study().seq && study().paused?'회의 일시정지 중':
+    $('brief-count').textContent=journal?.audit_sealed?'읽기 전용':round.seq===study().seq && study().paused?'회의 일시정지 중':
       round.remaining?'이 회차에서 '+round.remaining+'건 남음':'회차별 12건 소진'
     $('brief-context').hidden=!parent
     $('brief-parent').textContent=parent?'#'+parent.seq+' 후속 '+(parent.depth+1)+'/3 · '+parent.question:''
@@ -4184,6 +4247,7 @@ export function createDesk({time,decision,refresh}) {
     const history=data.status==='HISTORY', next=data.market.close_ms+300000
     const meta=$('desk-meta')
     meta.replaceChildren()
+    if (journal?.audit_sealed) add(meta,'span',sealedGuide,'desk-limit')
     const wait=data.market_waits?.bybit
     const limited=wait?.reason==='MARKET_RATE_LIMITED'
     const warning=!limited && data.failed.includes('market')?' · 공개 시세 수집 실패':''
@@ -4456,6 +4520,9 @@ export function createDesk({time,decision,refresh}) {
     const auditFailed=result.audit_error==='AUDIT_MISMATCH' ||
       (result.audit!=null && !validAudit(result.audit,result.version)) ||
       (auditing && (!result.audit || result.audit.scored<=journal.audit.scored || result.version!==expected+1))
+    if (Object.hasOwn(result,'audit_sealed') && (result.audit_sealed!==true ||
+        !stoppedAuditBook(result,result.version-1) ||
+        !auditFailed && (!result.audit?.scored || result.audit.pending!==0))) throw Error('503')
     if (auditFailed) {
       result.audit=null
       result.audit_error='AUDIT_MISMATCH'
@@ -4683,7 +4750,13 @@ export function createDesk({time,decision,refresh}) {
       // Don't offer to submit it again while a draft delays the read.
       newerHeads.set(current,head.version)
       if (!syncTeam) draw()
-      else { drawRisk(); drawPaper() }
+      else {
+        drawRisk()
+        drawPaper()
+        if (checkedPrices?.prefix) {
+          checkNotice('개인 기록이 변경됐습니다. 새 기록을 반영한 뒤 다시 대조하세요.',true)
+        }
+      }
       if (defer()) return
       const result=await read({action:'view'},clock())
       if (!active() || defer()) return
@@ -4821,6 +4894,8 @@ export function createDesk({time,decision,refresh}) {
       const auditFailed=validateProjection(result,personal,auditing,payload.expected)
       if (prefix && !auditFailed && (result.audit.scored-priorAudit.scored!==prefix.count ||
           (result.audit_queue!==undefined && result.audit_queue?.scored!==prefix.count))) throw Error('503')
+      if (prefix?.final && (auditFailed || result.audit_sealed!==true || result.audit.total!==priorAudit.total ||
+          !sameAudit(result.risk,journal.risk) || !sameAudit(result.paper,journal.paper))) throw Error('503')
       if (brief) {
         const record=result.dialogue?.items.at(-1)
         if (!record || record.seq!==payload.expected+1 ||
@@ -4846,6 +4921,7 @@ export function createDesk({time,decision,refresh}) {
       if (scheduling) message=schedule.saved(result,payload,paperCurrent())
       else if (writing) {
         message=auditing && auditFailed?reasons.AUDIT_MISMATCH:actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
+        if (prefix?.final) message='마지막 평가 '+prefix.count+'건을 저장했습니다. SHIELD 긴급 정지를 유지했습니다. 모의 주문은 없습니다.'
         if ((policy || newRound) && oldReport()) refresh()
         if (!pinned && !policy && !personal && !brief && !auditing && !matches(payload)) message+=team?' 기준 봉이 바뀌었습니다. 새 분석이 필요합니다.':
           ' 기준 봉이 바뀌었습니다. 이전 결과는 기록에서 확인하세요.'

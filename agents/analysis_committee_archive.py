@@ -222,12 +222,14 @@ def _submission(row, prefix, cutoff, entries):
     return expected
 
 
-def _membership(memory, prefix, cutoff, regime, reviews, audits):
+def _membership(memory, prefix, cutoff, regime, reviews, audits, scored):
     _require(type(memory) is list and len(memory) <= _LIMIT)
     entries = {}
     if any("entry_order" in row for row in memory):
-        from agents.analysis_trade_review import entry_receipts
-        entries = entry_receipts(prefix, cutoff)
+        from agents.analysis_trade_review import _entry_receipts
+        # _archive just verified these price receipts against this strict prefix.
+        # Replay the orders and their risk checks for every request.
+        entries = _entry_receipts(prefix, cutoff, scored=scored)
     included, assessed = set(), set()
     last = (0, 0, 0)
     for row in memory:
@@ -283,7 +285,7 @@ def _recall(events, now, round_seq):
     result, reviews, audits, scored = _archive(prefix, cutoff-1)
     regime = _regime(bars)
     memory = frozen["inputs"].get("memory", [])
-    included, assessed = _membership(memory, prefix, cutoff, regime, reviews, audits)
+    included, assessed = _membership(memory, prefix, cutoff, regime, reviews, audits, scored)
     doc = dict(format="SPACE_BAR_RECALL_V1", asof_ms=now, round_seq=round_seq,
                cutoff_ms=cutoff, regime=regime, memory_count=len(memory),
                included=included, assessed=assessed, archive=result)

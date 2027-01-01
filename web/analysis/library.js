@@ -80,8 +80,9 @@ function plausibleDecision({decision,shield_veto},opinions) {
   return opinions.some(row=>row.direction!=='WAIT')===(decision==='MORE_ANALYSIS')
 }
 
-// Same cap as analysis_team_store, including the emergency reserve.
-const maxEvents=1017, maxBytes=2*1024*1024
+// The extra slot after 1,000 ordinary, 16 protective and one emergency
+// event can only contain the last audit. It cannot be a new submission.
+const maxEvents=1017, maxVersion=maxEvents+1, maxBytes=2*1024*1024
 export function validLibrary(doc) {
   if (!exact(doc,['format','source','symbol','interval_ms','paper_only','orders_enabled','used_for_book','archive','details']) ||
       doc.format!=='SPACE_BAR_LIBRARY_V1' || doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' ||
@@ -267,12 +268,12 @@ function validateSubmissions(doc) {
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=doc.version
   if (!exact(doc,['source','symbol','version','asof_ms','items']) ||
       doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
-      !seq(doc.version) || doc.version>maxEvents || !Array.isArray(doc.items) ||
+      !seq(doc.version) || doc.version>maxVersion || !Array.isArray(doc.items) ||
       !doc.items.length || doc.items.length>=doc.version) throw Error()
   const prices=new Map(), times=new Map(), batches=new Map()
   for (const [i,r] of doc.items.entries()) {
     if (!exact(r,['seq','close_ms','published_ms','start_ms','end_ms','audit_seq','recorded_ms','open','close','rows']) ||
-        !seq(r.seq) || !seq(r.audit_seq) || r.seq>=r.audit_seq || (i && r.seq>=doc.items[i-1].seq) ||
+        !seq(r.seq) || r.seq>maxEvents || !seq(r.audit_seq) || r.seq>=r.audit_seq || (i && r.seq>=doc.items[i-1].seq) ||
         ![r.close_ms,r.published_ms,r.start_ms,r.end_ms,r.recorded_ms].every(submissionStamp) ||
         r.close_ms%interval || r.published_ms<r.close_ms || r.published_ms>=r.start_ms ||
         r.start_ms!==r.close_ms+interval || r.end_ms!==r.start_ms+6*interval ||
@@ -345,7 +346,7 @@ export function submissionPatterns(doc,agent,cutoff_ms=null,number=null) {
 // journal and session. Reconcile the fields deliberately dropped by projection.
 export async function encodeSubmissionLibrary(history,version) {
   if (!exact(history,['audit','asof_ms']) || !submissionStamp(history.asof_ms) ||
-      !Number.isSafeInteger(version) || version<0 || version>maxEvents) throw Error()
+      !Number.isSafeInteger(version) || version<0 || version>maxVersion) throw Error()
   const {audit,asof_ms}=history, items=[]
   if (audit?.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
       !Array.isArray(audit.items) || audit.items.length!==audit.total || audit.total>version ||
@@ -524,12 +525,12 @@ function checkPaperCycle(r,asof,previous,record) {
 function paperFile(doc) {
   if (!exact(doc,['version','source','symbol','asof_ms','items']) || doc.source!=='BYBIT' ||
       doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
-      !Number.isSafeInteger(doc.version) || doc.version<1 || doc.version>maxEvents ||
+      !Number.isSafeInteger(doc.version) || doc.version<1 || doc.version>maxVersion ||
       !Array.isArray(doc.items) || !doc.items.length || doc.items.length>doc.version) throw Error()
   const windows=new Map(), events=new Map()
   function record(seq,time,audit=false) {
     const prior=events.get(seq)
-    if (!Number.isSafeInteger(seq) || seq<1 || seq>doc.version || !submissionStamp(time) ||
+    if (!Number.isSafeInteger(seq) || seq<1 || seq>doc.version || (!audit && seq>maxEvents) || !submissionStamp(time) ||
         time>doc.asof_ms || (prior && (!audit || !prior.audit || time!==prior.time || prior.count>=maxPerAudit)))
       throw Error()
     events.set(seq,{time,audit,count:(prior?.count??0)+1})

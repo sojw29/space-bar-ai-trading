@@ -508,9 +508,18 @@ def entry_receipts(events, cutoff):
             if event["created_ms"] >= cutoff:
                 break
             prefix.append(event)
+        return _entry_receipts(prefix, cutoff)
+    except _ERRORS:
+        return {}
+
+
+def _entry_receipts(prefix, cutoff, *, scored=None):
+    """Use only price receipts verified for this exact prefix by the same caller."""
+    try:
         if not any(e["kind"] == "PAPER_BUY" for e in prefix):
             return {}
-        orders, _, _ = _replay(prefix, cutoff-1, include_orders=True)
+        audit = None if scored is None else {"items": scored}
+        orders, _, _ = _replay(prefix, cutoff-1, include_orders=True, audit=audit)
         receipts = {}
         for order in orders:
             if order["side"] != "BUY":

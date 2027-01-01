@@ -69,7 +69,9 @@ for (const [status,source,published_ms,time] of [
 }
 const max=Array.from({length:1017},(_,i)=>({...ungraded,seq:1017-i}))
 assert.equal((await read(new Blob([await encode(max,t+step,1017)]))).items.length,1017)
-await assert.rejects(encode(max,t+step,1018))
+assert.equal((await read(new Blob([await encode([ungraded],t+step,1018)]))).version,1018)
+await assert.rejects(encode([{...ungraded,seq:1018}],t+step,1018))
+await assert.rejects(encode(max,t+step,1019))
 console.log('Paper library: independent clocks, all six grades, 1017 rows and',changes.length,'rechecksummed mutations OK')
 
 // A later balance of zero does not prove that two cancelled orders were

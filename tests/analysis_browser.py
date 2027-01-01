@@ -54,7 +54,18 @@ def check_cost_impact(browser, mobile):
             page = browser.new_page(has_touch=True,is_mobile=mobile,viewport={"width":320,"height":720})
             try:
                 page.set_default_timeout(12000)
-                page.goto(f"http://127.0.0.1:{server.server_port}/#test")
+                if length==352:
+                    page.goto(f"http://127.0.0.1:{server.server_port}/#home")
+                    expect(page.locator("#summary")).to_contain_text("기본 비용 적용 수익률")
+                    for key in ("trial", "fills", "drawdown"):
+                        expect(page.locator("#"+key)).to_be_empty()
+                    page.locator('#home a[href="#test"]').click()
+                    expect(page.locator("#trial")).to_contain_text("과거 CSV")
+                    executions = app.trials[0]["executions"]
+                    assert executions
+                    expect(page.locator("#fills tbody tr")).to_have_count(len(executions))
+                else:
+                    page.goto(f"http://127.0.0.1:{server.server_port}/#test")
                 panel = page.locator("#cost-impact")
                 expect(panel).to_contain_text(label)
                 registry = page.locator("#filter-registration")

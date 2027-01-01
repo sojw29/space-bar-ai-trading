@@ -485,6 +485,44 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources")).not_to_contain_text("요청 제한")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             cards()
+            # Current public page diagnostics must never overwrite the
+            # WHALE/FLOW sample retained in the selected private meeting.
+            missing = report["source_coverage"]
+            gap = dict(source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS",
+                       provider_ms=close+8000, received_ms=close+9000,
+                       page_count=1000, first_ms=close, last_ms=close+7999)
+            note = q("#team-trade-gap")
+            expect(note).to_have_count(0)  # Older reports omit the page receipt.
+            for live, expected in (
+                    (dict(missing, trade_gap=gap), "1000행이 모두 다음 봉"),
+                    (dict(missing, trade_gap=dict(gap, page_count=0, first_ms=None, last_ms=None)), "조회 목록이 비었습니다"),
+                    (dict(missing, trade_gap=dict(gap, first_ms=close-300002, last_ms=close-300001)), "모두 대상 봉보다 앞"),
+                    (dict(missing, trade_gap=dict(gap, first_ms=close-300000)), "직전 봉의 일반 체결이 없습니다"),
+                    (dict(missing, trade_gap=dict(gap, received_ms=close+10001)), None),
+                    (dict(missing, trade_gap=dict(gap, symbol="ETHUSDT")), None),
+                    (dict(missing, trades="INVALID", trades_error="CHART_CONFLICT"), None),
+                    (dict(missing, trade_gap=gap), "1000행이 모두 다음 봉")):
+                report["source_coverage"] = live
+                expect(q("#refresh")).to_be_enabled()
+                with page.expect_response(lambda r: r.url.endswith("/api/analysis")) as refreshed:
+                    q("#refresh").evaluate("button=>button.click()")
+                assert refreshed.value.ok and refreshed.value.json()["source_coverage"] == live
+                if expected:
+                    expect(note).to_contain_text(expected)
+                    expect(note).to_contain_text("거래량이 0이라는 뜻은 아닙니다")
+                    expect(note.locator("time")).to_have_text("2025-01-01 21:00:09.000 KST")
+                    expect(note.locator("time")).to_have_attribute("datetime", "2025-01-01T12:00:09.000Z")
+                else:
+                    expect(q("#team-sources [data-feed=trades]")).to_contain_text("검증 실패")
+                    expect(note).to_have_count(0)
+                    expect(q("#team-sources")).not_to_contain_text("내 회의에 저장한 표본")
+                    reason = "차트와 관측 기록" if "trades_error" in live else "체결 조회 기록"
+                    expect(q("#team-sources")).to_contain_text(reason)
+                expect(whale.locator(".source-prints")).to_contain_text("100건")
+                expect(flow.locator(".source-prints")).to_contain_text("테이커 매수 · 50건")
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            report["source_coverage"] = missing
+            print("Bybit empty-page reasons, invalid receipts, chart conflict and saved prints isolated OK", flush=True)
             # The current chart no longer includes depth. Use only the cited
             # opinion's saved levels, not the latest tape or a simulated trade.
             q("#team-agent").select_option("FLOW")

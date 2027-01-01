@@ -48,6 +48,9 @@ function wrap(document) {
   return JSON.stringify({format,sha256,document})
 }
 assert.equal(text,wrap(doc))
+const lastGrade=await decode(await encode(history([item(2,t,1018)]),1018))
+assert.equal(lastGrade.items[0].audit_seq,1018)
+await assert.rejects(encode(history([item(2,t,1019)]),1019))
 assert.equal(await encode(history([]),0),null)
 assert.equal(await encode(history([pending,other,later,archive]),9),null)
 await assert.rejects(readLibrary(new Blob([text])))
@@ -61,7 +64,7 @@ await assert.rejects(read({size:100,arrayBuffer:()=>new Uint8Array()}))
 
 // Reject semantically false statements even with a recomputed checksum.
 const changes=[
- d=>d.source='OKX',d=>d.symbol='ETHUSDT',d=>d.owner='x',d=>d.version=7,d=>d.version=1018,
+ d=>d.source='OKX',d=>d.symbol='ETHUSDT',d=>d.owner='x',d=>d.version=7,d=>d.version=1019,
  d=>d.version='9',d=>d.asof_ms=t+8*step,d=>d.asof_ms=8640000000000000,d=>d.items=[],
  d=>d.items.reverse(),d=>d.items[2].seq=4,d=>d.items[1].seq=0,d=>d.items[0].seq=8,
  d=>d.items[0].seq=4.5,d=>d.items[1].audit_seq=5,d=>d.items[0].recorded_ms++,

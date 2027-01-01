@@ -189,7 +189,7 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
         page.close()
 
 
-def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
+def exercise(browser, mobile, folder, capture=None, *, submission_only=False, final_only=False):
     clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
                    clock=lambda: clock[0])
@@ -297,7 +297,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
             return document["audit"]
 
-        def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None, page_states=None):
+        def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None, page_states=None,
+                           final=False):
             button = {None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "audit_check") as reply:
@@ -320,7 +321,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             else:
                 assert "page" not in check
             expect(q("#history-check-status")).to_contain_text("미저장")
-            expect(q("#risk-stop")).to_be_enabled()
+            if final:
+                expect(q("#risk-stop")).to_be_hidden()
+            else:
+                expect(q("#risk-stop")).to_be_enabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             save_prefix = unsaved.locator("#preview-save")
             if prefix_count is None:
@@ -352,10 +356,14 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(run).to_be_disabled()
             if prefix_count is not None:
                 offer = check["prefix"]
-                assert not turn and set(offer) == {"count", "token"} and offer["count"] == prefix_count
+                fields = {"count", "token", "final"} if final else {"count", "token"}
+                assert not turn and set(offer) == fields and offer["count"] == prefix_count
+                if final:
+                    assert offer["final"] is True
                 token = offer["token"]
                 assert len(token) == 64 and all(c in "0123456789abcdef" for c in token)
-                expect(save_prefix).to_have_text(f"앞 {prefix_count}건 평가 저장")
+                expect(save_prefix).to_have_text(f"마지막 평가 {prefix_count}건 저장" if final else
+                                                 f"앞 {prefix_count}건 평가 저장")
                 expect(save_prefix).to_be_visible()
                 expect(save_prefix).to_be_enabled()
                 assert save_prefix.bounding_box()["height"] >= 44
@@ -1466,6 +1474,69 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             print("WebKit 320" if mobile else "Chromium desktop",
                   "queued preview: separate missing and expiring windows, queue intact and warnings cleared OK", flush=True)
 
+        def check_final_audit():
+            # One complete research/review pair fills the ordinary journal.
+            # Only the explicit emergency stop can open a final audit offer.
+            current, rows, events, session, account = research_windows(((188, 1),))
+            assert len(events) == 3 and rows["total"] == rows["pending"] == 2
+            journal = DeskStore(accounts).journal
+            before = len(audits)
+            readiness = analysis_audit.readiness
+
+            def reject_offer(count):
+                def altered(*args, **kwargs):
+                    doc = readiness(*args, **kwargs)
+                    doc["prefix"] = dict(final=True, count=count, token="0"*64)
+                    return doc
+
+                with patch.object(analysis_audit, "readiness", side_effect=altered):
+                    q("#history-check").tap()
+                    expect(q("#history-check-status")).to_contain_text("조회 실패")
+                    expect(unsaved).to_have_count(0)
+                    expect(q("#preview-save")).to_have_count(0)
+                    assert len(audits) == before
+
+            with patch("agents.analysis_team_store.MAX_EVENTS", len(events)):
+                reject_offer(2)  # The journal has not been stopped yet.
+                stopped = command("risk_stop", "#risk-stop")
+                assert stopped["risk"]["halted"] and stopped["version"] == 4
+                assert "audit_sealed" not in stopped
+                assert read_history(stopped, history_button) == rows
+                frozen = journal.read(session, account["id"])
+                assert frozen[-1]["kind"] == "RISK_STOP"
+                offer = inspect_prices(stopped, ["DIRECT"]*2, blocked=True, prefix_count=2, final=True)
+                for phrase in ("SHIELD 긴급 정지는 유지", "모의 주문을 만들지 않습니다", "저장 공간은 별도"):
+                    expect(unsaved).to_contain_text(phrase)
+                expect(unsaved).not_to_contain_text("앞 2건")
+                expect(history_items.locator("[data-check=DIRECT]")).to_have_text(
+                    ["마지막 평가 저장 가능 · 현재 차트"]*2)
+                reject_offer(1)  # A final offer must cover every pending subject.
+                reopen()
+                expect(q("#preview-save")).to_have_count(0)
+                assert read_history(stopped, history_button) == rows
+                assert inspect_prices(stopped, ["DIRECT"]*2, blocked=True, prefix_count=2, final=True) == offer
+                assert len(audits) == before and journal.read(session, account["id"]) == frozen
+                saved = command("audit", "#preview-save")
+                assert len(audits) == before+1 and audits[-1]["prefix"] == offer
+                assert saved["version"] == 5 and saved["audit_sealed"] is True
+                assert saved["risk"] == stopped["risk"] and saved["paper"] == stopped["paper"]
+                assert saved["audit"]["scored"] == 2 and saved["audit"]["pending"] == 0
+                updated = journal.read(session, account["id"])
+                assert updated[:-1] == frozen and updated[-1]["kind"] == "AUDIT"
+                assert updated[-1]["data"]["prefix"] == offer
+                expect(q("#audit-guide")).to_contain_text("마지막 평가 저장 완료")
+                reopen()
+                for phrase in ("마지막 평가 저장 완료", "긴급 정지 유지", "읽기 전용"):
+                    expect(q("#audit-guide")).to_contain_text(phrase)
+                for selector in ("#risk-resume", "#desk-research", "#audit-run"):
+                    expect(q(selector)).to_be_disabled()
+                expect(q("#preview-save")).to_have_count(0)
+                assert read_history(saved, history_button) == saved["audit"]
+                assert len(audits) == before+1 and journal.read(session, account["id"]) == updated
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "two final assessments, untrusted offers rejected, stop and read-only reload OK", flush=True)
+
         def check_windows():
             # The first two windows precede the chart and any later 55-bar witnesses.
             current, rows, events, session, account = research_windows(((280, 1), (279, 1), (200, 1), (188, 1), (187, 12)))
@@ -1911,6 +1982,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
         try:
             page.on("request", monitor)
             page.goto(base + "/dashboard")
+            if final_only:
+                check_final_audit()
+                assert not errors, errors
+                return
             if submission_only:
                 check_submission_prices()
                 assert not errors, errors
@@ -2234,6 +2309,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             check_paper_prices()
             check_submission_prices(committee_bytes)
             check_submission_questions()
+            check_final_audit()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",

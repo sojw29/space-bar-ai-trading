@@ -1,9 +1,11 @@
 """Private decision audit lifecycle. Closed synthetic candles, no network."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Lock
 import unittest
@@ -52,8 +54,8 @@ class AuditSessionTests(unittest.TestCase):
             body.update(source="BYBIT", close_ms=self.data["market"]["close_ms"], agent="ALL")
         return body
 
-    def send(self, action):
-        view = self.store.handle(self.cookie, self.command(action), lambda: self.data)
+    def send(self, action, **fields):
+        view = self.store.handle(self.cookie, dict(self.command(action), **fields), lambda: self.data)
         self.version += 1
         self.assertEqual(view["version"], self.version)
         return view
@@ -204,6 +206,254 @@ class AuditSessionTests(unittest.TestCase):
 
     def receipt_limit(self, events, receipt):
         return sum(journal._encode(e["data"])[1] for e in events) + journal._encode(receipt)[1]
+
+    def test_scheduler_rejects_partial_and_final_offers_even_with_verified_prices(self):
+        self.submit()
+        self.submit()
+        self.send("risk_stop")
+        self.at(62)
+        store, events, now = self.store.journal, self.events(), int(self.now*1000)
+        head = (len(events), events[-1]["digest"])
+        batch = audit.prepare(events, self.data, now)
+        for final in (False, True):
+            receipt = dict(batch, records=batch["records"][:2 if final else 1])
+            receipt["prefix"] = audit._prefix_offer(head[1], receipt, final=final)
+            for checked in (None, audit.CheckedAudit(events, receipt, now)):
+                with self.subTest(final=final, checked=checked is not None), self.accounts._writer() as (db, _):
+                    window, session = store._authorize(db, self.cookie, self.owner)
+                    with self.assertRaisesRegex(ValueError, "^SCHEDULE_SCOPE$"):
+                        store._append_scheduled(db, self.owner, window, session, head, batch["close_ms"],
+                                                [("AUDIT", receipt)], audit_only=True, checked=checked)
+        self.assertEqual(self.events(), events)
+
+    def assert_final_preflight_rejected(self, *, trim=False):
+        # Even an internally constructed offer with a correct token cannot
+        # seal an unfinished journal. The individual price records are valid.
+        events = self.events()
+        now = int(self.now*1000)
+        receipt = audit.prepare(events, self.data, now)
+        if trim:
+            self.assertGreater(len(receipt["records"]), 1)
+            receipt["records"].pop()
+        audit.verify_pending(events, receipt, now)
+        receipt["prefix"] = audit._prefix_offer(events[-1]["digest"], receipt, final=True)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            audit.CheckedAudit(events, receipt, now)
+        self.assertEqual(self.events(), events)
+
+    def test_final_audit_saves_all_six_only_after_confirmation_and_seals_the_journal(self):
+        with patch.object(journal, "MAX_EVENTS", 12):
+            for _ in range(6):
+                self.submit()
+            self.at(62)
+            self.assertNotIn("prefix", self.prefix_check())
+            stopped = self.send("risk_stop")
+            self.assertTrue(stopped["risk"]["halted"])
+            before = self.events()
+            due = [dict(seq=n, state="DIRECT") for n in range(2, 13, 2)]
+            self.assertEqual(self.check(blocked=True), due)
+            preview = self.preview(due)
+            check = self.prefix_check()
+            offer = check["prefix"]
+            self.assertEqual(set(offer), {"count", "token", "final"})
+            self.assertIs(offer["final"], True)
+            self.assertEqual(offer["count"], 6)
+            self.assertRegex(offer["token"], r"^[0-9a-f]{64}\Z")
+            self.assertEqual(check["preview"], preview)
+            self.assertEqual(check["save_blocked"], "TEAM_CAPACITY")
+            self.assert_final_preflight_rejected(trim=True)
+            plain = self.command("audit")
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.send("audit")
+            self.assertEqual(self.events(), before)
+            request = dict(plain, prefix=offer)
+            saved = self.send("audit", prefix=offer)
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (6, 0))
+            for key in ("risk", "paper", "events", "active", "team", "dialogue"):
+                self.assertEqual(saved[key], stopped[key])
+            keys = ("seq", "open", "close", "change_pct", "rows")
+            self.assertEqual(preview, [{k: row[k] for k in keys} for row in reversed(saved["audit"]["items"])])
+            events = self.events()
+            self.assertEqual(events[:-1], before)
+            self.assertEqual(events[-1]["kind"], "AUDIT")
+            self.assertEqual(events[-1]["data"]["prefix"], offer)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_VERSION_CONFLICT$"):
+                self.store.journal.check_snapshot(self.cookie, self.owner, before, int(self.now*1000))
+            self.restart()
+            self.assertEqual(self.view(), saved)
+            watch = self.store.handle(self.cookie, dict(action="watch", owner=self.owner), None)
+            self.assertEqual(watch["version"], len(events))
+            self.assertEqual(self.store.handle(self.cookie, request, None), saved)
+            with TemporaryDirectory() as tmp:
+                copy = Accounts(Path(tmp), "https://preview.example", clock=lambda: self.now)
+                with closing(sqlite3.connect(self.accounts.path)) as source, closing(sqlite3.connect(copy.path)) as dest:
+                    source.backup(dest)
+                    self.assertEqual(dest.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                restored = DeskStore(copy)
+                self.assertEqual(restored.journal.read(self.cookie, self.owner), events)
+                self.assertEqual(restored.handle(self.cookie, dict(action="view"), None), saved)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_REQUEST_CONFLICT$"):
+                self.store.handle(self.cookie, plain, None)
+            self.assertNotIn("prefix", self.prefix_check())
+            # Exercise the storage boundary directly. In particular a spare
+            # protective slot cannot be used after this terminal receipt.
+            for kind in ("RISK_STOP", "RISK_RESUME", "PAPER_CANCEL", "PAPER_SELL", "PAPER_SYNC",
+                         "PAPER_BUY", "RESEARCH", "AUDIT"):
+                data = events[-1]["data"] if kind == "AUDIT" else {}
+                with self.subTest(kind=kind), self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                    self.store.journal.append(self.cookie, self.owner, expected=self.version,
+                                              request_id="f"*32, kind=kind, data=data)
+            self.assertEqual(self.events(), events)
+
+    def test_final_offer_binds_owner_head_complete_batch_prices_and_close(self):
+        other, cookie = self.accounts.handle(dict(action="create"), "", None)
+        with patch.object(journal, "MAX_EVENTS", 4):
+            # Two otherwise identical prefixes must still produce different offers.
+            for action in ("convene", "submit", "convene", "submit", "risk_stop"):
+                self.store.handle(cookie, dict(self.command(action), owner=other["id"]), lambda: self.data)
+                self.send(action)
+            self.at(62)
+            before = self.events()
+            offer = self.prefix_check()["prefix"]
+            accept = dict(self.command("audit"), prefix=offer)
+            other_check = dict(self.prefix_request(), owner=other["id"])
+            other_offer = self.store.handle(cookie, other_check, lambda: self.data)["audit_check"]["prefix"]
+            self.assertNotEqual(other_offer["token"], offer["token"])
+            with self.assertRaises(PermissionError):
+                self.store.handle(cookie, accept, None)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(cookie, dict(accept, owner=other["id"]), lambda: self.data)
+            forged = ("1" if offer["token"][0] == "0" else "0") + offer["token"][1:]
+            for invalid in (dict(offer, count=1), dict(offer, token=forged)):
+                with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                    self.send("audit", prefix=invalid)
+            for invalid in (dict(offer, final=False), dict(offer, final=1), dict(offer, count=25)):
+                with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                    self.send("audit", prefix=invalid)
+            changed = deepcopy(self.data)
+            changed["market"]["bars"][-1]["volume"] += 1
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: changed)
+            self.at(63)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+            fresh = self.prefix_check()["prefix"]
+            self.assertNotEqual(fresh["token"], offer["token"])
+
+            def revoke():
+                self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+                return self.data
+
+            with self.assertRaises(PermissionError):
+                self.store.handle(self.cookie, dict(accept, prefix=fresh), revoke)
+            _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+            self.assertEqual(self.events(), before)
+
+    def test_final_audit_needs_all_mature_windows_and_an_overflow_stop(self):
+        self.submit()
+        self.at(56)
+        self.submit()
+        self.send("risk_stop")
+        with patch.object(journal, "MAX_EVENTS", 4):
+            self.at(62)
+            early = self.prefix_check()
+            self.assertEqual([r["seq"] for r in early["preview"]], [2])
+            self.assertNotIn("prefix", early)
+            self.assert_final_preflight_rejected()
+            self.at(63)
+            self.assertIs(self.prefix_check()["prefix"]["final"], True)
+            with patch.object(journal, "MAX_EVENTS", 5):
+                self.assertNotIn("prefix", self.prefix_check())
+            self.at(120, size=55)
+            self.assertNotIn("prefix", self.prefix_check())
+
+    def test_final_audit_never_seals_an_unsettled_order_or_open_position(self):
+        self.submit()
+        self.send("paper_buy", submission=2, mode="MARKET")
+        self.at(62)
+        with patch.object(journal, "MAX_EVENTS", 3):
+            stopped = self.send("risk_stop")
+            self.assertEqual(stopped["paper"]["pending"]["status"], "SETTLE_FIRST")
+            self.assertNotIn("prefix", self.prefix_check())
+            self.assert_final_preflight_rejected()
+            # A stop must leave settlement of the earlier, already due fill available.
+            self.assertTrue(self.send("paper_sync")["paper"]["history"])
+
+    def test_final_audit_cannot_absorb_protective_exit_capacity(self):
+        self.submit()
+        self.send("paper_buy", submission=2, mode="MARKET")
+        self.at(57)
+        self.send("paper_sync")
+        with patch.object(journal, "MAX_EVENTS", 4):
+            stopped = self.send("risk_stop")
+            self.assertGreater(stopped["paper"]["quantity"], 0)
+            self.assertIsNone(stopped["paper"]["pending"])
+            self.at(62)
+            self.assertNotIn("prefix", self.prefix_check())
+            self.assert_final_preflight_rejected()
+            self.send("paper_sync")
+            self.send("paper_sell")
+            self.at(64)
+            self.assertEqual(self.send("paper_sync")["paper"]["quantity"], 0)
+            self.assertNotIn("prefix", self.prefix_check())  # Last action was a sync.
+
+    def test_final_offer_includes_the_entire_24_subject_batch(self):
+        for _ in range(24):
+            self.submit()
+        with patch.object(journal, "MAX_EVENTS", self.version):
+            self.send("risk_stop")
+            self.at(62)
+            offer = self.prefix_check()["prefix"]
+            self.assertIs(offer["final"], True)
+            self.assertEqual(offer["count"], 24)
+            saved = self.send("audit", prefix=offer)
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (24, 0))
+            self.assertTrue(saved["risk"]["halted"])
+
+    def test_final_audit_after_all_sixteen_protective_syncs_and_emergency_stop(self):
+        self.submit()
+        self.send("paper_buy", submission=2, mode="MARKET")
+        self.at(57)
+        self.send("paper_sync")
+        self.send("paper_sell")
+        limit = self.version
+        # A thin book keeps the exit partially filled through repeated sell
+        # expiries. Its last eligible candle has enough volume to close it.
+        for bar in self.bars[57:72]:
+            bar["volume"] = 1.
+        with patch.object(journal, "MAX_EVENTS", limit):
+            for count in range(58, 74):
+                self.at(count)
+                paper = self.send("paper_sync")["paper"]
+                if count < 73:
+                    self.assertGreater(paper["quantity"], 0)
+            self.assertEqual(self.version, limit+16)
+            self.assertEqual(paper["quantity"], 0)
+            self.assertIsNone(paper["pending"])
+            stopped = self.send("risk_stop")
+            self.assertEqual(stopped["version"], limit+17)
+            offer = self.prefix_check()["prefix"]
+            self.assertIs(offer["final"], True)
+            saved = self.send("audit", prefix=offer)
+            self.assertEqual(saved["version"], limit+18)
+            self.assertEqual(saved["paper"], stopped["paper"])
+            self.assertEqual(saved["risk"], stopped["risk"])
+            self.restart()
+            self.assertEqual(self.view(), saved)
+            watch = self.store.handle(self.cookie, dict(action="watch", owner=self.owner), None)
+            self.assertEqual(watch["version"], limit+18)
+
+    def test_final_offer_cannot_strand_a_queued_25th_subject(self):
+        for _ in range(25):
+            self.submit()
+        with patch.object(journal, "MAX_EVENTS", self.version):
+            self.send("risk_stop")
+            self.at(62)
+            check = self.prefix_check()
+            self.assertEqual(len(check["preview"]), 24)
+            self.assertEqual(check["items"][-1], dict(seq=50, state="QUEUED"))
+            self.assertNotIn("prefix", check)
+            self.assert_final_preflight_rejected()
 
     def test_prefix_persists_only_the_first_fitting_scores_and_replays_after_restart(self):
         for _ in range(25):

@@ -216,22 +216,35 @@ def _paper_sources(events, records):
 
 
 def valid_prefix(value):
-    return (type(value) is dict and value.keys() == {"count", "token"}
-            and type(value["count"]) is int and 0 < value["count"] < _BATCH
+    if type(value) is not dict:
+        return False
+    final = value.get("final") is True
+    return (value.keys() == ({"count", "token", "final"} if final else {"count", "token"})
+            and type(value["count"]) is int and 0 < value["count"] <= (_BATCH if final else _BATCH-1)
             and type(value["token"]) is str and re.fullmatch("[0-9a-f]{64}", value["token"]) is not None)
 
 
-def _prefix_offer(head, data):
+def final_receipt(data):
+    offer = data.get("prefix")
+    return type(offer) is dict and offer.get("final") is True
+
+
+def _prefix_offer(head, data, *, final=False):
     # Bind the confirmation to these exact prices, sources and outcomes. A
     # refresh within the same closed candle can change only the report time.
-    token = identity(dict(head=head, close_ms=data["close_ms"], records=data["records"]))
-    return dict(count=len(data["records"]), token=token)
+    marker = {"final": True} if final else {}
+    token = identity(dict(head=head, close_ms=data["close_ms"], records=data["records"], **marker))
+    return dict(count=len(data["records"]), token=token, **marker)
 
 
 def _check_prefix(event, by_seq):
     data = event["data"]
+    previous = by_seq[event["seq"]-1]
+    final = final_receipt(data)
+    if final:
+        _check(previous["kind"] == "RISK_STOP" and previous["data"] == {})
     _check(valid_prefix(data["prefix"])
-           and data["prefix"] == _prefix_offer(by_seq[event["seq"]-1]["digest"], data))
+           and data["prefix"] == _prefix_offer(previous["digest"], data, final=final))
 
 
 def _receipt(event, by_seq, prices, results, roots, paper=None):
@@ -650,9 +663,32 @@ def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=Non
     return receipt, checks
 
 
+def can_finalize(events, data):
+    """A last receipt must not strand immature, missing or conflicting prices."""
+    # These projections must finish before taking the SQLite writer lock.
+    from agents.analysis_paper_session import Personal
+    from agents.analysis_risk_policy import state
+
+    if not events or events[-1]["kind"] != "RISK_STOP" or events[-1]["data"] != {}:
+        return False
+    book = Personal(events).book.snapshot()
+    if book["quantity"] != 0 or book["pending"] is not None or not state(events)["halted"]:
+        return False
+    indexed = {e["seq"]: e for e in events}
+    graded = {r["seq"] for e in events if e["kind"] == "AUDIT" for r in e["data"]["records"]}
+    pending = [meta["seq"] for meta, *_ in _due(indexed, graded, 2**53)]
+    return bool(pending) and pending == [r["seq"] for r in data["records"]]
+
+
 def _fitting_prefix(events, receipt, can_save):
     """Only split a blocked batch. Never skip over a larger record to fit a later one."""
     records = receipt["records"]
+    # A stopped, exhausted journal may have a separate, single-use slot.
+    # Unlike a partial offer it must cover every outstanding subject.
+    if events and events[-1]["kind"] == "RISK_STOP":
+        candidate = dict(receipt, prefix=_prefix_offer(events[-1]["digest"], receipt, final=True))
+        if can_save(candidate):
+            return candidate
     low, high = 1, len(records)-1
     best = None
     while low <= high:
@@ -816,6 +852,8 @@ class CheckedAudit:
         # Paper replay may cover many orders. Never run it under the scheduler's
         # SQLite writer lock, which emergency controls must be able to acquire.
         verify_pending(events, data, stamp)
+        if final_receipt(data):
+            _check(can_finalize(events, data))
         object.__setattr__(self, "head", events[-1]["digest"])
         object.__setattr__(self, "receipt", identity(data))
 

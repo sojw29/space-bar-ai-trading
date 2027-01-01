@@ -123,6 +123,18 @@ def _fits(seq, total, kind, raw, previous_kind=None):
     return seq <= MAX_EVENTS + reserve and total <= MAX_TOTAL_BYTES + 2 * reserve
 
 
+def _terminal_slot(events, total, data):
+    """The prior stop must already have used its reserve. Never borrow a protective slot."""
+    return (MAX_EVENTS < len(events) <= MAX_EVENTS + 17
+            and events[-1]["kind"] == "RISK_STOP" and events[-1]["data"] == {}
+            and total <= MAX_TOTAL_BYTES + 2 * MAX_EVENT_BYTES + 2
+            and audit.valid_prefix(data.get("prefix")) and audit.final_receipt(data))
+
+
+def _sealed(events):
+    return len(events) > MAX_EVENTS and events[-1]["kind"] == "AUDIT"
+
+
 class TeamStore:
     def __init__(self, accounts: Accounts):
         self.accounts = accounts
@@ -180,7 +192,10 @@ class TeamStore:
             except (ValueError, OverflowError, RecursionError):
                 raise _invalid() from None
             total += size
-            if (canonical != raw or not _fits(seq, total, kind, raw, events[-1]["kind"] if events else None)
+            terminal = kind == "AUDIT" and audit.final_receipt(data)
+            allowed = (_terminal_slot(events, total, data) if terminal else
+                       _fits(seq, total, kind, raw, events[-1]["kind"] if events else None))
+            if (canonical != raw or not allowed or _sealed(events)
                     or digest != _digest(previous, seq, request_id, kind, stamp, raw)):
                 raise _invalid()
             events.append(dict(seq=seq, kind=kind, data=data, request_id=request_id,
@@ -217,6 +232,8 @@ class TeamStore:
                 raw, size = _encode(receipt)
             except OverflowError:
                 return False
+            if audit.final_receipt(receipt):
+                return _terminal_slot(events, total + size, receipt) and audit.can_finalize(events, receipt)
             return _fits(seq, total + size, "AUDIT", raw)
 
         return events, can_save
@@ -239,7 +256,7 @@ class TeamStore:
                     raise _invalid()
                 seq, digest, size = head
                 number, kind, stamp, token = tail[0]
-                if (type(seq) is not int or not 1 <= seq <= MAX_EVENTS+17
+                if (type(seq) is not int or not 1 <= seq <= MAX_EVENTS+18
                         or type(number) is not int or number != seq
                         or type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest)
                         or token != digest or type(kind) is not str or not KIND.fullmatch(kind)
@@ -257,7 +274,20 @@ class TeamStore:
                     if not raw:
                         raise _invalid()
                     raw = raw[0]
-                if not _fits(seq, size, kind, raw, previous):
+                if kind == "AUDIT" and seq > MAX_EVENTS:
+                    # Only a version hint. The full read checks canonical JSON,
+                    # the confirmation, the journal chain and every score.
+                    row = db.execute("""SELECT length(CAST(last.data AS BLOB)), prior.kind
+                        FROM team_events last
+                        JOIN team_events stop ON stop.owner=last.owner AND stop.seq=last.seq-1
+                        LEFT JOIN team_events prior ON prior.owner=last.owner AND prior.seq=last.seq-2
+                        WHERE last.owner=? AND last.seq=? AND stop.data='{}'""", (owner, seq)).fetchone()
+                    if (previous != "RISK_STOP" or seq <= MAX_EVENTS+1 or not row
+                            or not 2 <= row[0] <= MAX_EVENT_BYTES or size-row[0] < 2*(seq-1)
+                            or not _fits(seq-1, size-row[0], "RISK_STOP", "{}", row[1])):
+                        raise _invalid()
+                elif ((previous == "AUDIT" and seq > MAX_EVENTS+1)
+                      or not _fits(seq, size, kind, raw, previous)):
                     raise _invalid()
                 last_ms = stamp
             if int(self.accounts.clock()*1000) < last_ms:
@@ -302,7 +332,11 @@ class TeamStore:
             if expected != len(events):
                 raise OverflowError("TEAM_VERSION_CONFLICT")
             prior_kind = events[-1]["kind"] if events else None
-            if not _fits(expected + 1, total + size, kind, raw, prior_kind):
+            terminal = kind == "AUDIT" and audit.final_receipt(data)
+            if terminal:
+                if type(check) is not audit.CheckedAudit or not _terminal_slot(events, total + size, data):
+                    raise OverflowError("TEAM_CAPACITY")
+            elif _sealed(events) or not _fits(expected + 1, total + size, kind, raw, prior_kind):
                 raise OverflowError("TEAM_CAPACITY")
             # A blocked SQLite writer can cross a close while waiting. Never
             # release the latch using a clearance that has since expired.
@@ -312,7 +346,10 @@ class TeamStore:
                 raise ValueError("RISK_RESUME_BLOCKED")
             seq = expected + 1
             if check is not None:
-                check(dict(seq=seq, kind=kind, data=json.loads(raw), created_ms=now))
+                if terminal:
+                    check.confirm(events, json.loads(raw), now)
+                else:
+                    check(dict(seq=seq, kind=kind, data=json.loads(raw), created_ms=now))
                 # A large catch-up can cross a boundary even after the
                 # writer acquired its lock. Do not backdate a new intent.
                 finished = int(self.accounts.clock() * 1000)
@@ -343,7 +380,9 @@ class TeamStore:
         kinds = tuple(kind for kind, _ in batch)
         meeting = ("RESEARCH", "REVIEW", "FINISH")
         permitted = (("AUDIT",),) if audit_only else (meeting, meeting + ("AUDIT",))
-        if kinds not in permitted:
+        # Partial and final receipts require the owner's explicit confirmation.
+        # Reject both before writing even the first event of a scheduled round.
+        if kinds not in permitted or any(kind == "AUDIT" and "prefix" in data for kind, data in batch):
             raise ValueError("SCHEDULE_SCOPE")
         events, previous, total, now = self._verified(db, owner, window)
         if expected != (len(events), previous):

@@ -1361,6 +1361,8 @@ function backtest() {
   $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
     time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
+  // The home summary is complete. Build the fill ledger only when its tab opens.
+  if (page==='home') return
   const trial = data.trials[stress], s=trial.summary, costs=trial.costs
   $('trial').innerHTML='<p>BTC / USDT · 과거 CSV '+number(data.history.bars,0)+'개 봉 · 첫 판단 봉 '+time(trial.first)+' ~ 마지막 봉 '+time(trial.last)+'</p>'+
     (data.history.desktop?'<p>'+desktopWindow(data.history)+'</p>':'')+

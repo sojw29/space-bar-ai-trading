@@ -977,14 +977,18 @@ class Research:
                         if chart_conflict(observations, venue):
                             extra["peer_coverage"]["blocked_chart"] = venue
                             break
-            # Do not advertise a sample that the meeting will refuse because
-            # the independently observed candle history disagrees.
-            if extra.get("sources") and chart_conflict(observations):
-                extra["source_coverage"].pop("trades_origin", None)
+            # A chart dispute also disallows a same-close saved sample and
+            # the empty-page explanation, even when no source returned data.
+            if "sources" in extra and chart_conflict(observations):
+                coverage = extra["source_coverage"]
+                coverage.pop("trades_origin", None)
+                coverage.pop("trade_gap", None)
+                if coverage.get("trades") in ("READY", "EMPTY"):
+                    coverage.update(trades="INVALID", trades_error="CHART_CONFLICT")
                 for key in ("trades", "depth", "perp"):
                     if key in extra["sources"]:
                         extra["sources"].pop(key)
-                        extra["source_coverage"][key] = "INVALID"
+                        coverage[key] = "INVALID"
             news, news_health = self.news_view(now)
             if dashboard and self.sources is not None and "bybit" in paired:
                 hint = self._dashboard_sources_locked(now, slot, tick, observations["bybit"])

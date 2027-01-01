@@ -157,6 +157,43 @@ class DashboardSample(TestCase):
             self.assertNotIn("sources", public)
         self.fetch.assert_called_once_with("trades")
 
+    def test_disputed_chart_suppresses_gap_and_reuse_even_with_no_source_receipts(self):
+        # The provider returned two rows from the new candle, no closed sample.
+        for i, item in enumerate(self.fetch.return_value["result"]["list"]):
+            item["time"] = str(END+1-i)
+        self.dashboard(2000)
+        job = self.worker.call_args.kwargs
+        job["target"](*job["args"])
+        self.at(22000)
+        self.publish(0)
+        macro = sample({"market": self.app.latest})["macro"]
+        for latest in ({"macro": macro}, {}):
+            with patch.object(self.app.sources, "_latest", latest):
+                for status in ("DIFFERENT", "MATCHED"):
+                    with self.subTest(macro=bool(latest), status=status):
+                        view = dict(self.app.observations["bybit"], status="CURRENT",
+                                    chart_check=dict(status=status, differences=int(status != "MATCHED")))
+                        with patch("agents.analysis_app.observation_status", return_value=view):
+                            result = self.app.report()
+                        coverage = result["source_coverage"]
+                        self.assertEqual(result["sources"], latest)
+                        public = json.loads(_analysis_response(result, None)[0])
+                        self.assertEqual(public["source_coverage"], coverage)
+                        self.assertNotIn("sources", public)
+                        self.assertNotIn("trades_origin", coverage)
+                        if status == "DIFFERENT":
+                            self.assertEqual(coverage["trades"], "INVALID")
+                            self.assertEqual(coverage["trades_error"], "CHART_CONFLICT")
+                            self.assertNotIn("trade_gap", coverage)
+                        else:
+                            self.assertEqual(coverage["trades"], "EMPTY")
+                            self.assertNotIn("trades_error", coverage)
+                            self.assertEqual(coverage["trade_gap"], dict(
+                                source="BYBIT", symbol="BTCUSDT", status="NO_CLOSED_PRINTS",
+                                provider_ms=END+1000, received_ms=END+2000, page_count=2,
+                                first_ms=END, last_ms=END+1))
+        self.fetch.assert_called_once_with("trades")
+
     def test_dashboard_respects_admission_until_last_eligible_millisecond(self):
         self.app.next_attempt.update(market=0, bybit=0)
         deadlines = self.app.next_attempt.copy()

@@ -415,7 +415,9 @@ class DeskStore:
                 data = plan.receipt
                 if plan.missing or plan.conflicts or plan.remaining:
                     diagnostics["audit_queue"] = plan.counts()
-                check = audit.validate_commit
+                # The terminal confirmation already passed the same owner,
+                # exact price-window and zero-exposure checks during planning.
+                check = audit.CheckedAudit(events, data, now) if audit.final_receipt(data) else audit.validate_commit
             elif body["action"] == "brief":
                 data = dialogue.prepare(body, events, activity=self.activity, scope=scope)
             elif body["action"] in personal.ACTIONS:
@@ -475,6 +477,8 @@ class DeskStore:
             if str(exc) != "AUDIT_MISMATCH":
                 raise
             assessment = None
+        if events and events[-1]["kind"] == "AUDIT" and audit.final_receipt(events[-1]["data"]):
+            diagnostics["audit_sealed"] = True
         if schedule_refs is not None:
             schedule_refs.update(scheduled_links(owner, events, audits_valid=assessment is not None))
         team = summary(events)
