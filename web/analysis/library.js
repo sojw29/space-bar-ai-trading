@@ -563,6 +563,46 @@ function checkPaperCycle(r,asof,previous,record) {
   return previous
 }
 
+// V1 drops individual receipt sequences. A batch can confirm several bars,
+// but opening an order cannot also fill it. Check feasibility, never infer a
+// particular sync time from a candle or allocate a second event to a batch.
+function validOrderSlots(doc,events,bounds) {
+  const free=new Map(), head=doc.audit_final?.seq??null
+  let ceiling=doc.asof_ms
+  for (let seq=doc.version;seq>0;seq--) {
+    if (events.has(seq)) ceiling=events.get(seq).time
+    // The last two reserve events are an emergency stop and a final audit.
+    else if (seq<maxEvents && ordinary(seq,head)) free.set(seq,ceiling)
+  }
+  for (const row of doc.items) if (row.screening?.block) free.delete(row.screening.block.seq)
+  const orders=doc.items.slice().reverse().flatMap(row=>row.orders)
+  for (const [i,o] of orders.entries()) {
+    const last=o.history.at(-1), next=orders[i+1]
+    // A final sale already has a dedicated, validated settlement sync.
+    if (!last || (o.side==='SELL' && o.status==='FILLED')) continue
+    const {after=o.seq,before=next?.seq??doc.version+1}=bounds.get(o)??{}
+    const cancel=last.reason==='USER_CANCEL'
+    // A risk event may itself cancel a BUY (even a reserved veto). Only
+    // its preceding fills require separate evidence of a PAPER_SYNC.
+    const risk=last.status==='CANCELLED' && ['ADMIN_STOP','POLICY_CHANGED','SHIELD_VETO'].includes(last.reason)
+    const fill=cancel || risk?o.history.at(-2):last
+    // A protective exit, or reissue after SELL expiry, may be created by
+    // this very sync. A first manual exit requires an earlier sync.
+    const shared=next?.side==='SELL' && before===next.seq && !cancel &&
+      (o.side==='SELL' || next.exit_reason!=='USER_EXIT')
+    let synced=!fill || shared, cancelled=!cancel
+    for (let seq=o.seq+1;seq<before && (!synced || !cancelled);seq++) {
+      // Unlike late candle syncs, PAPER_CANCEL is stamped at commit.
+      if (cancel && events.get(seq)?.time>last.at_ms) return false
+      if (!free.has(seq)) continue
+      if (!synced && free.get(seq)>=fill.at_ms && (cancel || risk || activeOrder(o) || seq>after)) synced=true
+      else if (synced && cancel && seq>after && free.get(seq)>=last.at_ms) cancelled=true
+    }
+    if (!synced || !cancelled) return false
+  }
+  return true
+}
+
 function paperFile(doc) {
   if (!fileShape(doc,['version','source','symbol','asof_ms','items'],doc?.items,paperSeq) || doc.source!=='BYBIT' ||
       doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
@@ -592,10 +632,11 @@ function paperFile(doc) {
     if (head!==null && ['PENDING','READY'].includes(r.signal.status)) throw Error()
     seq=r.seq
   }
-  const ordered=[...events.keys()].sort((a,b)=>a-b)
+  const ordered=[...events.keys()].sort((a,b)=>a-b), bounds=new Map()
   if ((head!==null && previous.active) ||
       ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time) ||
-      !validScreeningLinks(doc.items) || !validPaperFills(doc.items)) throw Error()
+      !validScreeningLinks(doc.items,null,bounds) || !validOrderSlots(doc,events,bounds) ||
+      !validPaperFills(doc.items)) throw Error()
   return envelope(paperFormat,doc,maxBytes)
 }
 
@@ -652,7 +693,7 @@ export function validScreening(row,signal) {
 // The full account includes every BUY, SELL and final settlement. V1 omits
 // sync times for individual fills, so a past candle alone cannot clear a
 // pending order. Never attribute the public SHIELD's reasons to this book.
-function validPersonalScreens(rows,audit) {
+function validPersonalScreens(rows,audit,bounds) {
   const fixed=new Set()
   for (const {seq,signal,screening} of rows) {
     fixed.add(seq)
@@ -688,6 +729,7 @@ function validPersonalScreens(rows,audit) {
     if (pending) {
       if (confirmed) return false
       after=row.seq
+      bounds?.set(order,{after})
       // Explicit user cancellation is synchronous. A timestamp tie leaves
       // the order of the two events unknown in this projection.
       if (last?.reason==='USER_CANCEL' && last.at_ms<at) return false
@@ -701,6 +743,7 @@ function validPersonalScreens(rows,audit) {
       let slot=after+1
       while (slot<row.seq && fixed.has(slot)) slot++
       if (slot>=row.seq) return false
+      bounds?.set(order,{after,before:row.seq})
       confirmed=true
     }
     if (activeOrder(order) || last.at_ms>at ||
@@ -714,12 +757,12 @@ function validPersonalScreens(rows,audit) {
 
 // Only the complete, linked collection can establish which BUY owns a candle.
 // A cancellation never frees that candle. Older V1 files have no block field.
-export function validScreeningLinks(rows,audit=null) {
+export function validScreeningLinks(rows,audit=null,bounds=null) {
   // Newest first. As in analysis_paper_session._proposal, a BUY must follow the latest
   // submission, even when the timestamps tie. Later ballots cannot reassign
   // an existing position or its sales. This also applies to pre-screen files.
   if (rows.some((r,i)=>i && r.orders.length && r.orders[0].seq>=rows[i-1].seq)) return false
-  if (!validPersonalScreens(rows,audit)) return false
+  if (!validPersonalScreens(rows,audit,bounds)) return false
   if (!rows.some(r=>r.screening?.block)) return true
   const buys=new Map(), occupied=new Set(), vetoes=new Map(), firstVeto=new Map()
   const subjects=audit && new Map(audit.map(s=>[s.seq,s]))

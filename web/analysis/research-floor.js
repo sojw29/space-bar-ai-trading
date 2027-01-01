@@ -285,7 +285,7 @@ export function speechText(parent,text) {
   const amount=/(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} KST\.?|\d{1,18}(?:\.\d{1,18})?~\d{1,18}(?:\.\d{1,18})?(?: USDT)?|(?:체결량 |잔량 |매수 수수료 )?[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})? (?:BTC|USDT)\b[.,]?)/g
   // The same recorded CHART text is also used on the meeting floor.
   // Keep signed slopes, prices and their units together on narrow screens.
-  const chart=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:RSI\(14\)|ATR\(14\)|ADX\(14\)|rsi14|atr14) \d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?: USDT)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?:%| USDT(?:\/봉)?)|[+-]?\d{1,18}\.\d{1,18}(?:e[+-]?\d{1,3})?)/g
+  const chart=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:RSI\(14\)|ATR\(14\)|ADX\(14\)|SMA\((?:20|50)\)|rsi14|atr14) \d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?: USDT)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?:%| USDT(?:\/봉)?)|[+-]?\d{1,18}\.\d{1,18}(?:e[+-]?\d{1,3})?)/g
   const share=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|\d{1,18}(?:\.\d{1,18})?(?: BTC|%))/g
   const volatility=/(?:\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?%p?)/g
   const pattern=text.startsWith('HUNTER 규칙 기반 답변 ·') && (text.includes('변동성(RMS)') || text.includes('5봉 상대강도.'))?volatility:

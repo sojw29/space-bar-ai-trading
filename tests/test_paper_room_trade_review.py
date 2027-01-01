@@ -727,6 +727,104 @@ class SubmissionAnswerTests(TestCase):
         self.assertEqual(brief(payload, t.events)["replies"][0]["answer"], old)
         self.assertEqual(summary(t.events)["items"][-1]["replies"], previous["replies"])
 
+    def test_legacy_empty_memory_allows_explicit_ledger_only_at_the_bound_round(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        legacy = []
+        _append(legacy, t.market, "research")
+        t.events.append(dict(legacy[0], seq=6))
+        frozen = t.events[-1]["data"]
+        self.assertNotIn("memory", frozen["frame"]["inputs"])
+        before = canonical(t.events)
+        self.assertNotIn("USDT", self.ask("이번 달 청산 손익은?"))
+        net = t.personal.book.snapshot()["realized"]
+        for query, fragment in ((self.realized, "전량 청산 1건"), (self.by_fill, "매도 체결 1건"),
+                                ("당시 개인 원장 기준 이번 달 청산", "전량 청산 1건"),
+                                (self.overview, "청산 완료 1건")):
+            response = self.ask(query)
+            self.assertIn(fragment, response)
+            self.assertIn("당시 개인 원장 기준", response)
+            if query != self.overview:
+                self.assertIn(f"{net:+.9g} USDT", response)
+            earlier = brief(dict(agent="MEMORY", task="ASK", question=query, round_seq=6, reply_seq=0), t.events)
+            self.assertEqual(earlier["replies"][0]["answer"], response)
+        self.assertEqual(before, canonical(t.events))
+        for agent in ("ORG", "OFFICE", "AUDITOR"):
+            result = brief(dict(agent=agent, task="ASK", question=self.by_fill, round_seq=6, reply_seq=0), t.events)
+            for reply in result["replies"]:
+                self.assertNotIn("USDT", reply["answer"])
+        for data, key, value in ((t.events[0]["data"]["rows"]["COMMANDER"], "decision", "WAIT"),
+                                 (t.events[1]["data"], "submission", 3),
+                                 (t.events[4]["data"]["outcome"], "net", 100)):
+            with patch.dict(data, {key: value}), self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                self.ask(self.realized)
+
+    def test_legacy_empty_memory_rejects_unpinned_late_and_csv_only(self):
+        for kind in ("unpinned", "late", "csv"):
+            with self.subTest(kind=kind):
+                t = self.t = _Tape()
+                t.submit()
+                entry = t.events[0]
+                if kind == "late":
+                    entry["created_ms"] = t.close + I
+                else:
+                    del entry["data"]["audit_bars"], entry["data"]["paper_check"]
+                    if kind == "csv":
+                        entry["data"].update(source="CSV", status="HISTORY")
+                t.at(65)
+                legacy = []
+                _append(legacy, t.market, "research")
+                t.events.append(dict(legacy[0], seq=2))
+                self.assertIn("전체 제출 집계를 보류", self.ask(self.overview))
+                self.assertNotRegex(self.ask(self.realized), "USDT|0건|체결 기록이 없습니다")
+
+    def test_failed_memory_cannot_answer_from_personal_ledger_or_archive(self):
+        from agents.analysis_team import calculate
+
+        def broken(obs):
+            if obs["agent"] == "MEMORY":
+                raise RuntimeError("PRIVATE_FAILURE")
+            return calculate(obs)
+
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        empty = []
+        with patch("agents.analysis_team.calculate", side_effect=broken):
+            _append(empty, t.market, "research")
+            t.events.append(dict(empty[0], seq=6))
+            t.at(66)
+            _append(t.events, t.market, "research")
+        for seq in (6, 7):
+            for query in (self.realized, self.by_fill, self.overview, "당시 보관함 기준 7인 제출 #1의 청산 손익은?"):
+                reply = brief(dict(agent="MEMORY", task="ASK", question=query, round_seq=seq, reply_seq=0),
+                              t.events)["replies"][0]
+                self.assertEqual(reply["status"], "ERROR")
+                self.assertIn("다음 확정봉", reply["answer"])
+                self.assertNotRegex(reply["answer"], "USDT|청산 기록|PRIVATE_FAILURE")
+        self.assertNotIn("USDT", self.ask(self.realized))
+
+    def test_legacy_empty_memory_never_uses_same_time_or_later_ledger_entries(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.events[-1]["data"]["asof_ms"] = t.close
+        t.events[-1]["created_ms"] = t.close
+        legacy = []
+        _append(legacy, t.market, "research")
+        t.events.append(dict(legacy[0], seq=6))
+        previous = self.ask(self.by_fill)
+        self.assertIn("이 기간에 확인된 개인 모의 매도 체결이 없습니다", previous)
+        self.assertNotIn("USDT", previous)
+        t.at(65)
+        _append(t.events, t.market, "research")
+        self.assertIn("매도 체결 1건", self.ask(self.by_fill))
+        result = brief(dict(agent="MEMORY", task="ASK", question=self.by_fill, round_seq=6, reply_seq=0), t.events)
+        self.assertEqual(result["replies"][0]["answer"], previous)
+
     def test_archive_replays_exact_subject_without_saved_memory_and_rejects_forgery(self):
         t = self.t
         t.buy()
@@ -1085,7 +1183,7 @@ class SubmissionAnswerTests(TestCase):
             row, = _sell_fills([sync], 4*I)
         self.assertEqual(row["net"], ledger.realized_pnl)
 
-    def test_sell_fills_split_one_delayed_sync_across_kst_day_week_and_month(self):
+    def _sell_across_month(self, *, first_delta=None):
         t = self.t
         # Monday 00:00 starts three periods. Both sells become known in June.
         stamp = datetime.fromisoformat("2026-05-31T23:55:00+09:00")
@@ -1093,6 +1191,9 @@ class SubmissionAnswerTests(TestCase):
         for bar in t.bars:
             bar["timestamp_ms"] += offset
         t.bars[58]["volume"] = 100.
+        if first_delta is not None:
+            price = t.bars[56]["close"] + first_delta
+            t.bars[58].update(low=price, close=price)
         t.at(55)
         t.buy()
         t.at(57)
@@ -1102,6 +1203,43 @@ class SubmissionAnswerTests(TestCase):
         t.command("paper_sync")
         t.at(65)
         _append(t.events, t.market, "research")
+        return t
+
+    def test_realized_loss_and_profit_words_keep_each_partial_sale_in_its_month(self):
+        t = self._sell_across_month(first_delta=-.05)
+        book = t.personal.book.snapshot()
+        _, first, buy = book["history"]
+        allocated = buy["fee"] * first["quantity"] / buy["quantity"]
+        net = (first["price"] - buy["price"]) * first["quantity"] - allocated - first["fee"]
+        self.assertLess(net, 0)
+        self.assertGreater(book["realized"], 0)
+        before = canonical(t.events)
+        for when, word, value, label in (("지난달", "손실 원인", net, "손실 1건"),
+                                         ("이번 달", "수익", book["realized"]-net, "수익 1건")):
+            question = f"당시 개인 원장 기준 {when} 실현 {word}은?"
+            self.assertEqual(route(question), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            reply = self.ask(question)
+            self.assertEqual(reply, self.ask(self.by_fill.replace("이번 달", when)))
+            self.assertIn(f"실현 순손익 {value:+.9g} USDT", reply)
+            self.assertIn(f"{label} · {value:+.9g} USDT", reply)
+            self.assertIn("수수료 전부터 손실 1건" if value < 0 else "손실 0건", reply)
+            self.assertNotIn(f'{book["realized"]:+.9g}', reply)
+        closed = self.ask("당시 개인 원장 기준 이번 달 전량 청산 손익은?")
+        self.assertIn(f'실현 순손익 {book["realized"]:+.9g} USDT', closed)
+        self.assertIn("전량 청산 1건", closed)
+        self.assertEqual(canonical(t.events), before)
+
+    def test_realized_loss_includes_fees_when_the_sale_price_improved(self):
+        t = self._sell_across_month(first_delta=.10)
+        _, first, buy = t.personal.book.snapshot()["history"]
+        self.assertGreater(first["price"], buy["price"])
+        reply = self.ask("당시 개인 원장 기준 전월 부분 매도 포함 실현 손실 이유를 알려줘")
+        self.assertIn("수수료 전부터 손실 0건, 수수료 반영 후 손실 전환 1건", reply)
+        self.assertIn("손실 1건 · -", reply)
+        self.assertNotIn("USDT", self.ask("당시 개인 원장 기준 지난달 ETH 실현 손실 이유는?"))
+
+    def test_sell_fills_split_one_delayed_sync_across_kst_day_week_and_month(self):
+        t = self._sell_across_month()
         before = canonical(t.events)
         total = t.personal.book.snapshot()["realized"]
         second, first, buy = t.personal.book.snapshot()["history"]

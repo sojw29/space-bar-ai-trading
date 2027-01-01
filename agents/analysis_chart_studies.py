@@ -8,6 +8,10 @@ from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.paper_room import LOOKBACK
 
 
+# Minimum number of complete UTC buckets for each follow-up calculation.
+CLOSED_STUDIES = {"rsi": 15, "atr": 15, "sma20": 20, "sma50": 50}
+
+
 def checked_bars(frozen, row):
     """A fresh question still cites the original CHART opinion."""
     # The question is a new calculation, not a stored 5m indicator. Replaying
@@ -55,11 +59,19 @@ def _breakout(bar, metrics):
             f"{upper} · {lower}. {review} 봉 안에서 고가와 저가가 나타난 순서는 알 수 없습니다.")
 
 
+def _average(span, value):
+    if not isfinite(value) or value <= 0:
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    return f"SMA({span}) {value:.10g} USDT"
+
+
 def latest_studies(frozen, row, requested):
     """Read existing studies after replay. New observations do not enter the vote."""
     bars = checked_bars(frozen, row)
     m = row["metrics"]
     values = {
+        "sma20": _average(20, m["sma20"]),
+        "sma50": _average(50, m["sma50"]),
         "rsi": f"rsi14 {m['rsi14']:.10g}",
         "atr": f"atr14 {m['atr14']:.10g} USDT",
         "adx": f"ADX(14) {m['adx14']:.10g} · 추세의 강도를 나타내며 방향은 알 수 없습니다.",
@@ -77,13 +89,13 @@ def latest_studies(frozen, row, requested):
     return LOOKBACK, " · ".join(values[k].rstrip(".") for k in requested)
 
 
-def closed_studies(frozen, row, count):
+def closed_studies(frozen, row, count, requested):
     """Read-only follow-up on CHART's original inputs. Never extend a vote's lookback."""
     bars = checked_bars(frozen, row)
     stop = len(bars) - frozen["close_ms"] // INTERVAL_MS % count
     n = min(LOOKBACK, stop // count)
-    if n < 15:
-        return n, None, None
+    if n < max(CLOSED_STUDIES[k] for k in requested):
+        return n, None
     # Anchor backwards from the last closed UTC boundary. Both ends of the
     # server window can cut through a bucket. ATR needs the entire high/low.
     window = []
@@ -91,8 +103,21 @@ def closed_studies(frozen, row, count):
         part = bars[i:i+count]
         window.append(dict(close=part[-1]["close"], high=max(b["high"] for b in part),
                            low=min(b["low"] for b in part)))
-    rsi = calculate_rsi([b["close"] for b in window])
-    atr = calculate_atr(window)
-    if not (isfinite(rsi) and 0 <= rsi <= 100 and isfinite(atr) and atr >= 0):
-        raise ValueError("RESEARCH_REPLAY_MISMATCH")
-    return n, rsi, atr
+    closes = [b["close"] for b in window]
+    values = {}
+    if "rsi" in requested:
+        rsi = calculate_rsi(closes)
+        if not isfinite(rsi) or not 0 <= rsi <= 100:
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        values["rsi"] = f"RSI(14) {rsi:.8g}"
+    if "atr" in requested:
+        atr = calculate_atr(window)
+        if not isfinite(atr) or atr < 0:
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+        values["atr"] = f"ATR(14) {atr:.8g} USDT"
+    for key in ("sma20", "sma50"):
+        if key in requested:
+            # Match _trend's chronological sums, using only the bucket closes.
+            span = CLOSED_STUDIES[key]
+            values[key] = _average(span, sum(float(c) for c in closes[-span:]) / span)
+    return n, " · ".join(values[k] for k in requested)

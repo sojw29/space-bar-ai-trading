@@ -106,9 +106,12 @@ function cancelled(seq,time,when) {
     history:[{seq:seq+1,side:'BUY',status:'CANCELLED',at_ms:when,price:0,quantity:0,fee:0,reason:'USER_CANCEL'}]}
   return {...ungraded,seq,signal,state:'UNFILLED',orders:[order]}
 }
-const collision=when=>encode([cancelled(5,t+step,t+step+3),{...ungraded,seq:4,
+// #5 can cancel BUY #2 before BUY #6 at the same millisecond. Moving
+// the second submission to #5 would leave only #4, too early to cancel.
+const collision=(when,seq=4)=>encode([{...cancelled(5,t+step,t+step+3),seq},{...ungraded,seq:3,
   signal:{...ungraded.signal,status:'READY',published_ms:t+3}},cancelled(1,t,when)],asof,7)
 await read(new Blob([await collision(t+step+2)]))
+await assert.rejects(collision(t+step+2,5))
 await assert.rejects(collision(t+step+3))
 await assert.rejects(collision(t+2*step-1))
 console.log('Paper library: order cancellation before the next buy, including ties and intervening submissions OK')
@@ -248,6 +251,9 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
   Object.assign(partial,{state:'HELD',bought:1,held:1,fees:lot.fee})
   buy.quantity=2
   buy.history.unshift(lot)
+  // Syncing a partial and then cancelling the remainder takes two commits.
+  await read(new Blob([await encode([partial],asof,4)]))
+  await assert.rejects(encode([partial],asof,3))
   await verify(partial,5,when-1,[pending])
   await verify(partial,5,when,[pending,held])
   await verify(partial,5,when+1,[held])
@@ -355,6 +361,54 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
   assert.doesNotMatch(pending,/주별·월별 청산 손익|2026-06/)
   await assert.rejects(encode([open],midnight-step-1,5))
 
+  // Exercise both directions. A valid checksum must not turn a journal
+  // with no possible PAPER_SYNC into realized monthly profit or loss.
+  async function impossible(rows,at,version,mutate) {
+    const packet=JSON.parse(await encode(rows,at,version))
+    await read(new Blob([JSON.stringify(packet)]))
+    const d=packet.document
+    mutate(d)
+    await assert.rejects(encode(d.items,d.asof_ms,d.version))
+    packet.sha256=createHash('sha256').update(JSON.stringify(d)).digest('hex')
+    await assert.rejects(read(new Blob([JSON.stringify(packet)])),mutate.toString())
+  }
+  const moveSale=(row,seq)=>{
+    const sell=row.orders[1]
+    sell.seq=sell.history[0].seq=seq
+  }
+  const at=first.at_ms+1
+  await impossible([open],at,5,d=>d.version=4) // #4 is the order itself
+  await impossible([open],at,5,d=>moveSale(d.items[0],3)) // #2 BUY still pending
+  const invested={...open,state:'HELD',orders:[buy],fees:a.fee+b.fee,sold:0,held:1}
+  await impossible([invested],at,3,d=>d.version=2) // no later observation or sale
+  const reserve=structuredClone(open)
+  moveSale(reserve,1015)
+  await impossible([reserve],at,1017,d=>moveSale(d.items[0],1016)) // #1017 reserved for stop
+  const automatic=structuredClone(open)
+  moveSale(automatic,3)
+  automatic.orders[1].exit_reason='STOP' // protective sale in the BUY sync
+  closeTo(paperFillPeriods(await saved(automatic,at,4))[0].net,expected(first))
+  const observation=(seq,time,reason='ORDER_PENDING')=>{
+    const close=Math.floor(time/step)*step
+    return {...ungraded,seq,screening:{reason,reasons:[reason]},signal:{...quote,close_ms:close,
+      published_ms:time,start_ms:close+step,end_ms:close+7*step}}
+  }
+  // A free event before the last pending screen cannot clear the BUY.
+  const manual=structuredClone(open)
+  moveSale(manual,5)
+  await impossible([observation(3,b.at_ms),manual],at,6,d=>d.items[0].seq=4)
+  await read(new Blob([await encode([observation(4,b.at_ms,'POSITION_OPEN'),manual],at,6)]))
+  // A free #5 is too early for this partial sale. A later #7 would work.
+  await impossible([observation(6,first.at_ms-1),open],at,7,d=>d.version=6)
+  await read(new Blob([await encode([observation(6,first.at_ms),open],at,6)]))
+  // No gap in 36 later submissions. A truncated recent-event view would
+  // lose the original order and could not establish this contradiction.
+  const occupied=Array.from({length:36},(_,i)=>observation(40-i,at))
+  await impossible([...occupied,open],at,41,d=>d.version=40)
+  const graded={...open,signal:{...quote,status:'SCORED',audit_seq:5,recorded_ms:quote.end_ms,
+    change_pct:signal.change_pct,open:signal.open,close:signal.close}}
+  await impossible([graded],quote.end_ms,6,d=>d.version=5) // #5 is a price audit
+
   const sale={...order(first,'USER_EXIT'),history:[first,last]}
   const fees=open.fees+last.fee, net=1-205*.0004-fees
   const settlement={sync_seq:5,opened_ms:a.at_ms,closed_ms:last.at_ms,created_ms:midnight+10000,
@@ -415,6 +469,14 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
   const again=paperFillPeriods(await saved(reissued,second.at_ms+1,8))
   assert.deepEqual(again.map(g=>g.last.sell),[7,4,7,4])
   closeTo(again[0].net+again[1].net,net)
+  // A replacement may reuse the expiry sync, even for USER_EXIT.
+  const adjacent=structuredClone(reissued)
+  adjacent.orders[2].seq=adjacent.orders[2].history[0].seq=5
+  adjacent.settlement.sync_seq=6
+  const afterExpiry=paperFillPeriods(await saved(adjacent,second.at_ms+1,6))
+  assert.deepEqual(afterExpiry.map(g=>g.last.sell),[5,4,5,4])
+  closeTo(afterExpiry[0].net+afterExpiry[1].net,net)
+  console.log('Paper journal slots: manual, protective, expiry, pending, timestamps, audit and 36 later ballots OK')
   assert.deepEqual(paperFillPeriods(max),[])
   console.log('KST sell fills: weighted entry, open partial, expiry, reissue, cutoff, fees and monthly/weekly reconciliation OK')
 }

@@ -20,7 +20,7 @@ def _require(condition):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
 
 
-def _scope(events, round_seq, original):
+def _scope(events, round_seq, original, *, explicit_ledger=False):
     _require(type(events) in (list, tuple) and type(round_seq) is int and 0 < round_seq <= len(events))
     event = events[round_seq-1]
     _require(event["kind"] in ("RESEARCH", "REVISE") and event["data"] is original
@@ -30,11 +30,16 @@ def _scope(events, round_seq, original):
     # projections (including MEMORY) and the chain of any revised opinions.
     meta, _, rows, _, _ = parse(event, indexed)
     _require(meta["status"] != "INVALID")
-    if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT" or not rows["MEMORY"]["verifiable"]:
+    if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT":
         return [], {}
     frozen = original["frame"]
     memory = frozen["inputs"].get("memory", [])
     _require(type(memory) is list and len(memory) <= _LIMIT)
+    # Old frames can lack an attachment. Only a direct ledger request can
+    # consult the preceding journal in that case. A worker error never qualifies.
+    if not rows["MEMORY"]["verifiable"] and not (
+            explicit_ledger and not memory and rows["MEMORY"]["status"] == "INSUFFICIENT"):
+        return [], {}
     cutoff = min(frozen["close_ms"], frozen["asof_ms"])
     return memory, {seq: e for seq, e in indexed.items() if e["created_ms"] < cutoff}
 

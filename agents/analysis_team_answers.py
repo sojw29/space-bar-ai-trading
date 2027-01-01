@@ -119,6 +119,8 @@ def _correlations(row, text, wanted):
 _CANDLE = re.compile(r"\d+(?:초|분|시간|일|주|개월|[mhdw])봉?|(?:초|분|시간|일|주|월|연)봉|[일주월]간")
 _BUCKETS = {"5분봉": ("5m", 1), "15분봉": ("15m", 3), "1시간봉": ("1h", 12), "4시간봉": ("4h", 48)}
 _CHART_STUDY = re.compile(
+    r"(?P<sma>sma(?:\(\d+\)|\d+)?|\d+봉(?=(?:과|와|및|·)\d+봉(?:종가)?(?:단순)?이동평균)|"
+    r"\d+봉(?:종가)?(?:단순)?이동평균선?|(?:단순)?이동평균선?(?:\(\d+\)|\d+봉?))|"
     r"(?P<rsi>rsi(?:\(14\)|14)?)|(?P<atr>atr(?:\(14\)|14)?)|(?P<adx>adx(?:\(14\)|14)?)|"
     r"(?P<macd>macd(?:\(12,26,9\))?)|(?P<bands>볼린저밴드)|(?P<vwap>vwap)|"
     r"(?P<trend>(?:20봉)?추세선)|(?P<breakout>돌파실패|이탈실패|지지선(?:과저항선)?|저항선(?:과지지선)?)"
@@ -138,7 +140,8 @@ _CHART_WORDS = re.compile(
 def _chart_interval_request(text):
     # Even explicit 5m requests must check symbol, venue, parameters and
     # direction. Never fall back to all BTC metrics for a different market.
-    return bool(_CANDLE.search(text) or _CHART_STUDY.search(text))
+    return bool(_CANDLE.search(text) or _CHART_STUDY.search(text)
+                or ("이동평균" in text and re.search(r"\d|가중|지수", text)))
 
 
 def _outside_chart_market(row, text):
@@ -155,21 +158,30 @@ def _outside_chart_market(row, text):
 
 def _chart_bucket(data, row, text):
     """Cite stored bucket returns or calculate a requested study on the same data."""
-    from agents.analysis_chart_studies import checked_bars, closed_studies, latest_studies
+    from agents.analysis_chart_studies import CLOSED_STUDIES, checked_bars, closed_studies, latest_studies
     from agents.analysis_team import _ms
 
     periods = _CANDLE.findall(text)
-    requested = [m.lastgroup for m in _CHART_STUDY.finditer(text)]
+    # Consume all digits before checking the span. SMA200 cannot count as SMA20.
+    requested = ["sma" + re.sub(r"\D", "", m[0]) if m.lastgroup == "sma" else m.lastgroup
+                 for m in _CHART_STUDY.finditer(text)]
     if requested and not periods:
         periods = ["5분봉"]
     venue = r"(?:과거)?csv" if row["source"] == "CSV" else r"bybit|바이비트"
     words = re.sub(venue, "", _CANDLE.sub("", text))
+    # With a named interval but no span, cite both averages in CHART's opinion.
+    # The remaining words must still pass the same market and parameter checks.
+    if periods and not requested and "이동평균" in words:
+        words = re.sub(r"(?:단순)?이동평균선?", "", words, count=1)
+        requested = ["sma20", "sma50"]
     extra = (_STUDY_WORDS.sub("", _CHART_STUDY.sub("", words)) if requested else _CHART_WORDS.sub("", words))
-    if (len(periods) != 1 or periods[0] not in _BUCKETS or extra or len(requested) != len(set(requested))
+    if (len(periods) != 1 or periods[0] not in _BUCKETS or extra.strip() or len(requested) != len(set(requested))
             or (not requested and not re.search(r"변화율|변동률|등락률|수익률|마감|종료", words))
-            or (periods != ["5분봉"] and set(requested) - {"rsi", "atr"})):
+            or any(k.startswith("sma") and k not in CLOSED_STUDIES for k in requested)
+            or (periods != ["5분봉"] and set(requested) - CLOSED_STUDIES.keys())):
         return ("요청한 주기와 조건의 수치를 확인할 수 없습니다. 기본 지표는 5분봉 기준입니다. "
                 "BTCUSDT 확정봉의 변화율은 5분봉·15분봉·1시간봉·4시간봉 중 한 주기씩 질문하세요. "
+                "종가 단순이동평균은 ‘5분봉 SMA20과 SMA50’처럼 질문하세요. "
                 "MACD·ADX·볼린저밴드·VWAP·추세선·돌파 실패는 5분봉에서 확인할 수 있습니다. "
                 "RSI와 ATR은 확정봉이 15개 이상 필요합니다. ‘15분봉 RSI와 ATR 알려줘’처럼 질문하세요.")
     label = periods[0]
@@ -192,13 +204,13 @@ def _chart_bucket(data, row, text):
             end = row["close_ms"]
             n, result = latest_studies(frozen, row, requested)
         else:
-            n, rsi, atr = closed_studies(frozen, row, count)
-            if n < 15:
+            n, result = closed_studies(frozen, row, count, requested)
+            if result is None:
+                minimum = max(CLOSED_STUDIES[k] for k in requested)
+                requirement = ("14주기 지표는 이전 종가를 포함해 최소 15개가 필요합니다." if minimum == 15 else
+                               f"요청한 이동평균을 계산하려면 확정봉이 최소 {minimum}개 필요합니다.")
                 return (f"{source} BTCUSDT · 확정 {label} {n}개만 있어 계산을 보류합니다. "
-                        "14주기 지표는 이전 종가를 포함해 최소 15개가 필요합니다. "
-                        "미완성 봉을 제외했습니다. 더 짧은 주기로 질문하세요.")
-            values = {"rsi": f"RSI(14) {rsi:.8g}", "atr": f"ATR(14) {atr:.8g} USDT"}
-            result = " · ".join(values[k] for k in requested)
+                        f"{requirement} 미완성 봉을 제외했습니다. 더 짧은 주기로 질문하세요.")
         at = datetime.fromtimestamp(end // 1000, timezone(timedelta(hours=9)))
         action = "개를 검산했습니다" if count == 1 else "개로 계산했습니다"
         return (f"{source} BTCUSDT · {at:%Y-%m-%d %H:%M} KST 마감 · 확정 {label} {n}{action}. {result}. "
@@ -1465,8 +1477,11 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     # A fee on BTC blocks is not an expense in the personal paper ledger.
     block_question = agent == "WHALE" and any(t in text for t in ("블록", "네트워크", "온체인", "mempool"))
     if task == "ASK" and not block_question and (period or _cycle_question(text)):
-        message = (periods.answer(period, agent, data, history) if period
-                   else _cycle_answer(data, agent, question, history))
+        if agent == "MEMORY" and rows[agent]["status"] == "ERROR":
+            message = "이 회차에서 MEMORY 분석 오류가 발생해 개인 모의 원장 조회를 보류합니다. 다음 확정봉에서 다시 분석하세요."
+        else:
+            message = (periods.answer(period, agent, data, history) if period
+                       else _cycle_answer(data, agent, question, history))
         return [dict(agent=name, status=rows[name]["status"], reference=rows[name]["opinion_id"],
                      answer=_bounded([f"{name} 규칙 기반 답변 ·", message], rows[name]["opinion_id"]))
                 for name in targets]

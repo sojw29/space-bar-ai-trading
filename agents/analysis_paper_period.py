@@ -21,7 +21,7 @@ _CALENDAR = "|".join((*_ALIASES, *_ALIASES.values()))
 _ASK_END = r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
 _FILL_PERIOD = re.compile(
     rf"(?:memory(?:에게|한테)?)?당시개인원장기준({_CALENDAR})(?:의)?"
-    r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:부분매도포함)?실현(?:순)?손익"
+    r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:부분매도포함)?실현(?:순)?(?:손익|수익|손실(?:원인|이유|내역)?)"
     + _ASK_END
 )
 _REQUEST = re.compile(
@@ -304,13 +304,14 @@ def _sell_fills(events, cutoff):
                 if not 0 < quantity <= held:
                     raise ValueError("RESEARCH_REPLAY_MISMATCH")
                 entry_fee = deferred * (quantity / held)
-                net = (fill["price"] - average) * quantity - entry_fee - fill["fee"]
+                gross = (fill["price"] - average) * quantity
+                net = gross - entry_fee - fill["fee"]
                 deferred -= entry_fee
                 held -= quantity
                 if held <= 1e-12:
                     held = deferred = 0.
                 cycle.append(dict(submission=item["seq"], sell=seq, at_ms=at, quantity=quantity,
-                                  entry_fee=entry_fee, exit_fee=fill["fee"], net=net,
+                                  entry_fee=entry_fee, exit_fee=fill["fee"], gross=gross, net=net,
                                   sync_seq=sync["seq"], recorded_ms=sync["created_ms"]))
         if (held == 0.) != (item["state"] == "CLOSED"):
             raise ValueError("RESEARCH_REPLAY_MISMATCH")
@@ -334,7 +335,13 @@ def _fill_report(events, cutoff, start, end):
     def total(key):
         return fsum(row[key] for row in rows)
 
+    gains = [row["net"] for row in rows if row["net"] > 0]
+    losses = [row for row in rows if row["net"] < 0]
+    before_fees = sum(row["gross"] < 0 for row in losses)
     return (f'매도 체결 {len(rows)}건 · {total("quantity"):.9g} BTC · 실현 순손익 {total("net"):+.9g} USDT. '
+            f'수익 {len(gains)}건 · {fsum(gains):+.9g} USDT, '
+            f'손실 {len(losses)}건 · {fsum(row["net"] for row in losses):+.9g} USDT. '
+            f'수수료 전부터 손실 {before_fees}건, 수수료 반영 후 손실 전환 {len(losses)-before_fees}건. '
             f'배분 매수 수수료 {total("entry_fee"):.9g} USDT · 매도 수수료 {total("exit_fee"):.9g} USDT. '
             '기간 내 매도분만 합산했습니다. 수수료는 순손익에, 스프레드와 슬리피지는 체결가에 반영했습니다. '
             f'최근 체결 · 7인 제출 #{last["submission"]} · 매도 #{last["sell"]} · '
@@ -349,6 +356,7 @@ def answer(request, agent, data, history):
     The authenticated owner and selected round still bound the read. Never
     use a surviving price receipt to stand in for a missing private order.
     """
+    from agents.analysis_audit_score import parse
     from agents.analysis_committee_archive import recall
     from agents.analysis_submission_memory import _scope
     from agents.analysis_trade_review import review
@@ -366,25 +374,41 @@ def answer(request, agent, data, history):
     try:
         period, ledger = request
         seq, events = history.round_seq, history.events
-        memory, indexed = _scope(events, seq, data)
-        if not memory:
+        memory, indexed = _scope(events, seq, data, explicit_ledger=bool(ledger))
+        if not memory and (not ledger or not indexed):
             return unavailable
         proof = recall(events[:seq], events[seq-1]["created_ms"], seq)
+        prefix = list(indexed.values())
         cutoff = proof["cutoff_ms"]
+        if not memory:
+            # A legacy frame may predate the MEMORY attachment. An explicit
+            # ledger query still needs a real, timely submission in this
+            # owner's strictly earlier prefix. Do not infer zero from silence.
+            eligible = False
+            for event in prefix:
+                if event["kind"] != "SUBMIT":
+                    continue
+                meta = parse(event, indexed)[0]
+                if meta["status"] == "INVALID":
+                    raise ValueError("RESEARCH_REPLAY_MISMATCH")
+                if meta["source"] == "BYBIT" and meta["status"] == "ELIGIBLE":
+                    eligible = True
+            if not eligible:
+                return unavailable
         if ledger and period == "누적실현":
-            return _realized(list(indexed.values()), cutoff)
+            return _realized(prefix, cutoff)
         if ledger and period == "전체":
-            return _overview(list(indexed.values()), cutoff)
+            return _overview(prefix, cutoff)
         start, end = _bounds(period, cutoff)
         label = period[:2] + " " + period[2:] if period.startswith("이번") else period
         window = (f'{label} · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
                   f'{start:%Y-%m-%d}부터 {end:%Y-%m-%d %H:%M} KST 전까지 ')
         if ledger == "SELL_FILLS":
             return ("당시 개인 원장 기준 · " + window + "매도 체결 기준 · 부분 매도 포함. "
-                    + _fill_report(list(indexed.values()), cutoff, start, end))
+                    + _fill_report(prefix, cutoff, start, end))
         # The final fill determines the reporting period. The journal write
         # determines when the round can know it. Neither uses the ask time.
-        rows = [r for r in review(list(indexed.values()), cutoff-1)["items"]
+        rows = [r for r in review(prefix, cutoff-1)["items"]
                 if start <= _kst(r["closed_ms"]) < end]
         retained = {r["seq"]: r["outcome"]["sync_seq"] for r in memory
                     if r["kind"] == "SUBMIT" and "outcome" in r}

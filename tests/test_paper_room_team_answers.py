@@ -252,6 +252,82 @@ class TeamAnswerTests(TestCase):
             self.assertIn("VWAP 계산을 보류", answer(data, "CHART", "5분봉 VWAP")["answer"])
             self.assertEqual(original, canonical(data))
 
+    def test_chart_sma_uses_only_requested_five_minute_metrics(self):
+        data = analysis(200)
+        before = canonical(data)
+        chart = by_name(data)["CHART"]
+        for question, spans in (("5분봉 20봉 이동평균과 50봉 이동평균 알려줘", (20, 50)),
+                                ("5분봉 이동평균 알려줘", (20, 50)), ("SMA20 5분봉", (20,)),
+                                ("5분봉 20봉과 50봉 단순 이동평균", (20, 50)),
+                                ("SMA(50)", (50,)), ("BTCUSDT 5분봉 SMA20은?", (20,)),
+                                ("CHART 5분봉 단순 이동평균선 50봉", (50,))):
+            self.assertEqual(route(question), dict(view="BRIEF", agent="CHART", task="ASK"))
+            reply = answer(data, "CHART", question)
+            self.assertEqual(reply["reference"], chart["opinion_id"])
+            self.assertIn("2023-11-15 23:55 KST 마감 · 확정 5분봉", reply["answer"])
+            for span in (20, 50):
+                if span in spans:
+                    value = chart["metrics"][f"sma{span}"]
+                    self.assertIn(f"SMA({span}) {value:.10g} USDT", reply["answer"])
+                else:
+                    self.assertNotIn(f"SMA({span})", reply["answer"])
+            self.assertNotRegex(reply["answer"], r"rsi14|atr14|20봉 평균|상승 추세")
+        self.assertEqual(before, canonical(data))
+
+    def test_chart_sma_uses_complete_quarter_hours_and_keeps_the_saved_vote(self):
+        bars = candles(200)
+        bars[-1].update(high=9000, close=9000)
+        data = analysis(bars=bars, source="CSV", status="HISTORY")
+        before = canonical(data)
+        chart = by_name(data)["CHART"]
+        groups = {}
+        for bar in bars:
+            groups.setdefault(bar["timestamp_ms"] // (3*INTERVAL_MS), []).append(bar)
+        closes = [g[-1]["close"] for g in groups.values() if len(g) == 3]
+        self.assertNotIn(9000, closes)
+        question = "15분봉 SMA20과 SMA50 검산해줘"
+        self.assertEqual(route(question), dict(view="BRIEF", agent="CHART", task="VERIFY"))
+        reply, = replies(data, "CHART", "VERIFY", question)
+        self.assertEqual(reply["reference"], chart["opinion_id"])
+        self.assertIn("과거 CSV BTCUSDT · 2023-11-15 23:45 KST 마감 · 확정 15분봉", reply["answer"])
+        for span in (20, 50):
+            expected = sum(closes[-span:]) / span
+            self.assertIn(f"SMA({span}) {expected:.10g} USDT", reply["answer"])
+            self.assertNotIn(f"SMA({span}) {chart['metrics'][f'sma{span}']:.10g}", reply["answer"])
+        self.assertIn("투표에 중복 반영하지 않습니다", reply["answer"])
+        self.assertEqual(before, canonical(data))
+
+    def test_chart_sma_requires_the_full_requested_window(self):
+        for span in (20, 50):
+            for n in (span-1, span):
+                bars = candles(3*n + 2)
+                base = bars[0]["timestamp_ms"] // (3*INTERVAL_MS) * (3*INTERVAL_MS)
+                for i, bar in enumerate(bars):
+                    bar["timestamp_ms"] = base + i*INTERVAL_MS
+                data = analysis(bars=bars)
+                question = f"15분봉 SMA{span}와 RSI"
+                text = answer(data, "CHART", question)["answer"]
+                self.assertIn(f"확정 15분봉 {n}개", text)
+                if n == span:
+                    self.assertIn(f"SMA({span}) ", text)
+                    self.assertIn("RSI(14) ", text)
+                else:
+                    self.assertIn(f"최소 {span}개", text)
+                    self.assertNotRegex(text, r"SMA\(|RSI\(")
+        self.assertIn("최소 50개", answer(self.data, "CHART", "15분봉 SMA20과 SMA50")["answer"])
+
+    def test_chart_sma_rejects_unavailable_series_and_wrong_spans(self):
+        data = analysis(200)
+        for q in ("CHART SMA200", "5분봉 SMA200", "SMA(10)", "SMA2 0", "SMA20과 SMA(20)",
+                  "20봉 지수이동평균", "200봉 이동평균", "5분봉 EMA20", "5분봉 SMA20과 EMA50",
+                  "5분봉 가중 이동평균", "5분봉 200봉과 50봉 단순이동평균", "5분봉 이동평균 2 0",
+                  "ETH 5분봉 SMA20", "OKX 15분봉 SMA50", "CSV SMA20", "5분봉과 15분봉 SMA20",
+                  "30분봉 20봉 이동평균", "어제 5분봉 SMA50", "15분봉 SMA20과 MACD"):
+            for task in ("ASK", "VERIFY"):
+                reply, = replies(data, "CHART", task, q)
+                self.assertIn("확인할 수 없습니다", reply["answer"], q)
+                self.assertNotRegex(reply["answer"], r"SMA\(|20봉 평균|확정 5분봉|확정 15분봉", q)
+
     def test_chart_rejects_other_assets_dates_and_reversed_return_bases(self):
         data = analysis(200)
         for q in ("ETH 5분봉 ADX", "OKX BTC 5분봉 MACD", "과거 CSV 5분봉 VWAP", "XRP 추세선",
@@ -296,7 +372,7 @@ class TeamAnswerTests(TestCase):
                 row = by_name(data)["CHART"]
                 row["metrics"]["macd_signal9"] += 1
                 row["opinion_id"] = identity({k:v for k,v in row.items() if k != "opinion_id"})
-            for question in ("5분봉 추세선", "5분봉 MACD", "5분봉 변화율", "15분봉 ATR"):
+            for question in ("5분봉 추세선", "5분봉 MACD", "5분봉 변화율", "15분봉 ATR", "SMA20", "15분봉 SMA50"):
                 with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH", msg=(altered, question)):
                     answer(data, "CHART", question)
 

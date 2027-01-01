@@ -3046,6 +3046,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
   // The server uses the selected historical cutoff, never the filtered list,
   // the displayed REVIEW grade or a remembered subset of earlier meetings.
   function seriesQuestions(doc) {
+    if (journal?.audit_sealed) return add(seriesFields,'small',sealedGuide)
     const round=briefData?.rounds.find(r=>r.seq===doc.round_seq && r.source==='BYBIT')
     if (!round) return add(seriesFields,'small','MEMORY 질문은 최근 연구 12회차에서만 가능합니다.')
     if (!round.remaining) return add(seriesFields,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
@@ -3088,6 +3089,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
   // Both sources are tied to the selected cutoff, never today's archive.
   // The meeting number in the question is the REVIEW sequence.
   function recallPrediction(item,doc,row) {
+    if (journal?.audit_sealed) return
     // The REVIEW and the REVISE it approved are evaluated independently.
     // An older analysis can be outside the latest 30 audit subjects.
     const analysis=(fullAudit?.audit || journal.audit).items.find(e=>e.seq===row.initial_seq)
@@ -3133,7 +3135,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
   async function preparePrediction(event,round,note,available,prompt) {
     const button=event.currentTarget
     const ready=()=>button.isConnected && !button.disabled && available() && !archiveTask &&
-      archiveAllowed() && briefData===journal.dialogue && briefData?.rounds.includes(round) &&
+      archiveAllowed() && !journal.audit_sealed && briefData===journal.dialogue && briefData?.rounds.includes(round) &&
       round.remaining>0 && !(study()?.seq===round.seq && study().paused)
     if (!event.isTrusted || !ready() || !await signedIn() || !ready()) return
     if (draft || replySeq || question.value || $('team-question').value) {
@@ -3145,16 +3147,40 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     openBrief({agent:'MEMORY',roundSeq:round.seq,question:prompt})
   }
   function submissionPrediction(box,row,audit,archived) {
-    // An order can be known before the price evaluation. Never offer a
-    // prediction question in a round that could only see the submission.
-    const after=(seq,at)=>journal.dialogue?.rounds.find(r=>r.source===row.source && r.seq>seq && r.close_ms>at)
-    const graded=row.status==='SCORED' && after(row.audit_seq,row.recorded_ms)
-    const round=graded || after(row.seq,row.published_ms)
-    if (!round) return add(box,'small',row.status==='SCORED'?
+    if (journal.audit_sealed) return add(box,'small',sealedGuide)
+    // Keep the newest cutoff selected even when it is blocked. An older
+    // meeting can have different prices or orders and needs an explicit choice.
+    const rounds=journal.dialogue?.rounds.filter(r=>r.source===row.source &&
+      r.seq>row.seq && r.close_ms>row.published_ms)
+    if (!rounds?.length) return add(box,'small',row.status==='SCORED'?
       '평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.':
       '제출 이후 새 확정봉으로 연구 회의를 열면 MEMORY에 모의 주문과 손익을 물어볼 수 있습니다.')
-    predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData),
-      graded?'memory':'paper')
+    const current=()=>box.open && audit===(archived?fullAudit?.audit:auditData)
+    const graded=r=>row.status==='SCORED' && r.seq>row.audit_seq && r.close_ms>row.recorded_ms
+    function render(target,round,available) {
+      predictionForm(target,round,row.seq,true,available,graded(round)?'memory':'paper')
+    }
+    if (rounds.length===1) return render(box,rounds[0],current)
+    const label=add(box,'label','MEMORY에 물어볼 연구 회차','recall-round-label')
+    const select=add(label,'select',null,'recall-round')
+    select.autocomplete='off'
+    for (const r of rounds) {
+      const state=!r.remaining?'질문 소진':study()?.seq===r.seq && study().paused?'일시정지':
+        graded(r)?'평가 후':'평가 전'
+      add(select,'option','#'+r.seq+' · '+state+' · '+reportClock(r.close_ms+kstOffset).slice(0,16)).value=r.seq
+    }
+    const target=add(box,'div')
+    select.value=rounds[0].seq
+    function choose() {
+      target.replaceChildren()
+      const round=rounds.find(r=>String(r.seq)===select.value)
+      if (!round) return
+      const cutoff=add(target,'small','분석 #'+round.seq+' · '+shortReport(round.close_ms)+' 마감 전 기록')
+      cutoff.setAttribute('role','status')
+      render(target,round,()=>current() && select.value===String(round.seq))
+    }
+    select.onchange=choose
+    choose()
   }
   function predictionForm(item,round,seq,seven,available,mode='memory') {
     if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')

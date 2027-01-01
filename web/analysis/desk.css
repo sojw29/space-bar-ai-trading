@@ -440,7 +440,9 @@
 #recall-items li[data-input=true] strong{color:var(--signal)}
 #team-audit :is(.recall-prediction,.recall-archive-prediction,.recall-revision){margin-top:8px}
 #team-audit :is(.recall-prediction,.recall-archive-prediction,.recall-revision)>label{display:block;margin-top:6px}
-#team-audit :is(.recall-agent,.recall-source,.recall-revision-agent){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
+#team-audit .recall-round-label{display:block;margin-top:10px}
+#team-audit .recall-round{min-height:44px;text-overflow:ellipsis}
+#team-audit :is(.recall-agent,.recall-source,.recall-round,.recall-revision-agent){display:block;width:100%;min-width:0;font-size:16px;padding:7px;margin-top:4px}
 #team-audit .recall-source:disabled{opacity:1;color:var(--soft)}
 #team-audit .recall-revision-agent{background:#0c192b}
 #team-audit :is(.recall-ask,.recall-revision-ask,.recall-subject,.recall-screening){width:100%;margin:4px 0;font-size:13px}

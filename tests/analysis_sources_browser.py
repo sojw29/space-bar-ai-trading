@@ -1213,7 +1213,7 @@ def exercise(browser, mobile, folder):
             # a draft, and every shortcut remains reachable on a phone.
             for i,study in enumerate(("추세선과 돌파 실패", "MACD와 ADX", "볼린저밴드와 VWAP", "시가 대비 종가 변화율"), 2):
                 expect(prompts).to_be_visible()
-                assert prompts.locator("input").evaluate_all("""nodes=>nodes.length===6 && nodes.every(n=>
+                assert prompts.locator("input").evaluate_all("""nodes=>nodes.length===8 && nodes.every(n=>
                     n.getBoundingClientRect().height>=44 && n.scrollWidth<=n.clientWidth)""")
                 prompts.locator("input").nth(i).tap()
                 expect(q("#team-question")).to_have_value(f"BTC 5분봉 {study} 알려줘")
@@ -1276,6 +1276,35 @@ def exercise(browser, mobile, folder):
             print("CHART frozen 15m and hourly RSI/ATR, drafts, verdict and reload OK")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("CHART closed four-hour candle and unavailable daily RSI, consultation and reload OK")
+
+            # Verify the two averages from the raw closes independently of CHART.
+            # Require a whole UTC bucket at both ends of the 15-minute series.
+            bars = report["market"]["bars"]
+            q("#team-agent").select_option("CHART")
+            for i, minutes in enumerate((5, 15), 6):
+                closes = [bar["close"] for j, bar in enumerate(bars)
+                          if j >= minutes//5-1 and (bar["timestamp_ms"]+300000) % (minutes*60000) == 0]
+                assert len(closes) >= 50
+                expect(prompts).to_be_visible()
+                prompts.locator("input").nth(i).tap()
+                assert q("#team-question").input_value().startswith(f"{minutes}분봉 ")
+                saved = command("#team-ask button", "consult")
+                direct = saved["team"]["questions"][-1]
+                assert direct["reference"] == chart["opinion_id"]
+                assert saved["team"]["opinions"] == answered["team"]["opinions"]
+                assert saved["team"]["review"] == reviewed["team"]["review"] and saved["paper"] == answered["paper"]
+                amounts = q("#team-questions .desk-speech p").last.locator(".answer-amount")
+                for span in (20, 50):
+                    expected_sma = f"SMA({span}) {sum(closes[-span:])/span:.10g} USDT"
+                    assert expected_sma in direct["answer"] and expected_sma in amounts.all_text_contents()
+                assert amounts.evaluate_all("xs=>xs.every(n=>n.scrollWidth<=n.clientWidth && "
+                                            "n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1)")
+            page.reload()
+            assert command(opener, "view")["team"] == saved["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text(expected_sma)
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("CHART 5m and 15m SMA, stored opinion and reload OK")
 
             def damaged_curve(self, cookie, body):
                 data = original(self, cookie, body)
@@ -1760,7 +1789,21 @@ def exercise(browser, mobile, folder):
                     assert "broad_dollar" not in saved_nova
                     assert all(saved_nova.get(k) == v for k, v in nova_sources.items())
                     expect(q("#risk-stop")).to_be_visible()
+            # A separate round keeps the earlier consultation within its 12-turn limit.
+            page.reload()
+            current = command(opener, "view")
+            team.tap()
+            chart = next(o for o in current["team"]["opinions"] if o["agent"] == "CHART")
+            q("#team-agent").select_option("CHART")
+            q("#team-question").fill("5분봉 SMA200 알려줘")
+            saved = command("#team-ask button", "consult")
+            direct = saved["team"]["questions"][-1]
+            assert direct["reference"] == chart["opinion_id"] and "확인할 수 없습니다" in direct["answer"]
+            assert "SMA(" not in direct["answer"]
+            assert saved["team"]["review"] == current["team"]["review"] and saved["paper"] == current["paper"]
+            expect(q("#team-questions")).to_contain_text("확인할 수 없습니다")
             assert not errors, errors
+            print("CHART unsupported SMA span held without a substitute value OK")
             print("NOVA FRED DTWEXBGS, DEVIL, saved answer, reload and export OK")
             print("NOVA ECB policy rates, effective dates, basis points, DEVIL, two questions, reload and export OK")
             print("NOVA ECB USD/KRW fixings, DEVIL, two questions, reload, export and isolated damage OK")

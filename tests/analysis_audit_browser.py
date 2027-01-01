@@ -243,11 +243,9 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 q("#history-" + name).select_option(key)
             assert checked.value.ok and checked.value.json()["signed_in"] is True
 
-        def revoke_during_paging(selector, revoke):
-            # The passive watch can close the dialog before Playwright taps.
-            # Hold just the user gesture's actual authorization request, then
-            # revoke the session. No replacement responses or mocked cookies.
-            button = q(selector)
+        def hold_page_check(button):
+            # Hold only the user gesture's real authorization request.
+            # No replacement responses or mocked cookies.
             button.evaluate("""button => {
               button.addEventListener('click', () => {
                 const send = window.fetch
@@ -263,6 +261,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             }""")
             button.tap()
             assert page.evaluate("typeof window.releasePageCheck === 'function'")
+
+        def revoke_during_paging(selector, revoke):
+            # The passive watch can close the dialog before Playwright taps.
+            hold_page_check(q(selector))
             revoke()
             with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and r.status == 403 and
                                       r.request.post_data_json.get("action") == "check_session"):
@@ -1296,6 +1298,68 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             assert early_answer["paper"] == current["paper"] and early_answer["audit"]["scored"] == 0
             expect(q('#brief-items .brief-answer[data-agent="MEMORY"]').first).to_contain_text("제출 당시 사전 심사")
 
+            # The same submission has two valid research cutoffs. Only the
+            # later one could see its grade, even on today's full audit page.
+            _, token, split = open_journal(*initial, ("research", 56), ("audit", 62), ("research", 63))
+            reopen()
+            audit = read_history(split, history_button)
+            submission = next(row for row in audit["items"] if row["seq"] == 2)
+            assert submission["audit_seq"] == 4
+            early.locator(":scope > summary").tap()
+            cutoffs = early.locator("select.recall-round")
+            expect(cutoffs).to_have_value("5")
+            expect(early.locator(".recall-agent")).to_be_visible()
+            # Switching rounds during authorization must invalidate a
+            # previously clicked forecast question and its old agent.
+            early.locator(".recall-agent").select_option("QUANT")
+            hold_page_check(early.locator(".recall-ask"))
+            cutoffs.select_option("3")
+            with page.expect_response(lambda r: r.url.endswith("/api/sandbox") and
+                                      r.request.post_data_json["action"] == "check_session") as checked:
+                page.evaluate("() => {window.releasePageCheck(); delete window.releasePageCheck}")
+            assert checked.value.ok and checked.value.json()["signed_in"]
+            expect(q("#brief-question")).to_be_hidden()
+            expect(q("#brief-question")).to_have_value("")
+            expect(early.locator(".recall-agent")).to_have_count(0)
+            expect(early.locator(".recall-ask")).to_have_count(0)
+            expect(early.locator(".recall-subject")).to_be_visible()
+            expect(early).to_contain_text("이 분석 시점에는 가격 평가가 없습니다")
+            early.locator(".recall-source").select_option("archive")
+            early.locator(".recall-screening").tap()
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            expect(q("#brief-round")).to_have_value("3")
+            expect(q("#brief-question")).to_have_value("당시 보관함 기준 7인 제출 #2의 주문 심사 결과는?")
+            earlier = command("brief", "#brief-send")
+            assert earlier["dialogue"]["items"][-1]["round_seq"] == 3
+            assert all(earlier[k] == split[k] for k in ("team", "risk", "paper"))
+            assert earlier["audit"] == audit
+            cutoff = next(r["close_ms"] for r in split["dialogue"]["rounds"] if r["seq"] == 3)
+            assert cutoff < submission["recorded_ms"]
+            at = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
+            reply = q('#brief-items .brief-answer[data-agent="MEMORY"]').first
+            expect(reply).to_contain_text(f"{at:%Y-%m-%d %H:%M} KST 마감 전 기록 기준")
+            expect(reply).to_contain_text("제출 당시 사전 심사")
+            expect(reply).not_to_contain_text("평가 #4")
+
+            # A spent newest round must not erase a usable earlier one.
+            live = DeskStore(accounts)
+            exhausted = earlier
+            for _ in range(12):
+                n = exhausted["version"]
+                body = dict(action="brief", owner=split["owner"], expected=n, request_id=f"{n+1:032x}",
+                            agent="CHART", task="ASK", question="판단 근거는?", round_seq=5, reply_seq=0)
+                exhausted = live.handle(token, body, None)
+            assert exhausted["dialogue"]["rounds"][0]["remaining"] == 0
+            reopen()
+            assert read_history(exhausted, history_button) == audit
+            early.locator(":scope > summary").tap()
+            expect(cutoffs).to_have_value("5")
+            expect(cutoffs.locator("option:checked")).to_contain_text("질문 소진")
+            expect(early.locator(".recall-prediction")).to_have_count(0)
+            cutoffs.select_option("3")
+            expect(early.locator(".recall-screening")).to_be_visible()
+            expect(early.locator(".recall-agent")).to_have_count(0)
+
             account, session, current = open_journal(*initial, ("audit", 62), ("research", 63))
             reopen()
             card = q('#audit-items > details[data-seq="2"]')
@@ -1479,6 +1543,42 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             capture_history("error-answer", entry)
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
+
+            # The newest round remains paused. The submission card should
+            # offer an explicit older cutoff without resuming that meeting.
+            reopen()
+            card.locator(":scope > summary").tap()
+            cutoffs = card.locator("select.recall-round")
+            expect(cutoffs).to_have_value(str(latest))
+            expect(cutoffs.locator("option:checked")).to_contain_text("일시정지")
+            expect(card.locator(".recall-prediction")).to_have_count(0)
+            cutoffs.select_option("4")
+            expect(chooser).to_be_visible()
+            source.select_option("archive")
+            chooser.select_option("QUANT")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            capture_history("submission-cutoff", cutoffs)
+            fill.tap()
+            prompt = "당시 보관함 기준 7인 제출 #2에서 QUANT 예측이 맞았어?"
+            expect(q("#brief-question")).to_have_value(prompt)
+            expect(q("#brief-round")).to_have_value("4")
+            expect(q("#brief-agent")).to_have_value("MEMORY")
+            assert len(DeskStore(accounts).journal.read(session, account["id"])) == result["version"]
+            selected = command("brief", "#brief-send")
+            assert selected["version"] == result["version"] + 1
+            assert all(selected[k] == paused[k] for k in ("team", "risk", "paper", "audit"))
+            item = selected["dialogue"]["items"][-1]
+            assert item["round_seq"] == 4 and item["question"] == prompt and not item["reply_seq"]
+            expect(answer).to_contain_text("7인 제출 #2 · 평가 #3")
+            expect(answer).to_contain_text("QUANT · 판단 보류 · 방향 평가 제외")
+            reopen()
+            q("#brief-open").tap()
+            entry = q(f'#brief-items > details[data-seq="{item["seq"]}"]')
+            expect(entry).to_contain_text("기록 #4 · BYBIT")
+            original = item["replies"][0]
+            expect(entry.locator(".brief-answer p")).to_have_text(
+                original["answer"].removesuffix(" 의견 ID "+original["reference"]))
+            print("7-agent recall round selection, earlier cutoff, paused latest and restored reply OK", flush=True)
 
         def research_windows(windows, *, last_unreviewed=False):
             # Real meeting pairs in a separate journal for each scenario.
