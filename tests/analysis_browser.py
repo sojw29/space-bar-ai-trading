@@ -17,6 +17,7 @@ from analysis_viewport_browser import resize
 
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
+from agents.analysis_desk_evidence import NAMES
 from agents.analysis_observers import ObservationLog
 from agents.paper_room_observer import observe
 from agents.paper_room_advisors import TRAIN_BARS
@@ -1029,6 +1030,95 @@ def check_journal_refresh(page, app):
         page.locator('nav [href="#home"]').click()
     refresh.click()
     expect(home).not_to_contain_text("Bybit 예측")
+
+
+def check_display_times(browser, app, url, mobile):
+    """Missing presentation clocks cannot hide the verified rule meeting."""
+    report = deepcopy(app.report())
+    report.update(source="BYBIT", journal_refresh_ms=None)
+    primary, peer = report["market"], report["comparison"]
+    assert report["status"] == "CURRENT" and peer["status"] == "PAIRED"
+    # Only a rules-only chart without reused quotes permits absent check
+    # times. Keep the server's original 200 bars, votes and risk review.
+    primary.update(models=None, model_check=dict(status="UNVERIFIED", used_for_book=False))
+    for view in (primary, peer):
+        view.pop("observed_utc", None)
+    bybit_time, okx_time = primary.pop("checked"), peer.pop("checked")
+    viewport = {"width":320, "height":688} if mobile else {"width":1320, "height":880}
+    page = browser.new_page(has_touch=True, is_mobile=mobile, viewport=viewport, service_workers="block")
+    errors, actions = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("request", lambda r: actions.append(r.post_data_json["action"])
+            if r.url.endswith("/api/desk") else None)
+    q = page.locator
+    missing = "시각 미상 · 새로고침하세요."
+
+    def read(first=False):
+        with page.expect_response("**/api/analysis") as response:
+            if first:
+                page.goto(url)
+            else:
+                q("#refresh").tap()
+        assert response.value.ok
+        expect(q("#refresh")).to_be_enabled()
+        body = response.value.json()
+        assert body["paper_only"] and not body["orders_enabled"] and body["desk"]["status"] == "READY"
+        return body
+
+    try:
+        with patch.object(app, "report", return_value=report):
+            body = read(first=True)
+            rows = body["desk"]["rows"]
+            assert set(rows) == set(NAMES) and len(rows) == 7
+            expect(q("#health.good")).to_have_text("확정봉 확인")
+            expect(q("#loading")).to_be_hidden()
+            expect(q("#agents details")).to_have_count(6)
+            q("#quality summary").tap()
+            expect(q("#primary-check")).to_contain_text("확인 "+missing)
+            expect(q("#pair-method")).to_contain_text("OKX 확인 "+missing)
+            q("#ballots [data-inspect=COMMANDER]").tap()
+            expect(q("#desk-login")).to_be_visible()
+            expect(q("#desk-meta")).to_contain_text("마지막 분석 "+missing)
+            for name in NAMES:
+                q("#desk-name").select_option(name)
+                expect(q("#desk-content .desk-heading")).to_contain_text(name)
+                expect(q("#desk-content .desk-values dd")).to_have_count(len(rows[name]["metrics"]))
+                for key in ("result", "evidence", "counter", "risk"):
+                    expect(q("#desk-content")).to_contain_text(rows[name][key])
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            q("#desk-close").tap()
+
+            # A changed display clock alone does not change the snapshot.
+            # A truthy malformed value is also copied into the public desk.
+            primary["checked"], peer["checked"] = "bad-clock", okx_time
+            assert read()["snapshot_id"] == body["snapshot_id"]
+            expect(q("#pair-method")).to_contain_text("OKX 확인 21:00")
+            expect(q("#primary-check")).to_contain_text("확인 "+missing)
+            q("#agents details").first.locator("summary").tap()
+            q("#agents .inspect").first.tap()
+            expect(q("#desk-state")).to_have_text("분석 완료")
+            expect(q("#desk-meta")).to_contain_text("마지막 분석 "+missing)
+            expect(q("#desk-content")).to_contain_text(rows["ATLAS"]["evidence"])
+            q("#desk-close").tap()
+            primary["checked"], peer["checked"] = bybit_time, None
+            assert read()["snapshot_id"] == body["snapshot_id"]
+            expect(q("#primary-check")).to_contain_text("확인 21:00")
+            expect(q("#pair-method")).to_contain_text("OKX 확인 "+missing)
+            peer["checked"] = okx_time
+            assert read()["snapshot_id"] == body["snapshot_id"]
+            expect(q("#pair-method")).to_contain_text("OKX 확인 21:00")
+            expect(q("#quality")).not_to_contain_text(missing)
+
+            # A reused price needs its actual check time even on this chart.
+            peer["observed_utc"] = peer.pop("checked")
+            read()
+            expect(q("#health")).to_have_text("차트 검증 실패")
+            expect(q("#notice")).to_contain_text("모의 원장 시세의 관측 시각")
+            assert not errors and set(actions) <= {"view"}, (errors, actions)
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "missing and malformed display clocks, seven verified desk results, recovery and receipt guard OK")
+    finally:
+        page.close()
 
 
 def check_price_comparison(page, app):
@@ -2045,16 +2135,16 @@ def check_resolved_forecast(page, app, paths):
     expect(times.last).to_contain_text("21:05 → 21:35")
 
 
-def run(*, mobile_webkit=False):
+def run(*, mobile_webkit=False, check_times_only=False):
     with tempfile.TemporaryDirectory() as folder:
         observation(Path(folder), "bybit", -2)  # One recovered close before the current slot.
         observers = {v:observation(Path(folder),v) for v in ("bybit","okx")}
         observers["okx"] += journal_fixture(Path(folder),observers["okx"])
         append(observers["bybit"],failure(NOW))
-        run_workspace(observers,mobile_webkit)
+        run_workspace(observers,mobile_webkit,check_times_only)
 
 
-def run_workspace(observers,mobile_webkit):
+def run_workspace(observers,mobile_webkit,check_times_only=False):
     clock = [NOW]
     evaluation = history(TRAIN_BARS+288+24)
     evaluation[TRAIN_BARS+290]["volume"] = 0.
@@ -2098,6 +2188,10 @@ def run_workspace(observers,mobile_webkit):
             errors, resources = [], []
             page.on("pageerror",lambda exc:errors.append(str(exc)))
             page.on("request",lambda request:resources.append(request.url))
+            check_display_times(browser, app, f"http://127.0.0.1:{server.server_port}/dashboard", mobile_webkit)
+            if check_times_only:
+                browser.close()
+                return
             check_source_refresh(browser, app, f"http://127.0.0.1:{server.server_port}/")
             page.goto(f"http://127.0.0.1:{server.server_port}/")
             page.locator("#health.good").wait_for()
@@ -2988,4 +3082,5 @@ def run_workspace(observers,mobile_webkit):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mobile-webkit", action="store_true", help="emulate a touch phone in WebKit")
-    run(mobile_webkit=parser.parse_args().mobile_webkit)
+    parser.add_argument("--check-times-only", action="store_true", help="exercise optional display clocks in isolation")
+    run(**vars(parser.parse_args()))

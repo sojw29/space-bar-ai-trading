@@ -72,7 +72,29 @@ assert.equal((await read(new Blob([await encode(max,t+step,1017)]))).items.lengt
 assert.equal((await read(new Blob([await encode([ungraded],t+step,1018)]))).version,1018)
 await assert.rejects(encode([{...ungraded,seq:1018}],t+step,1018))
 await assert.rejects(encode(max,t+step,1019))
-console.log('Paper library: independent clocks, all six grades, 1017 rows and',changes.length,'rechecksummed mutations OK')
+{
+  const batch=Array.from({length:25},(_,i)=>({...noOrder,seq:25-i,duplicate:i===24?null:1,
+    signal:{...signal,audit_seq:29}}))
+  await assert.rejects(encode(batch,asof,29))
+  await assert.rejects(encode(batch,asof,29,28))
+  const text=await encode(batch,asof,29,29)
+  const saved=await read(new Blob([text]))
+  assert.deepEqual(saved.audit_final,{seq:29,count:25})
+  assert.equal(saved.items[0].duplicate,1)
+  for (const change of [d=>delete d.audit_final,d=>d.audit_final.count=24,d=>d.version++,
+      d=>d.items[0].seq=28,d=>d.items[0].signal.recorded_ms--]) {
+    const data=JSON.parse(text)
+    change(data.document)
+    data.sha256=createHash('sha256').update(JSON.stringify(data.document)).digest('hex')
+    await assert.rejects(read(new Blob([JSON.stringify(data)])),change.toString())
+  }
+  const ready={...ungraded,seq:26,signal:{...ungraded.signal,status:'READY'}}
+  await assert.rejects(encode([ready,...batch],asof,29,29))
+  const open={...batch[0],state:'PENDING',orders:[{...orders[0],seq:26,history:[],remaining:1,status:'OPEN'}]}
+  await assert.rejects(encode([open,...batch.slice(1)],asof,29,29))
+  assert.equal(await encode(batch.slice(1),asof,29),await encode(batch.slice(1),asof,29,29))
+}
+console.log('Paper library: independent clocks, six grades, sealed 25, 1017 rows and',changes.length,'rechecksummed mutations OK')
 
 // A later balance of zero does not prove that two cancelled orders were
 // possible on the same account. A ballot without orders may be between them.

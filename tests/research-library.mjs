@@ -236,10 +236,73 @@ many.details=many.archive.items.map(({seq})=>({seq,opening,closing,opinions}))
 await assert.rejects(encodeLibrary(many))
 await assert.rejects(decode(envelope(many)))
 assert.throws(()=>memoryBefore(many,key(t+153*step,'UP'),'CHART'))
+{
+  const {validCommitteeRows}=await import('../web/analysis/library.js')
+  const stopped=structuredClone(many)
+  // #75 ended the latest meeting. #76 must belong to the stop.
+  await assert.rejects(encodeLibrary(many,76))
+  for (const r of stopped.archive.items) r.assessment.audit_seq=77
+  assert.equal(validCommitteeRows(stopped.archive,77),false)
+  assert.equal(validCommitteeRows(stopped.archive,77,null,77),true)
+  assert.equal(validCommitteeRows(stopped.archive,78,null,77),false)
+  assert.equal(validCommitteeRows(stopped.archive,77,77,77),false)
+  const saved=await decode(await encodeLibrary(stopped,77))
+  assert.deepEqual(saved.audit_final,{seq:77,count:25})
+  assert.equal(memoryBefore(saved,key(t+153*step,'UP'),'CHART').hits,25)
+  assert.equal(memoryBefore(saved,key(t+152*step,'UP'),'CHART').hits,0)
+  await assert.rejects(encodeLibrary(saved)) // A payload cannot supply its own permission.
+  for (const change of [d=>delete d.audit_final,d=>d.audit_final.count--,d=>d.audit_final.seq++,
+      d=>d.audit_final.extra=true,d=>d.archive.items[0].assessment.recorded_ms--]) {
+    const bad=structuredClone(saved)
+    change(bad)
+    await assert.rejects(decode(envelope(bad)),change.toString())
+  }
+  const reserve=structuredClone(doc)
+  for (const r of reserve.archive.items) r.assessment.audit_seq=1018
+  await assert.rejects(encodeLibrary(reserve))
+  assert.deepEqual((await decode(await encodeLibrary(reserve,1018))).audit_final,{seq:1018,count:2})
+  await assert.rejects(encodeLibrary(reserve,1019))
+
+  // Exercise the private desk validators in memory, without adding a public API.
+  const path=new URL('../web/analysis/desk.js',import.meta.url)
+  const desk=readFileSync(path,'utf8').replaceAll("from './","from '"+new URL('.',path).href)
+  const {validAudit,validCommittees}=await import('data:text/javascript;charset=utf-8,'+
+    encodeURIComponent(desk+'\nexport {validAudit,validCommittees}'))
+  const at=stopped.archive.asof_ms, close_ms=at-8*step
+  const rows=['ATLAS','ORBIT','ECHO','PULSE','QUANT','APEX','COMMANDER'].map(agent=>{
+    const long=['ATLAS','ORBIT','ECHO','COMMANDER'].includes(agent)
+    return {agent,status:agent==='QUANT'?'ABSTAIN':'COMPLETE',direction:long?'LONG':'WAIT',
+      hit:long?true:null,reference:'a'.repeat(64),previous:null,previous_hit:null}
+  })
+  const item={seq:2,kind:'SUBMIT',source:'BYBIT',close_ms,published_ms:close_ms+30,start_ms:close_ms+step,
+    end_ms:close_ms+7*step,decision:'LONG',status:'SCORED',open:opening,close:closing,rows,
+    change_pct:100*(closing/opening-1),reference_price:opening,prior_seq:null,regime:'UP',
+    audit_seq:6,recorded_ms:at,bridged:0,indirect:0}
+  const audit={items:[{...item,paper_buy_seq:3,paper_sync_seq:4}],total:1,pending:0,scored:1,
+    statistics:{agents:[],windows:1,overlaps:0},paper_only:true,orders_enabled:false,used_for_book:false}
+  assert.equal(validAudit(audit,6,true,6),true)
+  audit.items[0].paper_sync_seq=5 // #5 is the stop, never a price sync.
+  assert.equal(validAudit(audit,6,true,6),false)
+
+  // The last receipt covers older reviews and 30 newer submissions. No
+  // subject overlaps, but every row on this receipt must share one time.
+  const stop={version:136,halted:true,effective_ms:at-1,limits:{daily_bps:100,drawdown_bps:300,
+    volatility_bps:100,exposure_bps:1000,participation_bps:50}}
+  const paper={paper_only:true,orders_enabled:false,cash:10000,quantity:0,average_entry:0,equity:10000,
+    fees:0,spread:0,slippage:0,day_open:10000,peak:10000,realized:0,unrealized:0,daily_stopped:false,
+    drawdown_halted:false,close_ms:null,price:null,history:[],closed:[],proposal:null,pending:null}
+  const items=Array.from({length:30},(_,i)=>({...item,seq:135-i*2,audit_seq:137}))
+  const journal={version:137,session_expires:at/1000+60,paper,audit_sealed:true,
+    risk:{...stop,history:[{...stop,action:'risk_stop'}]},audit:{...audit,items,total:80,scored:80}}
+  for (const r of stopped.archive.items) r.assessment.audit_seq=137
+  assert.equal(validCommittees(stopped.archive,journal),true)
+  for (const r of stopped.archive.items) r.assessment.recorded_ms--
+  assert.equal(validCommittees(stopped.archive,journal),false)
+}
 many.archive.items[0].assessment.audit_seq=77
 const split=await decode(await encodeLibrary(many))
 assert.equal(memoryBefore(split,key(t+153*step,'UP'),'CHART').hits,25)
-console.log('Committee library: 24-per-receipt boundary and simultaneous batches OK')
+console.log('Committee library: ordinary 24, simultaneous batches, sealed 25, cutoff and reserve #1018 OK')
 
 await import('./submission-library.mjs')
 

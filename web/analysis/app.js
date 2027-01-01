@@ -22,7 +22,7 @@ const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" str
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon))
 const role = {ATLAS:'추세',ORBIT:'거래량',ECHO:'돌파',PULSE:'모멘텀',QUANT:'통계 검증',APEX:'리스크'}
 const decision = {LONG:'상승',WAIT:'관망',SHORT:'하락'}
-const desk=createDesk({time,decision,refresh})
+const desk=createDesk({time,checkedAt,decision,refresh})
 const outcomeLabel = {...decision,WAIT:'중립'}
 const reason = {
   NO_CONSENSUS:'한 방향으로 3표 이상 모이고 반대가 없어야 합니다.',
@@ -44,6 +44,19 @@ function time(value, full=true, seconds=false) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
   return full ? iso.slice(0,seconds?19:16).replace('T',' ') : iso.slice(11,16)
 }
+
+// A rules-only chart can lack a display timestamp. Never infer one from
+// the close or polling clock. chartIssue still verifies model and ledger times.
+function checkedAt(value, full=false) {
+  const instant=typeof value==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)
+  const at=instant?Date.parse(value):NaN
+  // A delayed check can follow the next close. CSV checks refer to the
+  // archive load, independent of any historical candle.
+  if (!Number.isFinite(at) || (data.status!=='HISTORY' && (at<data.market.close_ms || at>Date.parse(data.asof))))
+    return '시각 미상 · 새로고침하세요.'
+  return full?time(at,true,true)+' '+$('zone').textContent:time(at,false)
+}
+
 function priceChart() {
   const {bars,metrics} = data.market, last = bars.at(-1)
   const slice = bars.slice(-hours*12), delta = 100*(last.close/bars.at(-hours*12-1).close-1)
@@ -313,7 +326,10 @@ function showPriceChecks(id,views) {
 function quality(views) {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity),...Object.values(views).map(priceEvidence)].join('/')
+  const chartTime=checkedAt(market.model_check?.recovery?.chart_checked_utc || market.checked)
+  const pairTime=checkedAt(pair.checked)
+  const clocks=JSON.stringify([market.checked,pair.checked,chartTime,pairTime])
+  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,clocks,market.observed_utc,pair.status,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity),...Object.values(views).map(priceEvidence)].join('/')
   if (qualityKey===key) return
   qualityKey=key
   showPriceChecks('price-checks',views)
@@ -344,10 +360,9 @@ function quality(views) {
   label.textContent=paired ? 'OKX 대비 '+bp(pair.difference_bps)+(conflict?' · 판단 차이':'') :
     status==='HISTORY'?'과거 CSV':comparisonStatus[pair.status]
   const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
-  const chartTime=market.model_check?.recovery?.chart_checked_utc || market.checked
   $('primary-check').textContent=status==='HISTORY' ?
     (desktopWindow(history)||'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인')+stamp :
-    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(chartTime,false)+receiptLine(market,'\n')
+    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+chartTime+receiptLine(market,'\n')
   $('comparison').hidden=!paired
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
     paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
@@ -363,7 +378,7 @@ function quality(views) {
   $('pair-review').textContent='규칙 판단 · Bybit '+decision[pair.primary_verdict]+' / OKX '+decision[pair.reference_verdict]
   $('pair-votes').innerHTML=pairEvidence(pair)
   $('pair-volume').textContent=pairVolume(pair,market)
-  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+
+  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+pairTime+
     ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'+receiptLine(pair,'\n')
 }
 

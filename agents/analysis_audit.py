@@ -18,6 +18,7 @@ from agents.paper_room import LOOKBACK
 
 _SUBJECTS = ("SUBMIT", "RESEARCH", "REVISE", "REVIEW")
 _BATCH = 24
+_FINAL_LIMIT = 1000  # At most one subject per ordinary journal entry.
 _ERRORS = (ValueError, TypeError, LookupError, ArithmeticError, AttributeError, OSError)
 
 
@@ -219,8 +220,12 @@ def valid_prefix(value):
     if type(value) is not dict:
         return False
     final = value.get("final") is True
-    return (value.keys() == ({"count", "token", "final"} if final else {"count", "token"})
-            and type(value["count"]) is int and 0 < value["count"] <= (_BATCH if final else _BATCH-1)
+    fields = {"count", "token", "final"} if final else {"count", "token"}
+    low, high = 1, _BATCH if final else _BATCH-1
+    if final and value.get("all") is True:
+        fields.add("all")
+        low, high = _BATCH+1, _FINAL_LIMIT
+    return (value.keys() == fields and type(value["count"]) is int and low <= value["count"] <= high
             and type(value["token"]) is str and re.fullmatch("[0-9a-f]{64}", value["token"]) is not None)
 
 
@@ -233,6 +238,8 @@ def _prefix_offer(head, data, *, final=False):
     # Bind the confirmation to these exact prices, sources and outcomes. A
     # refresh within the same closed candle can change only the report time.
     marker = {"final": True} if final else {}
+    if final and len(data["records"]) > _BATCH:
+        marker["all"] = True
     token = identity(dict(head=head, close_ms=data["close_ms"], records=data["records"], **marker))
     return dict(count=len(data["records"]), token=token, **marker)
 
@@ -247,6 +254,14 @@ def _check_prefix(event, by_seq):
            and data["prefix"] == _prefix_offer(previous["digest"], data, final=final))
 
 
+def _valid_size(data):
+    records = data["records"]
+    if type(records) is not list or not records:
+        return False
+    # Full marker, count, digest and preceding stop are checked in _check_prefix.
+    return len(records) <= _BATCH or (len(records) <= _FINAL_LIMIT and final_receipt(data))
+
+
 def _receipt(event, by_seq, prices, results, roots, paper=None):
     data, stamp = event["data"], event["created_ms"]
     _check(type(stamp) is int and type(event["seq"]) is int
@@ -256,7 +271,7 @@ def _receipt(event, by_seq, prices, results, roots, paper=None):
            and type(data["close_ms"]) is int and type(data["asof_ms"]) is int
            and data["close_ms"] % I == 0
            and data["close_ms"] <= data["asof_ms"] <= stamp < data["close_ms"] + I
-           and type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
+           and _valid_size(data))
     if "prefix" in data:
         _check_prefix(event, by_seq)
     cutoff = _time(data["asof_ms"])
@@ -329,6 +344,11 @@ def _verified(events, *, before=None, roots=None):
         by_seq[event["seq"]] = event
         if event["kind"] == "AUDIT":
             try:
+                if final_receipt(event["data"]):
+                    _check(event is events[-1])
+                    # Rebuild the entire outstanding set on replay as well.
+                    # An immature subject cannot be omitted from a sealed book.
+                    _check(_covers_all(by_seq, results, event["data"]))
                 if paper is None and any("paper_sync_seq" in r for r in event["data"]["records"]):
                     paper = _paper_sources(events, (r for e in events if e["kind"] == "AUDIT"
                                                      for r in e["data"]["records"]))
@@ -497,13 +517,14 @@ def valid_preview_page(page, expected):
     return type(page) is int and type(expected) is int and 0 < page * _BATCH < expected
 
 
-def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=None, can_save=None):
+def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=None, can_save=None,
+           all_pending=False):
     """Keep damaged receipts fatal and quarantine only ambiguous observations.
 
     Index every published input before selecting up to 24 scores for the
     receipt. A later subject can supply a conflicting pinned candle. When
     storage is full, a requested slice of the queue uses the same index and
-    checks. Those extra results never enter the receipt.
+    checks. Only an explicit final review can span all pages in a single receipt.
     """
     close, stamp, chart = validated_market(report, now)
     roots = {}
@@ -545,7 +566,7 @@ def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=Non
             meta, prior = parsed[:2]
             item = dict(seq=meta["seq"], state="QUEUED")
             checks.append(item)
-            beyond = len(records) == _BATCH
+            beyond = not all_pending and len(records) == _BATCH
             if beyond:
                 # Always leave the first batch and its queue untouched. A
                 # blocked owner can inspect one additional slice per read.
@@ -663,6 +684,11 @@ def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=Non
     return receipt, checks
 
 
+def _covers_all(indexed, graded, data):
+    pending = [meta["seq"] for meta, *_ in _due(indexed, graded, 2**53)]
+    return bool(pending) and pending == [r["seq"] for r in data["records"]]
+
+
 def can_finalize(events, data):
     """A last receipt must not strand immature, missing or conflicting prices."""
     # These projections must finish before taking the SQLite writer lock.
@@ -676,8 +702,7 @@ def can_finalize(events, data):
         return False
     indexed = {e["seq"]: e for e in events}
     graded = {r["seq"] for e in events if e["kind"] == "AUDIT" for r in e["data"]["records"]}
-    pending = [meta["seq"] for meta, *_ in _due(indexed, graded, 2**53)]
-    return bool(pending) and pending == [r["seq"] for r in data["records"]]
+    return _covers_all(indexed, graded, data)
 
 
 def _fitting_prefix(events, receipt, can_save):
@@ -703,10 +728,37 @@ def _fitting_prefix(events, receipt, can_save):
     return best
 
 
+def _all_final(events, report, now, history, reconcile, audit_bridge, can_save, *, preview=None):
+    """Read and confirm through the same price selection and capacity preflight."""
+    error = "AUDIT_FINAL_UNAVAILABLE" if preview is not None else "AUDIT_STALE"
+    if (can_save is None or not events or events[-1]["kind"] != "RISK_STOP"
+            or events[-1]["data"] != {}):
+        raise ValueError(error)
+    data, checks = _batch(events, report, now, history, reconcile, audit_bridge,
+                          preview=preview, all_pending=True)
+    count = len(data["records"])
+    if not _BATCH < count <= _FINAL_LIMIT or count != len(checks):
+        raise ValueError(error)
+    data["prefix"] = _prefix_offer(events[-1]["digest"], data, final=True)
+    # The authenticated snapshot must already be over capacity, flat and
+    # halted. Its only remaining slot must fit every subject, including those
+    # too young to have appeared in checks.
+    if not can_save(data):
+        raise ValueError(error)
+    return data, checks
+
+
 def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None, can_save=None,
-              preview=False, preview_page=0, offer_prefix=False):
+              preview=False, preview_page=0, offer_prefix=False, offer_final=False):
     """Read-only, same rules and limit as the next audit. Keep raw bars and receipts private."""
     projected = _Preview(preview_page) if preview else None
+    if offer_final:
+        if not preview or preview_page or offer_prefix:
+            raise ValueError("DESK_REQUEST_INVALID")
+        receipt, checks = _all_final(events, report, now, history, reconcile, audit_bridge,
+                                     can_save, preview=projected)
+        return dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks,
+                    save_blocked="TEAM_CAPACITY", preview=projected.scores, prefix=receipt["prefix"])
     receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge,
                              preview=projected, can_save=can_save)
     result = dict(close_ms=receipt["close_ms"], asof_ms=now, items=checks)
@@ -726,6 +778,11 @@ def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge
 
 
 def plan(events, report, now, history=None, *, reconcile=None, audit_bridge=None, prefix=None, can_save=None):
+    if valid_prefix(prefix) and prefix.get("all") is True:
+        receipt, _ = _all_final(events, report, now, history, reconcile, audit_bridge, can_save)
+        if receipt["prefix"] != prefix:
+            raise ValueError("AUDIT_STALE")
+        return AuditPlan(receipt, 0, 0, 0)
     receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
     states = [item["state"] for item in checks]
     missing, conflicts = states.count("GAP"), states.count("CONFLICT")
@@ -807,7 +864,7 @@ def verify_pending(events, data, stamp):
                     _check(entry["seq"] not in done)
                     done[entry["seq"]] = None
         prices = _fixed_prices(by_seq.values())
-        _check(type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
+        _check(_valid_size(data))
         subjects = [record["seq"] for record in data["records"]]
         _check(subjects == sorted(subjects))
         roots = {}

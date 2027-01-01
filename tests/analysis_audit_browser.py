@@ -189,7 +189,7 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
         page.close()
 
 
-def exercise(browser, mobile, folder, capture=None, *, submission_only=False, final_only=False):
+def exercise(browser, mobile, folder, capture=None, *, submission_only=False, final_only=False, all_final_only=False):
     clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
                    clock=lambda: clock[0])
@@ -298,15 +298,19 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             return document["audit"]
 
         def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None, page_states=None,
-                           final=False):
-            button = {None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
+                           final=False, all_final=False):
+            button = "#preview-all-final" if all_final else {
+                None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "audit_check") as reply:
                 q(button).tap()
             response = reply.value
             assert response.ok and response.headers["cache-control"] == "no-store"
             request = dict(action="audit_check", owner=current["owner"], expected=current["version"], preview=True)
-            if turn:
+            if all_final:
+                assert final and turn is None
+                request["offer_final"] = True
+            elif turn:
                 request["preview_page"] = turn
             else:
                 request["offer_prefix"] = True
@@ -340,7 +344,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             assert [s["seq"] for s in check["preview"]] == selected
             summary = q("#history-preview > summary")
             expect(summary).to_have_text(f"미저장 평가 {len(selected)}건")
-            if turn is None:
+            if turn is None and not all_final:
                 summary.tap()
             expect(unsaved).to_have_js_property("open", True)
             if "QUEUED" in states:
@@ -357,6 +361,9 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             if prefix_count is not None:
                 offer = check["prefix"]
                 fields = {"count", "token", "final"} if final else {"count", "token"}
+                if all_final:
+                    fields.add("all")
+                    assert offer["all"] is True
                 assert not turn and set(offer) == fields and offer["count"] == prefix_count
                 if final:
                     assert offer["final"] is True
@@ -365,7 +372,11 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 expect(save_prefix).to_have_text(f"마지막 평가 {prefix_count}건 저장" if final else
                                                  f"앞 {prefix_count}건 평가 저장")
                 expect(save_prefix).to_be_visible()
-                expect(save_prefix).to_be_enabled()
+                if all_final:
+                    expect(save_prefix).to_be_disabled()
+                else:
+                    expect(q("#preview-confirm-final, #preview-all-final")).to_have_count(0)
+                    expect(save_prefix).to_be_enabled()
                 assert save_prefix.bounding_box()["height"] >= 44
                 assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                 return offer
@@ -1413,7 +1424,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             capture_history("error-answer", entry)
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
-        def research_windows(windows):
+        def research_windows(windows, *, last_unreviewed=False):
             # Real meeting pairs in a separate journal for each scenario.
             step = (clock[0] - NOW) // timedelta(minutes=5)
             then = clock[0] - timedelta(minutes=windows[0][0]*5)
@@ -1421,13 +1432,15 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             account, cookie = past.handle({"action": "create"}, "", None)
             store = DeskStore(past)
             events = []
-            for age, count in windows:
+            for index, (age, count) in enumerate(windows):
                 then = clock[0] - timedelta(minutes=age*5)
                 bars = completed_bars("BTCUSDT", lambda _: market(step-age), now=then, strict=True)
                 snapshot = report(bars[-55:])
-                for _ in range(count):
-                    append_research(events, snapshot, "research", "review", "finish")
-                    for e in events[-3:]:
+                for i in range(count):
+                    skip_review = last_unreviewed and index == len(windows)-1 and i == count-1
+                    actions = ("research", "finish") if skip_review else ("research", "review", "finish")
+                    append_research(events, snapshot, *actions)
+                    for e in events[-len(actions):]:
                         store.journal.append(cookie, account["id"], expected=e["seq"]-1, request_id=f'{e["seq"]:032x}',
                                              kind=e["kind"], data=e["data"])
             _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
@@ -1478,6 +1491,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             check_final_audit(by_bytes=False)
             if mobile:
                 check_final_audit(by_bytes=True)
+            check_all_final_audit()
 
         def check_final_audit(*, by_bytes):
             # One complete research/review pair fills the ordinary journal.
@@ -1554,6 +1568,115 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 return
             print("WebKit 320" if mobile else "Chromium desktop",
                   "two final assessments, untrusted offers rejected, stop and read-only reload OK", flush=True)
+
+        def check_all_final_audit():
+            # Twelve research/review pairs and one meeting closed without a
+            # review leave one mature score beyond the ordinary batch.
+            current, rows, events, session, account = research_windows(((188, 13),), last_unreviewed=True)
+            assert rows["pending"] == rows["total"] == 25 and all(r["status"] == "READY" for r in rows["items"])
+            ids = [r["seq"] for r in reversed(rows["items"])]
+            states = ["DIRECT"]*24 + ["QUEUED"]
+            journal = DeskStore(accounts).journal
+            before = len(audits)
+            offer_all = q("#preview-all-final")
+            confirm, submit = q("#preview-confirm-final"), q("#preview-save")
+            with patch.object(analysis_team_store, "MAX_EVENTS", len(events)):
+                first = inspect_prices(current, states, blocked=True)
+                expect(offer_all).to_have_count(0)
+                stopped = command("risk_stop", "#risk-stop")
+                assert stopped["version"] == len(events)+1 and stopped["risk"]["halted"]
+                assert "audit_sealed" not in stopped
+                assert not any(stopped["paper"][k] for k in ("pending", "quantity", "history", "closed", "fees"))
+                assert read_history(stopped, history_button) == rows
+                frozen = journal.read(session, account["id"])
+                assert frozen[-1]["kind"] == "RISK_STOP" and frozen[-1]["data"] == {}
+                assert inspect_prices(stopped, states, blocked=True, final=True) == first
+                tail = inspect_prices(stopped, states, blocked=True, turn=1, final=True)
+                assert [s["seq"] for s in first+tail] == ids
+                expect(history_items.locator("[data-check=QUEUED]")).to_have_count(1)
+                assert inspect_prices(stopped, states, blocked=True, turn=0, final=True) == first
+                expect(offer_all).to_be_enabled()
+                assert offer_all.bounding_box()["height"] >= 44
+                expect(confirm).to_have_count(0)
+
+                # A server refusal must leave the ordinary pages readable.
+                # A malformed success must expose no actionable offer.
+                with patch.object(analysis_audit, "readiness", side_effect=ValueError("AUDIT_FINAL_UNAVAILABLE")):
+                    offer_all.tap()
+                    expect(q("#history-check-status")).to_contain_text("마지막 평가 불가")
+                    expect(unsaved.locator("details[data-preview-seq]")).to_have_count(24)
+                    expect(submit).to_have_count(0)
+                readiness = analysis_audit.readiness
+
+                for damage in ("missing_marker", "wrong_source"):
+                    def damaged(*args, **kwargs):
+                        doc = readiness(*args, **kwargs)
+                        if damage == "missing_marker":
+                            del doc["prefix"]["all"]
+                        else:
+                            doc["items"][-1]["state"] = "WITNESS"
+                        return doc
+
+                    with patch.object(analysis_audit, "readiness", side_effect=damaged):
+                        with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                                  r.request.post_data_json.get("offer_final")) as reply:
+                            offer_all.tap()
+                        assert reply.value.ok
+                        expect(q("#history-check-status")).to_contain_text("조회 실패")
+                        expect(unsaved).to_have_count(0)
+                        expect(submit).to_have_count(0)
+                    assert inspect_prices(stopped, states, blocked=True, final=True) == first
+
+                offer = inspect_prices(stopped, ["DIRECT"]*25, blocked=True, final=True, all_final=True,
+                                       prefix_count=25)
+                expect(q("#preview-next, #preview-previous, #preview-all-final")).to_have_count(0)
+                expect(history_items.locator("[data-check=DIRECT]")).to_have_count(25)
+                expect(unsaved).to_contain_text("SHIELD 긴급 정지는 유지")
+                groups = q("#history-preview > details")
+                expect(groups.first.locator("details[data-preview-seq]")).to_have_count(24)
+                expect(groups.nth(1).locator("details[data-preview-seq]")).to_have_count(1)
+                groups.nth(1).locator(":scope > summary").tap()
+                open_preview(tail[0], "현재 차트", 15)
+                expect(confirm).not_to_be_checked()
+                expect(confirm).to_be_enabled()
+                confirm.evaluate("node=>node.click()")
+                expect(confirm).not_to_be_checked()
+                expect(submit).to_be_disabled()
+                confirm.tap()
+                expect(submit).to_be_enabled()
+                confirm.tap()
+                expect(submit).to_be_disabled()
+                confirm.tap()
+                expect(submit).to_be_enabled()
+                assert len(audits) == before and journal.read(session, account["id"]) == frozen
+                saved = command("audit", "#preview-save")
+                assert len(audits) == before+1 and audits[-1]["prefix"] == offer
+                assert audits[-1]["expected"] == stopped["version"] and audits[-1]["owner"] == stopped["owner"]
+                assert saved["version"] == stopped["version"]+1 and saved["audit_sealed"] is True
+                assert saved["risk"] == stopped["risk"] and saved["paper"] == stopped["paper"]
+                assert saved["audit"]["scored"] == 25 and saved["audit"]["pending"] == 0
+                updated = journal.read(session, account["id"])
+                assert updated[:-1] == frozen and updated[-1]["kind"] == "AUDIT"
+                receipt = updated[-1]["data"]
+                assert receipt["prefix"] == offer and [r["seq"] for r in receipt["records"]] == ids
+                reopen()
+                for phrase in ("마지막 평가 저장 완료", "긴급 정지 유지", "읽기 전용"):
+                    expect(q("#audit-guide")).to_contain_text(phrase)
+                for selector in ("#risk-resume", "#desk-research", "#audit-run"):
+                    expect(q(selector)).to_be_disabled()
+                expect(q("#preview-save, #preview-confirm-final, #preview-all-final")).to_have_count(0)
+                restored = read_history(saved, history_button)
+                assert restored == saved["audit"] and not restored["used_for_book"]
+                for item, score in zip(reversed(restored["items"]), first+tail, strict=True):
+                    assert item["audit_seq"] == saved["version"] and item["status"] == "SCORED"
+                    assert {k: item[k] for k in score} == score
+                with page.expect_download() as export:
+                    history_export.tap()
+                assert json.loads(export.value.path().read_text(encoding="utf-8")) == restored
+                assert len(audits) == before+1 and journal.read(session, account["id"]) == updated
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "24 + 1 pages, refusal and tamper, explicit final 25, stop, sealed reload and JSON OK", flush=True)
 
         def check_windows():
             # The first two windows precede the chart and any later 55-bar witnesses.
@@ -2000,6 +2123,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
         try:
             page.on("request", monitor)
             page.goto(base + "/dashboard")
+            if all_final_only:
+                check_all_final_audit()
+                assert not errors, errors
+                return
             if final_only:
                 check_final_limits()
                 assert not errors, errors
@@ -2346,6 +2473,7 @@ if __name__ == "__main__":
             browser = engine.launch(executable_path=os.environ.get(path))
             try:
                 with TemporaryDirectory() as folder:
-                    exercise(browser, mobile, Path(folder), capture)
+                    exercise(browser, mobile, Path(folder), capture,
+                             all_final_only=os.environ.get("AUDIT_ALL_FINAL_ONLY") == "1")
             finally:
                 browser.close()

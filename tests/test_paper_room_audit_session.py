@@ -591,6 +591,127 @@ class AuditSessionTests(unittest.TestCase):
             self.assertNotIn("prefix", check)
             self.assert_final_preflight_rejected()
 
+    def final_check(self, **extra):
+        body = dict(action="audit_check", owner=self.owner, expected=self.version,
+                    preview=True, offer_final=True)
+        return self.store.handle(self.cookie, dict(body, **extra), lambda: self.data)["audit_check"]
+
+    def test_explicit_final_review_replays_all_pages_and_only_once(self):
+        # More than two pages and more than the thirty-item summary.
+        for _ in range(49):
+            self.submit()
+        with patch.object(journal, "MAX_EVENTS", self.version):
+            stopped = self.send("risk_stop")
+            self.at(62)
+            before = self.events()
+            check = self.final_check()
+            self.assertEqual(set(check), {"items", "preview", "close_ms", "asof_ms", "save_blocked", "prefix"})
+            self.assertEqual(check["save_blocked"], "TEAM_CAPACITY")
+            self.assertEqual(check["items"], [dict(seq=n, state="DIRECT") for n in range(2, 99, 2)])
+            offer = check["prefix"]
+            self.assertEqual(offer, dict(count=49, final=True, all=True, token=offer["token"]))
+            self.assertEqual(self.events(), before)
+            request = dict(self.command("audit"), prefix=offer)
+            saved = self.send("audit", prefix=offer)
+            self.assertNotIn("audit_queue", saved)
+            self.assertIs(saved["audit_sealed"], True)
+            self.assertEqual(len(saved["audit"]["items"]), 30)
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (49, 0))
+            self.assertIs(saved["risk"]["halted"], True)
+            self.assertIs(saved["orders_enabled"], False)
+            for key in ("paper", "risk", "events", "active", "team"):
+                self.assertEqual(saved[key], stopped[key])
+            self.restart()
+            self.assertEqual(self.view(), saved)
+            self.assertEqual(self.store.handle(self.cookie, request, None), saved)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_REQUEST_CONFLICT$"):
+                self.store.handle(self.cookie, dict(request, prefix=dict(offer, count=48)), None)
+            events = self.events()
+            self.assertEqual(events[:-1], before)
+            body = dict(action="audit_history", owner=self.owner, expected=self.version, calls=True)
+            history = self.store.handle(self.cookie, body, None)["audit_history"]["audit"]["items"]
+            self.assertEqual(len(history), 49)
+            self.assertEqual(check["preview"], [{key: r[key] for key in ("seq", "open", "close", "change_pct", "rows")}
+                                                for r in reversed(history)])
+            self.assertTrue(all(r["audit_seq"] == self.version for r in history))
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                audit.recorded(events + [dict(kind="RISK_STOP", seq=self.version+1, data={})])
+            # Recomputing a token over the first two pages must not make
+            # a missing last subject admissible on preflight or recovery.
+            data = events[-1]["data"]
+            data["records"].pop()
+            data["prefix"] = audit._prefix_offer(before[-1]["digest"], data, final=True)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                audit.recorded(events)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                audit.CheckedAudit(before, data, int(self.now*1000))
+
+    def test_final_review_refuses_incomplete_or_changed_evidence_and_invalid_requests(self):
+        for args in (dict(offer_final=1), dict(offer_final=False), dict(preview=False),
+                     dict(offer_prefix=True), dict(preview_page=1), dict(records=[])):
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.final_check(**args)
+        for _ in range(25):
+            self.submit()
+        self.at(56)
+        self.submit()
+        with self.assertRaisesRegex(ValueError, "^AUDIT_FINAL_UNAVAILABLE$"):
+            self.final_check()
+        self.send("risk_stop")
+        self.at(63)
+        # A routine stop without pre-existing overflow is insufficient.
+        with self.assertRaisesRegex(ValueError, "^AUDIT_FINAL_UNAVAILABLE$"):
+            self.final_check()
+        with patch.object(journal, "MAX_EVENTS", self.version-1):
+            before = self.events()
+            self.at(62)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_FINAL_UNAVAILABLE$"):
+                self.final_check()  # 25 ready, one still pending
+            self.at(120, size=55)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_FINAL_UNAVAILABLE$"):
+                self.final_check()  # missing history
+            self.at(63)
+            offer = self.final_check()["prefix"]
+            self.assertEqual(offer["count"], 26)
+            for wrong in (dict(all=1), dict(all=False), dict(final=1), dict(count=24), dict(count=1001),
+                          dict(count=True), dict(count=26.0), dict(extra=1)):
+                with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                    self.send("audit", prefix=dict(offer, **wrong))
+            for wrong in (dict(count=25), dict(token="0"*64)):
+                with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                    self.send("audit", prefix=dict(offer, **wrong))
+            self.data["market"]["bars"][-1]["volume"] += 1  # affects only the last score
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.send("audit", prefix=offer)
+            self.at(64)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.send("audit", prefix=offer)
+            self.assertEqual(self.events(), before)
+
+    def test_final_review_enforces_byte_ceiling_and_ordinary_batch_limit(self):
+        for _ in range(25):
+            self.submit()
+        used = self.receipt_limit(self.events(), {})
+        with patch.object(journal, "MAX_TOTAL_BYTES", used-1):
+            self.send("risk_stop")
+            self.at(62)
+            events, fits = self.store.journal.read_for_audit_check(self.cookie, self.owner)
+            now = int(self.now*1000)
+            offer = self.final_check()["prefix"]
+            data = audit.plan(events, self.data, now, prefix=offer, can_save=fits).receipt
+            size = journal._encode(data)[1]
+            for marker in ({}, {"prefix": dict(count=25, final=True, token=offer["token"])}):
+                with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                    audit.verify_pending(events, {**{k: v for k, v in data.items() if k != "prefix"}, **marker}, now)
+            with patch.object(journal, "MAX_EVENT_BYTES", size-1):
+                with self.assertRaisesRegex(ValueError, "^AUDIT_FINAL_UNAVAILABLE$"):
+                    self.final_check()
+                with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                    self.send("audit", prefix=offer)
+                self.assertEqual(self.events(), events)
+            with patch.object(journal, "MAX_EVENT_BYTES", size):
+                self.assertEqual(self.send("audit", prefix=offer)["audit"]["scored"], 25)
+
     def test_prefix_persists_only_the_first_fitting_scores_and_replays_after_restart(self):
         for _ in range(25):
             self.submit()

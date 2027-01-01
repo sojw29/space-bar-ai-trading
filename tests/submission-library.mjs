@@ -123,7 +123,33 @@ for (const status of ['INSUFFICIENT','ERROR']) {
 const batch=Array.from({length:25},(_,i)=>item(50-2*i,t,51))
 await decode(await encode(history(batch.slice(1)),51))
 await assert.rejects(encode(history(batch),51))
-console.log('Submission library: strict 7-person projection, shared prices, 24-per-receipt, neutral and veto cases OK;',
+{
+  const group=(n,head)=>Array.from({length:n},(_,i)=>item(n-i,t,head))
+  const stopped=history(group(25,27))
+  const saved=await decode(await encode(stopped,27,27))
+  assert.deepEqual(saved.audit_final,{seq:27,count:25})
+  await assert.rejects(encode(stopped,27))
+  await assert.rejects(encode(stopped,27,26))
+  await assert.rejects(encode(history([pending,...stopped.audit.items]),27,27))
+  await assert.rejects(encode(history(batch),51,51)) // #50 must be reserved for the stop.
+  const both=history(group(50,53))
+  for (const r of both.audit.items.slice(25)) r.audit_seq=51
+  await assert.rejects(encode(both,53,53)) // Earlier receipts remain bounded.
+  both.audit.items[25].audit_seq=53
+  const mixed=await decode(await encode(both,53,53))
+  assert.deepEqual(mixed.audit_final,{seq:53,count:26})
+  for (const change of [d=>delete d.audit_final,d=>d.audit_final.count--,d=>d.version++,
+      d=>d.items[0].recorded_ms++,d=>d.items[0].seq=26]) {
+    const bad=structuredClone(saved)
+    change(bad)
+    await assert.rejects(decode(wrap(bad)),change.toString())
+  }
+  const limit=await decode(await encode(history(group(1000,1002)),1002,1002))
+  assert.equal(submissionPatterns(limit,'ORBIT').duplicates,999)
+  await assert.rejects(encode(history(group(1001,1018)),1018,1018))
+  assert.equal(await encode(history(group(24,26)),26),await encode(history(group(24,26)),26,26))
+}
+console.log('Submission library: strict 7-person projection, shared prices, ordinary 24, sealed 25 to 1000 and veto cases OK;',
   damaged.length+1,'bad files,',changes.length,'rehashed mutations and',invalidHistory.length,'invalid exports rejected')
 
 

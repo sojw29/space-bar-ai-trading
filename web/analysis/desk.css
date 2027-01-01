@@ -389,7 +389,10 @@
 #history-diagnosis #history-preview{border-color:#397d87}
 #history-preview .preview-nav{display:grid;align-items:center;grid-template-columns:1fr auto 1fr;gap:8px;text-align:center}
 #history-preview .preview-nav button{min-width:0;min-height:44px;margin:0;padding:4px}
-#history-preview #preview-save{width:100%;min-height:44px;margin:4px 0 10px;color:#85e7db;border-color:#397d87}
+#history-preview :is(#preview-save,#preview-all-final){width:100%;min-height:44px;margin:4px 0 10px;color:#85e7db;border-color:#397d87;white-space:normal}
+#history-preview #preview-all-status{display:block;line-height:1.55;margin-bottom:12px}
+#history-preview .preview-confirm{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 0;color:#ffce87;font-size:14px}
+#history-preview #preview-confirm-final{flex:none;width:21px;height:21px;min-height:0;margin:0;padding:0;accent-color:var(--signal)}
 #history-diagnosis #history-preview summary{color:#85e7db}
 #history-preview summary small{display:block}
 #history-preview .audit-row{overflow-wrap:anywhere}

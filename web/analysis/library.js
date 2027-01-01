@@ -22,10 +22,37 @@ const code=(dict,value)=>typeof value==='string' && Object.hasOwn(dict,value)
 export const validPurposes=values=>Array.isArray(values) && values.length>0 && values.length<=purposeOrder.length &&
   values.every((key,i)=>code(purposes,key) && (!i || purposeOrder.indexOf(key)>purposeOrder.indexOf(values[i-1])))
 
-// The same audit batch limit applies to both offline formats.
-const maxPerAudit=24
-export function validCommitteeRows(doc,version,before=null) {
+// A stopped journal may use one extra slot after 1,000 ordinary events,
+// 16 protective events and the emergency stop. Only the last receipt can
+// span multiple pages. Its immediately preceding slot belongs to the stop.
+const maxPerAudit=24, maxFinalAudit=1000, maxEvents=1017, maxVersion=maxEvents+1, maxBytes=2*1024*1024
+const finalHead=n=>Number.isSafeInteger(n) && n>=3 && n<=maxVersion
+const ordinary=(n,head)=>head===null || n<head-1
+const auditLimit=(n,head)=>n===head?maxFinalAudit:maxPerAudit
+const committeeSeq=r=>r?.assessment?.audit_seq, submissionSeq=r=>r?.audit_seq, paperSeq=r=>r?.signal?.audit_seq
+
+// Only the authenticated export supplies a verified sealed head. A file
+// projects just one kind of subject, so count that subset, never the full
+// receipt. Keep ordinary V1 projections byte-for-byte unchanged.
+function finalFields(items,head,receipt) {
+  if (head===null) return {}
+  if (!finalHead(head)) throw Error()
+  const count=items.filter(r=>receipt(r)===head).length
+  if (count<=maxPerAudit && !(receipt===committeeSeq && head===maxVersion && count)) return {}
+  return {audit_final:{seq:head,count}}
+}
+function fileShape(doc,keys,items,receipt) {
+  if (exact(doc,keys)) return true
+  if (!exact(doc,[...keys,'audit_final']) || !exact(doc.audit_final,['seq','count']) || !Array.isArray(items)) return false
+  const {seq,count}=doc.audit_final
+  return finalHead(seq) && (receipt===committeeSeq || seq===doc.version) &&
+    Number.isSafeInteger(count) && count<=maxFinalAudit &&
+    finalFields(items,seq,receipt).audit_final?.count===count
+}
+
+export function validCommitteeRows(doc,version,before=null,finalVersion=null) {
   const interval=300000, kstOffset=9*3600000
+  if (finalVersion!==null && (!finalHead(finalVersion) || finalVersion!==version)) return false
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=version && (before===null || n<before)
   const stamp=n=>Number.isSafeInteger(n) && n>0 && n<=8640000000000000-kstOffset
   if (!exact(doc,['format','asof_ms','total','items']) || doc.format!=='SPACE_BAR_COMMITTEE_V1' ||
@@ -38,7 +65,7 @@ export function validCommitteeRows(doc,version,before=null) {
   const meetings=new Set(), assessments=new Map()
   for (const [i,r] of doc.items.entries()) {
     if (!(exact(r,fields) || (exact(r,[...fields,'purposes']) && validPurposes(r.purposes))) ||
-        ![r.initial_seq,r.seq,r.finish_seq].every(seq) ||
+        ![r.initial_seq,r.seq,r.finish_seq].every(seq) || !ordinary(r.finish_seq,finalVersion) ||
         !(r.initial_seq<r.seq && r.seq<r.finish_seq) ||
         ![r.close_ms,r.created_ms,r.finished_ms].every(stamp) || r.close_ms%interval!==0 ||
         r.created_ms<r.close_ms || r.created_ms>=r.close_ms+interval ||
@@ -49,15 +76,17 @@ export function validCommitteeRows(doc,version,before=null) {
         (r.shield_veto && ['WAIT','MORE_ANALYSIS'].includes(r.decision))) return false
     for (const n of [r.initial_seq,r.seq,r.finish_seq]) meetings.add(n)
     const a=r.assessment
+    if (a===null && finalVersion!==null && before===null) return false
     if (a!==null) {
       if (!exact(a,score) || !seq(a.audit_seq) || a.audit_seq<=r.seq ||
+          (!ordinary(a.audit_seq,finalVersion) && (before!==null || a.audit_seq!==finalVersion)) ||
           ![a.start_ms,a.end_ms,a.recorded_ms].every(stamp) ||
           a.start_ms!==r.close_ms+interval || a.end_ms!==a.start_ms+6*interval ||
           a.recorded_ms<a.end_ms || a.recorded_ms>doc.asof_ms ||
           (a.audit_seq<r.finish_seq?a.recorded_ms>r.finished_ms:a.recorded_ms<r.finished_ms) ||
           !Number.isFinite(a.change_pct) || a.change_pct<=-100) return false
       const batch=assessments.get(a.audit_seq)
-      if (batch && (batch.time!==a.recorded_ms || batch.count>=maxPerAudit)) return false
+      if (batch && (batch.time!==a.recorded_ms || batch.count>=auditLimit(a.audit_seq,finalVersion))) return false
       assessments.set(a.audit_seq,{time:a.recorded_ms,count:(batch?.count||0)+1})
     }
   }
@@ -80,14 +109,12 @@ function plausibleDecision({decision,shield_veto},opinions) {
   return opinions.some(row=>row.direction!=='WAIT')===(decision==='MORE_ANALYSIS')
 }
 
-// The extra slot after 1,000 ordinary, 16 protective and one emergency
-// event can only contain the last audit. It cannot be a new submission.
-const maxEvents=1017, maxVersion=maxEvents+1, maxBytes=2*1024*1024
 export function validLibrary(doc) {
-  if (!exact(doc,['format','source','symbol','interval_ms','paper_only','orders_enabled','used_for_book','archive','details']) ||
+  const keys=['format','source','symbol','interval_ms','paper_only','orders_enabled','used_for_book','archive','details']
+  if (!fileShape(doc,keys,doc?.archive?.items,committeeSeq) ||
       doc.format!=='SPACE_BAR_LIBRARY_V1' || doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' ||
       doc.interval_ms!==300000 || doc.paper_only!==true || doc.orders_enabled!==false || doc.used_for_book!==false ||
-      !validCommitteeRows(doc.archive,maxEvents) || !Array.isArray(doc.details) ||
+      !validCommitteeRows(doc.archive,doc.audit_final?.seq??maxEvents,null,doc.audit_final?.seq) || !Array.isArray(doc.details) ||
       doc.details.length!==doc.archive.items.length) return false
   const prices=new Map(), times=[]
   for (const [i,item] of doc.archive.items.entries()) {
@@ -154,13 +181,20 @@ async function readEnvelope(file,limit,format,encode) {
 }
 
 const fileFormat='SPACE_BAR_LIBRARY_FILE_V1'
-export async function encodeLibrary(doc) {
+function libraryFile(doc) {
   if (!validLibrary(doc)) throw Error()
   return envelope(fileFormat,doc,maxBytes)
 }
 
+export async function encodeLibrary(doc,finalVersion=null) {
+  // The server returns the original narrow projection. A payload cannot
+  // opt itself into the wider batch limit.
+  if (Object.hasOwn(doc,'audit_final')) throw Error()
+  return libraryFile({...doc,...finalFields(doc.archive.items,finalVersion,committeeSeq)})
+}
+
 export async function readLibrary(file) {
-  const doc=await readEnvelope(file,maxBytes,fileFormat,encodeLibrary)
+  const doc=await readEnvelope(file,maxBytes,fileFormat,libraryFile)
   if (!doc.archive.items.length) throw Error()
   return doc
 }
@@ -266,14 +300,16 @@ function validBallots(rows) {
 function validateSubmissions(doc) {
   const interval=300000
   const seq=n=>Number.isSafeInteger(n) && n>0 && n<=doc.version
-  if (!exact(doc,['source','symbol','version','asof_ms','items']) ||
+  if (!fileShape(doc,['source','symbol','version','asof_ms','items'],doc?.items,submissionSeq) ||
       doc.source!=='BYBIT' || doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
       !seq(doc.version) || doc.version>maxVersion || !Array.isArray(doc.items) ||
       !doc.items.length || doc.items.length>=doc.version) throw Error()
+  const head=doc.audit_final?.seq??null
   const prices=new Map(), times=new Map(), batches=new Map()
   for (const [i,r] of doc.items.entries()) {
     if (!exact(r,['seq','close_ms','published_ms','start_ms','end_ms','audit_seq','recorded_ms','open','close','rows']) ||
         !seq(r.seq) || r.seq>maxEvents || !seq(r.audit_seq) || r.seq>=r.audit_seq || (i && r.seq>=doc.items[i-1].seq) ||
+        !ordinary(r.seq,head) || (!ordinary(r.audit_seq,head) && r.audit_seq!==head) ||
         ![r.close_ms,r.published_ms,r.start_ms,r.end_ms,r.recorded_ms].every(submissionStamp) ||
         r.close_ms%interval || r.published_ms<r.close_ms || r.published_ms>=r.start_ms ||
         r.start_ms!==r.close_ms+interval || r.end_ms!==r.start_ms+6*interval ||
@@ -284,9 +320,9 @@ function validateSubmissions(doc) {
     if (!Number.isFinite(change) || change<=-100 ||
         (pair && (pair.open!==r.open || pair.close!==r.close))) throw Error()
     prices.set(r.start_ms,r)
-    // One audit may grade up to 24 different submissions at one timestamp.
+    // Every submission on one receipt must share its timestamp.
     const count=batches.get(r.audit_seq) || 0
-    if (times.has(r.seq) || count>=maxPerAudit ||
+    if (times.has(r.seq) || count>=auditLimit(r.audit_seq,head) ||
         (times.has(r.audit_seq) && (!count || times.get(r.audit_seq)!==r.recorded_ms))) throw Error()
     batches.set(r.audit_seq,count+1)
     times.set(r.seq,r.published_ms)
@@ -344,12 +380,13 @@ export function submissionPatterns(doc,agent,cutoff_ms=null,number=null) {
 
 // Call only after validHistory has matched this full response to the active
 // journal and session. Reconcile the fields deliberately dropped by projection.
-export async function encodeSubmissionLibrary(history,version) {
+export async function encodeSubmissionLibrary(history,version,finalVersion=null) {
   if (!exact(history,['audit','asof_ms']) || !submissionStamp(history.asof_ms) ||
       !Number.isSafeInteger(version) || version<0 || version>maxVersion) throw Error()
   const {audit,asof_ms}=history, items=[]
   if (audit?.paper_only!==true || audit.orders_enabled!==false || audit.used_for_book!==false ||
       !Array.isArray(audit.items) || audit.items.length!==audit.total || audit.total>version ||
+      (finalVersion!==null && (version!==finalVersion || audit.pending!==0)) ||
       audit.scored!==audit.items.filter(r=>r.status==='SCORED').length) throw Error()
   for (const item of audit.items) {
     if (item.kind!=='SUBMIT' || item.status!=='SCORED') continue
@@ -364,7 +401,8 @@ export async function encodeSubmissionLibrary(history,version) {
     })
     items.push({seq,close_ms,published_ms,start_ms,end_ms,audit_seq,recorded_ms,open,close,rows})
   }
-  return items.length?submissionFile({source:'BYBIT',symbol:'BTCUSDT',version,asof_ms,items}):null
+  return items.length?submissionFile({source:'BYBIT',symbol:'BTCUSDT',version,asof_ms,items,
+    ...finalFields(items,finalVersion,submissionSeq)}):null
 }
 
 export async function readSubmissionLibrary(file) {
@@ -523,15 +561,17 @@ function checkPaperCycle(r,asof,previous,record) {
 }
 
 function paperFile(doc) {
-  if (!exact(doc,['version','source','symbol','asof_ms','items']) || doc.source!=='BYBIT' ||
+  if (!fileShape(doc,['version','source','symbol','asof_ms','items'],doc?.items,paperSeq) || doc.source!=='BYBIT' ||
       doc.symbol!=='BTCUSDT' || !submissionStamp(doc.asof_ms) ||
       !Number.isSafeInteger(doc.version) || doc.version<1 || doc.version>maxVersion ||
       !Array.isArray(doc.items) || !doc.items.length || doc.items.length>doc.version) throw Error()
+  const head=doc.audit_final?.seq??null
   const windows=new Map(), events=new Map()
   function record(seq,time,audit=false) {
     const prior=events.get(seq)
     if (!Number.isSafeInteger(seq) || seq<1 || seq>doc.version || (!audit && seq>maxEvents) || !submissionStamp(time) ||
-        time>doc.asof_ms || (prior && (!audit || !prior.audit || time!==prior.time || prior.count>=maxPerAudit)))
+        (!ordinary(seq,head) && (!audit || seq!==head)) ||
+        time>doc.asof_ms || (prior && (!audit || !prior.audit || time!==prior.time || prior.count>=auditLimit(seq,head))))
       throw Error()
     events.set(seq,{time,audit,count:(prior?.count??0)+1})
   }
@@ -546,24 +586,27 @@ function paperFile(doc) {
         !Array.isArray(r.orders) || r.orders.length>doc.version) throw Error()
     checkPaperWindow(r,doc.asof_ms,windows,record)
     previous=checkPaperCycle(r,doc.asof_ms,previous,record)
+    if (head!==null && ['PENDING','READY'].includes(r.signal.status)) throw Error()
     seq=r.seq
   }
   const ordered=[...events.keys()].sort((a,b)=>a-b)
-  if (ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time) ||
+  if ((head!==null && previous.active) ||
+      ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time) ||
       !validScreeningLinks(doc.items)) throw Error()
   return envelope(paperFormat,doc,maxBytes)
 }
 
 // Only authenticated, linked outcomes reach this projection. Do not export
 // the journal, prompts, account identifiers or raw data feeds.
-export async function encodePaperLibrary(rows,asof_ms,version) {
+export async function encodePaperLibrary(rows,asof_ms,version,finalVersion=null) {
+  if (finalVersion!==null && version!==finalVersion) throw Error()
   const items=rows.map(r=>({
     ...fields(r,paperRow),...(Object.hasOwn(r,'screening')?{screening:r.screening}:{}),
     signal:fields(r.signal,[...paperSignal,...paperScore]),
     orders:r.orders.map(o=>({...fields(o,paperOrder),history:o.history.map(h=>fields(h,historyFields))})),
     settlement:r.settlement===null?null:fields(r.settlement,paperClose)
   }))
-  return paperFile({version,source:'BYBIT',symbol:'BTCUSDT',asof_ms,items})
+  return paperFile({version,source:'BYBIT',symbol:'BTCUSDT',asof_ms,items,...finalFields(items,finalVersion,paperSeq)})
 }
 
 export async function readPaperLibrary(file) {

@@ -74,6 +74,8 @@ def _validate(body):
                 fields.add("preview_page")
             elif body.get("offer_prefix") is True:
                 fields.add("offer_prefix")
+            elif body.get("offer_final") is True:
+                fields.add("offer_final")
         if action == "archive" and body.get("coverage") is True:
             fields.add("coverage")
         if action == "assist":
@@ -432,6 +434,7 @@ class DeskStore:
                         result = audit.readiness(events, snapshot, now, can_save=can_save,
                                                  preview=body.get("preview", False),
                                                  offer_prefix=body.get("offer_prefix", False),
+                                                 offer_final=body.get("offer_final", False),
                                                  preview_page=body.get("preview_page", 0), **self.audit_sources)
                         if int(self.accounts.clock() * 1000) >= result["close_ms"] + INTERVAL_MS:
                             raise ValueError("AUDIT_STALE")
