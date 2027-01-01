@@ -326,6 +326,119 @@ class AccountTests(unittest.TestCase):
             self.call("check_session",other,account=owner["id"])
         self.assertFalse(self.call("view",other)[0]["signed_in"])
 
+    def test_research_profile_needs_both_offers_and_explicit_new_signup(self):
+        self.assertNotIn("research_days",self.call("view")[0])
+        with self.assertRaises(PermissionError):
+            self.call("create_research")
+        self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now,offer_research=True)
+        self.assertEqual(self.call("view")[0]["research_days"],90)
+        trial,trial_cookie = self.call("create")
+        self.assertEqual(trial["expires"],self.now+7*86400)
+        with self.assertRaises(PermissionError):
+            self.call("create_research",trial_cookie)
+        for action in ("create","create_research","login","approve_test"):
+            with self.assertRaises(ValueError):
+                self.call(action,trial_cookie,retention_days=90)
+        with self.assertRaises(ValueError):
+            self.call("create_research",account=trial["id"])
+        member,cookie = self.call("create_research")
+        self.assertFalse(member["charged"] or member["premium"])
+        self.assertEqual((member["expires"],member["retention_days"]),(self.now+90*86400,90))
+        self.assertEqual(member["session_expires"],self.now+SESSION_TTL)
+        self.assertNotEqual(member["id"],trial["id"])
+        self.call("save",cookie,account=member["id"],close_ms=self.stamp)
+        self.call("approve_test",cookie,account=member["id"],version=0)
+        self.now += SESSION_TTL
+        self.assertFalse(self.call("view",cookie)[0]["signed_in"])
+        self.now = trial["expires"]
+        self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now)
+        self.assertNotIn("research_days",self.call("view")[0])
+        self.assertEqual(self.owners(),[[member["id"]]]*3)
+        with self.assertRaises(PermissionError):
+            self.call("login",code=trial["code"])
+        self.now = member["expires"]-1
+        restored,late = self.call("login",code=member["code"])
+        self.assertEqual(len(restored["history"]),1)
+        self.assertEqual(restored["session_remaining_ms"],1000)
+        self.assertEqual(restored["session_expires"],member["expires"])
+        self.now += 1
+        with self.assertRaises(PermissionError):
+            self.call("check_session",late,account=member["id"])
+        self.sweep()
+        self.assertEqual(self.owners(),[[],[],[]])
+        with self.assertRaises(PermissionError):
+            self.call("login",code=member["code"])
+
+    def test_legacy_schema_reopens_without_extending_or_changing_old_records(self):
+        member,cookie = self.populated()
+        before = self.call("view",cookie)[0]
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("DROP VIEW account_access")
+            db.execute("DROP TABLE research_profiles")
+        for offer in (True,False,True):
+            self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now,offer_research=offer)
+            self.assertEqual(self.call("view",cookie)[0],before)
+        self.now = member["expires"]
+        self.sweep()
+        self.assertEqual(self.owners(),[[],[],[]])
+
+    def test_research_membership_blocks_old_sweep_and_is_removed_atomically(self):
+        self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now,offer_research=True)
+        member,cookie = self.call("create_research")
+        self.call("save",cookie,account=member["id"],close_ms=self.stamp)
+        self.now += 8*86400
+        with closing(sqlite3.connect(self.store.path)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            with self.assertRaises(sqlite3.IntegrityError), db:
+                # Exact cleanup from the pre-research-profile server.
+                db.execute("DELETE FROM accounts WHERE created<=?",(self.now-ACCOUNT_TTL,))
+            self.assertEqual(db.execute("SELECT owner FROM research_profiles").fetchall(),[(member["id"],)])
+            restored,cookie = self.call("login",code=member["code"])
+            self.assertEqual(len(restored["history"]),1)
+            db.execute("""CREATE TRIGGER fail_cleanup BEFORE DELETE ON accounts
+                          BEGIN SELECT RAISE(ABORT,'failed'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.call("delete",cookie,account=member["id"])
+            self.assertEqual(self.call("view",cookie)[0]["retention_days"],90)
+            db.execute("DROP TRIGGER fail_cleanup")
+            self.call("delete",cookie,account=member["id"])
+            self.assertEqual(db.execute("SELECT count(*) FROM research_profiles").fetchone(),(0,))
+        self.assertEqual(self.owners(),[[],[],[]])
+
+    def test_session_must_have_been_issued_and_clock_cannot_predate_creation(self):
+        from agents.analysis_team_store import TeamStore
+        self.store = Accounts(self.store.path.parent,self.store.origin,clock=lambda:self.now,offer_research=True)
+        journal = TeamStore(self.store)
+        for action in ("create","create_research"):
+            start = self.now
+            member,token = self.call(action)
+            self.now = start-1
+            with self.assertRaises(PermissionError):
+                self.call("login",code=member["code"])
+            self.now = member["expires"]-1
+            _,token = self.call("login",code=member["code"])
+            self.now -= 1
+            for action in ("view","check_session","delete","logout"):
+                with self.assertRaises(PermissionError):
+                    self.call(action,token,**({} if action=="view" else dict(account=member["id"])))
+            with self.assertRaises(PermissionError):
+                journal.watch(token,member["id"])
+            with self.assertRaises(PermissionError):
+                self.call("login",code=member["code"])
+            self.now += 1
+            self.assertEqual(journal.watch(token,member["id"])["session_remaining_ms"],1000)
+            self.call("delete",token,account=member["id"])
+
+    def test_ambiguous_cookie_cannot_read_or_remove_either_profile(self):
+        one,a = self.populated()
+        two,b = self.populated()
+        both = a.split(";")[0]+"; "+b.split(";")[0]
+        with self.assertRaises(PermissionError):
+            self.call("view",both)
+        with self.assertRaises(PermissionError):
+            self.call("delete",both,account=two["id"])
+        self.assertEqual(self.owners(),[sorted([one["id"],two["id"]])]*3)
+
     def test_session_check_rejects_other_accounts_replaced_sessions_and_extra_fields(self):
         owner,cookie = self.call("create")
         second,other = self.call("create")

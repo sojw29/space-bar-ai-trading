@@ -1,5 +1,7 @@
 """Check private handoff inputs before any new public attempt."""
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
+from io import StringIO
 import os
 from pathlib import Path
 import shutil
@@ -58,6 +60,53 @@ class ReopenTests(unittest.TestCase):
 
     def content(self):
         return {p.name:p.read_bytes() for p in self.room.iterdir()}
+
+    def cli_failure(self, *options):
+        out, err = StringIO(), StringIO()
+        args = ["reopen", str(self.root), "--initial", str(self.initial), *options]
+        with patch("sys.argv", args), redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as stopped:
+            handoff.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertNotIn(str(self.root.parent), err.getvalue())
+        self.assertEqual(err.getvalue().count("\n"), 1)
+        return out.getvalue(), err.getvalue()
+
+    def test_cli_rejects_incomplete_retained_file_without_logging_contents_or_modifying_room(self):
+        before = self.content()
+        self.latest.write_bytes(b'{"session":"secret-id"')
+        out, err = self.cli_failure("--latest", str(self.latest))
+        self.assertEqual(out, "")
+        self.assertIn("INCOMPLETE_HANDOFF", err)
+        self.assertNotIn("secret-id", err)
+        self.assertEqual(self.content(), before)
+        self.assertFalse(self.requests)
+
+    def test_cli_stop_preserves_complete_receipts_and_redacts_untrusted_failures(self):
+        first, = self.read(cycles=1)
+        before = self.content()
+        for error, code in (
+            (RuntimeError("MISSED_SESSION_PHASE"), "MISSED_SESSION_PHASE"),
+            (ValueError("ADVISORY_NOT_CURRENT"), "ADVISORY_NOT_CURRENT"),
+            (ValueError("VOTE_MISMATCH"), "VOTE_MISMATCH"),
+            (ValueError("SESSION_FILE_CHANGED"), "SESSION_FILE_CHANGED"),
+            (OSError("secret-path\n"), "LOCAL_IO"),
+            (handoff.sqlite3.OperationalError("secret-table"), "LOCAL_DB"),
+            (ValueError("MISSED_SESSION_PHASE\nsecret"), "UNCLASSIFIED"),
+            (RuntimeError("SECRET_CAPITALIZED_CODE"), "UNCLASSIFIED"),
+            (KeyError("secret"), "UNCLASSIFIED"),
+        ):
+            with self.subTest(code=code):
+                def interrupted():
+                    yield first
+                    raise error
+                with patch.object(handoff, "reopen", return_value=interrupted()):
+                    out, err = self.cli_failure("--first", "--public", "--cycles", "2")
+                self.assertEqual(out, encode(first) + "\n")
+                self.assertIn("[" + code + "]", err)
+                self.assertIn("--public", err)
+                self.assertNotIn("secret", err.lower())
+                self.assertNotIn(first["checkpoint"], err)
+        self.assertEqual(self.content(), before)
 
     def blocked(self,**kwargs):
         before = self.content()

@@ -180,7 +180,9 @@ export function createOffice({analyst,decision,reason,number}) {
       seat.monitor.material.color.setHex(current?0x96ccff:0x0d1827)
     }
     for(const button of buttons) button.ariaPressed=String(button.dataset.id===id)
-    const title=id==='COMMANDER'?'최종 판단':id
+    $('focus-inspect').dataset.inspect=id
+    $('focus-inspect').textContent=id+' 상세 분석 · 질문'
+    const title=id==='COMMANDER'?'COMMANDER · 최종 판단':id
     $('focus-note').innerHTML='<strong>'+title+' · '+decision[votes.get(id).decision]+'</strong><p>'+
       (id==='COMMANDER'?reason[market.meeting.review]:notes[id])+'</p>'
     queue()
@@ -247,7 +249,7 @@ export function createOffice({analyst,decision,reason,number}) {
       }
       for(const button of buttons) {
         const v=votes.get(button.dataset.id)
-        if (v.agent==='COMMANDER') button.textContent='최종 판단 · '+decision[v.decision]
+        if (v.agent==='COMMANDER') button.textContent='COMMANDER · 최종 판단 · '+decision[v.decision]
         else button.innerHTML=analyst(v)
       }
       updateSignals()

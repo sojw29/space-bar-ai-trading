@@ -1,5 +1,6 @@
 """Exercise the optional workspace renderer and its failure modes entirely offline."""
 from datetime import timedelta
+from math import isclose
 import os
 from pathlib import Path
 from threading import Thread
@@ -12,6 +13,35 @@ from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
 from test_paper_room_observer import NOW, market
+
+
+def inspect_station(page, name, row):
+    page.locator(f'#stations button[data-id="{name}"]').tap()
+    opener=page.locator("#focus-inspect")
+    expect(opener).to_have_attribute("data-inspect",name)
+    expect(opener).to_contain_text(name)
+    opener.tap()
+    desk=page.locator("#research-desk")
+    expect(desk).to_be_visible()
+    expect(desk.locator("#desk-name")).to_have_value(name)
+    expect(desk.locator("#desk-state")).to_have_text("판단 유보" if name=="QUANT" else "분석 완료")
+    expect(desk.locator(".desk-heading b")).to_have_text(name+" · "+row["task"])
+    expect(desk.locator(".desk-heading strong")).to_have_class(row["decision"])
+    expect(desk.locator(".desk-verdict")).to_have_text(row["result"])
+    expect(desk.locator(".desk-line b")).to_have_text(["판단 근거","반대 근거","위험 요소","재검토 조건"])
+    expect(desk.locator(".desk-line span")).to_have_text(
+        [row[key] for key in ("evidence","counter","risk","invalid_if")])
+    metrics=row["metrics"]
+    assert metrics and desk.locator(".desk-values dt").all_inner_texts()==list(metrics)
+    for shown,value in zip(desk.locator(".desk-values dd").all_inner_texts(),metrics.values(),strict=True):
+        if isinstance(value,str):
+            assert shown==value,(name,shown,value)
+        else:
+            assert isclose(float(shown.replace(",","")),value,rel_tol=1e-8),(name,shown,value)
+    assert desk.evaluate("d=>[d,d.querySelector('#desk-body')].every(n=>n.scrollWidth<=n.clientWidth)")
+    expect(desk.locator("#desk-ask")).to_be_hidden()
+    desk.locator("#desk-close").tap()
+    expect(desk).to_be_hidden()
 
 
 def run():
@@ -37,7 +67,10 @@ def run():
               const gl=WebGL2RenderingContext.prototype,clear=gl.clear;
               gl.clear=function(...args){window.draws++;return clear.apply(this,args)}
             }""")
-            page.goto(base)
+            with page.expect_response(base+"api/analysis") as first:
+                page.goto(base)
+            desk=first.value.json()["desk"]
+            assert desk["status"]=="READY"
             page.locator("#health.good").wait_for()
             assert not any("/three/" in url or url.endswith("office.js") for url in resources)
             votes=page.locator("#agents .signal").all_inner_texts()
@@ -61,6 +94,10 @@ def run():
                 page.locator(f'.desk-label[data-id="{name}"]').tap()
                 assert page.locator("#focus-note strong").inner_text().startswith(name+" ")
                 assert page.locator(f'#stations button[data-id="{name}"]').get_attribute("aria-pressed")=="true"
+            resize(page,{"width":390,"height":844})
+            for name in ("COMMANDER","ECHO","PULSE","QUANT","APEX","ORBIT","ATLAS"):
+                inspect_station(page,name,desk["rows"][name])
+            resize(page,{"width":1440,"height":900})
             for index in (1,2,0):
                 before=page.evaluate("draws")
                 page.locator("#camera button").nth(index).click()

@@ -2071,7 +2071,7 @@ and the security owner for each intended jurisdiction, including Korea.
   Document renewal, cancellation, refund and consumer protection obligations.
   No real payment or exchange credentials belong in this preview.
 
-## Optional trial profiles
+## Optional private profiles
 
 Enable the sandbox only on a private origin. Pass
 `--sandbox-dir /path/outside/the/repository` to the analysis app. Use
@@ -2091,10 +2091,37 @@ A new login invalidates the previous session. Sessions expire after eight
 hours. HTTPS sessions use a Secure, HttpOnly, SameSite=Strict host cookie.
 The HTTP loopback test cookie lacks the Secure flag.
 
+### Research history across weeks
+
+The default **체험 계정 생성** keeps the seven-day limit. Add
+`--offer-research-profiles` alongside `--sandbox-dir` to offer **새 연구
+계정으로 90일간 기록 보관** on the signed-out profile screen. Only an explicit
+**90일 보관에 동의하고 연구 계정 생성** request (`create_research`) creates
+a separate profile with a fresh login code. Existing records stay with the
+original profile. Save each code privately before signing out. A lost code
+cannot be recovered. No payment, extension, automatic renewal or import is
+involved. The offer can be turned off without affecting existing profiles.
+The server refuses research signup while the offer is off.
+
+The 90 days run from creation. **보관 종료** shows the deadline. The journal
+still has a normal limit of 1,000 events and 32 MiB, with separate reserves for
+protective actions. It can fill earlier. Save exports before expiry. Workspace
+lifetime and disk availability may limit retention. Login expires within
+eight hours. Sign in again to access past meetings. Scheduled work has its
+own authorization checks. A new login does not renew the previous schedule.
+
+On startup SQLite adds a membership table and an access view. Existing
+profiles keep their original dates. Keep the upgraded account module when
+disabling signup. A legacy server can fail to start when its seven-day
+cleanup encounters a protected research profile. The foreign key blocks
+premature deletion. Restart with the current version and leave the marker
+and foreign key checks intact. The current server removes the marker and
+all owned records atomically on manual deletion or expiry.
+
 ### Keeping an open archive private
 
 **세션 종료** shows the earlier of the eight-hour session limit and
-seven-day trial limit. **체험 종료** remains the account expiry. Privately
+the profile deadline. **체험 종료** shows the trial expiry. Privately
 retain the one-time code before switching apps. Closing or hiding the
 document clears the dialog including an unsubmitted login or newly
 displayed code. This does not sign the device out. An offline event or
@@ -2137,10 +2164,11 @@ profile to ask the server for current state.
 
 ### Trial records and retention
 
-- The service issues at most 32 concurrent trial profiles. Access ends
-  seven days after creation even if the user just signed in or upgraded
+- The service allows at most 32 active profiles across both options. Access
+  ends seven days after trial creation or 90 days after research signup
+  even if the user just signed in or upgraded
   a test plan. Export needed records before that deadline. Manual account
-  deletion and trial expiry both remove the profile, its saved analysis
+  deletion and expiry both remove the profile, its saved analysis
   and test receipts together in a single SQLite transaction.
 - Opening the sandbox sweeps expired trials before serving traffic.
   While the analysis server runs, one maintenance thread checks every

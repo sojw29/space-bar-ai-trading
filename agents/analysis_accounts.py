@@ -11,11 +11,14 @@ from threading import Event, Thread
 from time import time
 
 SESSION_TTL = 8*3600
-ACCOUNT_TTL = 7*86400
+TRIAL_DAYS = 7
+RESEARCH_DAYS = 90
+ACCOUNT_TTL = TRIAL_DAYS*86400
 SWEEP_INTERVAL = 300
 SWEEP_RETRY = 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-ACTIONS = {"create","login","view","check_session","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
+_CREATE = {"create", "create_research"}
+ACTIONS = {*_CREATE,"login","view","check_session","save","remove_record","approve_test","decline_test","cancel_test","logout","delete"}
 
 
 def digest(token):
@@ -68,7 +71,7 @@ def snapshot_id(document):
 
 
 class Accounts:
-    def __init__(self, folder, origin, *, clock=time):
+    def __init__(self, folder, origin, *, clock=time, offer_research=False):
         folder.mkdir(mode=0o700, exist_ok=True)
         if folder.is_symlink() or folder.stat().st_mode & 0o077:
             raise ValueError("PRIVATE_DIRECTORY_REQUIRED")
@@ -77,10 +80,16 @@ class Accounts:
             raise ValueError("INVALID_STORE")
         self.origin = origin
         self.clock = clock
+        # Only controls issuance. Disabling the offer cannot change an
+        # existing owner's retention deadline or block deletion.
+        self.offer_research = offer_research is True
         self.secure = origin.startswith("https://")
         self.name = "__Host-sb_demo" if self.secure else "sb_local_demo"
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.executescript("""
+            # Membership is immutable until deletion. RESTRICT also stops
+            # a legacy seven-day cleanup transaction from erasing research
+            # records if an operator starts the old server on this store.
+            db.executescript(f"""
                 PRAGMA foreign_keys=ON;
                 PRAGMA secure_delete=ON;
                 BEGIN IMMEDIATE;
@@ -94,6 +103,12 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS receipts(
                     id INTEGER PRIMARY KEY, owner TEXT REFERENCES accounts(id) ON DELETE CASCADE,
                     stamp INTEGER NOT NULL, result TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS research_profiles(
+                    owner TEXT PRIMARY KEY NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT);
+                CREATE VIEW IF NOT EXISTS account_access AS
+                    SELECT a.id,a.session,a.created,a.expires,a.version,a.premium,
+                           CASE WHEN r.owner IS NULL THEN {TRIAL_DAYS} ELSE {RESEARCH_DAYS} END AS retention_days
+                    FROM accounts a LEFT JOIN research_profiles r ON r.owner=a.id;
             """)
             # Keep keys separate from immutable documents, including pre-upgrade saves.
             if "record_key" not in {row[1] for row in db.execute("PRAGMA table_info(records)")}:
@@ -105,7 +120,10 @@ class Accounts:
         # Sample after acquiring the writer lock. A refreshed session must
         # survive cleanup even if the previous token would have expired.
         now = int(self.clock())
-        db.execute("DELETE FROM accounts WHERE created<=?",(now-ACCOUNT_TTL,))
+        db.execute("DELETE FROM research_profiles WHERE owner IN (SELECT id FROM accounts WHERE created<=?)",
+                   (now-RESEARCH_DAYS*86400,))
+        db.execute("DELETE FROM accounts WHERE created<=? AND id NOT IN (SELECT owner FROM research_profiles)",
+                   (now-ACCOUNT_TTL,))
         db.execute("UPDATE accounts SET session=NULL,expires=0 WHERE session IS NOT NULL AND expires<=?",(now,))
         return now
 
@@ -149,15 +167,24 @@ class Accounts:
                 + ("; Secure" if self.secure else ""))
 
     def session(self, header):
+        if type(header) is not str or len(re.findall(rf"(?:^|[;\s]){re.escape(self.name)}\s*=",header)) > 1:
+            raise PermissionError()
         jar = SimpleCookie()
         jar.load(header)
         if self.name in jar and TOKEN.fullmatch(jar[self.name].value):
             return digest(jar[self.name].value)
         return None
 
-    def session_window(self, expires, created):
-        end = min(expires,created+ACCOUNT_TTL)
-        remaining = int(1000*(end-self.clock()))
+    def session_window(self, expires, created, retention_days):
+        if retention_days not in (TRIAL_DAYS, RESEARCH_DAYS):
+            raise PermissionError()
+        # Keep the raw session deadline in storage to recover the issue
+        # time, even if only one second of profile lifetime remains.
+        now = self.clock()
+        if not created <= expires-SESSION_TTL <= now:
+            raise PermissionError()
+        end = min(expires, created + retention_days*86400)
+        remaining = int(1000*(end-now))
         if remaining<=0:
             raise PermissionError()
         return dict(session_expires=end,session_remaining_ms=min(SESSION_TTL*1000,remaining))
@@ -170,64 +197,79 @@ class Accounts:
                   "remove_record":{"close_ms","record_key"},
                   "decline_test":{"version"},"cancel_test":{"version"}}
         required = {"action"} | fields.get(action,set())
-        if action not in ("create","login","view"):
+        if action not in _CREATE and action not in ("login","view"):
             required.add("account")
         if action not in ACTIONS or set(payload) != required:
             raise ValueError()
+        if action == "create_research" and not self.offer_research:
+            raise PermissionError()
         if action=="check_session":
             # No renewal, cleanup, Set-Cookie or access to stored documents.
             with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
                 # Read the plan version and save identities at the same instant.
                 db.execute("BEGIN")
-                row = db.execute("SELECT id,expires,created,version FROM accounts WHERE session=?",
+                row = db.execute("SELECT id,expires,created,retention_days,version FROM account_access WHERE session=?",
                                  (self.session(cookie),)).fetchone()
                 if not row or row[0]!=payload["account"]:
                     raise PermissionError()
                 keys = db.execute("SELECT record_key FROM records WHERE owner=? ORDER BY id DESC",(row[0],))
-                revision = archive_revision(row[3], (key for key, in keys))
+                revision = archive_revision(row[4], (key for key, in keys))
             return dict(sandbox=True,charged=False,signed_in=True,
                         archive_revision=revision,
-                        **self.session_window(row[1],row[2])),None
+                        **self.session_window(*row[1:4])),None
         with self._writer() as (db,now):
-            row = db.execute("SELECT id FROM accounts WHERE session=? AND expires>?",
+            row = db.execute("SELECT id,created,expires FROM accounts WHERE session=? AND expires>?",
                              (self.session(cookie),now)).fetchone()
+            if row and not row[1] <= row[2]-SESSION_TTL <= now:
+                raise PermissionError()
             result = {"sandbox":True, "charged":False, "signed_in":False}
             header = None
-            if action in ("create","login"):
+            if action in _CREATE or action == "login":
                 if row:
                     raise PermissionError()
-                if action=="create":
+                if action in _CREATE:
                     if db.execute("SELECT count(*) FROM accounts").fetchone()[0]>=32:
                         raise OverflowError()
                     code = token_urlsafe(32)
                     result["code"] = code
+                    owner = token_urlsafe(9)
                     db.execute("INSERT INTO accounts(id,login,created,expires) VALUES(?,?,?,0)",
-                               (token_urlsafe(9),digest(code),now))
+                               (owner,digest(code),now))
+                    if action == "create_research":
+                        db.execute("INSERT INTO research_profiles(owner) VALUES(?)",(owner,))
                 else:
                     code = payload["code"]
                     if type(code) is not str or not TOKEN.fullmatch(code):
                         raise PermissionError()
                 token = token_urlsafe(32)
-                db.execute("UPDATE accounts SET session=?,expires=? WHERE login=?",
-                           (digest(token),now+SESSION_TTL,digest(code)))
+                db.execute("""UPDATE accounts SET session=?,expires=?
+                              WHERE login=? AND created<=? AND expires<=?""",
+                           (digest(token),now+SESSION_TTL,digest(code),now,now+SESSION_TTL))
                 row = db.execute("SELECT id FROM accounts WHERE session=?",(digest(token),)).fetchone()
                 header = self.cookie(token)
             if not row:
                 if action=="view":
                     # A delayed view must not clear another tab's newer login.
+                    if self.offer_research:
+                        result["research_days"] = RESEARCH_DAYS
                     return result,None
                 raise PermissionError()
             owner = row[0]
-            if action not in ("create","login","view") and owner!=payload["account"]:
+            if action not in _CREATE and action not in ("login","view") and owner!=payload["account"]:
                 raise PermissionError()
             if action in ("logout","delete"):
                 if action=="delete":
+                    db.execute("DELETE FROM research_profiles WHERE owner=?",(owner,))
                     db.execute("DELETE FROM accounts WHERE id=?",(owner,))
                 else:
                     db.execute("UPDATE accounts SET session=NULL,expires=0 WHERE id=?",(owner,))
+                if self.offer_research:
+                    result["research_days"] = RESEARCH_DAYS
                 return result,self.cookie("")
-            premium,version,created,expires = db.execute(
-                "SELECT premium,version,created,expires FROM accounts WHERE id=?",(owner,)).fetchone()
+            premium,version,created,expires,days = db.execute(
+                "SELECT premium,version,created,expires,retention_days FROM account_access WHERE id=?",(owner,)).fetchone()
+            if days == RESEARCH_DAYS:
+                result["retention_days"] = days
             if action=="save":
                 current = snapshot(report())
                 if (type(payload["close_ms"]) is not int or current["close_ms"]!=payload["close_ms"]
@@ -272,8 +314,8 @@ class Accounts:
                 result["save_conflict"] = True
             result.update(signed_in=True,id=owner,premium=bool(premium),version=version,
                           archive_revision=archive_revision(version, (key for _,key,_ in entries)),
-                          expires=created+ACCOUNT_TTL,history=history,record_snapshots=snapshots,
+                          expires=created+days*86400,history=history,record_snapshots=snapshots,
                           record_keys={str(stamp):key for stamp,key,_ in entries},
                           receipts=[dict(stamp=t,result=r) for t,r in receipts])
-            result.update(self.session_window(expires,created))
+            result.update(self.session_window(expires,created,days))
             return result,header

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <!--POLICY-->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>15인 회의 기록과 7인 제출 평가·모의 체결 · SPACE BAR</title>
+  <!--STYLE-->
+</head>
+<body>
+  <header><span class="brand">SPACE BAR</span><span class="local">오프라인 열람</span></header>
+  <main>
+    <section class="intro" aria-labelledby="reader-title">
+      <div>
+        <h1 id="reader-title">15인 회의 기록</h1>
+        <p>Bybit BTCUSDT · 5분봉 · 연구용</p>
+      </div>
+      <div class="actions">
+        <label class="picker">결과 파일 열기
+          <input id="reader-file" type="file" accept=".json,application/json" autocomplete="off" aria-describedby="reader-help">
+        </label>
+        <button id="reader-clear" type="button">화면 지우기</button>
+      </div>
+    </section>
+    <p id="reader-status" role="status" aria-atomic="true">저장한 회의 결과 파일을 선택하세요.</p>
+    <noscript>이 파일을 읽으려면 기기의 브라우저에서 자바스크립트를 허용하세요.</noscript>
+    <section id="reader-result" hidden aria-label="회의 검색">
+      <div class="memory-entry">
+        <div>
+          <h2>MEMORY · 이전 회의 비교</h2>
+          <p id="reader-reference-help" class="meta">새 분석의 기준 JSON을 열거나 아래 검토에서 시점을 고르세요. 비교할 회의는 이 결과 파일에서만 찾습니다.</p>
+        </div>
+        <label class="picker">분석 기준 파일 열기
+          <input id="reader-reference" type="file" accept=".json,application/json" autocomplete="off" aria-describedby="reader-reference-help">
+        </label>
+      </div>
+      <details id="reader-filters" open>
+        <summary>검색 조건</summary>
+        <div class="filters">
+          <label class="wide">조회 기준 시점 · 한국 시간
+            <input id="reader-asof" type="datetime-local" step="0.001" autocomplete="off" aria-describedby="reader-cutoff">
+          </label>
+          <small class="wide" id="reader-cutoff">비워 두면 보관 시점까지 조회합니다. 선택한 시각까지 종료한 회의와 그때 기록된 평가만 표시합니다.</small>
+          <label>검토 번호<input id="reader-number" type="text" inputmode="numeric" maxlength="16" placeholder="번호 입력" autocomplete="off"></label>
+          <label>시장 국면<select id="reader-regime"><option value="all">전체</option></select></label>
+          <label class="wide">회의 목적<select id="reader-purpose">
+            <option value="all">전체 목적</option>
+            <option value="unassigned">목적 미지정</option>
+          </select></label>
+          <label>평가 상태<select id="reader-state"><option value="all">전체</option></select></label>
+          <label>SHIELD 거부권<select id="reader-veto">
+            <option value="all">전체</option><option value="yes">발동</option><option value="no">미발동</option>
+          </select></label>
+          <label>담당자<select id="reader-agent"><option value="all">전체</option></select></label>
+          <label>관측 상태<select id="reader-finding"><option value="all">전체</option></select></label>
+          <button type="button" class="wide" id="reader-reset">시점과 조건 재설정</button>
+        </div>
+      </details>
+      <section class="results" aria-label="검색 결과">
+        <div id="reader-summary"></div>
+        <p id="reader-count" tabindex="-1" role="status" aria-atomic="true"></p>
+        <ol id="reader-items" aria-label="최근 종료순"></ol>
+        <nav id="reader-pages" aria-label="목록 이동" hidden>
+          <button type="button" id="reader-prev">이전</button>
+          <span id="reader-page"></span>
+          <button type="button" id="reader-next">다음</button>
+        </nav>
+        <p class="note">평가 구간은 검토 게시 다음 5분 경계부터 6개 확정봉입니다. 가격 변화는 모의 손익을 뜻하지 않습니다. 구간이 끝나도 평가가 기록되지 않으면 확인이 필요합니다.</p>
+      </section>
+    </section>
+    <section id="reader-memory" aria-labelledby="reader-memory-title" hidden>
+      <div class="memory-head">
+        <button type="button" id="reader-back">검색으로 돌아가기</button>
+        <h2 id="reader-memory-title" tabindex="-1">MEMORY · 이전 회의 비교</h2>
+        <label>담당자
+          <select id="reader-memory-agent" autocomplete="off"></select>
+        </label>
+      </div>
+      <div id="reader-memory-summary" aria-live="polite"></div>
+      <p class="note">검색 조건과 별개로 기준 시점 전에 종료된 같은 국면의 회의를 찾습니다. 당시 평가가 있는 상승·하락 의견을 최근 순으로 집계하고, 이미 센 6봉과 겹치는 구간은 제외합니다. 가격이 그대로면 방향 불일치로 셉니다. 수익률이나 예측 확률은 계산하지 않습니다.</p>
+      <p id="reader-memory-count" tabindex="-1" role="status" aria-atomic="true"></p>
+      <ol id="reader-memory-items" aria-label="이전 회의 비교 근거"></ol>
+      <nav id="reader-memory-pages" aria-label="비교 근거 이동" hidden>
+        <button type="button" id="reader-memory-prev">이전</button>
+        <span id="reader-memory-page"></span>
+        <button type="button" id="reader-memory-next">다음</button>
+      </nav>
+      <button type="button" id="reader-memory-clear">자료 지우기</button>
+    </section>
+    <section class="intro seven-intro" aria-labelledby="reader-seven-title">
+      <div>
+        <h2 id="reader-seven-title">7인 제출 평가</h2>
+        <p>Bybit BTCUSDT · 평가가 기록된 제출만</p>
+      </div>
+      <div class="actions">
+        <label class="picker">7인 파일 열기
+          <input id="reader-seven-file" type="file" accept=".json,application/json" autocomplete="off" aria-describedby="reader-help">
+        </label>
+        <button id="reader-seven-clear" type="button">자료 지우기</button>
+      </div>
+    </section>
+    <p id="reader-seven-status" role="status" aria-atomic="true"></p>
+    <section id="reader-seven-result" hidden aria-label="7인 제출 검색">
+      <details id="reader-seven-filters" open>
+        <summary>제출 검색 조건</summary>
+        <div class="filters">
+          <label class="wide">분석 기준 시점 · 한국 시간
+            <input id="reader-seven-asof" type="datetime-local" step="0.001" autocomplete="off" aria-describedby="reader-seven-cutoff">
+          </label>
+          <small class="wide" id="reader-seven-cutoff">선택한 시각보다 먼저 기록된 평가만 표시합니다. 비우면 파일에 담긴 평가 전체를 조회합니다.</small>
+          <label class="wide">제출 번호<input id="reader-seven-number" type="text" inputmode="numeric" maxlength="16" placeholder="정확한 번호 입력" autocomplete="off"></label>
+          <label class="wide">담당자별 방향 비교
+            <select id="reader-seven-agent" autocomplete="off"><option value="all">전체 7명 · 제출별 평가</option></select>
+          </label>
+          <small class="wide">담당자를 고르면 검색된 제출 중 최신 방향 의견부터 겹치지 않는 30분 구간을 비교합니다. 번호를 입력하면 해당 제출만 비교합니다.</small>
+          <button id="reader-seven-reset" type="button" class="wide">검색 조건 재설정</button>
+        </div>
+      </details>
+      <section class="results" aria-label="제출별 평가">
+        <div id="reader-seven-summary"></div>
+        <p class="note">게시 다음 5분 경계부터 확정봉 6개의 시가와 종가로 방향을 다시 비교합니다. 관망·판단 보류는 제외하고, 가격이 같으면 상승·하락 의견 모두 불일치로 표시합니다. 가격 변화와 모의 매매 손익은 별개입니다.</p>
+        <p id="reader-seven-count" tabindex="-1" role="status" aria-atomic="true"></p>
+        <ol id="reader-seven-items" aria-label="최근 제출순"></ol>
+        <nav id="reader-seven-pages" aria-label="제출 목록 이동" hidden>
+          <button type="button" id="reader-seven-prev">이전</button>
+          <span id="reader-seven-page"></span>
+          <button type="button" id="reader-seven-next">다음</button>
+        </nav>
+      </section>
+    </section>
+    <section class="intro seven-intro paper-intro" aria-labelledby="paper-title">
+      <div>
+        <h2 id="paper-title">7인 제출과 모의 체결</h2>
+        <p>제출별 주문 상태와 청산 손익 · 저장 시점 기준</p>
+      </div>
+      <div class="actions">
+        <label class="picker">모의 기록 열기
+          <input id="paper-file" type="file" accept=".json,application/json" autocomplete="off" aria-describedby="paper-help reader-help">
+        </label>
+        <button id="paper-clear" type="button">자료 지우기</button>
+      </div>
+    </section>
+    <p id="paper-help" class="meta">‘7인 제출 결과 비교’에서 ‘모의 기록 JSON 저장’으로 받은 파일을 선택하세요.</p>
+    <p id="paper-status" role="status" aria-atomic="true"></p>
+    <section id="paper-result" hidden aria-label="모의 체결 검색">
+      <details id="paper-filters" open>
+        <summary>모의 기록 검색 조건</summary>
+        <div class="filters">
+          <label class="wide">제출 번호<input id="paper-number" type="text" inputmode="numeric" maxlength="16" placeholder="정확한 번호 입력" autocomplete="off"></label>
+          <label class="wide">모의 처리 상태 · SHIELD · 방향 평가
+            <select id="paper-filter" autocomplete="off"><option value="all">전체 상태</option></select>
+          </label>
+          <button type="button" class="wide" id="paper-reset">검색 조건 재설정</button>
+        </div>
+      </details>
+      <section class="results" aria-label="제출별 모의 원장">
+        <div id="paper-summary"></div>
+        <p class="note">BTC의 30분 가격 변화와 모의 보유 기간은 다를 수 있습니다. 청산 손익은 전량 매도일에, 실현 손익은 각 매도 체결일에 반영합니다. 미체결 물량에는 가상 손익을 매기지 않습니다.</p>
+        <p id="paper-count" tabindex="-1" role="status" aria-atomic="true"></p>
+        <ol id="paper-items" aria-label="모의 기록 · 최근 제출순"></ol>
+        <nav id="paper-pages" aria-label="모의 기록 목록 이동" hidden>
+          <button type="button" id="paper-prev" aria-controls="paper-items" aria-label="모의 기록 이전 쪽">이전</button>
+          <span id="paper-page"></span>
+          <button type="button" id="paper-next" aria-controls="paper-items" aria-label="모의 기록 다음 쪽">다음</button>
+        </nav>
+      </section>
+    </section>
+    <aside id="reader-help">
+      <h2>기기에서만 열어 봅니다</h2>
+      <p>회의 성과 감사에서 내려받은 15인 결과, 7인 제출 평가, 모의 기록 JSON을 해당 버튼으로 여세요. 다른 파일을 열면 화면에 있던 자료를 지웁니다.</p>
+      <p>결과 파일은 평문입니다. 화면을 지워도 기기에 저장된 파일은 남습니다. 파일의 진본 여부는 확인할 수 없으며 계정이나 에이전트 기억을 복원하지 않습니다.</p>
+    </aside>
+  </main>
+  <!--SCRIPT-->
+</body>
+</html>

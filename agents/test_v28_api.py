@@ -66,10 +66,77 @@ class LocalApiTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 405)
 
     def test_missing_history_returns_503(self):
+        self.get("/api/v1/agents")
         self.history.unlink()
         with self.assertRaises(HTTPError) as error:
             self.get("/api/v1/agents")
         self.assertEqual(error.exception.code, 503)
+        with error.exception as response:
+            payload = json.load(response)
+        self.assertEqual(payload["history_status"], "MISSING")
+        self.assertNotIn("events", payload)
+        self.assertNotIn(str(self.history), json.dumps(payload))
+        self.assertFalse(payload["orders_enabled"])
+        with patch.object(v28, "load_candles", side_effect=PermissionError(str(self.history))):
+            with self.assertRaises(HTTPError) as error:
+                self.get("/api/v1/agents")
+            with error.exception as response:
+                payload = json.load(response)
+            self.assertEqual(payload["history_status"], "UNREADABLE")
+            self.assertNotIn(str(self.history), json.dumps(payload))
+
+    def test_v244_exactly_matches_legacy_votes_and_market_wall(self):
+        expected = [self.get(path) for path in ("/api/v1/agents", "/api/v1/market")]
+        with self.history.open(encoding="utf-8") as handle:
+            header, *rows = csv.reader(handle)
+        with self.history.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["timestamp_ms", *header[1:]])
+            writer.writerows([[int(row[0]) * 1000, *row[1:]] for row in rows])
+        self.assertEqual([self.get(path) for path in ("/api/v1/agents", "/api/v1/market")], expected)
+
+    def test_v244_rejects_incomplete_or_invalid_input_before_slicing(self):
+        header = "timestamp_ms,open,high,low,close,volume"
+        rows = [f"{1700000100000 + i * 300000},100,101,99,100,20" for i in range(130)]
+        # The first rows are outside both display windows.
+        for bad in (rows[:54], [rows[0], *rows], [rows[0], *rows[2:]],
+                    [rows[0].replace("0000,", "0001,"), *rows[1:]],
+                    [rows[0].replace("101", "NaN"), *rows[1:]],
+                    [rows[0].replace("101", "private-invalid-price"), *rows[1:]],
+                    [*rows, '"unterminated']):
+            self.history.write_text("\n".join([header, *bad]), encoding="utf-8")
+            for path in ("/api/v1/agents", "/api/v1/market"):
+                with self.subTest(path=path, first=bad[0], count=len(bad)):
+                    with self.assertRaises(HTTPError) as error:
+                        self.get(path)
+                    self.assertEqual(error.exception.code, 503)
+                    with error.exception as response:
+                        payload = json.load(response)
+                    self.assertFalse(payload["orders_enabled"])
+                    self.assertNotIn("events", payload)
+                    self.assertNotIn("candles", payload)
+                    self.assertNotIn("private-invalid-price", json.dumps(payload))
+                    if path.endswith("agents"):
+                        self.assertEqual(payload["history_status"], "INVALID")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for dashboard messages")
+    def test_both_offices_explain_unavailable_history_without_server_text(self):
+        for filename in (v28.DASHBOARD_HTML, v28.OFFICE_3D_HTML):
+            html = filename.read_text(encoding="utf-8")
+            start = html.index("async function agentResponseError(")
+            script = html[start:html.index("\n}", start) + 2]
+            subprocess.run(["node", "-e", script + """
+const assert = require('node:assert/strict');
+(async () => {
+  for (const [history_status,hint] of [['MISSING','--history'],['UNREADABLE','읽기 권한'],
+                                       ['INVALID','timestamp_ms'],['private','HTTP 503']]) {
+    const json = async () => ({history_status,message:'private'});
+    const error = await agentResponseError({status:503,json});
+    assert.ok(error.message.includes(hint));
+    assert.ok(!error.message.includes('private'));
+  }
+})().catch(error => {console.error(error);process.exitCode=1});
+"""], check=True, timeout=10)
 
     def test_meeting_unavailable_fails_closed_without_orders(self):
         with patch("meeting_quality_report_v166.build_report",

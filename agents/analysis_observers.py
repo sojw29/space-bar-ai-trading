@@ -11,10 +11,11 @@ from pathlib import Path
 import sqlite3
 
 from agents.analysis_evaluation import class_errors
+from agents.analysis_rule_direction import rule_direction
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, read_history
 from agents.ohlcv_indicators_v225 import PROVIDERS
 from agents.paper_room import INITIAL_EQUITY, LOOKBACK, POLICY
-from agents.paper_room_attribution import closed_totals
+from agents.paper_room_attribution import _accumulate, _bucket, closed_totals
 from agents.paper_room_audit import ANALYSIS_CHART_BARS as CHART_BARS, audit, watch_inputs
 from agents.paper_room_checkpoint import SessionPrefix
 from agents.paper_room_checks import news_coverage_status
@@ -151,13 +152,26 @@ def _closed_trades(result):
     start = history[0]["timestamp_ms"]
     recent = deque(maxlen=8)
     recovered = 0
+    groups = {}
 
     def visit(entry, sale, parts):
         nonlocal recovered
         first = (entry["timestamp_ms"] - start) // INTERVAL_MS
         last = (sale["timestamp_ms"] - start) // INTERVAL_MS
         counts = _position_counts(steps, receipts, first, last)
-        recovered += int(counts["recovered_bars"] > 0)
+        # One actual close per round trip, including retries. Count gaps
+        # over the whole position, even when both fills had direct receipts.
+        has_gap = counts["recovered_bars"] > 0
+        recovered += int(has_gap)
+        reason = sale["intent"]["reason"]
+        if reason not in ("TIME_LIMIT", "STOP", "TAKE", "OPPOSING_CONSENSUS",
+                          "VOLATILITY_VETO", "DAILY_STOP", "DRAWDOWN_HALT"):
+            raise ValueError("INVALID_EXIT_REASON")
+        key = (reason, has_gap)
+        if key not in groups:
+            groups[key] = dict(_bucket(), reason=reason, recovered=has_gap, net_losses=0)
+        _accumulate(groups[key], parts)
+        groups[key]["net_losses"] += int(parts["net_pnl"] < 0)
         recent.appendleft(dict(entry_ms=entry["timestamp_ms"], exit_ms=sale["timestamp_ms"],
                                entry_price=entry["fill"]["fill_price"], exit_price=sale["fill"]["fill_price"],
                                entry_open=entry["fill"]["reference_price"], exit_open=sale["fill"]["reference_price"],
@@ -176,7 +190,12 @@ def _closed_trades(result):
                                ("slippage_cost","slippage_cost","slippage")):
         if not isclose(total[key]+pending.get(field, 0.), costs[source], rel_tol=1e-12, abs_tol=1e-8):
             raise ValueError("CLOSED_TRADE_COST_MISMATCH")
-    return dict(totals=total, with_recovery=recovered, recent=list(recent))
+    for field, amount in total.items():
+        if not isclose(sum(group[field] for group in groups.values()), amount,
+                       rel_tol=1e-12, abs_tol=1e-8):
+            raise ValueError("CLOSED_TRADE_GROUP_MISMATCH")
+    return dict(totals=total, with_recovery=recovered, recent=list(recent),
+                by_exit=[groups[key] for key in sorted(groups)])
 
 
 def _ledger(result):
@@ -822,6 +841,7 @@ class ObservationLog:
                         coverage={key: coverage[key] for key in ("market", "news")},
                         market_day=health["uninterrupted_day"], news_day=health["news_covered_day"],
                         news_evidence=_news_evidence(result),
+                        rule_direction=rule_direction(result["_evidence"]),
                         ledger=ledger, paper_only=True, orders_enabled=False, used_for_decisions=False)
             if delayed is not None:
                 view.update(delayed=delayed, forecasts=forecasts)
@@ -849,12 +869,14 @@ class ObservationLog:
                 view["_receipt_window"] = (rows[start:], result["_chart_gaps"])
                 if ballot_window:
                     view["_ballot_window"] = ballot_window
-            if (with_training and self.source == PROVIDERS["bybit"]
+            if ((with_training or (with_chart and "_chart" in result)) and self.source == PROVIDERS["bybit"]
                     and (delayed is None or forecasts["status"] == "VERIFIED")):
-                # Keep the reconciled candles private. Forecasts and the paper
-                # book are never model inputs, including during a restart.
+                # A clock-verified chart can support retrospective grading even
+                # without daily model fitting. Keep those rows private and
+                # unavailable to the fill engine and the training path.
                 rows, _, receipts = result["_evidence"]
-                view["_daily_rows"] = (self.source, rows, dict.fromkeys(receipts))
+                field = "_daily_rows" if with_training else "_audit_rows"
+                view[field] = (self.source, rows, dict.fromkeys(receipts))
             if meeting_key:
                 view["_meeting_key"] = meeting_key
             unchanged()
@@ -913,6 +935,7 @@ def observation_status(view, now, *, primary=None, reference=None):
             if check:
                 result["chart_check"] = check
     result.pop("_daily_rows", None)
+    result.pop("_audit_rows", None)
     window = result.pop("_receipt_window", None)
     ballot_window = result.pop("_ballot_window", None)
     if window and status == "CURRENT" and primary and primary["close_ms"] == view["close_ms"]:

@@ -1,4 +1,5 @@
-import {plot, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
+import {plot, fitChart, number, chartIssue, chartShift, updateCoverage, coverageText, validBallots, validGaps, gapLines, pollReason} from './chart.js'
+import {createDesk} from './desk.js'
 
 const $ = id => document.getElementById(id)
 const titles = {paper:'모의 원장', home:'트레이딩룸', office:'3D 룸', meeting:'AI 회의록', test:'백테스트', news:'시장 뉴스', report:'분석 보고서'}
@@ -21,6 +22,7 @@ const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" str
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML = icon(el.dataset.icon))
 const role = {ATLAS:'추세',ORBIT:'거래량',ECHO:'돌파',PULSE:'모멘텀',QUANT:'통계 검증',APEX:'리스크'}
 const decision = {LONG:'상승',WAIT:'관망',SHORT:'하락'}
+const desk=createDesk({time,checkedAt,decision,refresh})
 const outcomeLabel = {...decision,WAIT:'중립'}
 const reason = {
   NO_CONSENSUS:'한 방향으로 3표 이상 모이고 반대가 없어야 합니다.',
@@ -42,6 +44,19 @@ function time(value, full=true, seconds=false) {
   const iso = new Date(+new Date(value)+zone*3600000).toISOString()
   return full ? iso.slice(0,seconds?19:16).replace('T',' ') : iso.slice(11,16)
 }
+
+// A rules-only chart can lack a display timestamp. Never infer one from
+// the close or polling clock. chartIssue still verifies model and ledger times.
+function checkedAt(value, full=false) {
+  const instant=typeof value==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)
+  const at=instant?Date.parse(value):NaN
+  // A delayed check can follow the next close. CSV checks refer to the
+  // archive load, independent of any historical candle.
+  if (!Number.isFinite(at) || (data.status!=='HISTORY' && (at<data.market.close_ms || at>Date.parse(data.asof))))
+    return '시각 미상 · 새로고침하세요.'
+  return full?time(at,true,true)+' '+$('zone').textContent:time(at,false)
+}
+
 function priceChart() {
   const {bars,metrics} = data.market, last = bars.at(-1)
   const slice = bars.slice(-hours*12), delta = 100*(last.close/bars.at(-hours*12-1).close-1)
@@ -311,7 +326,10 @@ function showPriceChecks(id,views) {
 function quality(views) {
   const pair=visibleComparison()
   const {market,status,history}=data
-  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,market.checked,market.observed_utc,pair.status,pair.checked,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity),...Object.values(views).map(priceEvidence)].join('/')
+  const chartTime=checkedAt(market.model_check?.recovery?.chart_checked_utc || market.checked)
+  const pairTime=checkedAt(pair.checked)
+  const clocks=JSON.stringify([market.checked,pair.checked,chartTime,pairTime])
+  const key=[status,history.desktop?.input_bars,history.bars,market.close_ms,clocks,market.observed_utc,pair.status,pair.observed_utc,zone,JSON.stringify(data.chart_incidents),JSON.stringify(data.chart_continuity),...Object.values(views).map(priceEvidence)].join('/')
   if (qualityKey===key) return
   qualityKey=key
   showPriceChecks('price-checks',views)
@@ -342,10 +360,9 @@ function quality(views) {
   label.textContent=paired ? 'OKX 대비 '+bp(pair.difference_bps)+(conflict?' · 판단 차이':'') :
     status==='HISTORY'?'과거 CSV':comparisonStatus[pair.status]
   const stamp=' · '+time(market.close_ms)+' '+$('zone').textContent+' 마감'
-  const chartTime=market.model_check?.recovery?.chart_checked_utc || market.checked
   $('primary-check').textContent=status==='HISTORY' ?
     (desktopWindow(history)||'CSV · 5분봉 '+number(history.bars,0)+'개 연속성 확인')+stamp :
-    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+time(chartTime,false)+receiptLine(market,'\n')
+    'Bybit · 5분봉 '+market.quality+'개 연속성 확인'+stamp+' · 확인 '+chartTime+receiptLine(market,'\n')
   $('comparison').hidden=!paired
   $('comparison-note').textContent=status==='HISTORY'?'CSV만으로는 거래소와 원본 출처를 확인할 수 없습니다.' :
     paired?'OKX는 비교용입니다. 차트와 모의 판단에는 Bybit 시세를 사용합니다.' :
@@ -361,7 +378,7 @@ function quality(views) {
   $('pair-review').textContent='규칙 판단 · Bybit '+decision[pair.primary_verdict]+' / OKX '+decision[pair.reference_verdict]
   $('pair-votes').innerHTML=pairEvidence(pair)
   $('pair-volume').textContent=pairVolume(pair,market)
-  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+time(pair.checked,false)+
+  $('pair-method').textContent='두 거래소의 최근 '+pair.paired_bars+'개 마감 시각 일치 · OKX 확인 '+pairTime+
     ' · 종가 단위 USDT. 가격 차이는 (Bybit 종가 ÷ OKX 종가 − 1) × 10,000입니다. 1bp는 0.01%입니다.'+receiptLine(pair,'\n')
 }
 
@@ -661,15 +678,20 @@ function ballotRow(rule,note,models) {
     '" aria-label="'+accessible+'"><span class="analyst-id"><i>'+icon(agent)+'</i><span><b>'+agent+'</b><small>'+
     role[agent]+'</small></span></span><span class="signal '+side+'">'+decision[side]+'</span>'+
     '<span class="model-side '+(model?model.decision:'absent')+'">'+label+'</span></summary>'+
-    '<div class="ballot-detail">'+details.join('')+'</div></details>'
+    '<div class="ballot-detail">'+details.join('')+'<p data-desk-result hidden></p><p data-desk-counter hidden></p>'+
+    (!models && hasModel?'<p>별도 AI 모델 · '+reviewMessage(data.market)+'</p>':'')+
+    '<button type="button" class="inspect" data-inspect="'+agent+'">상세 분석 · 질문</button></div></details>'
 }
 
 let homeSnapshot
 function homeBallots() {
+  // The optional rule audit may recover without a new market snapshot.
+  // Patch only its lines so the expanded ballot and its focus survive.
+  const list=$('agents')
+  if (homeSnapshot===data.snapshot_id) return desk.explain(list)
   const windowLabel=$('ballot-window')
   windowLabel.hidden=!data.market.models
   updateModelWindow(windowLabel)
-  if (homeSnapshot===data.snapshot_id) return
   const {meeting,models}=data.market
   const {agents,commander} = meeting.analysis
   const labels = [['상승',commander.long_votes,'up'],['관망',agents.length-commander.short_votes-commander.long_votes,''],['하락',commander.short_votes,'down']]
@@ -685,11 +707,11 @@ function homeBallots() {
     part.title=key+' '+count+'표'
     $('votes').lastChild.append(part)
   }
-  const list=$('agents')
   const selected=list.querySelector('details[open]')?.dataset.agent
   const focus=list.querySelector('summary:focus')?.parentElement.dataset.agent
   const notes=analysisNotes(data.market)
   list.innerHTML=agents.map(v=>ballotRow(v,notes[v.agent],models)).join('')
+  desk.explain(list)
   for (const row of list.children) {
     if (row.dataset.agent===selected) row.open=true
     if (row.dataset.agent===focus) row.firstElementChild.focus({preventScroll:true})
@@ -711,7 +733,9 @@ function meeting() {
   const notes=analysisNotes(data.market)
   const rule = '<section><h2>규칙별 근거</h2><p>상승 의견은 거래량으로 한 번 더 확인합니다. 변동성 한도가 우선입니다.</p>'+
     agents.map(v=>analyst(v,notes[v.agent])).join('')+'</section>'
-  $('meeting').innerHTML=reviewSteps(data.market)+rule+modelReview(data.market)
+  $('meeting').innerHTML='<div class="desk-launch"><button data-inspect="ATLAS" data-tab="compare">7명 분석 비교</button>'+
+    '<button data-inspect="COMMANDER" data-tab="meeting">회의 소집 · 진행 기록</button></div>'+
+    reviewSteps(data.market)+rule+modelReview(data.market)
   if (models) {
     updateModelWindow(document.querySelector('#model-review .model-window'))
     const tracks=$('model-review').querySelectorAll('article')
@@ -1129,8 +1153,310 @@ function impactTable(trials,impact,report=false) {
     '비용 전 손익은 각 조건의 체결과 미청산 평가액을 유지하고 순손익에 총비용을 더해 계산합니다.</p>'
 }
 
+// This optional comparison has its own registered window, source and cash
+// model. A malformed attachment must not disable the existing CSV backtest.
+const filterScenarios={base:'기본 비용',double_cost:'비용 2배'}
+const filterArms={rules:'V26',filtered:'필터'}
+// PAPER_FILTER_STUDY_1 projects the same policy in both registered windows.
+// Check the receipt only. These values never configure a desk or a paper order.
+const filterPolicy={allocation:.1,entry_cost_cap:.2,fee_bps:5.5,spread_bps:2,slippage_bps:3,
+  max_participation:.01,max_holding_bars:12,stop:.006,take:.018,daily_loss:.02,drawdown:.05}
+const filterRejects=['ENTRY_CAPACITY_REJECTED','ENTRY_PARTIAL_REJECTED','EXIT_CAPACITY_REJECTED',
+  'EXIT_PARTIAL_REJECTED','EXPOSURE_REJECTED']
+const studyClockNotice='서버 시각이 이전으로 돌아갔습니다. 시각을 다시 확인할 때까지 필터 비교와 새 보고서 작성을 보류합니다.'
+let studyClockHold=false
+function validFilterStudy(result) {
+  const study=result.comparison, week=7*86400000
+  const record=data.filter_registration
+  // This is a projection, so it cannot reproduce the complete file digest.
+  // Match its identities against the server's independent analysis response.
+  const names=['plan','protocol','input','capture','version','report']
+  if (!names.every(name=>{
+    const key=name+'_sha256'
+    return typeof result[key]==='string' && /^[a-f0-9]{64}$/.test(result[key]) &&
+      record?.artifact?.[key]===result[key]
+  })) return false
+  if (record.report!=='LOCAL') {
+    const row=record.windows?.[record.report]
+    if (row?.state!=='ENDED' || row.timing!==result.timing || row.version_sha256!==result.version_sha256 ||
+        row.plan_sha256!==result.plan_sha256 || row.protocol_sha256!==result.protocol_sha256 ||
+        row.test_start_ms!==result.test_start_ms || row.end_exclusive_ms!==result.end_exclusive_ms ||
+        !Number.isSafeInteger(row.registered_ms) || row.registered_ms>result.captured_ms) return false
+  }
+  const safe=r=>r.paper_only===true && ['used_for_book','orders_enabled','weights_changed','strategy_approved',
+    'live_trading_approved','independent_oos_verified','validated_edge'].every(k=>r[k]===false)
+  const integer=n=>Number.isSafeInteger(n) && n>=0
+  const near=(a,b)=>Number.isFinite(a) && Number.isFinite(b) && Math.abs(a-b)<1e-7
+  if (result.version!=='PAPER_FILTER_RESULT_1' || study?.version!=='PAPER_FILTER_STUDY_1' ||
+      !safe(result) || !safe(study) || result.observed_forecasts!==false || study.candidate!=='filtered' ||
+      result.source!=='BYBIT_USDT_PERPETUAL_5M' || result.symbol!=='BTCUSDT' ||
+      !['HISTORICAL','FUTURE_TEST_WINDOW'].includes(result.timing) ||
+      !['BLOCKED','REVIEW_REQUIRED'].includes(result.parent_screen) ||
+      !integer(result.test_start_ms) || result.test_start_ms%86400000!==0 ||
+      result.end_exclusive_ms!==result.test_start_ms+3*week || !integer(result.captured_ms) ||
+      result.captured_ms<result.end_exclusive_ms || result.captured_ms>8640000000000000 ||
+      !Array.isArray(study.folds) || study.folds.length!==3 || !Array.isArray(study.failures) ||
+      study.minimum_total_per_scenario!==100 || study.minimum_trades_per_fold!==30 ||
+      study.timing.interval_ms!==300000 || study.timing.entry_offset_bars!==2 ||
+      study.timing.exit_offset_bars!==8 || study.timing.price!=='OPEN' ||
+      study.timing.volume_lag_bars!==2 || study.timing.lookback!==55 || study.timing.warmup_bars!==2016 ||
+      study.initial_equity_per_case!==10000 || study.allocation!==filterPolicy.allocation ||
+      !Object.entries(filterPolicy).every(([key,value])=>study.policy?.[key]===value) ||
+      study.screen!==result.screen || result.screen!==(study.failures.length?'BLOCKED':'REVIEW_REQUIRED')) return false
+  const {folds,totals}=study
+  if (study.failures.length>16) return false
+  let failed=0
+  const sums=['opportunities','selected','closed_trades','rejected','wins','losses','flat','wins_erased_by_costs',
+    'gross_usdt','net_usdt','cost_usdt','fees_usdt','spread_usdt','slippage_usdt','loss_sum_usdt']
+  function validSummary(row,rules,parts) {
+    const n=row.closed_trades
+    if (![row.opportunities,row.selected,row.skipped,row.rejected,n,row.wins,row.losses,row.flat,
+          row.wins_erased_by_costs].every(integer) ||
+        row.selected+row.skipped!==row.opportunities || row.rejected+n!==row.selected ||
+        row.wins+row.losses+row.flat!==n || row.wins_erased_by_costs>row.losses+row.flat) return false
+    if (![row.fees_usdt,row.spread_usdt,row.slippage_usdt].every(v=>Number.isFinite(v) && v>=0) ||
+        !near(row.fees_usdt+row.spread_usdt+row.slippage_usdt,row.cost_usdt) || row.cost_usdt<0 ||
+        !Number.isFinite(row.gross_usdt) || !Number.isFinite(row.loss_sum_usdt) ||
+        !near(row.gross_usdt-row.cost_usdt,row.net_usdt)) return false
+    const drawdown=row.closed_curve_max_drawdown_usdt
+    if (n) {
+      if (!near(row.mean_net_usdt,row.net_usdt/n) || !Number.isFinite(drawdown) || drawdown<0) return false
+      // The full path isn't shipped. Its peak-to-trough loss must still
+      // cover every single loss, the final deficit and every weekly drop.
+      const minimum=Math.max(0,-row.net_usdt,-row.worst_loss_usdt,
+        ...(parts||[]).map(p=>p.closed_curve_max_drawdown_usdt??0))
+      if ((drawdown<minimum && !near(drawdown,minimum)) ||
+          (drawdown>-row.loss_sum_usdt && !near(drawdown,-row.loss_sum_usdt)) ||
+          (!row.losses && drawdown!==0) || (!row.wins && !near(row.net_usdt,row.loss_sum_usdt))) return false
+    } else if (row.mean_net_usdt!==null || row.closed_curve_max_drawdown_usdt!==null ||
+               row.cost_usdt!==0 || row.net_usdt!==0 || row.gross_usdt!==0) return false
+    if (row.losses) {
+      if (!Number.isFinite(row.worst_loss_usdt) || row.worst_loss_usdt>=0 ||
+          row.loss_sum_usdt>row.worst_loss_usdt) return false
+    } else if (row.worst_loss_usdt!==null || row.loss_sum_usdt!==0) return false
+
+    // Each rejected opportunity can have one cause on each leg. The filter
+    // selects a subset of the exact same quotes used by the baseline.
+    const rejected=row.rejection_reasons
+    if (!rejected || typeof rejected!=='object' || Array.isArray(rejected)) return false
+    let entries=0, exits=0
+    for (const [code,count] of Object.entries(rejected)) {
+      if (!filterRejects.includes(code) || !integer(count) || !count ||
+          count>(rules.rejection_reasons[code]??0)) return false
+      if (code.startsWith('EXIT_')) exits+=count
+      else entries+=count
+    }
+    if (entries>row.rejected || exits>row.rejected || entries+exits<row.rejected) return false
+    if (!parts) return true
+    return sums.every(key=>near(row[key],parts.reduce((sum,p)=>sum+p[key],0))) &&
+      filterRejects.every(k=>(rejected[k]??0)===parts.reduce((sum,p)=>sum+(p.rejection_reasons[k]??0),0)) &&
+      (!row.losses || row.worst_loss_usdt===Math.min(...parts.map(p=>p.worst_loss_usdt??Infinity)))
+  }
+  if (!folds.every((f,i)=>f.index===i+1 && f.test_first_ms===result.test_start_ms+i*week &&
+      f.test_last_ms===f.test_first_ms+week-300000 && integer(f.opportunities) && integer(f.selected) &&
+      f.selected<=f.opportunities && !Object.hasOwn(f,'cases'))) return false
+  for (const scenario of Object.keys(filterScenarios)) {
+    for (const pair of [...folds,totals]) {
+      const comparison=pair[scenario], {rules,filtered}=comparison
+      const fold=pair===totals?null:pair.index
+      // A rejection makes the paired difference unknown, even if the filter skipped that trade.
+      const opportunities=rules.opportunities, complete=opportunities>0 && rules.closed_trades===opportunities
+      const delta=filtered.net_usdt-rules.net_usdt
+      if (rules.opportunities!==filtered.opportunities || rules.selected!==rules.opportunities ||
+          filtered.closed_trades>rules.closed_trades || filtered.rejected>rules.rejected ||
+          comparison.paired_windows!==rules.closed_trades ||
+          (complete?!near(comparison.delta_net_usdt,delta) || !near(comparison.delta_per_opportunity_usdt,delta/opportunities):
+            comparison.delta_net_usdt!==null || comparison.delta_per_opportunity_usdt!==null) ||
+          (pair!==totals && (pair.selected!==filtered.selected || pair.opportunities!==rules.opportunities))) return false
+      for (const arm of Object.keys(filterArms)) {
+        const row=comparison[arm], parts=pair===totals?folds.map(f=>f[scenario][arm]):null
+        if (!validSummary(row,rules,parts)) return false
+        const reasons=Object.keys(row.rejection_reasons).sort()
+        // Reproduce the fixed gates from the projected counts and net figures.
+        const minimum=parts?study.minimum_total_per_scenario:study.minimum_trades_per_fold
+        if (row.closed_trades<minimum) reasons.push(parts?'LOW_TOTAL_SAMPLE':'LOW_SAMPLE')
+        if (row.net_usdt<=0) reasons.push('NONPOSITIVE_RESULT')
+        if (arm==='filtered') {
+          if (!complete) reasons.push('NO_COMPLETE_COMPARISON')
+          else if (delta<=0) reasons.push('NO_INCREMENTAL_RETURN')
+        }
+        if (reasons.length) {
+          failed++
+          if (!study.failures.some(f=>f.fold===fold && f.scenario===scenario && f.arm===arm &&
+              Array.isArray(f.reasons) && f.reasons.length===reasons.length &&
+              reasons.every((k,i)=>f.reasons[i]===k))) return false
+        }
+      }
+    }
+  }
+  return failed===study.failures.length
+}
+
+function filterRegistration(result) {
+  const record=data.filter_registration
+  let panel=$('filter-registration')
+  if (!panel) {
+    panel=document.createElement('section')
+    panel.id='filter-registration'
+    $('filter-study').before(panel)
+  }
+  panel.replaceChildren()
+  const put=(tag,text)=>{
+    const node=document.createElement(tag)
+    node.textContent=text
+    panel.append(node)
+    return node
+  }
+  put('h2','V26 필터 등록 대조')
+  if (studyClockHold) {
+    put('p',studyClockNotice)
+    return false
+  }
+  const labels={WAITING:'준비 구간 시작 전',WARMUP:'준비 구간',TESTING:'평가 구간',ENDED:'기간 종료'}
+  const issues={MISSING:'등록 자료 또는 코드 없음',MISMATCH:'등록 원본 대조 실패',
+    BEFORE_REGISTRATION:'등록 시각 이전'}
+  const utc=ms=>new Date(ms).toISOString().slice(0,10)
+  const now=Date.parse(data.asof), week=7*86400000
+  let pinned=false
+  for (const [id,title,timing] of [
+    ['forward-2027-01','독립 평가','FUTURE_TEST_WINDOW'],['historical-2026-11','과거 비교','HISTORICAL']
+  ]) {
+    const row=record?.windows?.[id]
+    const line=put('p',title+' · '+(Object.hasOwn(issues,row?.state)?issues[row.state]:'등록 원본 미확인'))
+    line.dataset.registration=id
+    if (!row || !Object.hasOwn(labels,row.state)) continue
+    const {registered_ms,training_start_ms:w,test_start_ms:s,end_exclusive_ms:e}=row
+    if (![registered_ms,w,s,e].every(n=>Number.isSafeInteger(n) && n>0 && n<8640000000000000) ||
+        w%86400000 || w+week!==s || s+3*week!==e || row.timing!==timing || !(registered_ms<=now) ||
+        (timing==='HISTORICAL'?registered_ms<e:registered_ms>=w) ||
+        row.state!==(now<w?'WAITING':now<s?'WARMUP':now<e?'TESTING':'ENDED')) continue
+    const match=record.report===id && row.state==='ENDED' && result?.timing===timing &&
+      result.plan_sha256===row.plan_sha256 && result.protocol_sha256===row.protocol_sha256 &&
+      result.test_start_ms===s && result.end_exclusive_ms===e && result.captured_ms<=now
+    pinned ||= match
+    line.dataset.state=row.state
+    line.textContent=title+' · 등록 원본과 소스 31개 일치 · '+labels[row.state]+
+      (row.state==='ENDED'?(match?' · 결과 불러옴':' · 결과 미확인'):'')
+    put('p','준비 '+utc(w)+' · 평가 '+utc(s)+' ~ '+utc(e)+' 미포함 (UTC)')
+  }
+  if (!result && data.trials?.[0]?.filter_study)
+    put('p','필터 비교 자료의 출처나 계산을 확인하지 못했습니다. 새로고침 후 다시 확인하세요. 이 결과는 보고서에서 제외합니다.')
+  else if (record?.report==='UNAVAILABLE') put('p','지정한 비교 결과를 확인할 수 없습니다.')
+  put('p','시작 시 등록 자료를 대조합니다. 날짜는 검증 일정입니다. 수익성 미검증 · 자동 승격 없음')
+  return pinned
+}
+
+function visibleFilterStudy(result) {
+  try {
+    if (!studyClockHold && result && result.captured_ms<=Date.parse(data.asof) && validFilterStudy(result)) return result
+  } catch { /* A damaged comparison must not disable the CSV results. */ }
+}
+
+let displayedFilterStudy
+function filterStudy(result) {
+  const panel=$('filter-study')
+  result=visibleFilterStudy(result)
+  const pinned=filterRegistration(result)
+  if (result && displayedFilterStudy===result && !panel.hidden && panel.dataset.pinned===String(pinned)) return
+  displayedFilterStudy=null
+  panel.hidden=true
+  panel.replaceChildren()
+  if (!result) return
+  const add=(parent,tag,text)=>{
+    const node=document.createElement(tag)
+    if (text!=null) node.textContent=text
+    parent.append(node)
+    return node
+  }
+  const utc=ms=>new Date(ms).toISOString().slice(0,10)
+  const cash=value=>value==null?'—':(value>0?'+':'')+number(value)
+  function compare(parent,scope,label) {
+    const pair=add(parent,'div')
+    pair.className='filter-pair'
+    for (const [scenario,title] of Object.entries(filterScenarios)) {
+      const card=add(pair,'article'), report=scope[scenario]
+      card.dataset.scenario=scenario
+      add(card,'h3',title+' · USDT')
+      const table=add(card,'table')
+      table.setAttribute('aria-label',label+' '+title+' 비용 차감 후 손익')
+      const head=add(add(table,'thead'),'tr')
+      for (const text of ['구분','청산','건당 손익','총손익']) add(head,'th',text).scope='col'
+      const rows=add(table,'tbody')
+      for (const [arm,name] of Object.entries(filterArms)) {
+        const r=report[arm], tr=add(rows,'tr')
+        tr.dataset.arm=arm
+        add(tr,'th',name).scope='row'
+        add(tr,'td',count(r.closed_trades)+'건')
+        for (const v of [r.mean_net_usdt,r.net_usdt]) add(tr,'td',cash(v)).className=tone(v)
+      }
+      const {rules,filtered}=report
+      add(card,'p','공통 기회 '+count(rules.opportunities)+'건 · 필터 선택 '+count(filtered.selected)+'건 · 제외 '+count(filtered.skipped)+'건')
+      add(card,'p','체결 거절 · V26 '+count(rules.rejected)+'건 / 필터 '+count(filtered.rejected)+'건')
+    }
+    return pair
+  }
+  try {
+    panel.dataset.pinned=String(pinned)
+    const study=result.comparison, heading=add(panel,'div')
+    heading.className='row'
+    add(heading,'h2','V26 필터 검증')
+    const state=add(heading,'b',study.screen==='BLOCKED'?'검증 기준 미달':'추가 검토 필요')
+    state.id='filter-state'
+    state.className='fold-state'
+    state.dataset.screen=study.screen
+    const timing=!pinned?'로컬 비교 · 등록 원본 미확인':
+      result.timing==='HISTORICAL'?'등록 원본 일치 · 과거 구간 재생':'등록 원본 일치 · 사전 등록 구간 재생'
+    add(panel,'p',timing+' · Bybit BTC/USDT 무기한 · UTC '+utc(result.test_start_ms)+' ~ '+
+      utc(result.end_exclusive_ms)+' 미포함').id='filter-period'
+    add(panel,'p','V26 상승 기회 중 CHART와 ORBIT가 모두 상승이고 HUNTER 후보의 최근 5봉 변화율이 양수인 경우만 선택합니다. '+
+      '같은 가격·거래량 정보를 사용하므로 세 신호를 독립 근거로 셀 수 없습니다.')
+    add(panel,'p','3주 합계 · 수수료, 스프레드, 슬리피지를 뺀 손익입니다. 건당 손익은 청산 건수로 나눕니다.')
+    compare(panel,study.totals,'3주 전체').id='filter-comparison'
+    const pairs=scope=>Object.keys(filterScenarios).map(s=>scope[s])
+    const scopes=[...study.folds,study.totals].flatMap(pairs)
+    const short=(scope,min)=>pairs(scope).some(p=>p.rules.closed_trades<min || p.filtered.closed_trades<min)
+    const warnings=['두 비용 조건에서 V26과 필터 모두 매주 30건 이상, 전체 100건 이상의 청산이 필요합니다.']
+    if (study.folds.some(f=>short(f,30)) || short(study.totals,100)) warnings.push('표본이 부족한 구간이 있습니다.')
+    if (scopes.some(p=>p.rules.net_usdt<=0 || p.filtered.net_usdt<=0)) warnings.push('순손익이 0 이하인 구간이 있습니다.')
+    if (scopes.some(p=>p.rules.rejected || p.filtered.rejected))
+      warnings.push('거절 건은 손익에서 제외해 상대 성과 판정을 보류합니다.')
+    else if (scopes.some(p=>p.filtered.net_usdt<=p.rules.net_usdt)) warnings.push('필터가 V26보다 개선되지 않은 구간이 있습니다.')
+    add(panel,'p',warnings.join(' ')).id='filter-warnings'
+    const folds=add(panel,'div')
+    folds.id='filter-folds'
+    for (const fold of study.folds) {
+      const item=add(folds,'details'), label=fold.index+'주차'
+      add(item,'summary',label+' · '+utc(fold.test_first_ms)+' ~ '+utc(fold.test_last_ms)+' UTC')
+      compare(item,fold,label)
+    }
+    add(panel,'p','각 기회는 '+number(study.initial_equity_per_case,0)+' USDT에서 '+number(study.allocation*100,0)+
+      '%를 새로 배정합니다. 신호 봉에서 두 봉 뒤 시가로 진입하고 여덟 봉 뒤 시가로 청산합니다. 연속 운용 수익률은 산출하지 않습니다.')
+    add(panel,'p','새로운 독립 자료에서의 성과와 수익성은 아직 검증하지 않았습니다. 자동 승격, 원장 반영, 실제 주문은 없습니다.')
+    const identity=add(panel,'details')
+    identity.id='filter-identity'
+    add(identity,'summary','복원 자료 대조 · SHA-256')
+    add(identity,'p','복원한 소스 버전과 축약 전 결과 파일을 각각 대조하세요. 같은 버전도 평가 기간과 시세에 따라 결과가 달라집니다.')
+    for (const [key,label] of [['version','소스 버전'],['report','전체 결과 파일'],['capture','수집 원본'],['input','계산에 사용한 시세']]) {
+      add(identity,'b',label)
+      add(identity,'code',result[key+'_sha256'])
+    }
+    displayedFilterStudy=result
+    panel.hidden=false
+  } catch {
+    panel.replaceChildren()
+  }
+}
+
 function backtest() {
   if (page==='test') forecastEvaluation(data.evaluation)
+  if (page==='test' || !data.trials) filterStudy(data.trials?.[0]?.filter_study)
+  for (const id of ['costs','dip-filter','cost-impact','folds']) $(id).hidden=!data.trials
+  if (!data.trials) {
+    for (const id of ['summary','trial']) $(id).textContent=data.trialIssue
+    for (const id of ['drawdown','fills','fill-count','cost-impact','folds']) $(id).replaceChildren()
+    $('review-dip').hidden=true
+    return
+  }
   const base = data.trials[0], r = base.summary
   if (page==='test') {
     $('cost-impact').innerHTML='<h2>거래 비용 영향</h2>'+impactTable(data.trials,data.cost_impact)
@@ -1139,6 +1465,8 @@ function backtest() {
   $('summary').innerHTML='<div class="row"><div><small>기본 비용 적용 수익률</small><br><strong class="'+tone(r.return_pct)+'">'+signed(r.return_pct)+'</strong></div>'+curve(base.equity)+'</div><p>'+
     time(base.first).slice(0,10)+' ~ '+time(base.last).slice(0,10)+'</p>'+
     stats([['최대 낙폭',number(r.max_drawdown_pct)+'%'],['청산',r.closed_trades+'건'],['비용 (USDT)',number(base.checks.settlement.total)]])
+  // The home summary is complete. Build the fill ledger only when its tab opens.
+  if (page==='home') return
   const trial = data.trials[stress], s=trial.summary, costs=trial.costs
   $('trial').innerHTML='<p>BTC / USDT · 과거 CSV '+number(data.history.bars,0)+'개 봉 · 첫 판단 봉 '+time(trial.first)+' ~ 마지막 봉 '+time(trial.last)+'</p>'+
     (data.history.desktop?'<p>'+desktopWindow(data.history)+'</p>':'')+
@@ -1643,9 +1971,124 @@ const money=v=>(v>0?'+':'')+number(v,4)
 const tradeCosts=t=>t.fees+t.spread_cost+t.slippage_cost
 const selectedExit=new Map()
 
+const ruleScopes={followed:'후속 7봉 직접 관측',strict:'분석 55봉까지 직접 관측',half_hour:'정각·30분 판단만'}
+const ruleNames=[...Object.keys(role),'COMMANDER']
+
+function verifiedDirections(view) {
+  const d=view?.rule_direction
+  if (!d) return null
+  const size=n=>Number.isSafeInteger(n) && n>=0
+  if (d.end_ms!==view.close_ms || d.observed!==view.observations || d.used_for_book!==false ||
+      ![d.end_ms,d.observed,d.pending,d.gaps].every(size) || d.end_ms>8640000000000000 ||
+      d.pending>7 || d.end_ms%300000 || d.followed?.count+d.pending+d.gaps!==d.observed) return null
+  // One score consumes a signal and seven later receipts. Strict also
+  // requires 54 earlier ones. Grid signals start at least six bars apart.
+  if (d.followed.count>Math.max(0,d.observed-7) ||
+      d.strict?.count>Math.max(0,d.observed-61) ||
+      d.half_hour?.count>Math.max(0,Math.floor((d.observed-2)/6))) return null
+  for (const key of Object.keys(ruleScopes)) {
+    const sample=d[key]
+    if (!size(sample?.count) || sample.count>d.followed.count) return null
+    for (const name of ruleNames) {
+      const row=sample.agents?.[name]
+      if (!row || ![row.hits,row.misses,row.long,row.short,row.wait].every(size) ||
+          row.long+row.short+row.wait!==sample.count || row.hits+row.misses!==row.long+row.short ||
+          ((name==='QUANT'||name==='APEX') && row.wait!==sample.count)) return null
+      const all=d.followed.agents[name]
+      if (['long','short','wait','hits','misses'].some(field=>row[field]>all[field])) return null
+      const m=row.last_miss
+      if (!row.misses && m===null) continue
+      if (!row.misses || !size(m?.close_ms) || m.close_ms>all.last_miss.close_ms || m.close_ms%300000 || m.close_ms+2100000>d.end_ms ||
+          (key==='half_hour' && m.close_ms%1800000) ||
+          ![m.open,m.close].every(n=>Number.isFinite(n) && n>0) ||
+          !(m.direction==='LONG' && row.long && m.close<=m.open ||
+            m.direction==='SHORT' && row.short && m.close>=m.open)) return null
+    }
+  }
+  return d
+}
+
+function directionRows(sample,detail) {
+  if (!sample.count) return '<p>조건을 충족하는 평가 구간이 없습니다. 관측 상태와 누락 건수를 확인하세요.</p>'
+  const mistakes=[]
+  const rows=ruleNames.map(name=>{
+    const a=sample.agents[name], n=a.long+a.short, m=a.last_miss
+    if (m && detail) mistakes.push('<li><b>'+name+' · '+decision[m.direction]+'</b> · '+time(m.close_ms)+' 판단<br>'+
+      time(m.close_ms+300000)+' ~ '+time(m.close_ms+2100000)+'<br>'+
+      number(m.open)+' → '+number(m.close)+' USDT</li>')
+    const ratio=n?count(a.hits)+' / '+count(n):'—'
+    const label={QUANT:'기권',APEX:'위험 검토',COMMANDER:'최종 판단'}[name]||role[name]
+    return '<tr><th scope="row">'+name+'<small>'+label+'</small></th><td>'+ratio+'</td><td>'+count(a.misses)+'</td><td>'+count(a.wait)+'</td></tr>'
+  }).join('')
+  return '<table class="rule-table"><thead><tr><th>담당자</th><th>적중 / 방향</th><th>오판</th><th>무방향</th></tr></thead><tbody>'+rows+
+    '</tbody></table>'+(mistakes.length?'<details><summary>담당자별 최근 오판 · '+$('zone').textContent+
+      '</summary><ul>'+mistakes.join('')+'</ul></details>':'')
+}
+
+function directionCounts(d) {
+  return '직접 관측 '+count(d.observed)+'건 · 후속 봉 누락 '+count(d.gaps)+'건 · 평가 대기 '+count(d.pending)+'건'
+}
+
+function showRuleDirections(view,current) {
+  const panel=$('rule-direction'), picker=$('rule-scope'), content=$('rule-results')
+  const same=panel.dataset.venue===selectedBook
+  const details=same && content.querySelector('details[open]')
+  if (!same) picker.value='followed'
+  panel.dataset.venue=selectedBook
+  panel.hidden=!view?.ledger
+  picker.onchange=null
+  content.replaceChildren()
+  const d=verifiedDirections(view)
+  picker.hidden=!d
+  $('rule-coverage').textContent=d?(current?'':'이전 검산 기록 · ')+directionCounts(d):
+    '방향 평가 자료를 확인할 수 없습니다. 모의 원장을 새로고침해 주세요.'
+  if (!d) return
+  function render(restore) {
+    const key=picker.value, sample=d[key]
+    const note={followed:'가까운 판단은 평가 기간이 겹칩니다.',
+      strict:'분석에 쓴 55개 봉 중 보충한 봉이나 초기 준비 자료가 있으면 제외합니다.',
+      half_hour:'평가 기간이 겹치지 않도록 매시 정각과 30분에 마감한 판단만 비교합니다.'}[key]
+    content.innerHTML='<p><b>'+count(sample.count)+'건 평가</b> · '+note+'</p>'+directionRows(sample,true)
+    if (restore && content.querySelector('details')) content.querySelector('details').open=true
+  }
+  picker.onchange=()=>render(false)
+  render(details)
+}
+
+function reportDirections(observations) {
+  const rows=[]
+  for (const [venue,view] of Object.entries(observations)) {
+    const d=verifiedDirections(view)
+    if (!d || !view.ledger) continue
+    rows.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(d.end_ms)+' '+$('zone').textContent+
+      ' 마감</b><br>'+directionCounts(d)+'</p><p>후속 7봉 직접 관측 '+count(d.followed.count)+'건 평가 · 분석 55봉까지 직접 관측 '+
+      count(d.strict.count)+'건 · 정각과 30분 판단 '+count(d.half_hour.count)+'건</p>'+directionRows(d.followed,false)+'</article>')
+  }
+  return rows.length?'<div id="report-directions"><h3>7인 규칙 · 30분 방향 평가</h3><p>'+$('rule-method').textContent+
+    ' 표는 후속 7봉을 모두 관측한 판단 기준이며 평가 기간은 겹칠 수 있습니다.</p>'+rows.join('')+'</div>':''
+}
+
+function exitBreakdown(closed) {
+  const groups=closed.by_exit
+  if (!groups?.length) return ''
+  const rows=groups.map(row=>{
+    const flat=row.closed_trades-row.net_wins-row.net_losses
+    const label=row.recovered?'복구 봉 포함':'직접 관측'
+    const costHits=row.wins_erased_by_costs?' · 비용 반영 후 이익 소멸 '+count(row.wins_erased_by_costs)+'건':''
+    return '<li><div><b>'+paperReason[row.reason]+'</b><span>'+label+'</span></div>'+
+      '<div><span>'+count(row.closed_trades)+'건 · 이익 '+count(row.net_wins)+' · 손실 '+count(row.net_losses)+
+      (flat?' · 보합 '+count(flat):'')+'</span><strong class="'+tone(row.net_pnl)+'">'+money(row.net_pnl)+' USDT</strong></div>'+
+      '<small>비용 전 '+money(row.gross_pnl)+' · 왕복 비용 '+number(tradeCosts(row),4)+costHits+'</small></li>'
+  })
+  return '<ul class="exit-groups">'+rows.join('')+'</ul>'+
+    '<p class="exit-guide">진입 판단부터 청산까지 보충한 봉이 하나라도 있으면 따로 묶습니다. '+
+    '손익은 수수료·스프레드·슬리피지를 뺀 값입니다. 청산 사유만으로 손익의 원인을 단정할 수 없습니다.</p>'
+}
+
 function closedTrades(closed,current,forecasts) {
   const select=$('closed-select'), summary=$('closed-summary'), detail=$('closed-detail')
   const rows=closed?.recent||[], total=closed?.totals
+  const expanded=summary.querySelector('details[open]')?.dataset.venue===selectedBook
   const tz=$('zone').textContent
   select.onchange=null
   select.replaceChildren()
@@ -1661,6 +2104,13 @@ function closedTrades(closed,current,forecasts) {
   summary.innerHTML='<p>'+prefix+'전체 청산 '+count(total.closed_trades)+'건 · 복구 봉 포함 '+count(closed.with_recovery)+'건 · USDT</p>'+
     stats([['비용 전 손익',money(total.gross_pnl)],['왕복 비용',number(tradeCosts(total),4)],
       ['실현 손익',money(total.net_pnl)],['비용으로 이익 소멸',count(total.wins_erased_by_costs)+'건']])
+  if (closed.by_exit?.length) {
+    const breakdown=document.createElement('details')
+    breakdown.open=expanded
+    breakdown.dataset.venue=selectedBook
+    breakdown.innerHTML='<summary>전체 기간 · 청산 사유별 손익</summary>'+exitBreakdown(closed)
+    summary.append(breakdown)
+  }
   select.add(new Option('가장 최근 청산',''))
   for (const item of rows) select.add(new Option(time(item.exit_ms)+' '+tz,String(item.exit_ms)))
   function show(stamp) {
@@ -1697,7 +2147,7 @@ function reportClosedTrades(observations) {
     lines.push('<article><p><b>'+venueLabel[venue]+' · '+logStatus[view.status]+' · '+time(view.close_ms)+' '+$('zone').textContent+' 마감</b><br>'+
       '청산 '+count(t.closed_trades)+'건 · 복구 봉 포함 '+count(trades.with_recovery)+'건 · 비용 전 손익 '+money(t.gross_pnl)+
       ' · 왕복 비용 '+number(tradeCosts(t),4)+' · 실현 손익 '+money(t.net_pnl)+' USDT</p>'+
-      '<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest,view.forecasts)+'</article>')
+      exitBreakdown(trades)+'<b>최근 청산 1건 · '+money(latest.net_pnl)+' USDT</b>'+tradeLegs(latest,view.forecasts)+'</article>')
   }
   return lines.length?'<div id="report-closed"><h3>모의 원장 · 청산 손익</h3>'+lines.join('')+
     '<p>다음 봉 시가를 가정한 규칙 기반 모의 결과입니다. 보유 중인 거래는 제외했습니다. 수집 시각은 해당 봉의 마감 후이며 실제 체결 가능성을 입증하지 않습니다.</p></div>':''
@@ -2228,6 +2678,7 @@ function paperLedger() {
   }
   $('paper-venue').hidden=!view
   $('paper-ledger').hidden=!book
+  showRuleDirections(view,current)
   closedTrades(book?.closed,current,view?.forecasts)
   delayedResults(view?.delayed,current)
   proposalReview(view?.forecasts,current)
@@ -2461,6 +2912,9 @@ function nextClockChange(now) {
 
 function clockTick() {
   if (!data || document.hidden) return
+  desk.checkClock()
+  // Font loads and sibling panels can change the plot without a viewport event.
+  if (!$('home').hidden) fitChart()
   const now=viewTime()
   if (now<previousTick || now>=nextChange) health()
   else {
@@ -2479,6 +2933,9 @@ function setStatusText(id,text) {
 }
 
 function health() {
+  const view=data?.observations?.bybit
+  desk.update(data,{lost,checking,fault:chartFault,current:data && currentBar(),
+    priceVerified:!!view && !lost && !checking && !chartFault && validPriceCheck('bybit',view,viewTime())})
   if (data) {
     previousTick=viewTime()
     nextChange=nextClockChange(previousTick)
@@ -2497,6 +2954,7 @@ function health() {
   else if (checking) alerts.push('복귀 후 최신 자료를 확인하고 있습니다.')
   else if (lost) alerts.push('연결이 끊겼습니다. 다시 연결하기 전까지 새 분석을 확인할 수 없습니다.')
   if (storageNotice) alerts.push(storageNotice)
+  if (data?.trialIssue) alerts.push(data.trialIssue)
   if (data?.chart_continuity?.status==='NO_OVERLAP') alerts.push(continuityText(data.chart_continuity))
   if (data?.status==='HISTORY') alerts.push(continuityText(data.chart_continuity)||'CSV에 기록된 과거 시점의 분석입니다.')
   else if (data && !current) alerts.push('마지막으로 확인한 봉의 분석입니다. 최신 시장 상황과 다를 수 있습니다.')
@@ -2526,7 +2984,7 @@ function health() {
   if (data && page==='meeting') updateModelWindow(document.querySelector('#model-review .model-window'))
   if (data && (page==='home' || page==='news')) news()
   showNotices('notice',alerts)
-  $('reissue').disabled=!data || lost || checking
+  $('reissue').disabled=!data?.trials || lost || checking
   if (page==='report' && frozen) reportState()
   if (page==='office' && office) office.availability(!checking && !lost && (current || data?.status==='HISTORY'))
 }
@@ -2602,7 +3060,69 @@ function interrupt(offline) {
   health()
 }
 
-let ballotVersion
+let ballotVersion, firstAnalysisRead=true
+// A missing historical simulation cannot invalidate independently verified
+// market data. Only cache results after checking their content and cost pair.
+async function loadTrials(next,signal,started,wall) {
+  if (!studyClockHold && data?.trials && data.trials_path===next.trials_path) {
+    next.trials=data.trials
+    next.cost_impact=data.cost_impact
+    return
+  }
+  // A zero-delay timer still starts the request. After a slow first body
+  // or tab suspension, reserve the remaining time for chart checks.
+  const budget=8500-Math.max(performance.now()-started,Date.now()-wall)
+  if (budget<=0) {
+    next.trialIssue='백테스트 자료 수신 보류 · 시세 응답이 늦어 과거 전략 결과와 새 시장 보고서를 다음 확인까지 보류합니다.'
+    return
+  }
+  const controller=new AbortController()
+  const stop=()=>controller.abort()
+  signal.addEventListener('abort',stop,{once:true})
+  // Leave time for the chart's own verification inside its ten-second deadline.
+  const timeout=setTimeout(stop,Math.min(5000,budget))
+  let received=false
+  try {
+    const response=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
+    if (!response.ok) throw Error()
+    const bytes=await response.arrayBuffer()
+    received=true
+    if (!next.trials_path.endsWith(await digestHex(bytes))) throw Error()
+    const trials=JSON.parse(new TextDecoder().decode(bytes))
+    if (!Array.isArray(trials) || trials.length!==2) throw Error()
+    next.cost_impact=costImpact(trials)
+    next.trials=trials
+  } catch {
+    signal.throwIfAborted()
+    next.trialIssue=(received?'백테스트 자료 검증 실패':'백테스트 자료 수신 실패')+
+      ' · 과거 전략 결과와 새 시장 보고서는 보류합니다. 새로고침으로 다시 확인하세요.'
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort',stop)
+  }
+}
+
+// One optional dashboard read near the next close. A local observer's
+// scheduled chart check is independent of the trade page. Provider waits
+// and the regular refresh deadlines remain under server control.
+let lastSourceClose=0
+function sourceRefresh(report,delay,latency) {
+  const hint=report.source_refresh_ms, book=report.observations?.bybit
+  if (!Number.isSafeInteger(hint) || hint<=1000 || hint>63000 || report.source!=='BYBIT' ||
+      report.sandbox!==true || book?.close_ms!==report.market.close_ms ||
+      !['CURRENT','DELAYED'].includes(book.status)) return null
+  const wait=report.market_waits?.bybit
+  if (wait && (wait.source!=='SCHEDULE' || wait.reason!=='POLL_SCHEDULE' ||
+      !Number.isSafeInteger(wait.remaining_seconds) || wait.remaining_seconds<=0)) return null
+  const close=report.market.close_ms, target=close+freshnessMs
+  const until=target-Date.parse(report.asof)
+  if (target<=lastSourceClose || until>60000 || until<=-2000 || Math.abs(hint-(until+3000))>1) return null
+  if (until>0 ? report.status!=='CURRENT' || report.source_coverage?.close_ms!==close :
+      report.status!=='DELAYED' || !wait) return null
+  const ms=Math.max(2500,hint-Math.min(5000,Math.max(0,Math.floor(latency))))
+  return ms<delay?{target,ms}:null
+}
+
 async function refresh() {
   if (request || document.hidden) return
   clearTimeout(timer)
@@ -2612,14 +3132,28 @@ async function refresh() {
   const wall=Date.now()
   const deadline=setTimeout(()=>controller.abort(),10000)
   const started=performance.now()
-  let issue=''
+  let issue='', responseAt, retryStartup=false
+  let waitingAtStartup=firstAnalysisRead && !data
+  firstAnalysisRead=false
   try {
     const previous=data?.observations?.bybit
     const sent=!lost && !checking && previous?.chart_ballots && ballotVersion
-    const headers=sent?{'X-Chart-Ballots':sent}:{}
+    const headers={'X-Research-Page':'dashboard'}
+    if (sent) headers['X-Chart-Ballots']=sent
     const response=await fetch('/api/analysis',{cache:'no-store',headers,signal:controller.signal})
+    responseAt=performance.now()
     if (!response.ok) throw Error()
     const next=await response.json()
+    waitingAtStartup=false
+    if (request!==controller) return
+    // A rejected chart leaves the last verified CSV in place. Do not keep
+    // showing its optional study or issue a partial report under its digest.
+    const study=data?.trials?.[0]?.filter_study
+    const asof=typeof next?.asof==='string'?Date.parse(next.asof):NaN
+    if (study && asof<Date.parse(data.asof) && (asof<study.captured_ms || next.trials_path!==data.trials_path)) {
+      studyClockHold=true
+      filterStudy(null)
+    }
     if (!/^[0-9a-f]{64}$/.test(next.snapshot_id)) throw Error()
     if (next.orders_enabled!==false || next.paper_only!==true || next.live_trading_approved!==false ||
         next.validated_edge!==false || next.symbol!=='BTCUSDT') throw Error()
@@ -2637,19 +3171,11 @@ async function refresh() {
       if (!validGaps(book)) delete book.chart_gaps
     }
     if (!/^\/api\/trials\/[0-9a-f]{64}$/.test(next.trials_path)) throw Error()
-    if (data?.trials_path===next.trials_path) {
-      next.trials=data.trials
-      next.cost_impact=data.cost_impact
-    }
-    else {
-      const trials=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
-      if (!trials.ok) throw Error()
-      const bytes=await trials.arrayBuffer()
-      const hex=await digestHex(bytes)
-      if (!next.trials_path.endsWith(hex)) throw Error()
-      next.trials=JSON.parse(new TextDecoder().decode(bytes))
-      next.cost_impact=costImpact(next.trials)
-    }
+    // These fields belong to the validated secondary response only.
+    delete next.trials
+    delete next.cost_impact
+    delete next.trialIssue
+    await loadTrials(next,controller.signal,started,wall)
     const hashes=await chartHashes(next)
     issue=reloadIssue(next,hashes)
     if (issue) throw Error()
@@ -2669,6 +3195,9 @@ async function refresh() {
       next.market.close_ms!==data?.market.close_ms || next.status!==data?.status
     ballotVersion=book?.chart_ballots && /^[a-f0-9]{64}$/.test(version)?version:null
     acceptChart(next,hashes)
+    const trialChange=studyClockHold || next.trialIssue!==data?.trialIssue ||
+      JSON.stringify(next.filter_registration)!==JSON.stringify(data?.filter_registration)
+    studyClockHold=false
     data=next
     if (data.sandbox && !accountModule) {
       accountModule=import('./account.js').then(({attach})=>attach(savableAnalysis,time,{
@@ -2676,23 +3205,39 @@ async function refresh() {
       }))
         .catch(()=>{accountModule=null})
     }
-    if (changed) render()
-    else health()
-  } catch {
+    // A first render can fail before it reveals the pages. Even an
+    // identical verified snapshot must finish that interrupted render.
+    if (changed || $('pages').hidden) render()
+    else {
+      health()
+      if (page==='home') homeBallots()
+      // Preserve an open analyst, question or chart while retrying the CSV.
+      if (trialChange && (page==='home' || page==='test')) backtest()
+      if (trialChange && page==='report' && !frozen) showReport()
+    }
+  } catch (error) {
     if (request!==controller) return
+    // Retry only the first analysis transport deadline. An HTTP refusal,
+    // rejected chart, trial timeout or later poll keeps its usual backoff.
+    retryStartup=waitingAtStartup && controller.signal.aborted && error?.name==='AbortError' &&
+      !document.hidden && navigator.onLine!==false
     chartFault=issue
     checking=false
     lost=true
     health()
-    $('loading').textContent='데이터 확인 실패 · 새로고침으로 다시 시도하세요.'
+    $('loading').textContent=retryStartup?'첫 응답이 늦어 잠시 후 한 번 더 확인합니다.':
+      issue?'분석 오류 · '+issue+' 새로고침으로 다시 확인하세요.':
+      '서버 연결 실패 · 비공개 프리뷰와 네트워크를 확인한 뒤 새로고침하세요.'
   } finally {
     clearTimeout(deadline)
     if (request!==controller) return
     request=null
     $('refresh').disabled=false
     const remaining = data && currentBar() ? data.market.close_ms+freshnessMs-Date.parse(data.asof) : 0
-    let delay=lost ? 30000 : data.pending.length ? 2500 : remaining ? Math.min(60000,remaining+2500) : 30000
+    let delay=lost ? (retryStartup?2500:30000) : data.pending.length ? 2500 :
+      remaining ? Math.min(60000,remaining+2500) : 30000
     if (!lost) {
+      if (data.peer_coverage?.collecting || data.source_coverage?.collecting) delay=Math.min(delay,2500)
       const retry=data.refresh_retry_ms
       if (Array.isArray(data.refresh_deferred) && data.refresh_deferred.length &&
           Number.isSafeInteger(retry) && retry>0 && retry<=15000)
@@ -2707,7 +3252,16 @@ async function refresh() {
           delay=Math.min(delay,wait.remaining_seconds*1000)
       }
     }
-    timer=setTimeout(refresh,delay)
+    if (!lost && data.trialIssue) delay=Math.min(delay,30000)
+    // The upstream part of the round trip can precede asof. Credit at most
+    // half a second of it, plus measured body verification and rendering.
+    const early=!lost && sourceRefresh(data,delay,performance.now()-responseAt+Math.min(500,responseAt-started))
+    timer=setTimeout(()=>{
+      // A cancelled timer must not consume this slot. A replay of the same
+      // response after the read must not keep shortening the ordinary poll.
+      if (early) lastSourceClose=early.target
+      refresh()
+    },early?early.ms:delay)
   }
 }
 function choose(id, callback) {
@@ -2727,8 +3281,9 @@ choose('paper-venue', b=>{selectedBook=b.dataset.venue;paperLedger()})
 choose('topics', (_,i)=>{topic=i;news(true)})
 choose('ranges', b=>{hours=Number(b.dataset.hours);priceChart()})
 choose('costs', (_,i)=>{stress=i;backtest()})
-$('dip-only').onchange=()=>trialFills(data.trials[stress])
+$('dip-only').onchange=()=>{if (data?.trials) trialFills(data.trials[stress])}
 $('review-dip').onclick=()=>{
+  if (!data?.trials) return
   $('dip-only').checked=true
   trialFills(data.trials[stress])
   $('dip-only').focus({preventScroll:true})
@@ -2792,7 +3347,7 @@ $('refresh').onclick=refresh
 // or a refreshed headline collection into a report being read or printed.
 let frozen=null
 function savableAnalysis() {
-  if (!data || lost || checking || (data.status==='CURRENT' && !currentBar())) return null
+  if (!data?.trials || lost || checking || (data.status==='CURRENT' && !currentBar())) return null
   if (page==='report' && (!frozen || frozen.snapshot_id!==data.snapshot_id || frozen.status!==data.status)) return null
   return data
 }
@@ -2884,12 +3439,21 @@ function reportTrials(trials,history,impact) {
 }
 
 function showReport() {
+  const unavailable=!frozen && (!data.trials || studyClockHold)
+  $('print').disabled=$('json').disabled=unavailable
+  if (unavailable) {
+    $('report-state').hidden=true
+    $('sheet').textContent=studyClockHold?studyClockNotice:data.trialIssue
+    return
+  }
   if (!frozen) {
     const {history,market,source,status,asof,trials}=data
     const now=viewTime()
     frozen={snapshot_id:data.snapshot_id,symbol:data.symbol,asof,source:status==='HISTORY'?'CSV':source,
       status:chartFault?'UNVERIFIED':lost || checking?'OFFLINE':status==='CURRENT'&&!currentBar(now)?'DELAYED':status,history,
-      market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},trials:trials.map(t=>({...t,equity:undefined})),
+      market:{...market,bars:undefined,rule_inputs:ruleInputs(market.bars)},
+      trials:trials.map(t=>({...t,equity:undefined,filter_study:visibleFilterStudy(t.filter_study)})),
+      filter_registration:visibleFilterStudy(trials[0].filter_study)?data.filter_registration:undefined,
       display_asof:new Date(now).toISOString(),...visibleNews(now),
       observations:visibleObservations(now),comparison:visibleComparison(now),market_waits:data.market_waits||{},
       chart_incidents:data.chart_incidents||{},chart_continuity:data.chart_continuity,
@@ -2928,6 +3492,7 @@ function showReport() {
     reportRisk(frozen.observations)+
     reportPolls(frozen.observations)+
     reportJournalNews(frozen.observations)+
+    reportDirections(frozen.observations)+
     reportClosedTrades(frozen.observations)+
     reportDelayed(frozen.observations)+
     reportConsensus(frozen.observations)+

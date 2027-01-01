@@ -10,6 +10,8 @@ on:
       - 'agents/multi_agent_v26.py'
       - 'agents/ohlcv_indicators_v225.py'
       - 'tests/analysis_*browser.py'
+      - 'tests/research-*.mjs'
+      - 'tests/paper-library.mjs'
       - 'tests/test_paper_room*.py'
       - 'web/analysis/**'
       - 'web/office_scene.js'
@@ -21,7 +23,8 @@ permissions:
 jobs:
   workspace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    # The full desktop/mobile suite exceeded 20 minutes during the final export.
+    timeout-minutes: 30
     # Playwright Python 1.62.0 on Ubuntu Noble. Keep the binding below in sync.
     container:
       image: mcr.microsoft.com/playwright/python@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
@@ -44,15 +47,71 @@ jobs:
           done
       - name: Test offline analysis, accounts, evaluation and observation logs
         run: |
-          python -m unittest test_paper_room_workspace test_paper_room_accounts \
-            test_paper_room_evaluation test_paper_room_observation_log
+          python -m unittest test_paper_room_workspace test_paper_room_accounts test_paper_room_filter_snapshot \
+            test_paper_room_evaluation test_paper_room_observation_log \
+            test_paper_room_team_store test_paper_room_team_watch test_paper_room_desk_evidence \
+            test_paper_room_desk_store test_paper_room_desk_http \
+            test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
+            test_paper_room_team_controls test_paper_room_team_signals test_paper_room_case_costs test_paper_room_team_review \
+            test_paper_room_team_session test_paper_room_team_intervention test_paper_room_team_scene \
+            test_paper_room_risk_policy test_paper_room_risk_controls \
+            test_paper_room_schedule_timing test_paper_room_schedule_reports \
+            test_paper_room_schedule test_paper_room_schedule_races \
+            test_paper_room_audit_queue test_paper_room_audit_submission test_paper_room_audit_reuse test_paper_room_audit_history test_paper_room_catchup test_paper_room_catchup_races \
+            test_paper_room_peers test_paper_room_peer_signals test_paper_room_peer_frame \
+            test_paper_room_correlations test_paper_room_pair_answers \
+            test_paper_room_rates test_paper_room_treasury test_paper_room_yield_curve \
+            test_paper_room_bls test_paper_room_bls_sources test_paper_room_bls_integration test_paper_room_bls_questions \
+            test_paper_room_chain test_paper_room_chain_sources test_paper_room_chain_integration \
+            test_paper_room_chain_delta test_paper_room_chain_comparison \
+            test_paper_room_broad_dollar test_paper_room_broad_dollar_integration \
+            test_paper_room_fx test_paper_room_fx_sources test_paper_room_fx_integration \
+            test_paper_room_policy_rates test_paper_room_policy_rates_sources test_paper_room_policy_rates_integration \
+            test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
+            test_paper_room_depth_integration test_paper_room_flow_depth test_paper_room_perp test_paper_room_perp_integration \
+            test_paper_room_sources test_paper_room_source_frame \
+            test_paper_room_review_memory test_paper_room_committee_archive test_paper_room_committee_direction \
+            test_paper_room_submission_memory test_paper_room_submission_direction \
+            test_paper_room_purposes test_paper_room_meeting_agenda \
+            test_paper_room_entry_memory test_paper_room_entry_answers \
+            test_paper_room_trade_review test_paper_room_cycle_screening test_paper_room_order_review test_paper_room_order_window \
+            test_paper_room_sync_windows test_paper_room_audit_paper \
+            test_paper_room_instructions test_paper_room_team_answers \
+            test_paper_room_restart test_paper_room_organization test_paper_room_committee_path
       - name: Install bindings for the bundled browsers and local scene
         run: |
           python -m pip install playwright==1.62.0
           npm install --prefix web/e2e --ignore-scripts --no-audit --no-fund
+      - name: Check research room paths and articulated poses
+        run: |
+          node tests/research-layout.mjs
+          node tests/research-avatar.mjs
+          node tests/research-library.mjs
+          node tests/research-startup.mjs
+          node tests/research-filter.mjs
       - name: Chromium chart, reports and trial account
         run: python tests/analysis_browser.py
       - name: WebKit mobile viewport and touch input
         run: python tests/analysis_browser.py --mobile-webkit
       - name: Chromium software WebGL and recovery
         run: python tests/analysis_office_browser.py
+      - name: Seven analyst desks and private committee on desktop and mobile
+        run: python tests/analysis_desk_browser.py
+      - name: Long meeting recovery and cost comparisons from saved evidence
+        run: python tests/analysis_continuity_browser.py
+      - name: Authenticated research replay, WebGL recovery and text-only mobile
+        run: python tests/analysis_research_browser.py
+      - name: Session-bound research with the client closed and KST scheduling
+        run: python tests/analysis_schedule_browser.py
+      - name: Private HUNTER, FLOW and QUANT comparisons, questions and reload
+        run: python tests/analysis_peers_browser.py
+      - name: Attributed changes in individual committee forecasts
+        run: python tests/analysis_revision_browser.py
+      - name: Private rates, prints, depth, funding and open interest, saved questions and missing inputs
+        run: python tests/analysis_sources_browser.py
+      - name: Authenticated audits and read-only committee text exports on desktop and mobile
+        run: python tests/analysis_audit_browser.py
+      - name: Private paper fills, costs and submission reviews on desktop and mobile
+        run: python tests/analysis_personal_browser.py
+      - name: Check private meeting export and offline reading after account expiry
+        run: python tests/analysis_library_browser.py

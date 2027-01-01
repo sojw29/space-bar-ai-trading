@@ -644,7 +644,7 @@ function followClose(target) {
   })
 }
 
-function draw() {
+function draw(bitmapOnly=false) {
   const w = canvas.clientWidth, h = canvas.clientHeight
   if (!rows.length || !w || !h) return
   const ratio = Math.min(devicePixelRatio || 1, 2)
@@ -659,7 +659,7 @@ function draw() {
   const lines = [[20,'#586bff'],[50,'#e9a132']].map(([n, color]) => {
     const series = bars.map((_,i) => average(rows, rows.length-length+i+1, n))
     const button = document.querySelector('#ma'+n)
-    button.querySelector('b').textContent = number(metrics['sma'+n])
+    if (!bitmapOnly) button.querySelector('b').textContent = number(metrics['sma'+n])
     return {color, series:button.ariaPressed === 'true' ? series : []}
   })
   const values = lines.flatMap(l => l.series)
@@ -722,6 +722,10 @@ function draw() {
   ctx.fillStyle = color
   ctx.fillRect(width,price-10,64,20)
   label(number(end.close),width+32,price+4,'center','white')
+  if (bitmapOnly) {
+    if (selected!==null) stroke([[x(selected),0],[x(selected),bottom]],'#526077')
+    return
+  }
   tip.hidden = selected === null || pinned
   candle.hidden = selected === null || !pinned
   if (candle.hidden && !outcome.hidden) outcomeDetails(null)
@@ -771,7 +775,7 @@ function select(i, pin=false) {
   if (next !== selected || pin !== pinned) {
     selected = next
     pinned = pin
-    requestAnimationFrame(draw)
+    requestAnimationFrame(()=>draw())
   }
 }
 canvas.onpointermove = canvas.onpointerdown = e => {
@@ -819,4 +823,30 @@ document.querySelector('#type').onclick = e => {
   e.currentTarget.ariaLabel = line ? '캔들 차트로 변경' : '선 차트로 변경'
   draw()
 }
-new ResizeObserver(draw).observe(canvas)
+// Never resize the backing bitmap inside a ResizeObserver delivery. WebKit
+// can invalidate that layout pass while a dialog or a safe area is changing.
+export function fitChart() {
+  if (!rows.length || document.hidden) return
+  const w=canvas.clientWidth, h=canvas.clientHeight
+  const scale=Math.min(devicePixelRatio || 1,2)
+  if (w && h && (canvas.width!==Math.floor(w*scale) || canvas.height!==Math.floor(h*scale))) draw(true)
+}
+
+// A viewport event can precede the new CSS grid. Coalesce notifications and
+// check again after layout. No continuous animation or DOM label updates.
+let fitFrame=0
+function scheduleFit() {
+  if (fitFrame || document.hidden) return
+  fitFrame=requestAnimationFrame(()=>{
+    fitChart()
+    fitFrame=requestAnimationFrame(()=>{
+      fitFrame=0
+      fitChart()
+    })
+  })
+}
+window.addEventListener('resize',scheduleFit)
+window.visualViewport?.addEventListener('resize',scheduleFit)
+window.addEventListener('pageshow',scheduleFit)
+document.addEventListener('visibilitychange',scheduleFit)
+new MutationObserver(scheduleFit).observe(document.documentElement,{attributes:true,attributeFilter:['style']})

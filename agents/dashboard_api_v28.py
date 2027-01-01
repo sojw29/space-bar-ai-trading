@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import agent_events_v27 as v27
+from historical_ohlcv_quality_v244 import read_history, validate_candles
 
 DEFAULT_HISTORY = Path("data/history/BTC_5m.csv")
 DASHBOARD_HTML = Path(__file__).resolve().parent.parent / "web" / "command_center.html"
@@ -22,11 +23,19 @@ MEETING_TRANSCRIPT_PATH = Path(__file__).resolve().parent.parent / "reports" / "
 
 def load_candles(path, limit=120):
     if not path.is_file():
-        raise FileNotFoundError("Missing BTC history: " + str(path))
+        raise FileNotFoundError("Missing BTC history")
     if path.stat().st_size > 200_000_000:
         raise ValueError("History file unexpectedly large")
     with path.open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
+        if "timestamp_ms" in (reader.fieldnames or []):
+            # V244 rechecks the exact schema. Validate the entire input before
+            # extracting the V26 window or the shorter V52 market board.
+            rows = read_history(path)
+            validate_candles(rows, min_bars=55)
+            return [{"timestamp": row["timestamp_ms"] // 1000,
+                     **{key: row[key] for key in ("open", "high", "low", "close", "volume")}}
+                    for row in rows[-limit:]]
         required = {"timestamp", "open", "high", "low", "close", "volume"}
         if not required.issubset(reader.fieldnames or []):
             raise ValueError("Missing OHLCV columns")
@@ -132,7 +141,7 @@ def make_handler(history_path, live_store=None, paper_monitor=None, paper_journa
                         self.reply(200, market_board(
                             load_candles(history_path, limit=60), realtime=False,
                             source="historical_csv_snapshot"))
-                except (OSError, ValueError, KeyError, RuntimeError) as exc:
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError, csv.Error):
                     self.reply(503, {"error": "market_chart_unavailable",
                                      "orders_enabled": False})
             elif path == "/api/v1/replay/audit":
@@ -325,9 +334,14 @@ def make_handler(history_path, live_store=None, paper_monitor=None, paper_journa
                         self.reply(200, live_store.snapshot())
                     else:
                         self.reply(200, snapshot(history_path))
-                except (OSError, ValueError, KeyError, RuntimeError) as exc:
-                    self.reply(503, {"error": type(exc).__name__,
-                                     "message": "Research data unavailable or stale"})
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError, csv.Error) as exc:
+                    failure = {"error": type(exc).__name__, "message": "Research data unavailable or stale"}
+                    if live_store is None:
+                        status = ("MISSING" if isinstance(exc, FileNotFoundError) else
+                                  "UNREADABLE" if isinstance(exc, OSError) else "INVALID")
+                        failure.update(history_status=status, realtime=False, paper_only=True,
+                                       orders_enabled=False, live_trading_approved=False)
+                    self.reply(503, failure)
             else:
                 self.reply(404, {"error": "not_found"})
 
@@ -353,7 +367,8 @@ def make_handler(history_path, live_store=None, paper_monitor=None, paper_journa
 def main():
     parser = argparse.ArgumentParser(description="Local read-only SPACE BAR research API")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--history", type=Path, default=DEFAULT_HISTORY)
+    parser.add_argument("--history", type=Path, default=DEFAULT_HISTORY,
+                        help="BTCUSDT 5m OHLCV CSV, timestamp (seconds) or V244 timestamp_ms, at least 55 closed bars")
     parser.add_argument("--meeting-transcript", type=Path, help="Completed meeting JSON to display; default: reports/ai_meeting/latest.json")
     parser.add_argument("--meeting-status", type=Path, help="Optional local workflow status snapshot to display")
     parser.add_argument("--meeting-execution-id", help="Optional 32-character lowercase hexadecimal workflow execution ID to pin")

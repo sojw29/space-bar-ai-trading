@@ -1,3 +1,4 @@
+from base64 import b64encode
 from copy import copy
 from contextlib import closing
 from gzip import decompress
@@ -1815,7 +1816,7 @@ class WorkspaceTests(unittest.TestCase):
                     return data,response.getheader("Content-Encoding"),length
 
             try:
-                for path in [*ASSETS,self.app.trial_path,"/api/analysis"]:
+                for path in [*ASSETS,"/reader",self.app.trial_path,"/api/analysis"]:
                     with self.subTest(path=path):
                         raw,encoding,size = request(path,[])
                         self.assertIsNone(encoding)
@@ -1839,6 +1840,123 @@ class WorkspaceTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join(3)
+
+    def test_cloud_preview_holds_requests_until_workspace_is_ready(self):
+        self.check_preview_startup(fail=False)
+
+    def test_cloud_preview_initialization_failure_closes_listener_without_details(self):
+        self.check_preview_startup(fail=True)
+
+    def check_preview_startup(self, *, fail):
+        from agents import analysis_app
+
+        reading, release = threading.Event(), threading.Event()
+        servers, errors = [], []
+
+        def bind(address, workspace):
+            self.assertEqual(address, ("0.0.0.0", 0))
+            server = WorkspaceServer(("127.0.0.1", 0), workspace)
+            servers.append(server)
+            return server
+
+        def load(path):
+            reading.set()
+            if not release.wait(15):
+                raise AssertionError("history never released")
+            if fail:
+                raise ValueError(str(path))
+            return []
+
+        def run():
+            try:
+                analysis_app.main()
+            except BaseException as exc:
+                errors.append(exc)
+
+        def request(method, path):
+            with closing(HTTPConnection(*servers[0].server_address, timeout=3)) as client:
+                body = b'{"action":"private-marker"}' if method == "POST" else None
+                client.request(method, path, body, {"Cookie":"session=private-marker",
+                               "Content-Type":"application/json", "Origin":"https://preview.invalid"})
+                response = client.getresponse()
+                return response.status, response.headers, response.read()
+
+        argv = ["app", "--cloud-preview", "--port", "0", "--history", "private-marker.csv",
+                "--sandbox-dir", "private-marker-accounts"]
+        with patch("sys.argv", argv), patch.dict("os.environ", CODEX_PREVIEW_HOST="preview.invalid"), \
+                patch("sys.stderr", new_callable=StringIO) as logs, \
+                patch.object(analysis_app, "WorkspaceServer", side_effect=bind), \
+                patch.object(analysis_app, "read_history", side_effect=load), \
+                patch.object(analysis_app, "Research", return_value=self.app), \
+                patch.object(analysis_app, "Accounts") as accounts, \
+                patch.object(analysis_app, "DeskStore") as desk, \
+                patch.object(analysis_app, "Scheduler") as scheduler, \
+                patch.object(self.app, "report", wraps=self.app.report) as report:
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(reading.wait(5))
+                self.assertEqual(len(servers), 1)
+                for method, path in [("HEAD","/"), ("GET","/dashboard"), ("GET","/api/analysis"),
+                                     ("GET","/?private-marker"), ("POST","/api/desk"), ("POST","/api/sandbox")]:
+                    status, headers, data = request(method, path)
+                    self.assertEqual(status, 503)
+                    self.assertEqual(headers.get("Cache-Control"), "no-store")
+                    self.assertEqual(headers.get("Retry-After"), "3")
+                    for name in ("X-Space-Bar-Workspace", "Set-Cookie", "Location"):
+                        self.assertNotIn(name, headers)
+                    self.assertNotIn("private-marker", str(headers) + data.decode())
+                    self.assertEqual(bool(data), method != "HEAD")
+                nonces = set()
+                for path in ("/", "/dashboard", "/office3d"):
+                    status, headers, data = request("GET", path)
+                    self.assertEqual(status, 503)
+                    self.assertIn("text/html", headers["Content-Type"])
+                    self.assertNotIn(b"__NONCE__", data)
+                    nonce = data.split(b'<script nonce="')[1].split(b'"')[0].decode()
+                    nonces.add(nonce)
+                    self.assertIn(f"script-src 'nonce-{nonce}'", headers["Content-Security-Policy"])
+                    self.assertIn(f"style-src 'nonce-{nonce}'", headers["Content-Security-Policy"])
+                    self.assertNotIn("unsafe-inline", headers["Content-Security-Policy"])
+                self.assertEqual(len(nonces), 3)
+                report.assert_not_called()
+                accounts.assert_not_called()
+                desk.assert_not_called()
+                scheduler.assert_not_called()
+                release.set()
+                if fail:
+                    thread.join(5)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(len(errors), 1)
+                    self.assertIsInstance(errors[0], SystemExit)
+                    self.assertEqual(str(errors[0]), "Workspace initialization failed")
+                    accounts.assert_not_called()
+                else:
+                    for _ in range(100):
+                        status, headers, _ = request("HEAD", "/")
+                        if status != 503:
+                            break
+                        thread.join(.05)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers.get("X-Space-Bar-Workspace"), "1")
+                    self.assertNotIn("Retry-After", headers)
+                    status, _, data = request("GET", "/api/analysis")
+                    self.assertEqual(status, 200)
+                    self.assertFalse(json.loads(data)["orders_enabled"])
+                    report.assert_called_once_with()
+                    accounts.return_value.handle.assert_not_called()
+                    scheduler.return_value.handle.assert_not_called()
+            finally:
+                release.set()
+                if servers and thread.is_alive():
+                    servers[0].shutdown()
+                thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(servers), 1)
+            self.assertEqual(servers[0].fileno(), -1)
+            self.assertNotIn("private-marker", logs.getvalue())
+            if not fail:
+                self.assertEqual(errors, [])
 
     def test_preview_reconnect_checks_static_root_without_starting_analysis(self):
         research = Mock(trial_path=None)
@@ -1865,18 +1983,30 @@ class WorkspaceTests(unittest.TestCase):
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:
-                for path in [*ASSETS,"/api/analysis",self.app.trial_path,"/.git/config","/../README.md",
+                for path in [*ASSETS,"/reader","/reader.js","/reader.html","/reader?file=x","/reader.css",
+                             "/api/analysis",self.app.trial_path,"/.git/config","/../README.md",
                              "/three/three.module.min.js","/three/../account.js","/api/v1/orders","/api/analysis?symbol=ETH","/api/trials/bad"]:
                     with self.subTest(path=path):
                         client=HTTPConnection(*server.server_address,timeout=3)
                         client.request("GET",path)
                         res=client.getresponse()
-                        expected=path in ASSETS or path in ("/api/analysis",self.app.trial_path)
+                        expected=path in ASSETS or path in ("/api/analysis","/reader",self.app.trial_path)
                         self.assertEqual(res.status,200 if expected else 404)
                         self.assertEqual(res.getheader("Cache-Control"),"no-store")
                         self.assertIn("frame-ancestors 'none'",res.getheader("Content-Security-Policy"))
                         self.assertFalse(res.getheader("Access-Control-Allow-Origin"))
-                        self.assertEqual(bool(res.read()),expected)
+                        data=res.read()
+                        self.assertEqual(bool(data),expected)
+                        if path=="/reader":
+                            self.assertIsNone(res.getheader("Set-Cookie"))
+                            policy=res.getheader("Content-Security-Policy")
+                            self.assertIn("default-src 'none'",policy)
+                            self.assertIn("connect-src 'none'",policy)
+                            self.assertNotIn("unsafe-inline",policy)
+                            self.assertIn(policy.split("; frame-ancestors")[0].encode(),data)
+                            for tag in (b'<script type="module">', b"<style>"):
+                                raw=data.split(tag)[1].split(b"</")[0]
+                                self.assertIn("sha256-"+b64encode(sha256(raw).digest()).decode(),policy)
                         client.close()
                 client=HTTPConnection(*server.server_address,timeout=3)
                 client.request("POST","/api/analysis")
