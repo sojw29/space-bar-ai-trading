@@ -723,3 +723,10 @@ PHASE 9·10·11·13. `work/research-organization`의 [Draft PR #1082](https://gi
 - [마지막 평가](PERFORMANCE_REPORT.md)로 1,003건 모의 원장에 남은 6건을 저장해 총 338건을 평가했다. [차트 충돌](AGENT_CAPABILITIES.md) 시 잘못 보이던 재사용 안내를 수정했다. [모바일 검사](MOBILE_QA.md)는 WebKit과 Chromium에서 실행했다.
 - 이번 로컬 서버 시험 67, 131, 176, 154건, 시나리오 관련 17건, 모의 원장·제출·연구 파일 Node 3종이 통과했다. 매수 내역을 기억하는 회차의 중복 검산을 줄이고 홈에서 숨은 백테스트 표를 여는 시점을 늦췄다. 기기 응답 속도 향상은 미확정이다.
 - [출시 기준](RELEASE_CHECKLIST.md)은 16/20이다. 전문 입력 전체, 장기 회의·체결 검증, 사전 등록한 미래 구간과 롤백, 실물폰이 남았다. 추가 비용 0원. 실주문, 자동 병합, 외부 배포를 하지 않았다.
+
+## 2027-01-01 KST · 방향 예측과 모의 청산 비교
+
+- PHASE 3·8·9·11·13·14. 누적 [초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 `work/research-organization`에서 `4a82310` 다음 코드 `f7e0c1f`를 검증했다. 기준 브랜치는 `work/refresh-start-recovery`의 `f12a2db`, main은 `fcb1053`이다. 갱신 전 비공개 프리뷰의 14개 파일이 이전 빌드와 일치했다. 절전 복귀 당시 19시 15분 KST 마감 자료가 지연으로 표시됐다.
+- [분석가 데스크](MOBILE_QA.md)에서 7인 제출과 완전 청산을 대조하고, [MEMORY](MEETING_ENGINE.md)에서 청산 당시 정보를 조회한다. [FLOW와 PULSE](AGENT_CAPABILITIES.md)는 동결된 Bybit와 RSS 자료에서 각각 가격 괴리와 종목 언급을 확인한다. [성과 검증](PERFORMANCE_REPORT.md)에 손실을 포함했다.
+- 로컬 Python 4개 묶음 67·131·177·260건, 시나리오 관련 17건, Node 3종 통과. 한국어 질문을 추가로 수정하고 관련 38건을 다시 통과했다. 이 수는 중복을 포함하므로 합산하지 않는다. GitHub 전체 회귀와 프리뷰 갱신 결과는 동일 PR의 최종 SHA 기준으로 별도 기록한다.
+- [출시 조건](RELEASE_CHECKLIST.md) 16/20 유지. 다음은 전문 입력 전체, 실운영 기간의 귀속, 고정 독립 검증과 롤백, 실물폰 확인이다. 추가 비용 0원. 외부 배포, 실거래, main 병합은 하지 않았다.
