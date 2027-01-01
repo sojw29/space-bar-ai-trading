@@ -153,6 +153,10 @@
 #team-ask #whale-block-prompts{margin-top:6px}
 #team-ask #whale-block-prompts input{min-height:44px;white-space:normal;word-break:keep-all;max-width:100%}
 @media(max-width:359px){#team-ask #whale-block-prompts input{font-size:12px}}
+#team-ask :is(#quant-cost-prompts,#strategy-cost-prompts) input{flex:1;min-width:0;min-height:44px}
+#desk-opening summary{font-weight:700}
+#desk-earlier{min-height:44px;white-space:normal;width:100%;margin-top:8px}
+#desk-content [role=status]:empty{display:none}
 #team-ask #flow-prompts input{flex:1 1 108px;min-height:44px;min-width:0}
 #team-ask #flow-prompts input:nth-child(-n+2){flex-basis:135px}
 @media(max-width:480px){

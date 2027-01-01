@@ -393,16 +393,22 @@ async function submissionEvidence(result,journal,entry,since) {
     if (r?.agent!==name || r.status!==grade.status || r.decision!==grade.direction) return
     rows[name]=r
   }
+  if (!validTranscript(rows,doc.discussion)) return
+  return {rows,discussion:doc.discussion}
+}
+function validTranscript(rows,lines) {
+  if (!Array.isArray(lines) || !exact(rows,names) || !names.every(name=>rows[name]?.agent===name &&
+      ['result','evidence','counter','risk'].every(k=>typeof rows[name][k]==='string'))) return false
   // The server regenerates the discussion from the verified bars. Also bind
   // these lines to the exact speakers, opening evidence and final conclusion.
-  const lines=doc.discussion, chair=rows.COMMANDER
+  const chair=rows.COMMANDER
   if (lines.length!==(chair.status==='COMPLETE'?13:7) ||
       !lines.every(l=>exact(l,['agent','text','target']) && names.includes(l.agent) &&
         typeof l.text==='string' && l.text && (l.target===null || names.includes(l.target))) ||
       !names.slice(0,-1).every((name,i)=>lines[i].agent===name && lines[i].target===null &&
         lines[i].text===rows[name].result+' '+rows[name].evidence) ||
       lines.at(-1).agent!=='COMMANDER' || lines.at(-1).target!==null ||
-      lines.at(-1).text!==chair.evidence+' '+chair.result+' '+chair.risk) return
+      lines.at(-1).text!==chair.evidence+' '+chair.result+' '+chair.risk) return false
   if (chair.status==='COMPLETE') {
     const pairs=[['ATLAS','ORBIT'],['PULSE','ECHO'],['QUANT','APEX']]
     for (const [i,[left,right]] of pairs.entries()) {
@@ -410,10 +416,10 @@ async function submissionEvidence(result,journal,entry,since) {
       const quoted=left==='QUANT'?rows[left].counter:rows[left].evidence
       if (question.agent!==left || question.target!==right || reply.agent!==right || reply.target!==left ||
           !question.text.startsWith(quoted+' ') ||
-          !reply.text.endsWith(' '+rows[right].evidence+' '+rows[right].counter)) return
+          !reply.text.endsWith(' '+rows[right].evidence+' '+rows[right].counter)) return false
     }
   }
-  return {rows,discussion:lines}
+  return true
 }
 // Check the validated recent projection without relying on JSON property order.
 function sameAudit(a,b) {
@@ -514,6 +520,58 @@ function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},t
   }
   return validPreview(doc.preview,eligible,audit,bars)
 }
+// A private desk response has a rolling tail. Never infer a meeting from
+// a shared candle: two separate calls can use exactly the same prices.
+function sameCall(entry,opening) {
+  const d=entry?.data, o=opening?.data
+  return !!d && typeof d==='object' && !!o && Number.isSafeInteger(entry.seq) && reportInstant(entry.created_ms) &&
+    entry.created_ms>=opening.created_ms && d.meeting_id===o.meeting_id && d.source===o.source &&
+    d.close_ms===o.close_ms && d.symbol===o.symbol && !('audit_bars' in d || 'audit_quote_id' in d)
+}
+function validTurn(entry) {
+  const d=entry.data
+  if (entry.kind==='ASK') return names.includes(d.agent) && d.rows?.[d.agent]?.agent===d.agent &&
+    typeof d.question==='string' && typeof d.answer==='string' && d.answer.length>0 && d.discussion?.length===0
+  return validTranscript(d.rows,d.discussion)
+}
+export function restoredCall(journal) {
+  const extra=journal?.meeting_history
+  if (!extra) return null
+  const {opening,final,omitted}=extra, first=journal.events[0]
+  if (!first || opening?.kind!=='CONVENE' || opening.seq<1 || opening.seq>=first.seq ||
+      !sameCall(opening,opening) || !validTurn(opening) || typeof opening.request_id!=='string' ||
+      opening.data.meeting_id!==opening.request_id || !Number.isSafeInteger(omitted) || omitted<0 ||
+      journal.events.some(e=>e.kind==='CONVENE')) return null
+  const linked=journal.events.filter(e=>e.data.meeting_id===opening.request_id)
+  if (linked.some(e=>!sameCall(e,opening) || !validTurn(e))) return null
+  if (final===null) {
+    if (journal.active?.meeting_id!==opening.request_id || journal.active.source!==opening.data.source ||
+        journal.active.close_ms!==opening.data.close_ms || linked.some(e=>e.kind==='SUBMIT')) return null
+  } else {
+    if (journal.active || final?.kind!=='SUBMIT' || !sameCall(final,opening) || !validTurn(final) ||
+        final.seq<=opening.seq || final.seq>journal.version ||
+        (final.seq>=first.seq && !sameAudit(linked.at(-1),final)) ||
+        linked.some(e=>e.seq>final.seq || (e.kind==='SUBMIT' && e.seq!==final.seq))) return null
+  }
+  const cursor=final && final.seq<first.seq?final:first
+  return omitted<cursor.seq-opening.seq && opening.created_ms<=cursor.created_ms &&
+    (!final || final.created_ms<= (final.seq<first.seq?first.created_ms:journal.events.at(-1).created_ms))?{opening,final,omitted,cursor}:null
+}
+export function validEarlier(result,journal,opening,cursor,remaining) {
+  if (!validReport(result,journal,'meeting_entries')) return false
+  const page=result.meeting_entries
+  if (!exact(page,['opening_seq','before_seq','remaining','items']) || page.opening_seq!==opening.seq ||
+      page.before_seq!==cursor.seq || !Array.isArray(page.items) || page.items.length!==Math.min(10,remaining) ||
+      page.remaining!==remaining-page.items.length) return false
+  let limit=cursor
+  for (const e of page.items) {
+    if (!sameCall(e,opening) || e.seq<=opening.seq || e.seq>=limit.seq || e.created_ms>limit.created_ms ||
+        !['ASK','RUN'].includes(e.kind) || !validTurn(e)) return false
+    limit=e
+  }
+  return page.remaining<limit.seq-opening.seq
+}
+
 export function validCallReport(result,journal) {
   if (!result) return false
   const {calls,...report}=result
@@ -1732,6 +1790,9 @@ function answerText(parent,reply) {
   } else if (reply.agent==='FLOW' && body.includes('펀딩비율 증감 ') && body.includes('%p.')) {
     groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |정산 전 공개 비율)/,
       /\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d\.\d{3} KST|[+-]\d+(?:\.\d+)?%p?|\d+\.\d{3}초/g)
+  } else if (['QUANT','STRATEGY'].includes(reply.agent) && body.includes('가상 매수 · 한 봉 건너뛴 뒤 6봉')) {
+    groupAnswer(/ (?=가상 매수 · |매수·매도 각각 |상단 돌파 · 표본 |하단 이탈 후 복귀 · 표본 |같은 이동평균 배열 |비용으로 사라진 상승|비용 후 변화율은 )/,
+      /\d{4}-\d\d-\d\d \d\d:\d\d KST|표본 \d+건|[+-]\d+(?:\.\d+)?(?:e[+-]?\d+)?%|\d+(?:\.\d+)?bp/g)
   } else if (reply.agent==='QUANT' && body.includes('쌍의 피어슨 상관계수입니다.')) {
     groupAnswer(/ (?=(?:ETH|SOL)USDT (?:r =|·)|한 구간의|추가 확인 필요)/,
       /(?:ETH|SOL)USDT r = [+-]\d\.\d{4}|\d{4}-\d\d-\d\d \d\d:\d\d/g)
@@ -1934,6 +1995,8 @@ export function createDesk({time,decision,refresh}) {
   const newerHeads=new WeakMap()
   const pendingSeven=()=>tab!=='team' && newerHeads.has(journal)
   const recent=()=>journal?.events.slice().reverse()||[]
+  const latestMeeting=(extra=restoredCall(journal))=>
+    extra?.final || recent().find(e=>e.data.meeting_id) || extra?.opening
   const row=()=>data?.desk?.rows[select.value]
   const display=value=>typeof value==='number'?
     value.toLocaleString('ko-KR',{maximumSignificantDigits:9}):value
@@ -4539,6 +4602,75 @@ export function createDesk({time,decision,refresh}) {
       ruleText(add(block,'p'),line.text)
     }
   }
+  function meetingTurn(parent,event,expanded=false) {
+    const item=add(parent,'details')
+    item.dataset.turn=event.seq
+    const role=event.kind==='ASK'?' · '+event.data.agent:''
+    add(item,'summary',actions[event.kind]+' #'+event.seq+role+' · '+stamp(event.created_ms))
+    item.open=expanded
+    if (event.data.answer) add(item,'p',event.data.question+' — '+event.data.answer)
+    transcript(item,event.data)
+    return item
+  }
+  function earlierTurns({opening,cursor,omitted},jump) {
+    const original=journal
+    const entries=add(content,'div')
+    entries.id='desk-older-entries'
+    const button=add(content,'button')
+    button.id='desk-earlier'
+    button.type='button'
+    button.setAttribute('aria-controls',entries.id)
+    const note=add(content,'p')
+    note.setAttribute('role','status')
+    const label=()=>{
+      if (jump) jump.hidden=!omitted
+      button.hidden=!omitted
+      button.textContent='이전 질문·분석 더 보기 · 남은 '+omitted+'건'
+    }
+    label()
+    if (jump) jump.onclick=()=>{button.focus();button.scrollIntoView({block:'center'})}
+    const current=()=>button.isConnected && tab==='meeting' && dialog.open && !document.hidden &&
+      journal?.owner===original.owner && journal.version===original.version &&
+      !op && !access && !pendingSeven() && sessionActive()
+    button.onclick=async event=>{
+      if (!event.isTrusted || !omitted || button.disabled || !current()) return
+      const controller=new AbortController()
+      const timeout=setTimeout(()=>controller.abort(),10000)
+      button.disabled=true
+      note.textContent='저장된 회의록을 확인하고 있습니다.'
+      try {
+        const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:controller.signal,
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'meeting_entries',
+            owner:original.owner,expected:original.version,opening_seq:opening.seq,before_seq:cursor.seq})})
+        if (!current()) return
+        if (response.status===403) return close()
+        if (response.status===409) {
+          note.textContent='기록이 변경됐습니다. 분석가 데스크를 다시 열어 최신 기록을 확인하세요.'
+          return
+        }
+        if (!response.ok) throw Error()
+        const result=await response.json()
+        if (!current()) return
+        if (!validEarlier(result,original,opening,cursor,omitted)) throw Error()
+        const page=result.meeting_entries
+        const batch=document.createDocumentFragment()
+        for (const entry of page.items) meetingTurn(batch,entry)
+        const first=batch.firstElementChild
+        entries.append(batch)
+        cursor=page.items.at(-1)
+        omitted=page.remaining
+        label()
+        note.textContent=omitted?'이전 기록 '+page.items.length+'건을 불러왔습니다.':'이 회의의 질문과 분석을 모두 불러왔습니다.'
+        first.querySelector('summary').focus()
+      } catch {
+        if (current()) note.textContent='이전 기록을 확인하지 못했습니다. 연결을 확인하고 다시 시도하세요.'
+      } finally {
+        clearTimeout(timeout)
+        button.disabled=false
+        if (button.isConnected && note.textContent==='저장된 회의록을 확인하고 있습니다.') note.textContent=''
+      }
+    }
+  }
   function drawContent() {
     content.replaceChildren()
     if (tab==='team') return teamView()
@@ -4573,7 +4705,11 @@ export function createDesk({time,decision,refresh}) {
       }
       return
     }
-    const latest=recent().find(e=>e.data.meeting_id)
+    const extra=restoredCall(journal), latest=latestMeeting(extra)
+    if (journal?.meeting_history && !extra) {
+      add(content,'p','이 회의의 원본 기록을 확인할 수 없습니다. 보관함을 다시 열어 주세요.','desk-limit')
+      return
+    }
     if (!latest) {
       add(content,'p',missingJournal()?'참석 상태 확인 대기 · 보관함에서 회의록을 다시 확인하세요.':
         '회의를 소집하면 독립 분석 6건을 발표하고 서로의 근거를 검토합니다. COMMANDER가 위험 조건을 확인한 뒤 결론을 기록합니다.')
@@ -4596,13 +4732,21 @@ export function createDesk({time,decision,refresh}) {
       }
     }
     const rounds=recent().filter(e=>e.data.meeting_id===latest.data.meeting_id)
-    for (const [index,event] of rounds.entries()) {
-      const item=add(content,'details')
-      add(item,'summary',actions[event.kind]+' · '+stamp(event.created_ms))
-      item.open=index===0
-      if (event.data.answer) add(item,'p',event.data.question+' — '+event.data.answer)
-      transcript(item,event.data)
+    let jump
+    if (extra) {
+      if (extra.omitted && rounds.length) {
+        jump=add(content,'button','이전 기록 더 보기로 이동')
+        jump.type='button'
+        jump.setAttribute('aria-controls','desk-earlier')
+      }
+      if (extra.final) meetingTurn(content,extra.final,true)
+      const opening=meetingTurn(content,extra.opening,!extra.final)
+      opening.id='desk-opening'
+      opening.querySelector('summary').textContent='최초 발표와 반박 · '+stamp(extra.opening.created_ms)
     }
+    const tail=extra?rounds.filter(e=>e.kind!=='SUBMIT'):rounds
+    for (const [index,event] of tail.entries()) meetingTurn(content,event,index===0 && (!finished || !extra))
+    if (extra?.omitted) earlierTurns(extra,jump)
   }
   function showFailures(meta,saved) {
     const failed=saved.opinions.filter(o=>o.status==='ERROR')
@@ -4706,7 +4850,7 @@ export function createDesk({time,decision,refresh}) {
         missingJournal()?'참석 상태 확인 대기':
         active() && locked?'7명 회의 기록 보존 · 추가 분석 보류':
         active()?'7명 회의 참석 중 · 추가 분석은 전체 근거를 다시 대조합니다.':
-        latest?.kind==='SUBMIT'?'회의 종료 · 최종 의견 저장됨':'규칙 검토 참여 · 소집 대기')
+        latestMeeting()?.kind==='SUBMIT'?'회의 종료 · 최종 의견 저장됨':'규칙 검토 참여 · 소집 대기')
     }
     if (history) add(meta,'span','과거 검증용 · 현재 시장과 별개입니다.')
     const prompt=!data.sandbox?'개인 명령은 보관함이 설정된 비공개 서버에서 사용할 수 있습니다.':
@@ -4778,7 +4922,7 @@ export function createDesk({time,decision,refresh}) {
     if (tab==='meeting') {
       const heading=$('desk-meeting-status')
       if (heading) {
-        const finished=recent().find(e=>e.data.meeting_id)?.kind==='SUBMIT'
+        const finished=latestMeeting()?.kind==='SUBMIT'
         const label=pendingSeven()?'새 기록 확인 중 · 이전 회의록':finished?'최종 의견 제출 완료':
           !active()?'기준 봉 변경 · 이전 회의':locked?'저장된 회의록 · 추가 분석 보류':'7명 참석 중 · 추가 분석 가능'
         if (heading.textContent!==label) heading.textContent=label
@@ -5352,7 +5496,9 @@ export function createDesk({time,decision,refresh}) {
         if (newRound || action==='consult' || action==='finish') $('team-question').value=''
         if (action==='submit') select.value='COMMANDER'
         if (['convene','submit'].includes(action)) tab='meeting'
-        if (action==='run' && tab!=='meeting') tab=agent==='ALL'?'compare':'detail'
+        // A standalone reply after SUBMIT has no place in the sealed minutes.
+        if (['ask','run'].includes(action) && (tab!=='meeting' || !result.events.at(-1)?.data.meeting_id))
+          tab=agent==='ALL'?'compare':'detail'
         if (brief) {
           question.value=''
           replySeq=0

@@ -1182,6 +1182,35 @@ def _failure(row, task, review):
         yield "새 회의에서 다시 분석하세요."
 
 
+_CASE_COMPARISON = re.compile(
+    r"(?:(?:이번|해당)회차(?:의)?)?(?:btcusdt|btc|비트코인)?"
+    r"(?P<cases>(?:과거)?유사(?:구간|사례)|같은이동평균배열|(?:상단)?돌파(?:와|·|과|및)(?:하단이탈후)?복귀)"
+    r"(?:의|에서)?(?:6봉(?:의)?(?:수익률|변화율)?(?:을|를)?)?"
+    r"(?:기본비용(?:과|대비|·))?(?:왕복)?비용(?:2배|두배)?(?:을|를|으로|로|적용후)?"
+    r"(?:비교|알려|보여)(?:해)?(?:줘|주세요)?[.?!？]*"
+)
+
+
+def _case_comparison(data, row, text):
+    name = row["agent"]
+    if name not in ("QUANT", "STRATEGY") or "비용" not in text:
+        return None
+    # The saved hypotheses only support BTC, one skipped bar and six held
+    # bars. Never substitute them for a custom fee, period, venue or asset.
+    prompt = re.sub(rf"^{name.lower()}(?:에게|한테)?", "", text)
+    match = _CASE_COMPARISON.fullmatch(prompt)
+    if match:
+        target = "STRATEGY" if "돌파" in match["cases"] else "QUANT"
+        if name != target:
+            return f"이 사례의 비용 비교는 연구팀 {target}에게 질문하세요."
+        from agents.analysis_case_costs import answer as compare
+        return compare(data, row)
+    if re.search(r"유사(?:구간|사례)|같은이동평균배열|돌파.*복귀", text):
+        return ("요청한 범위의 비용 비교를 보류합니다. 선택한 BTC 회차의 6봉 사례에 한해 "
+                "기본 비용과 두 배 비용을 비교할 수 있습니다.")
+    return None
+
+
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
     extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "ecb_policy", "onchain"}
@@ -1219,6 +1248,15 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                      "공개 시장 체결로 개인 주문 상태를 판단하지 않습니다.")
         return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                     answer=_bounded(parts, row["opinion_id"]))
+    if task in ("ASK", "VERIFY"):
+        comparison = _case_comparison(data, row, text)
+        if comparison:
+            parts.extend(_question_scope(agent, text))
+            if task == "VERIFY":
+                parts.append("검산 대상은 선택한 회차의 원본 의견입니다.")
+            parts.append(comparison)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
     if (task in ("ASK", "VERIFY") and name == "HUNTER" and row["status"] != "ERROR"
             and not correlation_question(text)):
         message = analysis_hunter_returns.compare(data, row, text, _CANDLE.findall(text))

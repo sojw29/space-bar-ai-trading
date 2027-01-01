@@ -34,10 +34,12 @@ ACTIONS = ("run", "ask", "convene", "submit")
 RESEARCH = ("research", "review", "revise")
 RECORDED = ("consult", "pause", "resume", "finish")
 KINDS = tuple(action.upper() for action in ACTIONS)
+HISTORY_LIMIT = 30
+MEETING_PAGE = 10
 BASE_FIELDS = {"action", "owner", "expected", "request_id"}
 FIELDS = BASE_FIELDS | {"agent", "close_ms", "source"}
 EXPORTS = ("archive", "trade_review", "order_review", "audit_history", "audit_check", "submission_evidence",
-           "recall", "recall_library", "outcomes", "library")
+           "recall", "recall_library", "outcomes", "library", "meeting_entries")
 
 
 def _validate(body):
@@ -57,6 +59,11 @@ def _validate(body):
         fields = {"action", "owner", "expected"}
         if action == "audit_history" and body.get("calls") is True:
             fields.add("calls")
+        if action == "meeting_entries":
+            fields.update(("opening_seq", "before_seq"))
+            if (type(body.get("opening_seq")) is not int or type(body.get("before_seq")) is not int
+                    or not 0 < body["opening_seq"] < body["before_seq"] < 2**53):
+                raise ValueError("DESK_REQUEST_INVALID")
         if action == "submission_evidence":
             fields.add("submission_seq")
             if type(body.get("submission_seq")) is not int or not 0 < body["submission_seq"] < 2**53:
@@ -180,6 +187,62 @@ def meeting_coverage(events, now):
     if current and current["source"] == "BYBIT" and now >= current["close_ms"] + INTERVAL_MS:
         current["state"] = "EXPIRED"
     return calls[::-1]
+
+
+def _desk_entry(event):
+    data = {k: v for k, v in event["data"].items() if k not in ("audit_bars", "audit_quote_id")}
+    return dict(event, data=data)
+
+
+def _meeting(events, start, now):
+    """Bind a call to its own opening, even across repeated sessions on the same candle."""
+    if not 0 <= start < len(events) or events[start]["kind"] != "CONVENE":
+        return None
+    group = []
+    for i in range(start, len(events)):
+        event = events[i]
+        if i > start and event["kind"] == "CONVENE":
+            break
+        if event["kind"] in KINDS:
+            group.append(event)
+        if event["kind"] == "SUBMIT":
+            break
+    # Reuse the audit's checks of the opening request, venue, candle and
+    # meeting IDs. Standalone requests for a different candle have no link.
+    if not meeting_coverage(group, now):
+        return None
+    opening = group[0]
+    final = group[-1] if group[-1]["kind"] == "SUBMIT" else None
+    entries = [e for e in group if e["kind"] in ("ASK", "RUN")
+               and e["data"].get("meeting_id") == opening["request_id"]]
+    return opening, final, entries
+
+
+def _meeting_entries(events, now, opening_seq, before_seq):
+    if before_seq > len(events) + 1:
+        raise ValueError("DESK_REQUEST_INVALID")
+    group = _meeting(events, opening_seq - 1, now)
+    if group is None:
+        raise ValueError("DESK_MEETING_REQUIRED")
+    earlier = [e for e in reversed(group[2]) if e["seq"] < before_seq]
+    items = [_desk_entry(e) for e in earlier[:MEETING_PAGE]]
+    return dict(opening_seq=opening_seq, before_seq=before_seq, remaining=len(earlier)-len(items), items=items)
+
+
+def _meeting_history(desk, now):
+    """Keep the last call readable without expanding the recent-events window."""
+    if len(desk) <= HISTORY_LIMIT:
+        return None
+    start = next((i for i in range(len(desk)-1, -1, -1) if desk[i]["kind"] == "CONVENE"), None)
+    if start is None or start >= len(desk) - HISTORY_LIMIT:
+        return None
+    group = _meeting(desk, start, now)
+    if not group:
+        return None
+    opening, final, entries = group
+    first_visible = desk[-HISTORY_LIMIT]["seq"]
+    return dict(opening=_desk_entry(opening), final=_desk_entry(final) if final else None,
+                omitted=sum(e["seq"] < first_visible for e in entries))
 
 
 def _retry(body, events):
@@ -354,6 +417,8 @@ class DeskStore:
                 render = {"archive": committees.archive, "library": committees.library, "trade_review": trades.review,
                           "outcomes": trades.outcomes,
                           "order_review": trades.order_review, "audit_history": audit.audit_history,
+                          "meeting_entries": lambda rows, stamp: _meeting_entries(
+                              rows, stamp, body["opening_seq"], body["before_seq"]),
                           "submission_evidence": lambda rows, stamp: audit.submission_evidence(
                               rows, stamp, body["submission_seq"]),
                           "recall": lambda rows, stamp: committees.recall(rows, stamp, body["round_seq"]),
@@ -469,9 +534,11 @@ class DeskStore:
             if committed["kind"] == "RISK_TRIP":
                 raise risk.ReleaseDenied([committed["data"]["trip"]], recorded=True)
         desk = [e for e in events if e["kind"] in KINDS]
-        visible = [dict(e, data={k: v for k, v in e["data"].items() if k not in ("audit_bars", "audit_quote_id")})
-                   for e in desk[-30:]]
+        visible = [_desk_entry(e) for e in desk[-HISTORY_LIMIT:]]
         now = int(self.accounts.clock()*1000)
+        history = _meeting_history(desk, now)
+        if history:
+            diagnostics["meeting_history"] = history
         # A failed audit replay must not hide a committed pause, protective
         # exit or emergency stop. Never display unverified results.
         try:

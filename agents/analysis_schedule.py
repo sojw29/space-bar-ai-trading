@@ -301,6 +301,37 @@ class Scheduler:
             self._authority(db, job)
         return self.research.report()
 
+    def _primary(self, job, events, catchup):
+        """Share the chart and in-flight observer's eight refreshes per close."""
+        report = self.research.report()
+        if self._awaited_close == job.close:
+            return report
+        oldest = None
+        for _ in range(8):
+            pending = report.get("pending", ())
+            if report.get("status") == "CURRENT":
+                # A chart can arrive before the journal check. Only a due
+                # window outside that chart needs a matched observer to
+                # recover older evidence. Never wait for a new observation.
+                if (not catchup or "bybit" not in pending or "bybit" in report.get("market_waits", {})
+                        or report.get("observations", {}).get("bybit", {}).get("status") not in ("PENDING", "DELAYED")):
+                    break
+                now = self._now()
+                close, _, bars = audit.validated_market(report, now)
+                if close != job.close:
+                    break
+                if oldest is None:
+                    items = audit.audit_history(events, now)["audit"]["items"]
+                    oldest = min((r["close_ms"] for r in items if r["status"] == "READY"), default=close)
+                if (oldest >= bars[0]["timestamp_ms"]
+                        or self._now()+1000 >= min(job.close+INTERVAL_MS, job.start+LEASE_MS)):
+                    break
+            elif not {"bybit", "market"}.intersection(pending):
+                break
+            self._awaited_close = job.close
+            report = self._refresh(job)
+        return report
+
     def _run(self, job):
         with self._reader() as db:
             window, _ = self._authority(db, job)
@@ -313,17 +344,9 @@ class Scheduler:
             self._save(job, ["audit"], "평가 시점에 도달한 미평가 기록이 없습니다.", expected=expected)
             return
         # Never keep a SQLite writer open across a fetch or a specialist process.
-        report = self.research.report()
-        # A cold report starts the observer check and only then the chart.
-        # Once per server and close, poll primary readiness up to eight times.
+        report = self._primary(job, events, catchup)
         # Optional research reads start only after BTC arrives, possibly at
-        # the last poll. Give it a separate, equally bounded opportunity.
-        if self._awaited_close != job.close:
-            self._awaited_close = job.close
-            for _ in range(8):
-                if report.get("status") == "CURRENT" or not {"bybit", "market"}.intersection(report.get("pending", ())):
-                    break
-                report = self._refresh(job)
+        # the last poll. Give them a separate, equally bounded opportunity.
         # RSS also runs without peer or trade collection. It shares the same
         # eight refreshes per close and cannot cause a retry on its own.
         supplements = "peer_coverage" in report or "source_coverage" in report

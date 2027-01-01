@@ -52,7 +52,7 @@ jobs:
             test_paper_room_team_store test_paper_room_team_watch test_paper_room_desk_evidence \
             test_paper_room_desk_store test_paper_room_desk_http \
             test_paper_room_team test_paper_room_team_roles test_paper_room_team_context \
-            test_paper_room_team_controls test_paper_room_team_signals test_paper_room_team_review \
+            test_paper_room_team_controls test_paper_room_team_signals test_paper_room_case_costs test_paper_room_team_review \
             test_paper_room_team_session test_paper_room_team_intervention test_paper_room_team_scene \
             test_paper_room_risk_policy test_paper_room_risk_controls \
             test_paper_room_schedule_timing test_paper_room_schedule_reports \
@@ -96,6 +96,8 @@ jobs:
         run: python tests/analysis_office_browser.py
       - name: Seven analyst desks and private committee on desktop and mobile
         run: python tests/analysis_desk_browser.py
+      - name: Long meeting recovery and cost comparisons from saved evidence
+        run: python tests/analysis_continuity_browser.py
       - name: Authenticated research replay, WebGL recovery and text-only mobile
         run: python tests/analysis_research_browser.py
       - name: Session-bound research with the client closed and KST scheduling

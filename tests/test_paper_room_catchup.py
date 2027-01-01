@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from agents.analysis_app import Research
 from agents.analysis_schedule import RETRY_MS, EARLY_START_MS
-from agents.analysis_schedule_timing import LAG_MS
+from agents.analysis_schedule_timing import INTERVAL_MS, LAG_MS
 from agents.ohlcv_indicators_v225 import PROVIDERS
 if __package__:
     from .test_paper_room_schedule import BASE, ScheduleFixture
@@ -110,6 +110,117 @@ class CatchUpTests(ScheduleFixture):
             final = self.view()
             self.assertEqual(final["audit"], saved["audit"])
             self.assertEqual(final["version"], 5)
+
+    def test_audit_waits_for_an_inflight_observer_when_the_quote_is_outside_the_chart(self):
+        self.submit()
+        self.submit(7)
+        self.advance(208)
+        self.login_before_wake()
+        # The chart has refreshed, but the Bybit journal read is still
+        # checking the previous close. Its match can unlock the stored quote.
+        delayed = dict(self.source.data, pending=["bybit"], observations={"bybit": dict(status="DELAYED")})
+        with self.running():
+            self.start()
+            before = self.view()
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[delayed, self.source.data]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+                self.scheduler.tick()
+            after = self.view()
+            job = after["schedule"]["history"][0]
+            self.assertEqual((job["state"], job["attempts"]), ("DONE", 1), job["message"])
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual((job["topics"], job["audit_seq"]), (["audit"], 5))
+            self.assertEqual(after["audit"]["items"][1]["quote_submission_seq"], 4)
+            self.assertEqual(after["paper"], before["paper"])
+            self.assertEqual(after["risk"], before["risk"])
+            self.assertEqual(after["version"], 5)
+
+    def test_old_research_and_review_share_chart_grace_without_retrying_a_stalled_observer(self):
+        self.advance(0)
+        for action in ("research", "review", "finish"):
+            self.post(action)
+        self.submit(7)
+        self.advance(208)
+        self.login_before_wake()
+        original = self.events()
+        cold = dict(status="HISTORY", pending=["market"])
+        loading = dict(self.source.data, pending=["bybit"], observations={"bybit": dict(status="PENDING")})
+        with self.running():
+            self.start()
+            wait = self.scheduler._stop.wait
+            with patch.object(self.source, "report", side_effect=[cold]*4 + [loading]*5) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=lambda t: False if t == 1 else wait(t)):
+                self.scheduler.tick()
+                self.now += RETRY_MS
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 1+8)
+            job = self.view()["schedule"]["history"][0]
+            self.assertEqual((job["state"], job["attempts"]), ("SKIPPED", 1))
+            self.assertEqual(self.events(), original)
+            self.advance(209)
+            self.scheduler.tick()
+            saved = self.events()
+            self.assertEqual(saved[:-1], original)
+            self.assertEqual(saved[-1]["kind"], "AUDIT")
+            self.assertEqual([(r["seq"], r["quote_submission_seq"]) for r in saved[-1]["data"]["records"]],
+                             [(1, 5), (2, 5)])
+
+    def test_direct_grading_does_not_wait_for_the_observer(self):
+        self.submit()
+        self.advance(7)
+        self.source.data.update(pending=["bybit"], observations={"bybit": dict(status="PENDING")})
+        with self.running():
+            self.start()
+            with patch.object(self.scheduler, "_refresh", side_effect=AssertionError):
+                self.scheduler.tick()
+            self.assertEqual(self.view()["audit"]["scored"], 1)
+
+    def test_rate_limit_idle_journal_and_expiring_close_never_extend_the_wait(self):
+        self.submit()
+        self.advance(208)
+        self.login_before_wake()
+        with self.running():
+            self.start()
+            for step in (208, 209, 210):
+                self.advance(step)
+                self.source.data.update(pending=["bybit"], observations={"bybit": dict(status="DELAYED")})
+                if step == 208:
+                    self.source.data["market_waits"] = {"bybit": dict(reason="RATE_LIMIT", remaining_seconds=20)}
+                elif step == 209:
+                    self.source.data["pending"] = ["okx"]
+                else:
+                    self.now = self.close + INTERVAL_MS - 500
+                with patch.object(self.scheduler, "_refresh", side_effect=AssertionError):
+                    self.scheduler.tick()
+                job = self.view()["schedule"]["history"][0]
+                self.assertEqual((job["close_ms"], job["state"]), (self.close, "SKIPPED"))
+            self.assertEqual(self.view()["version"], 2)
+
+    def test_pausing_the_schedule_while_waiting_cancels_before_another_read(self):
+        self.submit()
+        self.submit(7)
+        self.advance(208)
+        self.login_before_wake()
+        loading = dict(self.source.data, pending=["bybit"], observations={"bybit": dict(status="PENDING")})
+        with self.running():
+            self.start()
+            wait = self.scheduler._stop.wait
+
+            def pause(seconds):
+                if seconds != 1:
+                    return wait(seconds)
+                self.save(1, False, ONLY)
+                return False
+
+            with patch.object(self.source, "report", side_effect=[loading, self.source.data]) as fetch, \
+                    patch.object(self.scheduler._stop, "wait", side_effect=pause):
+                self.scheduler.tick()
+            self.assertEqual(fetch.call_count, 1)
+            view = self.view()
+            self.assertEqual(view["schedule"]["history"][0]["state"], "CANCELLED")
+            self.assertEqual(view["version"], 4)
 
     def test_legacy_skips_without_a_meeting_explicit_grant_closes_the_gap(self):
         self.submit()

@@ -17,8 +17,10 @@ from agents.analysis_team import calculate, first_round
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 if __package__:
     from .test_paper_room import candles
+    from .test_paper_room_team_controls import report as live_report
 else:
     from test_paper_room import candles
+    from test_paper_room_team_controls import report as live_report
 
 
 class DeskTests(unittest.TestCase):
@@ -422,12 +424,105 @@ class DeskTests(unittest.TestCase):
                                   kind="OPINION", data={"other": "private opinion"})
         opened = self.execute("convene", 1)
         for i in range(2, 32):
-            self.execute("ask", i, agent="ECHO", question="어떤 조건이야?")
+            reply = self.execute("ask", i, agent="ECHO", question="어떤 조건이야?")
+            if i < 31:
+                self.assertNotIn("meeting_history", reply)
+        self.store = DeskStore(self.accounts)
         latest = self.view()
         self.assertEqual(latest["active"], opened["active"])
         self.assertEqual((latest["version"], latest["total"]), (32, 31))
         self.assertEqual([e["seq"] for e in latest["events"]], list(range(3, 33)))
-        self.assertNotIn("private opinion", json.dumps(opened))
+        opening, = opened["events"]
+        self.assertEqual(latest["meeting_history"], dict(opening=opening, final=None, omitted=0))
+        self.assertNotIn("private opinion", json.dumps(latest))
         closed = self.execute("submit", 32)
         self.assertIsNone(closed["active"])
         self.assertEqual(closed["events"][-1]["data"]["meeting_id"], opened["active"]["meeting_id"])
+        self.assertEqual(closed["meeting_history"], dict(opening=opening, final=closed["events"][-1], omitted=1))
+        self.assertEqual(self.view(), closed)
+        self.assertNotIn("meeting_history", self.execute("convene", 33))
+
+    def test_restore_closed_call_and_page_only_its_own_missing_entries(self):
+        live = live_report(self.market["bars"])
+
+        def send(action, i, **extra):
+            return self.store.handle(self.cookie, self.command(action, i, source="BYBIT", **extra), lambda: live)
+
+        opening, = send("convene", 0)["events"]
+        for i in range(1, 13):
+            send("ask", i, agent="ATLAS", question=f"근거 {i}")
+        send("run", 13, agent="ORBIT")
+        submitted = send("submit", 14)["events"]
+        final = submitted[-1]
+        private = self.store.journal.read(self.cookie, self.owner)[-1]["data"]
+        self.assertIn("audit_bars", private)
+        self.assertIn("audit_quote_id", private)
+        for i in range(15, 45):
+            send("ask", i, agent="ATLAS", question="별개 질문")
+        self.store = DeskStore(self.accounts)
+        restored = self.view()
+        self.assertEqual(restored["meeting_history"], dict(opening=opening, final=final, omitted=13))
+        self.assertTrue(all(not e["data"]["meeting_id"] for e in restored["events"]))
+        self.assertIsNone(restored["active"])
+        for key in ("audit_bars", "audit_quote_id", self.owner, "별개 질문"):
+            self.assertNotIn(key, json.dumps(restored["meeting_history"], ensure_ascii=False))
+
+        # A later call with the very same close must not be mixed into the old one.
+        send("convene", 45)
+        send("ask", 46, agent="ECHO", question="다른 회의")
+        self.now += INTERVAL_MS / 1000
+        before = self.view()
+        self.assertNotIn("meeting_history", before)
+
+        def fetch(n):
+            body = dict(action="meeting_entries", owner=self.owner, expected=47, opening_seq=1, before_seq=n)
+            doc = self.store.handle(self.cookie, body, Mock(side_effect=AssertionError))
+            self.assertEqual(doc, dict(owner=self.owner, version=47, paper_only=True, orders_enabled=False,
+                                       meeting_entries=doc["meeting_entries"]))
+            return doc["meeting_entries"]
+
+        first = fetch(15)
+        self.assertEqual(first, dict(opening_seq=1, before_seq=15, remaining=3, items=submitted[13:3:-1]))
+        self.assertEqual(fetch(48), dict(first, before_seq=48))
+        second = fetch(first["items"][-1]["seq"])
+        self.assertEqual(second, dict(opening_seq=1, before_seq=5, remaining=0, items=submitted[3:0:-1]))
+        self.assertEqual(fetch(2)["items"], [])
+        self.assertEqual(self.view(), before)
+
+    def test_meeting_entries_stop_at_replacement_and_reject_conflicting_links(self):
+        self.execute("convene", 0)
+        old = self.execute("ask", 1, agent="ECHO", question="근거")["events"][-1]
+        self.market = market_view(candles(201))
+        self.close = self.market["close_ms"]
+        self.now += INTERVAL_MS / 1000
+        self.execute("ask", 2, agent="ECHO", question="다음 봉")
+        self.execute("convene", 3)
+        self.execute("run", 4, agent="ECHO")
+        body = dict(action="meeting_entries", owner=self.owner, expected=5, opening_seq=1, before_seq=6)
+        page = self.store.handle(self.cookie, body, None)["meeting_entries"]
+        self.assertEqual(page["items"], [old])
+        self.assertEqual(page["remaining"], 0)
+        events = self.store.journal.read(self.cookie, self.owner)
+        for change in (dict(close_ms=self.close), dict(meeting_id="f"*32), dict(source="BYBIT")):
+            events[1]["data"] = dict(old["data"], **change)
+            with self.subTest(change=change), patch.object(self.store.journal, "read", return_value=events):
+                with self.assertRaisesRegex(ValueError, "DESK_MEETING_REQUIRED"):
+                    self.store.handle(self.cookie, body, None)
+
+    def test_meeting_entries_require_current_account_session_version_and_integer_bounds(self):
+        self.execute("convene", 0)
+        self.execute("ask", 1, agent="PULSE", question="이유")
+        body = dict(action="meeting_entries", owner=self.owner, expected=2, opening_seq=1, before_seq=3)
+        for delta in (dict(opening_seq=True), dict(opening_seq=1.0), dict(before_seq=3.0),
+                      dict(before_seq=True), dict(opening_seq=0), dict(before_seq=1), dict(before_seq=4),
+                      dict(opening_seq=2), dict(extra=1)):
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                self.store.handle(self.cookie, dict(body, **delta), None)
+        with self.assertRaisesRegex(OverflowError, "TEAM_VERSION_CONFLICT"):
+            self.store.handle(self.cookie, dict(body, expected=1), None)
+        _, other = self.accounts.handle({"action": "create"}, "", None)
+        with self.assertRaises(PermissionError):
+            self.store.handle(other, body, None)
+        self.now += SESSION_TTL + 1
+        with self.assertRaises(PermissionError):
+            self.store.handle(self.cookie, body, None)
