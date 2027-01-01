@@ -5,6 +5,7 @@ continuity and six full subsequent candles to reproduce each measurement.
 """
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import re
 
 from agents.analysis_audit_score import parse, score_parsed
 from agents.analysis_audit_stats import statistics
@@ -213,16 +214,37 @@ def _paper_sources(events, records):
     return paper_windows(events[:end], events[end-1]["created_ms"])
 
 
+def valid_prefix(value):
+    return (type(value) is dict and value.keys() == {"count", "token"}
+            and type(value["count"]) is int and 0 < value["count"] < _BATCH
+            and type(value["token"]) is str and re.fullmatch("[0-9a-f]{64}", value["token"]) is not None)
+
+
+def _prefix_offer(head, data):
+    # Bind the confirmation to these exact prices, sources and outcomes. A
+    # refresh within the same closed candle can change only the report time.
+    token = identity(dict(head=head, close_ms=data["close_ms"], records=data["records"]))
+    return dict(count=len(data["records"]), token=token)
+
+
+def _check_prefix(event, by_seq):
+    data = event["data"]
+    _check(valid_prefix(data["prefix"])
+           and data["prefix"] == _prefix_offer(by_seq[event["seq"]-1]["digest"], data))
+
+
 def _receipt(event, by_seq, prices, results, roots, paper=None):
     data, stamp = event["data"], event["created_ms"]
     _check(type(stamp) is int and type(event["seq"]) is int
-           and data.keys() == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
+           and data.keys() - {"prefix"} == {"version", "source", "symbol", "close_ms", "asof_ms", "records"}
            and type(data["version"]) is int and data["version"] == 1
            and data["source"] == "BYBIT" and data["symbol"] == "BTCUSDT"
            and type(data["close_ms"]) is int and type(data["asof_ms"]) is int
            and data["close_ms"] % I == 0
            and data["close_ms"] <= data["asof_ms"] <= stamp < data["close_ms"] + I
            and type(data["records"]) is list and 0 < len(data["records"]) <= _BATCH)
+    if "prefix" in data:
+        _check_prefix(event, by_seq)
     cutoff = _time(data["asof_ms"])
     checked = set()
     for entry in data["records"]:
@@ -596,8 +618,25 @@ def _batch(events, report, now, history, reconcile, audit_bridge, *, preview=Non
     return receipt, checks
 
 
+def _fitting_prefix(events, receipt, can_save):
+    """Only split a blocked batch. Never skip over a larger record to fit a later one."""
+    records = receipt["records"]
+    low, high = 1, len(records)-1
+    best = None
+    while low <= high:
+        count = (low+high)//2
+        candidate = dict(receipt, records=records[:count])
+        candidate["prefix"] = _prefix_offer(events[-1]["digest"], candidate)
+        if can_save(candidate):
+            best = candidate
+            low = count+1
+        else:
+            high = count-1
+    return best
+
+
 def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge=None, can_save=None,
-              preview=False, preview_page=0):
+              preview=False, preview_page=0, offer_prefix=False):
     """Read-only, same rules and limit as the next audit. Keep raw bars and receipts private."""
     projected = _Preview(preview_page) if preview else None
     receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge,
@@ -611,13 +650,25 @@ def readiness(events, report, now, history=None, *, reconcile=None, audit_bridge
                     raise ValueError("DESK_REQUEST_INVALID")
                 result["page"] = dict(number=preview_page, items=projected.items)
             result["preview"] = projected.scores
+            if offer_prefix and not preview_page:
+                part = _fitting_prefix(events, receipt, can_save)
+                if part:
+                    result["prefix"] = part["prefix"]
     return result
 
 
-def plan(events, report, now, history=None, *, reconcile=None, audit_bridge=None):
+def plan(events, report, now, history=None, *, reconcile=None, audit_bridge=None, prefix=None, can_save=None):
     receipt, checks = _batch(events, report, now, history, reconcile, audit_bridge)
     states = [item["state"] for item in checks]
     missing, conflicts = states.count("GAP"), states.count("CONFLICT")
+    if prefix is not None:
+        part = None
+        if receipt["records"] and can_save is not None and not can_save(receipt):
+            part = _fitting_prefix(events, receipt, can_save)
+        if not part or part["prefix"] != prefix:
+            raise ValueError("AUDIT_STALE")
+        remaining = states.count("QUEUED") + len(receipt["records"]) - len(part["records"])
+        return AuditPlan(part, missing, conflicts, remaining)
     if not receipt["records"]:
         if conflicts:
             raise AuditConflict(missing, conflicts)
@@ -712,6 +763,10 @@ def verify_pending(events, data, stamp):
             _check(not {"reused_audit_seq", "witness_seq", "paper_sync_seq",
                          "quote_submission_seq"}.intersection(source))
             subset = dict(earlier, data=dict(earlier["data"], records=[source]))
+            if "prefix" in subset["data"]:
+                # The confirmation covers the original group, not this single citation.
+                _check_prefix(earlier, by_seq)
+                del subset["data"]["prefix"]
             _receipt(subset, by_seq, {}, {}, roots)
         pending = dict(seq=len(by_seq)+1, kind="AUDIT", created_ms=stamp, data=data)
         _receipt(pending, by_seq, prices, done, roots, _paper_sources(events, data["records"]))

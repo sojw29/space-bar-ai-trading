@@ -297,7 +297,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
             return document["audit"]
 
-        def inspect_prices(current, states, *, blocked=False, turn=None):
+        def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None):
             button = {None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "audit_check") as reply:
@@ -307,6 +307,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             request = dict(action="audit_check", owner=current["owner"], expected=current["version"], preview=True)
             if turn:
                 request["preview_page"] = turn
+            else:
+                request["offer_prefix"] = True
             assert response.request.post_data_json == request
             check = response.json()["audit_check"]
             rows = check["items"]
@@ -319,6 +321,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             expect(q("#history-check-status")).to_contain_text("미저장")
             expect(q("#risk-stop")).to_be_enabled()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            save_prefix = unsaved.locator("#preview-save")
+            if prefix_count is None:
+                assert "prefix" not in check
+                expect(save_prefix).to_have_count(0)
             if not blocked:
                 assert "preview" not in check and "save_blocked" not in check
                 expect(unsaved).to_have_count(0)
@@ -343,6 +349,17 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             cards = unsaved.locator("details[data-preview-seq]")
             assert cards.evaluate_all("xs=>xs.map(x=>+x.dataset.previewSeq)") == selected
             expect(run).to_be_disabled()
+            if prefix_count is not None:
+                offer = check["prefix"]
+                assert not turn and set(offer) == {"count", "token"} and offer["count"] == prefix_count
+                token = offer["token"]
+                assert len(token) == 64 and all(c in "0123456789abcdef" for c in token)
+                expect(save_prefix).to_have_text(f"앞 {prefix_count}건 평가 저장")
+                expect(save_prefix).to_be_visible()
+                expect(save_prefix).to_be_enabled()
+                assert save_prefix.bounding_box()["height"] >= 44
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                return offer
             return check["preview"]
 
         def open_preview(score, source, count):
@@ -1482,6 +1499,38 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert text.count("당시 평가 없음 · 마감 후 미저장") == 3
             assert not any(label in text for label in ("평가 #", "시세 공백", account["id"]))
             q("#recall-panel > summary").tap()
+
+            # Set the storage cap one byte below the full receipt. The owner
+            # must explicitly accept the first 23 eligible subjects.
+            batch = analysis_audit.prepare(frozen, app.report(), int(clock[0].timestamp()*1000))
+            assert [r["seq"] for r in batch["records"]] == [r["seq"] for r in scores]
+
+            def size(data):
+                return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+            exact = sum(size(e["data"]) for e in frozen) + size(batch)
+            before = len(audits)
+            with patch("agents.analysis_team_store.MAX_TOTAL_BYTES", exact-1):
+                offer = inspect_prices(current, states, blocked=True, prefix_count=23)
+                assert journal.read(session, account["id"]) == frozen and len(audits) == before
+                saved = command("audit", "#preview-save")
+                assert len(audits) == before+1 and audits[-1]["prefix"] == offer
+                assert saved["version"] == current["version"]+1
+                assert saved["audit_queue"] == dict(scored=23, missing=4, conflicts=0, remaining=5)
+                expect(q("#audit-queue")).to_contain_text("이번 평가 23건 저장 · 확정봉 누락 4건 보류 · 다음 평가 5건 대기")
+                expect(diagnosis).to_be_empty()
+                updated = journal.read(session, account["id"])
+                assert updated[:-1] == frozen and updated[-1]["kind"] == "AUDIT"
+                assert updated[-1]["data"] == dict(batch, records=batch["records"][:23], prefix=offer)
+                reopen()
+                restored = read_history(saved, history_button)
+                assert restored["scored"] == 23 and restored["pending"] == 9
+                scored = [r["seq"] for r in restored["items"] if r["status"] == "SCORED"]
+                assert sorted(scored) == [r["seq"] for r in scores[:23]]
+                expect(summary_counts.locator("[data-key=ready]")).to_have_text("마감 후 미평가 9건")
+                expect(q("#risk-stop")).to_be_enabled()
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "one-byte short, explicit 23-score prefix, five queued and four gaps restored OK", flush=True)
             revoke_during_paging("#history-next", lambda: accounts.handle(
                 dict(action="logout", account=account["id"]), session, None))
             expect(diagnosis).to_be_empty()

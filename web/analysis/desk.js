@@ -415,7 +415,9 @@ function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},t
   if (!validReport(result,journal,'audit_check')) return false
   const doc=result.audit_check
   const blocked=doc?.save_blocked==='TEAM_CAPACITY'
+  const offered=blocked && !turn && Object.hasOwn(doc,'prefix')
   if (!exact(doc,['close_ms','asof_ms','items',...(blocked?['save_blocked','preview']:[]),
+      ...(offered?['prefix']:[]),
       ...(blocked && turn?['page']:[])])) return false
   const {close_ms,asof_ms:asof,items}=doc
   if (close_ms!==close || !reportInstant(close) || close%300000 || !reportInstant(asof) || asof<since || asof<close || asof>=close+300000 ||
@@ -438,6 +440,9 @@ function validCheck(result,journal,{asof_ms:since,audit},{close_ms:close,bars},t
   if (due.length!==items.length || !items.every((item,i)=>accept(item,due[i]))) return false
   if (!blocked) return true
   if (!eligible.length) return false
+  if (offered && (!exact(doc.prefix,['count','token']) || !Number.isSafeInteger(doc.prefix.count) ||
+      doc.prefix.count<1 || doc.prefix.count>=eligible.length || typeof doc.prefix.token!=='string' ||
+      !/^[a-f0-9]{64}$/.test(doc.prefix.token))) return false
   if (turn) {
     // The queued subjects are still pending in the original journal. Only
     // accept the exact requested slice, including gaps and conflicts.
@@ -1481,7 +1486,7 @@ export function createDesk({time,decision,refresh}) {
       max:percent(max),inputMode:'decimal',required:true})
   }
   let data, health, journal, op, expiry, tab, message='', access='', rendered
-  const schedule=createSchedule({inspect:openScheduled,submit:enabled=>send('schedule',null,enabled),refresh:()=>send('view')})
+  const schedule=createSchedule({inspect:openScheduled,submit:enabled=>send('schedule',null,{enabled}),refresh:()=>send('view')})
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
   const study=()=>journal?.team
@@ -2027,12 +2032,24 @@ export function createDesk({time,decision,refresh}) {
       range(group,'평가 6봉',start,end)
     }
   }
-  function showPreview({preview,page:batch,items},queued,turning) {
+  function showPreview({preview,page:batch,items,prefix},queued,turning) {
     const panel=add(diagnosis,'details')
     const states=new Map((batch?.items||items).map(e=>[e.seq,e.state]))
     panel.id='history-preview'
     add(panel,'summary','미저장 평가 '+preview.length+'건')
     add(panel,'small','발표 중인 봉을 제외한 다음 6개 확정봉의 가격 변화입니다. 적중률·감사 파일·모의 손익에는 반영하지 않습니다.')
+    if (prefix) {
+      add(panel,'small','남은 공간에 아래 목록의 #'+preview[0].seq+'부터 #'+preview[prefix.count-1].seq+
+        '까지 '+prefix.count+'건을 순서대로 저장할 수 있습니다. 나머지는 미평가로 남습니다.')
+      const save=add(panel,'button','앞 '+prefix.count+'건 평가 저장')
+      save.id='preview-save'
+      save.type='button'
+      save.disabled=true
+      save.onclick=event=>{
+        if (event.isTrusted && panel.open && panel.isConnected && !save.disabled)
+          send('audit',null,{prefix})
+      }
+    }
     if (queued) {
       const current=batch?.number||0, last=Math.ceil(queued/checkLimit)
       const nav=add(panel,'div',null,'preview-nav')
@@ -2085,7 +2102,8 @@ export function createDesk({time,decision,refresh}) {
       (blocked?'시세 확인 ':'평가 가능 ')+possible+'건 · 미저장']
     if (blocked) lines.push('개인 기록 한도 초과 · 아래에서 미저장 평가를 펼쳐 확인하세요.')
     if (quoted) lines.push('후속 7인 제출 시세 '+quoted+'건')
-    const result={close:doc.close_ms,bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
+    const result={close:doc.close_ms,prefix:doc.prefix,bySeq:new Map(doc.items.map(e=>[e.seq,e.state]))}
+    if (doc.prefix) lines.push('앞 '+doc.prefix.count+'건은 미저장 평가에서 묶어서 저장할 수 있습니다.')
     const {gaps,urgent}=checkWindows(result)
     if (urgent.size) lines.push((blocked?'직접 시세 만료 임박 ':'직접 평가 우선 ')+urgent.size+'구간 · 200봉 한도 임박')
     if (gap) lines.push('확정봉 누락 '+gap+'건 · 시세 공백 '+gaps.size+'구간')
@@ -2729,6 +2747,8 @@ export function createDesk({time,decision,refresh}) {
       checkNotice('기준 시세가 바뀌었습니다. 최신 시세로 다시 확인하세요.')
     checkButton.hidden=!fullAudit?.audit.pending
     checkButton.disabled=disabled || checkButton.hidden || !paperCurrent() || !auditDue(fullAudit.audit)
+    const save=$('preview-save')
+    if (save) save.disabled=checkButton.disabled || !auditAllowed(checkedPrices?.prefix)
     for (const [control] of historyFilters) control.disabled=disabled || !fullAudit
     recallBallots.disabled=recallRole.disabled=recallRound.disabled=recallRead.disabled=recallSave.disabled=recallFilter.disabled=recallPurpose.disabled=disabled || !recallPanel.open
     recallReference.disabled=recallRead.disabled || !recallData
@@ -2760,15 +2780,17 @@ export function createDesk({time,decision,refresh}) {
     if (visible.some(r=>r.end_ms<=data.market.close_ms)) return true
     return audit.pending>visible.length?null:false
   }
-  function auditAllowed() {
+  function auditAllowed(prefix) {
     return tab==='team' && !op && !access && !document.hidden && journal?.audit &&
-      paperCurrent() && !noAuditSpace() && auditDue(journal.audit)!==false
+      paperCurrent() && auditDue(journal.audit)!==false && (prefix?
+        noAuditSpace() && checkedPrices?.prefix===prefix && !archiveTask && archiveAllowed():!noAuditSpace())
   }
   function updateAuditAction(audit) {
     $('audit-run').disabled=!auditAllowed()
     const due=auditDue(audit)
     $('audit-guide').textContent=!audit.total?'7인 최종 의견을 제출하거나 15인 연구를 시작하세요.':
       !audit.pending?'새로 평가할 회의가 없습니다.':!paperCurrent()?'최신 Bybit 시세가 필요합니다.':
+      noAuditSpace() && checkedPrices?.prefix?'전체 묶음은 저장 공간이 부족합니다. 미저장 평가에서 앞 '+checkedPrices.prefix.count+'건을 저장할 수 있습니다.':
       noAuditSpace()?spaceGuide:
       due===null?'최근 30건보다 앞선 미평가 기록이 있습니다. 전체 감사 조회에서 마감 여부를 확인하세요.':
       due?'전체 감사 조회에서 미평가 사유와 저장 한도를 확인할 수 있습니다. 성과 평가 시 검증된 기록을 최대 24건까지 저장합니다.':'아직 평가 구간이 마감되지 않았습니다.'
@@ -4393,7 +4415,7 @@ export function createDesk({time,decision,refresh}) {
     }
   }
   syncCheck.onclick=()=>checkChanges()
-  async function send(action,agent,enabled) {
+  async function send(action,agent,{enabled,prefix}={}) {
     // A manual stop can supersede a calculation. Both requests keep their
     // expected version. Only the current controller may render a response.
     const stopping=action==='risk_stop'
@@ -4408,10 +4430,11 @@ export function createDesk({time,decision,refresh}) {
     const payload=scheduling?schedule.request(enabled,journal?.owner):{action}
     if (!payload) return
     if (writing && !scheduling) {
-      const allowed=auditing?auditPanel.open && auditAllowed():brief?briefEnabled(briefRound()):personal?paper.open && paperAllowed(action):
+      const allowed=auditing?auditPanel.open && auditAllowed(prefix):brief?briefEnabled(briefRound()):personal?paper.open && paperAllowed(action):
         policy?riskAllowed(action):team?teamAllowed(action):canWrite(displayState()[0])
       if (!allowed) return
       Object.assign(payload,{owner:journal.owner,expected:journal.version,request_id:id()})
+      if (auditing && prefix) payload.prefix=prefix
       if (action==='research' && chosenPurpose) payload.purpose=chosenPurpose
       if (action==='risk_set') payload.limits=requestedLimits()
       if (action==='paper_buy') Object.assign(payload,{submission:journal.paper.proposal.seq,mode:$('paper-mode').value})
@@ -4502,6 +4525,8 @@ export function createDesk({time,decision,refresh}) {
           (writing && (payload.owner!==result.owner ||
             (scheduling?result.version<journal.version:result.version<=payload.expected)))) throw Error('503')
       const auditFailed=validateProjection(result,personal,auditing,payload.expected)
+      if (prefix && !auditFailed && (result.audit.scored-priorAudit.scored!==prefix.count ||
+          (result.audit_queue!==undefined && result.audit_queue?.scored!==prefix.count))) throw Error('503')
       if (brief) {
         const record=result.dialogue?.items.at(-1)
         if (!record || record.seq!==payload.expected+1 ||
@@ -4696,6 +4721,7 @@ export function createDesk({time,decision,refresh}) {
     if (checking) {
       request.preview=true
       if (requested) request.preview_page=requested
+      else request.offer_prefix=true
     }
     const filter=recall && (download || compareRoles)?recallFilter.value:'all'
     const purpose=recall && (download || compareRoles)?recallPurpose.value:'all'

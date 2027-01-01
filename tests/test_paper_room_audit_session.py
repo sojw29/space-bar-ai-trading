@@ -193,6 +193,156 @@ class AuditSessionTests(unittest.TestCase):
         self.assertEqual(saved["scored"], 25)
         self.assertEqual(queued, {k: saved["items"][0][k] for k in ("seq", "open", "close", "change_pct", "rows")})
 
+    def prefix_request(self):
+        return dict(action="audit_check", owner=self.owner, expected=self.version,
+                    preview=True, offer_prefix=True)
+
+    def prefix_check(self):
+        result = self.store.handle(self.cookie, self.prefix_request(), lambda: self.data)
+        self.assertEqual(result["version"], self.version)
+        return result["audit_check"]
+
+    def receipt_limit(self, events, receipt):
+        return sum(journal._encode(e["data"])[1] for e in events) + journal._encode(receipt)[1]
+
+    def test_prefix_persists_only_the_first_fitting_scores_and_replays_after_restart(self):
+        for _ in range(25):
+            self.submit()
+        self.at(62)
+        before = self.events()
+        batch = audit.prepare(before, self.data, int(self.now*1000))
+        request = self.command("audit")
+        limit = self.receipt_limit(before, batch) - 1
+        with patch.object(journal, "MAX_TOTAL_BYTES", limit):
+            # A partial write is an explicit first-page option. The original
+            # preview, plain audit and all of the pending subjects stay intact.
+            check = self.prefix_check()
+            prefix = check.pop("prefix")
+            self.assertEqual(set(prefix), {"count", "token"})
+            self.assertEqual(prefix["count"], 23)
+            self.assertRegex(prefix["token"], r"^[0-9a-f]{64}\Z")
+            self.assertEqual(check["save_blocked"], "TEAM_CAPACITY")
+            self.assertEqual(check["preview"], self.preview(check["items"]))
+            self.assertEqual(len(check["preview"]), 24)
+            self.assertEqual(check["items"][-1], dict(seq=50, state="QUEUED"))
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, dict(self.prefix_request(), preview_page=1), None)
+            with self.assertRaisesRegex(OverflowError, "^TEAM_CAPACITY$"):
+                self.send("audit")
+            self.assertEqual(self.events(), before)
+
+            accept = dict(request, prefix=prefix)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, dict(accept, prefix=dict(prefix, count=22)), lambda: self.data)
+            saved = self.store.handle(self.cookie, accept, lambda: self.data)
+            self.version += 1
+            self.assertEqual(saved["version"], self.version)
+            self.assertEqual(saved["audit_queue"], dict(scored=23, remaining=2, missing=0, conflicts=0))
+            self.assertEqual((saved["audit"]["scored"], saved["audit"]["pending"]), (23, 2))
+            events = self.events()
+            self.assertEqual(events[:-1], before)
+            self.assertEqual(events[-1]["kind"], "AUDIT")
+            expected = dict(batch, records=batch["records"][:23], prefix=prefix)
+            self.assertEqual(events[-1]["data"], expected)
+            # The remaining scores are individually valid. Omitting just one
+            # must nevertheless invalidate the offer on replay.
+            truncated = dict(expected, records=expected["records"][:-1])
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                audit.recorded(before + [dict(events[-1], data=truncated)])
+            self.restart()
+            self.assertEqual(self.view()["audit"], saved["audit"])
+            self.assertEqual(self.store.handle(self.cookie, accept, None)["audit"], saved["audit"])
+            with self.assertRaisesRegex(OverflowError, "^TEAM_REQUEST_CONFLICT$"):
+                self.store.handle(self.cookie, request, None)
+            self.assertEqual(self.events(), events)
+        # The scheduler can later cite a single price window from this group
+        # after the direct chart has rolled off. Check the whole source first.
+        later = report(self.bars[-200:])
+        stamp = int(datetime.fromisoformat(later["asof"]).timestamp()*1000)
+        recovered = audit.prepare(events, later, stamp)
+        self.assertEqual([r["reused_audit_seq"] for r in recovered["records"]], [51, 51])
+        audit.verify_pending(events, recovered, stamp)
+        with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+            audit.verify_pending(before + [dict(events[-1], data=truncated)], recovered, stamp)
+        self.assertEqual(self.check(), [dict(seq=n, state="DIRECT") for n in (48, 50)])
+        plain = self.command("audit")
+        self.assertEqual(self.send("audit")["audit"]["scored"], 25)
+        with self.assertRaisesRegex(OverflowError, "^TEAM_REQUEST_CONFLICT$"):
+            self.store.handle(self.cookie, dict(plain, prefix=prefix), None)
+
+    def test_prefix_pins_prices_close_and_capacity_and_leaves_stop_reserve_available(self):
+        self.submit()
+        self.submit()
+        self.at(62)
+        before = self.events()
+        batch = audit.prepare(before, self.data, int(self.now*1000))
+        full = self.receipt_limit(before, batch)
+        with patch.object(journal, "MAX_TOTAL_BYTES", full-1):
+            offer = self.prefix_check()["prefix"]
+            self.assertEqual(offer["count"], 1)
+            accept = dict(self.command("audit"), prefix=offer)
+            forged = ("0" if offer["token"][0] != "0" else "1") + offer["token"][1:]
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, dict(accept, prefix=dict(offer, token=forged)), lambda: self.data)
+            self.data["market"]["bars"][-1]["volume"] += 1
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+            self.at(63)
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+        self.at(62)
+        with patch.object(journal, "MAX_TOTAL_BYTES", full):
+            self.assertNotIn("prefix", self.prefix_check())
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+        one = dict(batch, records=batch["records"][:1], prefix=offer)
+        # Even the token itself must be included in the byte budget.
+        with patch.object(journal, "MAX_TOTAL_BYTES", self.receipt_limit(before, one)):
+            self.assertEqual(self.prefix_check()["prefix"], offer)
+        with patch.object(journal, "MAX_TOTAL_BYTES", self.receipt_limit(before, one)-1):
+            self.assertNotIn("prefix", self.prefix_check())
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+        with patch.object(journal, "MAX_EVENTS", self.version):
+            self.assertNotIn("prefix", self.prefix_check())
+            with self.assertRaisesRegex(ValueError, "^AUDIT_STALE$"):
+                self.store.handle(self.cookie, accept, lambda: self.data)
+            self.assertEqual(self.events(), before)
+            self.assertTrue(self.send("risk_stop")["risk"]["halted"])
+            self.assertEqual(self.view()["audit"]["pending"], 2)
+
+    def test_prefix_rejects_client_selection_and_revoked_session(self):
+        self.submit()
+        self.submit()
+        self.at(62)
+        before = self.events()
+        req, check = self.command("audit"), self.prefix_request()
+        for bad in (None, True, 1, {}, "f"*63, "f"*65, "A"*64, "g"*64, "f"*64+"\n"):
+            with self.subTest(prefix=bad), self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, dict(req, prefix=dict(token=bad, count=1)), None)
+        for bad in (None, 0, True, 1.0, 24, -1, "2"):
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, dict(req, prefix=dict(token="a"*64, count=bad)), None)
+        offer = dict(token="f"*64, count=1)
+        for body in (dict(req, prefix=offer, count=1), dict(req, prefix=offer, seq=2),
+                     dict(req, prefix=dict(offer, seq=2)), dict(req, prefix="a"*64),
+                     dict(check, offer_prefix=1), dict(check, offer_prefix=False),
+                     {k: v for k, v in check.items() if k != "preview"}):
+            with self.assertRaisesRegex(ValueError, "^DESK_REQUEST_INVALID$"):
+                self.store.handle(self.cookie, body, None)
+        batch = audit.prepare(before, self.data, int(self.now*1000))
+        with patch.object(journal, "MAX_TOTAL_BYTES", self.receipt_limit(before, batch)-1):
+            accept = dict(req, prefix=self.prefix_check()["prefix"])
+
+            def revoke():
+                self.accounts.handle(dict(action="logout", account=self.owner), self.cookie, None)
+                return self.data
+
+            with self.assertRaises(PermissionError):
+                self.store.handle(self.cookie, accept, revoke)
+        _, self.cookie = self.accounts.handle(dict(action="login", code=self.code), "", None)
+        self.assertEqual(self.events(), before)
+
     def test_preview_pages_count_queued_subjects_even_when_a_price_is_unusable(self):
         # Repeat validated submissions as in the batch-limit test. Older prices
         # are available only for the first group. The second group has a gap,

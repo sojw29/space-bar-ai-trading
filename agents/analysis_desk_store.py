@@ -60,6 +60,8 @@ def _validate(body):
             fields.add("preview")
             if audit.valid_preview_page(body.get("preview_page"), body.get("expected")):
                 fields.add("preview_page")
+            elif body.get("offer_prefix") is True:
+                fields.add("offer_prefix")
         if action == "archive" and body.get("coverage") is True:
             fields.add("coverage")
         if action == "assist":
@@ -78,8 +80,10 @@ def _validate(body):
             or not REQUEST_ID.fullmatch(body["request_id"])
             or type(body["expected"]) is not int or body["expected"] < 0):
         raise ValueError("DESK_REQUEST_INVALID")
-    if action == "audit" and body.keys() == BASE_FIELDS:
-        return
+    if action == "audit":
+        if body.keys() == BASE_FIELDS or (body.keys() == BASE_FIELDS | {"prefix"} and audit.valid_prefix(body["prefix"])):
+            return
+        raise ValueError("DESK_REQUEST_INVALID")
     if action == "brief":
         dialogue.validate(body, BASE_FIELDS)
         return
@@ -182,6 +186,7 @@ def _retry(body, events):
                 event["kind"] == "RISK_TRIP" and body["action"] == "risk_resume")
             if (match and event["seq"] == body["expected"] + 1
                     and (body["action"] != "research" or ("purpose" in body) == ("purpose" in event["data"]))
+                    and (body["action"] != "audit" or ("prefix" in body) == ("prefix" in event["data"]))
                     and all(event["data"].get(k) == body[k] for k in body.keys() - BASE_FIELDS)):
                 return True
             raise OverflowError("TEAM_REQUEST_CONFLICT")
@@ -354,6 +359,7 @@ class DeskStore:
                         now = int(self.accounts.clock() * 1000)
                         result = audit.readiness(events, snapshot, now, can_save=can_save,
                                                  preview=body.get("preview", False),
+                                                 offer_prefix=body.get("offer_prefix", False),
                                                  preview_page=body.get("preview_page", 0), **self.audit_sources)
                         if int(self.accounts.clock() * 1000) >= result["close_ms"] + INTERVAL_MS:
                             raise ValueError("AUDIT_STALE")
@@ -368,7 +374,12 @@ class DeskStore:
                         "paper_only": True, "orders_enabled": False}
             finally:
                 self._export_slot.release()
-        events = self.journal.read(cookie, owner)
+        capacity = {}
+        if body["action"] == "audit" and "prefix" in body:
+            events, can_save = self.journal.read_for_audit_check(cookie, owner)
+            capacity = dict(prefix=body["prefix"], can_save=can_save)
+        else:
+            events = self.journal.read(cookie, owner)
         if body["action"] == "assist":
             if body["expected"] != len(events):
                 raise OverflowError("TEAM_VERSION_CONFLICT")
@@ -391,8 +402,8 @@ class DeskStore:
             if body["action"] == "audit":
                 now = int(self.accounts.clock()*1000)
                 try:
-                    plan = audit.plan(events, snapshot, now, **self.audit_sources)
-                except audit.AuditConflict:
+                    plan = audit.plan(events, snapshot, now, **self.audit_sources, **capacity)
+                except ValueError:
                     self.journal.check_snapshot(cookie, owner, events, now)
                     raise
                 data = plan.receipt
