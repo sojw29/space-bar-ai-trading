@@ -3167,7 +3167,12 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     for (const r of rounds) {
       const state=!r.remaining?'질문 소진':study()?.seq===r.seq && study().paused?'일시정지':
         graded(r)?'평가 후':'평가 전'
-      add(select,'option','#'+r.seq+' · '+state+' · '+reportClock(r.close_ms+kstOffset).slice(0,16)).value=r.seq
+      // Leave room for the native iOS disclosure arrow. The full timestamp,
+      // including the year, stays in the live status directly below.
+      const stamp=reportClock(r.close_ms+kstOffset)
+      const option=add(select,'option','#'+r.seq+' '+stamp.slice(5,16).replace('-','/')+' '+state)
+      option.value=r.seq
+      option.setAttribute('aria-label','#'+r.seq+' · '+stamp.slice(0,16)+' KST · '+state)
     }
     const target=add(box,'div')
     select.value=rounds[0].seq

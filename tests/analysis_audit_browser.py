@@ -1554,6 +1554,18 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             expect(card.locator(".recall-prediction")).to_have_count(0)
             cutoffs.select_option("4")
             expect(chooser).to_be_visible()
+            # The native select can clip the last minutes even when the
+            # surrounding panel has no horizontal scroll. Reserve its arrow.
+            assert cutoffs.evaluate("""select=>{
+                const style=getComputedStyle(select)
+                const ctx=document.createElement('canvas').getContext('2d')
+                ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily
+                return Array.from(select.options).every(option=>
+                    ctx.measureText(option.textContent).width+parseFloat(style.paddingLeft)+32<=select.clientWidth)
+            }""")
+            expect(cutoffs.locator("option:checked")).to_have_text("#4 12/31 21:40 평가 후")
+            expect(cutoffs.locator("option:checked")).to_have_attribute("aria-label", "#4 · 2024-12-31 21:40 KST · 평가 후")
+            expect(card.locator("[role=status]").filter(has_text="분석 #4")).to_contain_text("2024-12-31 21:40:00 KST")
             source.select_option("archive")
             chooser.select_option("QUANT")
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
