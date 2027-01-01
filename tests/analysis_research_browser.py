@@ -841,6 +841,8 @@ def exercise(browser, base, samples, mobile, capture):
         # The finished recording returns to desks, outside the table view.
         # Keep ATLAS selected while two independent real jobs run there.
         q("#research-table").tap()
+        camera_hint=q("#research-graphics-status")
+        expect(camera_hint).to_contain_text("개인 좌석은 ‘전체’")
         q("#floor-agents [data-agent=ATLAS]").tap()
         cursor=q("#floor-index").input_value()
         original=q("#floor-turn").inner_text()
@@ -879,6 +881,7 @@ def exercise(browser, base, samples, mobile, capture):
                 lamp.evaluate("p=>p.restore()")
                 lamp.dispose()
             expect(q("#research-wide")).to_have_attribute("aria-pressed","true")
+            expect(camera_hint).to_be_empty()
             # Overview shows colored markers with no names. Keep the actual
             # assignments visible without changing the selected ATLAS replay.
             expect(q("#research-overview")).to_be_hidden()
@@ -923,7 +926,9 @@ def exercise(browser, base, samples, mobile, capture):
         expect(q("#research-scope-answers")).to_be_empty()
         expect(q("#research-scope-work")).to_be_empty()
         print("WebGL zoom: concurrent desk roles, explicit overview and unchanged finished recording OK",flush=True)
+        expect(camera_hint).to_contain_text("개인 좌석은 ‘전체’")
         q("#research-wide").tap()
+        expect(camera_hint).to_be_empty()
         page.wait_for_timeout(2700)
         screenshot("finished","#research-graphics")
         canvas.evaluate("c=>c.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")

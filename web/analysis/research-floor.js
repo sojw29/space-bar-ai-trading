@@ -406,10 +406,18 @@ function graphics(host,listen,live,move,assignments) {
     status.textContent=!error?'':workOnly?'3D를 열 수 없습니다. 아래에서 담당자별 상태를 확인하세요.':
       '3D를 열 수 없습니다. 아래에서 담당자를 선택하거나 기록을 재생할 수 있습니다.'
   }
+  function showScope(zoom) {
+    if (!scope) return
+    scope(zoom,...assignments())
+    // A finished meeting returns everyone to their desks outside the table
+    // camera. Keep the user's zoom and announce how to find the seats.
+    const hint=zoom && frame.phase==='FINISHED'?'회의가 끝났습니다. 개인 좌석은 ‘전체’에서 확인하세요.':''
+    if (status.textContent!==hint) status.textContent=hint
+  }
   function update(next) {
     frame=next
     if (!viewer || !live()) return
-    scope?.(table.getAttribute('aria-pressed')==='true',...assignments())
+    showScope(table.getAttribute('aria-pressed')==='true')
     caption.replaceChildren()
     if (workOnly) add(caption,'b',null,liveTitle(frame))
     else {
@@ -446,7 +454,7 @@ function graphics(host,listen,live,move,assignments) {
     if (!viewer) return
     wide.setAttribute('aria-pressed',String(!zoom))
     table.setAttribute('aria-pressed',String(zoom))
-    scope?.(zoom,...assignments())
+    showScope(zoom)
     try {viewer.focus(zoom)} catch {close(true)}
   }
   listen(wide,'click',()=>focus(false))
