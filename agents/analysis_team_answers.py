@@ -340,7 +340,17 @@ def _describe_sale(number, sale, sold):
     return text
 
 
-def _screening_answer(screening):
+def _slot_reason(detail):
+    from agents.analysis_team_controls import _REASONS
+
+    reasons = " · ".join(_FAILURES.get(key) or _REASONS[key] for key in detail["reasons"])
+    label = f'{detail["agent"]} 거부 기록 #{detail["seq"]} · {reasons}.'
+    if "MISSING_LEDGER" in detail["reasons"]:
+        label += " 당시 공개 관측 원장을 확인할 수 없었던 원인은 기록만으로 구분할 수 없습니다."
+    return label
+
+
+def _screening_answer(screening, detail=None):
     from agents.analysis_team_controls import _REASONS
 
     if not screening:
@@ -349,7 +359,9 @@ def _screening_answer(screening):
     if reason == "READY":
         message = "제출 당시 사전 심사 통과."
         block = screening.get("block")
-        if block:
+        if detail and block and detail["seq"] == block["seq"]:
+            message += " 같은 마감 봉의 진입 제한 · " + _slot_reason(detail)
+        elif block:
             cause = "선행 매수" if block["reason"] == "USED" else "SHIELD 거부 기록"
             message += f' 같은 마감 봉의 진입 제한 · {cause} #{block["seq"]}.'
         else:
@@ -400,7 +412,16 @@ def _cycle_answer(data, agent, question, history):
         if decision:
             return (intro + f"제출 당시 COMMANDER의 최종 판단은 {decision}입니다. "
                     "상승 판단일 때만 모의 매수를 검토하므로 이 제출은 심사 대상이 아닙니다.")
-        return intro + _screening_answer(item.get("screening"))
+        check = item.get("screening")
+        detail = None
+        if check and check.get("block", {}).get("reason") == "SHIELD_VETO":
+            from agents.analysis_paper_session import slot_veto
+
+            # This particular submission cannot cite a later vote, even
+            # one with the same millisecond timestamp as the screening.
+            event = history.events[number-1]
+            detail = slot_veto(history.events[:number-1], event["data"]["close_ms"], event["created_ms"])
+        return intro + _screening_answer(check, detail)
     if screening and ("거부" in text or "심사" in text):
         return intro + "매수 요청이 접수됐습니다. " + entries.describe(dict(buy, submission=number))
     selling = "매도" in text
@@ -1142,6 +1163,22 @@ def _context(row, parent):
 _FAILURES = {"TIMEOUT": "분석 시간 초과", "WORKER_START": "분석 시작 실패", "ANALYSIS_FAILED": "계산 실패"}
 
 
+def _prior_veto(data, history):
+    """Explain the execution guard as of publication, separate from this vote."""
+    from agents.analysis_paper_session import slot_veto
+
+    seq, events = history.round_seq, history.events
+    if (type(seq) is not int or not 0 < seq <= len(events) or events[seq-1]["seq"] != seq
+            or events[seq-1]["kind"] not in ("RESEARCH", "REVISE") or events[seq-1]["data"] is not data):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    detail = slot_veto(events[:seq-1], data["close_ms"], events[seq-1]["created_ms"])
+    if detail:
+        return ("이 회차보다 앞선 " + _slot_reason(detail) +
+                " 같은 봉의 신규 모의 진입은 차단됩니다. 다음 확정봉에서 위험을 다시 검토하세요."
+                " 기존 정지와 한도는 유지됩니다.")
+    return None
+
+
 def _observer_recovery(row):
     """Describe only the selected control's recorded input gap, never today's feed."""
     if row["verifiable"] or row["agent"] not in ("SHIELD", "EXECUTOR", "AUDITOR"):
@@ -1243,6 +1280,10 @@ def _reply(data, row, task, text, review, parent, request, history, question):
     agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
+    if (history is not None and task in ("ASK", "CONDITIONS") and name in ("SHIELD", "EXECUTOR")
+            and row["source"] == "BYBIT" and row["market_status"] == "CURRENT"):
+        if prior := _prior_veto(data, history):
+            parts.append(prior)
     if (task == "ASK" and name == "MEMORY" and request is None and periods.scoped(text)
             and not meeting_query(text) and not seven_query(text)):
         # Exact period questions were handled before per-role replies. A

@@ -1053,16 +1053,19 @@ def check_display_times(browser, app, url, mobile):
     q = page.locator
     missing = "시각 미상 · 새로고침하세요."
 
-    def read(first=False):
+    def read(first=False, *, reconnect=False, status="READY"):
         with page.expect_response("**/api/analysis") as response:
             if first:
                 page.goto(url)
+            elif reconnect:
+                # A reconnect refresh can finish while the modal covers the refresh button.
+                page.evaluate("window.dispatchEvent(new Event('online'))")
             else:
                 q("#refresh").tap()
         assert response.value.ok
         expect(q("#refresh")).to_be_enabled()
         body = response.value.json()
-        assert body["paper_only"] and not body["orders_enabled"] and body["desk"]["status"] == "READY"
+        assert body["paper_only"] and not body["orders_enabled"] and body["desk"]["status"] == status
         return body
 
     try:
@@ -1087,6 +1090,38 @@ def check_display_times(browser, app, url, mobile):
                     expect(q("#desk-content")).to_contain_text(rows[name][key])
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             q("#desk-close").tap()
+
+            # Only the independent evidence audit fails. Neither the candle
+            # snapshot nor the (absent) display clock changes on recovery.
+            home = q("#agents details[data-agent=ATLAS]")
+            home.locator("summary").tap()
+            home.locator(".inspect").tap()
+            for tab in ("detail", "compare"):
+                if tab == "compare":
+                    q("#desk-tabs [value=compare]").tap()
+                with patch("agents.analysis_app.inspect_market", side_effect=ValueError):
+                    failed = read(reconnect=True, status="ERROR")
+                assert failed["snapshot_id"] == body["snapshot_id"] and not failed["desk"]["rows"]
+                assert failed["desk"]["checked"] is body["desk"]["checked"] is None
+                expect(q("#desk-state")).to_have_text("분석 오류")
+                expect(q("#desk-notice")).to_contain_text("다시 확인")
+                expect(q("#desk-content .desk-values, #desk-content .desk-compare")).to_have_count(0)
+                for name in NAMES[:-1]:
+                    expect(q(f"#agents [data-agent={name}]")).not_to_contain_text(rows[name]["counter"])
+                restored = read(reconnect=True)
+                assert restored["snapshot_id"] == body["snapshot_id"] and restored["desk"]["rows"] == rows
+                expect(q("#desk-state")).to_have_text("분석 완료")
+                expect(q("#desk-content")).to_contain_text(rows["ATLAS"]["evidence"])
+                if tab == "compare":
+                    expect(q("#desk-content .desk-compare")).to_have_count(7)
+                else:
+                    expect(q("#desk-content .desk-values dd")).to_have_count(len(rows["ATLAS"]["metrics"]))
+                for name in NAMES[:-1]:
+                    expect(q(f"#agents [data-agent={name}]")).to_contain_text(rows[name]["counter"])
+                assert home.evaluate("el=>el.open")
+            q("#desk-close").tap()
+            home.locator("summary").tap()
+            print("Same-snapshot desk audit failure and recovery, inline evidence, detail and comparison OK")
 
             # A changed display clock alone does not change the snapshot.
             # A truthy malformed value is also copied into the public desk.

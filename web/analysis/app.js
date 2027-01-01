@@ -678,16 +678,20 @@ function ballotRow(rule,note,models) {
     '" aria-label="'+accessible+'"><span class="analyst-id"><i>'+icon(agent)+'</i><span><b>'+agent+'</b><small>'+
     role[agent]+'</small></span></span><span class="signal '+side+'">'+decision[side]+'</span>'+
     '<span class="model-side '+(model?model.decision:'absent')+'">'+label+'</span></summary>'+
-    '<div class="ballot-detail">'+details.join('')+
+    '<div class="ballot-detail">'+details.join('')+'<p data-desk-result hidden></p><p data-desk-counter hidden></p>'+
+    (!models && hasModel?'<p>별도 AI 모델 · '+reviewMessage(data.market)+'</p>':'')+
     '<button type="button" class="inspect" data-inspect="'+agent+'">상세 분석 · 질문</button></div></details>'
 }
 
 let homeSnapshot
 function homeBallots() {
+  // The optional rule audit may recover without a new market snapshot.
+  // Patch only its lines so the expanded ballot and its focus survive.
+  const list=$('agents')
+  if (homeSnapshot===data.snapshot_id) return desk.explain(list)
   const windowLabel=$('ballot-window')
   windowLabel.hidden=!data.market.models
   updateModelWindow(windowLabel)
-  if (homeSnapshot===data.snapshot_id) return
   const {meeting,models}=data.market
   const {agents,commander} = meeting.analysis
   const labels = [['상승',commander.long_votes,'up'],['관망',agents.length-commander.short_votes-commander.long_votes,''],['하락',commander.short_votes,'down']]
@@ -703,12 +707,11 @@ function homeBallots() {
     part.title=key+' '+count+'표'
     $('votes').lastChild.append(part)
   }
-  const list=$('agents')
   const selected=list.querySelector('details[open]')?.dataset.agent
   const focus=list.querySelector('summary:focus')?.parentElement.dataset.agent
   const notes=analysisNotes(data.market)
   list.innerHTML=agents.map(v=>ballotRow(v,notes[v.agent],models)).join('')
-  desk.explain(list,reviewMessage(data.market))
+  desk.explain(list)
   for (const row of list.children) {
     if (row.dataset.agent===selected) row.open=true
     if (row.dataset.agent===focus) row.firstElementChild.focus({preventScroll:true})
@@ -3207,6 +3210,7 @@ async function refresh() {
     if (changed || $('pages').hidden) render()
     else {
       health()
+      if (page==='home') homeBallots()
       // Preserve an open analyst, question or chart while retrying the CSV.
       if (trialChange && (page==='home' || page==='test')) backtest()
       if (trialChange && page==='report' && !frozen) showReport()

@@ -111,14 +111,17 @@ const inputRoles={
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
 }
 const rssStates={OK:'수신 완료',PARTIAL:'일부 수신',EMPTY:'유효 기사 없음',PENDING:'수신 대기',DELAYED:'수신 지연',UNAVAILABLE:'수신 실패'}
-const issues={
+const controlIssues={
   ...analysisErrors,
   STALE_MARKET:'최근 봉과 불일치',MISSING_BARS:'확정봉 누락',INVALID_BARS:'봉 검증 실패',
   MISSING_LEDGER:'모의 원장 누락',INVALID_LEDGER:'모의 원장 불일치',MISSING_RISK:'위험 한도 누락',
   INVALID_RISK:'한도 검증 실패',INVALID_POLICY:'위험 정책 불일치',ADMIN_STOP:'관리자 긴급 정지',
   DAILY_STOP:'일일 손실 정지',DRAWDOWN_HALT:'최대 낙폭 정지',
   POSITION_OPEN:'이미 보유 중',VOLATILITY_VETO:'변동성 한도 초과',CAPACITY_REJECTED:'거래량 한도 초과',
-  EXPOSURE_REJECTED:'진입 비용 한도 초과',CALCULATION_FAILED:'계산 오류',CLOSED_TRADES:'완료 거래',
+  EXPOSURE_REJECTED:'진입 비용 한도 초과',CALCULATION_FAILED:'계산 오류'
+}
+const issues={
+  ...controlIssues,CLOSED_TRADES:'완료 거래',
   FORECAST_ATLAS:'ATLAS 예측 성과',FORECAST_ECHO:'ECHO 예측 성과',FORECAST_ORBIT:'ORBIT 예측 성과',
   PRICE_LOSS:'가격 하락에 따른 손실',COST_LOSS:'비용 반영 후 손실',PRICE_GAIN:'비용을 넘긴 가격 상승',FLAT:'손익 없음',
   ENTRY:'진입',EXIT:'청산'
@@ -2086,7 +2089,8 @@ export function createDesk({time,checkedAt,decision,refresh}) {
   const recent=()=>journal?.events.slice().reverse()||[]
   const latestMeeting=(extra=restoredCall(journal))=>
     extra?.final || recent().find(e=>e.data.meeting_id) || extra?.opening
-  const row=()=>data?.desk?.rows[select.value]
+  const publicRow=name=>data?.desk?.status==='READY'?data.desk.rows?.[name]:null
+  const row=()=>publicRow(select.value)
   const display=value=>typeof value==='number'?
     value.toLocaleString('ko-KR',{maximumSignificantDigits:9}):value
   function displayState(heading=false) {
@@ -2266,6 +2270,18 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     data.status==='CURRENT' && data.source==='BYBIT'
   const needsSettlement=book=>book.pending && paperCurrent() && data.market.close_ms>book.close_ms &&
     data.market.close_ms>=book.pending.first_close_ms
+  function sameCloseBlock(q) {
+    // A recovered observer can pass its own check while a prior team veto
+    // still applies. The optional explanation never grants permission.
+    const v=q.slot_veto
+    if (q.reason!=='SHIELD_VETO' || q.source!=='BYBIT' || q.decision!=='LONG' ||
+        !exact(v,['seq','agent','reasons']) || !Number.isSafeInteger(v.seq) ||
+        v.seq<1 || v.seq>journal.version || !['SHIELD','EXECUTOR'].includes(v.agent) ||
+        !Array.isArray(v.reasons) || !v.reasons.length || new Set(v.reasons).size!==v.reasons.length ||
+        !v.reasons.every(key=>code(controlIssues,key))) return ''
+    return '같은 봉의 15인 회의 #'+v.seq+' · '+v.agent+' · '+
+      v.reasons.map(key=>controlIssues[key]).join(' · ')+'. 다음 확정봉에서 위험을 다시 검토하세요.'
+  }
   function entryBlock(book) {
     const q=book.proposal
     if (journal.risk.halted) return 'SHIELD 정지 중'
@@ -2278,7 +2294,10 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     if (!q.eligible) {
       const reasons=q.reason==='SHIELD_VETO' && Array.isArray(q.reasons)?
         q.reasons.filter(code=>typeof code==='string' && code!==q.reason).map(explainPaper):[]
-      return explainPaper(q.reason)+(reasons.length?' · 공개 관측 원장 · '+reasons.join(' · '):'')
+      const prior=sameCloseBlock(q)
+      const check=reasons.length?explainPaper(q.reason)+' · 공개 관측 원장 · '+reasons.join(' · '):
+        prior?'신규 모의 진입 차단':explainPaper(q.reason)
+      return [check,prior].filter(Boolean).join(' · ')
     }
     if (q.decision!=='LONG') return paperReasons.NO_LONG
     if (q.policy_version!==journal.risk.version) return paperReasons.POLICY_CHANGED
@@ -4901,9 +4920,10 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     if (tab==='compare') {
       add(content,'p','같은 마감 봉을 기준으로 비교합니다. 최종 판단은 표결에 더하지 않습니다.')
       for (const name of names) {
-        const r=data.desk?.rows[name]
+        const r=publicRow(name)
         if (!r) continue
         const item=add(content,'button',null,'desk-compare')
+        item.dataset.compare=name
         add(item,'b',name+' · '+(r.status==='COMPLETE'?decision[r.decision]:labels[r.status]))
         add(item,'span',r.evidence)
         item.onclick=()=>choose(name,'detail')
@@ -5134,12 +5154,21 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     // Meeting and history entries come from the private journal. A public
     // CURRENT/DELAYED transition must not reset the reader's open entries.
     const journalOnly=tab==='meeting' || tab==='history'
-    const key=JSON.stringify([journalOnly?null:data.snapshot_id,journalOnly?null:data.desk?.checked,
+    // A rule audit can fail or recover independently of the market digest.
+    // Its optional check time may be missing on both sides of the change.
+    const ballots=tab==='detail' || tab==='compare'
+    const evidence=ballots?[data.desk?.status,tab==='detail'?row():names.map(publicRow)]:
+      journalOnly?null:data.desk?.checked
+    const key=JSON.stringify([journalOnly?null:data.snapshot_id,evidence,
       journal?.owner,journal?.version,
       saved?.seq,!!saved?.review,tab,name,pendingSeven(),missingJournal(),$('zone').textContent])
     if (key!==rendered) {
+      const focused=tab==='compare' && content.querySelector('.desk-compare:focus')?.dataset.compare
+      const scroll=ballots && $('desk-body').scrollTop
       rendered=key
       drawContent()
+      if (focused) content.querySelector('[data-compare="'+focused+'"]')?.focus({preventScroll:true})
+      if (scroll) $('desk-body').scrollTop=scroll
     }
     // Availability can change without a new snapshot. Update only the label
     // so the reader's expanded speeches survive expiry and reconnection.
@@ -6070,17 +6099,15 @@ export function createDesk({time,checkedAt,decision,refresh}) {
   return {
     checkClock,
     update(report,state) {data=report;health=state;draw()},
-    explain(list,modelMessage) {
+    explain(list) {
       for (const entry of list.querySelectorAll('details')) {
-        const name=entry.dataset.agent, r=data.desk?.rows[name]
-        const detail=entry.querySelector('.ballot-detail')
-        const button=detail.querySelector('button')
-        if (r) {
-          button.before(add(detail,'p',labels[r.status]+' · '+r.result))
-          button.before(add(detail,'p','반대 근거 · '+r.counter))
+        const r=publicRow(entry.dataset.agent)
+        for (const key of ['result','counter']) {
+          const line=entry.querySelector('[data-desk-'+key+']')
+          const value=r?(key==='result'?labels[r.status]:'반대 근거')+' · '+r[key]:''
+          if (line.textContent!==value) line.textContent=value
+          if (line.hidden!==!r) line.hidden=!r
         }
-        if (!data.market.models && names.slice(0,3).includes(name))
-          button.before(add(detail,'p','별도 AI 모델 · '+modelMessage))
       }
     }
   }

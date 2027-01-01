@@ -49,6 +49,14 @@ def _check(report, policy, snapshot):
                 evidence_id=identity(result["evidence"]), policy_version=policy["version"])
 
 
+def _blocking_control(data):
+    for role in data["opinions"]:
+        flag = {"SHIELD": "veto", "EXECUTOR": "entry_blocked"}.get(role["agent"])
+        if flag and (role["status"] != "OBSERVED" or role["metrics"].get(flag) is not False):
+            return role
+    return None
+
+
 def _veto(event):
     data = event["data"]
     if data.get("source") != "BYBIT":
@@ -56,17 +64,63 @@ def _veto(event):
     if event["kind"] == "REVIEW":
         return data["review"]["shield_veto"]
     if event["kind"] in ("RESEARCH", "REVISE"):
-        for role in data["opinions"]:
-            flag = {"SHIELD": "veto", "EXECUTOR": "entry_blocked"}.get(role["agent"])
-            if flag and (role["status"] != "OBSERVED" or role["metrics"].get(flag) is not False):
-                return True
+        return _blocking_control(data) is not None
     return False
+
+
+def _first_veto(events, close):
+    return next((e for e in events if e["data"].get("close_ms") == close and _veto(e)), None)
 
 
 def _recently_blocked(events, close):
     # A vote of the 15 is never interpreted as authorization. Respect an
     # explicit same-slot veto, including a failed control role, across rounds.
-    return any(_veto(e) for e in events if e["data"].get("close_ms") == close)
+    return _first_veto(events, close) is not None
+
+
+def slot_veto(events, close, now):
+    """Explain the first same-candle block in an authenticated journal prefix.
+
+    Presentation only. A missing or unverifiable explanation never lifts a
+    veto and cannot be replaced with a later vote or today's observer state.
+    """
+    from agents.analysis_audit_score import parse
+    from agents.analysis_team import Agent, calculate, unavailable
+    from agents.analysis_team_controls import _REASONS
+
+    try:
+        event = _first_veto(events, close)
+        if not event or event["kind"] not in ("RESEARCH", "REVISE"):
+            return None
+        seq = event["seq"]
+        if (type(seq) is not int or not 0 < seq <= len(events) or events[seq-1] is not event
+                or event["created_ms"] > now):
+            return None
+        meta, _, rows, _, _ = parse(event, dict(enumerate(events[:seq], 1)))
+        if meta["status"] != "ELIGIBLE" or meta["source"] != "BYBIT":
+            return None
+        data = event["data"]
+        row = _blocking_control(data)
+        name = row["agent"]
+        agent = Agent(name)
+        observation = agent.observe(data["frame"])
+        if row["status"] == "ERROR" and not row["metrics"]:
+            # A failed worker has no computation to retry. Check only the
+            # bounded failure record and its binding to the original inputs.
+            reasons = row["missing"]
+            if len(reasons) != 1 or reasons[0] not in ("TIMEOUT", "WORKER_START", "ANALYSIS_FAILED"):
+                return None
+            expected = agent.analyze(observation, lambda _: unavailable(reasons[0], error=True))
+        else:
+            reasons = row["metrics"]["reasons"]
+            if not reasons or not all(r in _REASONS for r in reasons):
+                return None
+            expected = agent.analyze(observation, calculate)
+        if expected["opinion_id"] != rows[name]["opinion_id"]:
+            return None
+        return dict(seq=seq, agent=name, reasons=list(reasons))
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, OSError, RecursionError):
+        return None
 
 
 def attach_check(data, report, events, now):
@@ -265,6 +319,9 @@ class Personal:
         if self.cancel_due and snapshot["pending"]:
             snapshot["pending"]["status"] = "SETTLE_FIRST"
         proposal = _proposal(events, snapshot, risk_state(events), now)
+        if proposal and proposal["reason"] == "SHIELD_VETO":
+            if detail := slot_veto(events, proposal["close_ms"], now):
+                proposal["slot_veto"] = detail
         return dict(snapshot, proposal=proposal, exit_reason=self.exit_reason, closed=self.closed,
                     paper_only=True, orders_enabled=False)
 

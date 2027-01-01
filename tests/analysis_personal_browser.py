@@ -601,6 +601,16 @@ def exercise(browser, mobile, folder, capture=None):
                     assert proposal["decision"]=="LONG" and proposal["seq"]==latest["version"]
                     reopen()
                     expect(q("#paper-buy")).to_be_disabled()
+                    if reason=="SHIELD_VETO":
+                        veto = proposal["slot_veto"]
+                        assert veto["seq"]==seq and veto["agent"]=="SHIELD"
+                        assert set(veto["reasons"])=={"MISSING_LEDGER","MISSING_RISK"}
+                        for note in (f"같은 봉의 15인 회의 #{seq}", "모의 원장 누락", "위험 한도 누락",
+                                     "다음 확정봉에서 위험을 다시 검토하세요."):
+                            expect(q("#paper-block")).to_contain_text(note)
+                    else:
+                        assert "slot_veto" not in proposal
+                        expect(q("#paper-block")).not_to_contain_text("같은 봉의 15인 회의")
                     q("#team-audit > summary").tap()
                     current = review(kind="outcome")
                     assert (current["owner"],current["version"])==(latest["owner"],latest["version"])

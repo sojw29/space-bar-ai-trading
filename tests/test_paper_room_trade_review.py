@@ -704,6 +704,99 @@ class SubmissionAnswerTests(TestCase):
         body = dict(action="consult", agent=agent, source="BYBIT", close_ms=self.t.close, question=question)
         return research(body, None, self.t.events)["answer"]
 
+    def test_observer_catchup_preserves_the_first_block_without_inventing_its_cause(self):
+        from agents.analysis_paper_guard import observer_readiness
+
+        t = self.t
+        delayed = deepcopy(t.market)
+        delayed["observations"]["bybit"].update(status="DELAYED", close_ms=t.close-I)
+        self.assertEqual(observer_readiness(delayed)["state"], "DELAYED")
+        _append(t.events, delayed, "research")
+        self.assertEqual(observer_readiness(t.market)["state"], "MATCHED")
+        with self.assertRaisesRegex(ValueError, "^RESEARCH_LEDGER_CHANGED$"):
+            _append(t.events, t.market, "review")
+        _append(t.events, t.market, "research", "review")
+        self.assertFalse(t.events[-1]["data"]["review"]["shield_veto"])
+        t.personal = Personal(t.events)
+        submission = t.submit()
+        self.assertEqual(t.events[-1]["data"]["paper_check"]["reason"], "READY")
+        before = canonical(t.events)
+        q = t.personal.view(t.events, t.now)["proposal"]
+        self.assertFalse(q["eligible"])
+        self.assertEqual((q["reason"], q["reasons"]), ("SHIELD_VETO", []))
+        self.assertEqual(q["slot_veto"], dict(seq=1, agent="SHIELD", reasons=["MISSING_LEDGER", "MISSING_RISK"]))
+        with self.assertRaisesRegex(ValueError, "^PAPER_BLOCKED$"):
+            t.command("paper_buy", submission=submission, mode="MARKET")
+        for name in ("SHIELD", "EXECUTOR"):
+            reply = self.ask("신규 모의 진입 거부 이유는?", name)
+            for phrase in ("SHIELD 거부 기록 #1", "검증된 모의 원장 누락", "위험 한도 자료 누락",
+                           "같은 봉의 신규 모의 진입은 차단", "다음 확정봉", "해당 회차에서 SHIELD는 거부권을 행사하지 않았습니다"):
+                self.assertIn(phrase, reply)
+            # The journal does not distinguish a delay from a missing feed.
+            self.assertNotRegex(reply, "지연|연결 실패|차트 불일치")
+        self.assertNotIn("거부 기록 #", self.ask("거부 이유는?", "AUDITOR"))
+        self.assertEqual(canonical(t.events), before)
+        t.at(57)
+        _append(t.events, t.market, "research")
+        self.assertNotIn("거부 기록 #", self.ask("거부 이유는?", "SHIELD"))
+        saved = self.ask(f"7인 제출 #{submission}의 주문 거부 이유는?")
+        self.assertIn("SHIELD 거부 기록 #1", saved)
+        self.assertIn("검증된 모의 원장 누락", saved)
+        self.assertIn("당시 공개 관측 원장", saved)
+        self.assertNotIn("지연", saved)
+
+    def test_later_veto_blocks_an_open_proposal_but_cannot_enter_prior_replies(self):
+        t = self.t
+        _append(t.events, t.market, "research")
+        t.personal = Personal(t.events)
+        number = t.submit()
+        initial = t.personal.view(t.events, t.now)["proposal"]
+        self.assertTrue(initial["eligible"])
+        self.assertNotIn("slot_veto", initial)
+        request = dict(round_seq=1, reply_seq=0, agent="SHIELD", task="ASK", question="진입 거부 이유는?")
+        old = brief(request, t.events)
+        _append(t.events, dict(t.market, observations={}), "research")
+        self.assertEqual(t.events[-1]["created_ms"], t.events[0]["created_ms"])
+        proposal = Personal(t.events).view(t.events, t.now)["proposal"]
+        self.assertEqual(proposal["seq"], number)
+        self.assertEqual(proposal["slot_veto"]["seq"], 3)
+        self.assertFalse(proposal["eligible"])
+        self.assertEqual(brief(request, t.events), old)
+        _append(t.events, t.market, "research")
+        selected = dict(request, round_seq=4)
+        reply = brief(selected, t.events)
+        self.assertIn("SHIELD 거부 기록 #3", reply["replies"][0]["answer"])
+        t.at(57)
+        _append(t.events, t.market, "research")
+        self.assertEqual(brief(selected, t.events), reply)
+        self.assertIn("진입 제한 기록은 없습니다", self.ask(f"7인 제출 #{number} 주문 사전 심사"))
+
+    def test_worker_veto_names_executor_and_omits_unverified_evidence_without_unblocking(self):
+        from agents.analysis_team import calculate, first_round, unavailable
+
+        def timeout(obs):
+            return unavailable("TIMEOUT", error=True) if obs["agent"] == "EXECUTOR" else calculate(obs)
+
+        t = self.t
+        body = dict(action="research", agent="ALL", source="BYBIT", close_ms=t.close)
+        with patch("agents.analysis_team_session.first_round", side_effect=lambda f: first_round(f, timeout)):
+            t.append("RESEARCH", research(body, t.market, t.events))
+        _append(t.events, t.market, "research")
+        t.personal = Personal(t.events)
+        t.submit()
+        q = t.personal.view(t.events, t.now)["proposal"]
+        self.assertEqual(q["slot_veto"], dict(seq=1, agent="EXECUTOR", reasons=["TIMEOUT"]))
+        reply = self.ask("모의 진입 조건", "SHIELD")
+        self.assertIn("EXECUTOR 거부 기록 #1 · 분석 시간 초과", reply)
+        self.assertNotRegex(reply, "SHIELD 거부 기록|모의 원장 누락|TIMEOUT")
+        altered = deepcopy(t.events)
+        failed, = (r for r in altered[0]["data"]["opinions"] if r["agent"] == "EXECUTOR")
+        failed["missing"] = ["PRIVATE_STACK"]
+        still = Personal(altered).view(altered, t.now)["proposal"]
+        self.assertEqual(still["reason"], "SHIELD_VETO")
+        self.assertFalse(still["eligible"])
+        self.assertNotIn("slot_veto", still)
+
     def test_archive_at_selected_round_excludes_equal_cutoff_and_future_settlement(self):
         t = self.t
         t.buy()
