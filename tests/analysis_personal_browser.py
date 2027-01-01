@@ -1058,11 +1058,14 @@ def exercise(browser, mobile, folder, capture=None):
                     research = request("research",full=True)
                     q("#team-agent").select_option("MEMORY")
                     chips = q("#memory-prompts input")
-                    expect(chips).to_have_count(3)
+                    expect(chips).to_have_count(4)
+                    realized = "당시 개인 원장 기준 누적 실현 순손익은?"
                     for index, prompt in enumerate(("당시 개인 원장 기준 이번 주 손익은?",
-                                                    "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.")):
+                                                    "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.",
+                                                    overview, realized)):
                         chip = chips.nth(index)
                         assert chip.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+                        assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                         chip.tap()
                         expect(q("#team-question")).to_have_value(prompt)
                         expect(q("#memory-prompts")).to_be_hidden()
@@ -1211,6 +1214,20 @@ def exercise(browser, mobile, folder, capture=None):
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY overview chip, frozen price and order counts, reask and reload OK",flush=True)
+                    # The selected round contains one complete exit. A later
+                    # assessment cannot change realized cash at its cutoff.
+                    updated, total, item = ask_memory(research, saved, realized)
+                    net = f'{row["net"]:+.9g} USDT'
+                    for text in ("전량 청산 1건", "누적 실현 순손익 "+net, "미실현 손익은 제외"):
+                        expect(item).to_contain_text(text)
+                    assert net in item.locator(".answer-citation").all_text_contents()
+                    assert updated["paper"]==saved["paper"] and updated["risk"]==saved["risk"]
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(item).to_contain_text(total["answer"].removesuffix("의견 ID "+total["reference"]).strip())
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    screenshot("ledger-realized",item)
+                    print("MEMORY realized P&L from the earlier round, citations and reload OK",flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)

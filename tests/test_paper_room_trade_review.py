@@ -585,6 +585,7 @@ class OutcomeTests(TestCase):
 
 class SubmissionAnswerTests(TestCase):
     overview = "당시 개인 원장 기준 전체 제출 결과는?"
+    realized = "당시 개인 원장 기준 누적 실현 순손익은?"
 
     def setUp(self):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
@@ -788,6 +789,9 @@ class SubmissionAnswerTests(TestCase):
         question = "제출 #1 청산손익은?"
         old = self.ask(question)
         old_period = self.ask("이번 주 개인 모의 손익")
+        before_fill = self.ask(self.realized)
+        self.assertIn("매도 체결 기록이 없습니다", before_fill)
+        self.assertNotIn("USDT", before_fill)
         pending_overview = self.ask(self.overview)
         self.assertIn("매도 중 1건 · 청산 완료 0건", pending_overview)
         self.assertNotIn("USDT", pending_overview)
@@ -809,6 +813,10 @@ class SubmissionAnswerTests(TestCase):
         earlier_report = brief(dict(agent="MEMORY", task="ASK", question=self.overview, round_seq=6,
                                     reply_seq=0), t.events)
         self.assertEqual(earlier_report["replies"][0]["answer"], pending_overview)
+        earlier_total = brief(dict(agent="MEMORY", task="ASK", question=self.realized, round_seq=6,
+                                   reply_seq=0), t.events)
+        self.assertEqual(earlier_total["replies"][0]["answer"], before_fill)
+        self.assertIn("청산 기록 #5", self.ask(self.realized))
         self.assertIn("매도 중 0건 · 청산 완료 1건", self.ask(self.overview))
         self.assertIn("전량 체결", self.ask(sale))
         self.assertIn("잔량 0 BTC", self.ask(sale))
@@ -846,6 +854,86 @@ class SubmissionAnswerTests(TestCase):
                     self.assertIn("전량 청산 통계에서 제외", reply)
                 else:
                     self.assertNotIn("실현 순손익", reply)
+                    self.assertNotIn("USDT", self.ask(self.realized))
+
+    def test_realized_total_reconciles_one_closed_sale_and_an_active_sale_at_each_cutoff(self):
+        t = self.t
+        t.bars[58].update(close=105., low=104.8)
+        t.buy()
+        t.exit()
+        t.audit()
+        closed, = t.items()
+        # A different candle window, with one partial sale still in progress.
+        t.bars = candles(65)
+        for bar in t.bars:
+            bar["timestamp_ms"] += 100*I
+        t.at(55)
+        t.buy()
+        t.bars[58]["volume"] = 100.
+        t.exit()
+        t.at(60)
+        _append(t.events, t.market, "research")
+        selected = len(t.events)
+        before = canonical(t.events)
+        paid = t.bars[56]["close"] * 1.0004 * 1.00055
+        partial = t.bars[58]["close"] * .9996 * .99945 - paid
+        realized = t.personal.book.snapshot()["realized"]
+        self.assertAlmostEqual(realized, closed["net"] + partial)
+        reply = self.ask(self.realized)
+        for value in (f'전량 청산 1건 · 순손익 {closed["net"]:+.9g} USDT', "7인 제출 #1 · 청산 기록 #5",
+                      "미종결 · 7인 제출 #7 · 부분 매도 1 BTC", f"실현 순손익 {partial:+.9g} USDT",
+                      f"누적 실현 순손익 {realized:+.9g} USDT", "미실현 손익은 제외"):
+            self.assertIn(value, reply)
+        self.assertNotRegex(reply, "평가 #|%")
+        full = self.ask("당시 개인 원장 기준 전체 손익")
+        self.assertIn(f'실현 순손익 {closed["net"]:+.9g} USDT', full)
+        self.assertNotIn("누적 실현", full)
+        for q in (self.realized, "MEMORY에게 당시 개인 원장 기준 부분 매도 포함 실현손익 알려줘"):
+            self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(self.ask(q), reply)
+        self.assertNotIn("USDT", answer(t.events[-1]["data"], "MEMORY", self.realized)["answer"])
+        for name in ("AUDITOR", "ORG"):
+            result = brief(dict(agent=name, task="ASK", question=self.realized, round_seq=selected,
+                                reply_seq=0), t.events)
+            for row in result["replies"]:
+                self.assertNotRegex(row["answer"], "USDT|청산 기록|부분 매도")
+        for q in ("누적 실현 손익", "당시 개인 원장 기준 ETH 누적 실현손익", self.realized+" 매수해줘",
+                  "이번 달 부분 매도 포함 실현손익", "당시 개인 원장 기준 누적 실현손익 #1"):
+            self.assertNotIn("USDT", self.ask(q))
+        self.assertEqual(canonical(t.events), before)
+        t.command("paper_sync")
+        t.at(61)
+        _append(t.events, t.market, "research")
+        final = self.ask(self.realized)
+        self.assertIn("전량 청산 2건", final)
+        total = fsum(r["net"] for r in t.items())
+        self.assertIn(f"누적 실현 순손익 {total:+.9g} USDT", final)
+        self.assertNotIn("미종결 · 7인 제출", final)
+        old = brief(dict(agent="MEMORY", task="ASK", question=self.realized, round_seq=selected,
+                         reply_seq=0), t.events)
+        self.assertEqual(old["replies"][0]["answer"], reply)
+
+    def test_realized_replays_only_audits_known_strictly_before_the_selected_cutoff(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(62)
+        t.now = t.close
+        t.market["asof"] = datetime.fromtimestamp(t.close/1000, timezone.utc).isoformat()
+        t.market["observations"]["bybit"]["checked"] = t.market["asof"]
+        t.append("AUDIT", prepare(t.events, t.market, t.now))
+        _append(t.events, t.market, "research")
+        for n, expected in ((62, []), (63, [6])):
+            if n == 63:
+                t.at(n)
+                _append(t.events, t.market, "research")
+            with patch("agents.analysis_trade_review.audit_history", wraps=audit_history) as audit:
+                reply = self.ask(self.realized)
+            events, asof = audit.call_args.args
+            self.assertEqual(asof, t.close-1)
+            self.assertEqual([e["seq"] for e in events if e["kind"] == "AUDIT"], expected)
+            self.assertIn("청산 기록 #5", reply)
+            self.assertNotIn("평가 #", reply)
 
     def test_partial_buy_remainder_is_not_the_held_position(self):
         cases = (("PARTIAL", "부분 체결", 1),
@@ -1008,6 +1096,9 @@ class SubmissionAnswerTests(TestCase):
                          f'누적 매도 수수료 {fsum(h["fee"] for h in fills):.10g} USDT'):
                 self.assertIn(text, reply)
             self.assertNotIn(f'잔량 {oldest["remaining"]:.10g} BTC', reply)
+            total = self.ask(self.realized)
+            self.assertIn(f'누적 실현 순손익 {t.personal.book.snapshot()["realized"]:+.9g} USDT', total)
+            self.assertEqual("부분 매도 1.5 BTC" in total, not done)
             if done:
                 self.assertIn("전량 청산 기록 #8", reply)
             else:
@@ -1093,8 +1184,14 @@ class SubmissionAnswerTests(TestCase):
                       f'실현 순손익 {row["net"]:+.9g} USDT'):
             self.assertIn(value, totals)
         self.assertNotIn("…", totals)
+        realized = self.ask(self.realized)
+        self.assertIn("7인 제출 #1 · 청산 기록 #105", realized)
+        self.assertIn(f'누적 실현 순손익 {row["net"]:+.9g} USDT', realized)
+        self.assertNotIn("평가 #", realized)
         self.assertEqual(canonical(t.events), before)
         t.events[104]["data"]["outcome"]["net"] += 1
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            self.ask(self.realized)
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             self.ask(self.overview)
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
@@ -1194,6 +1291,7 @@ class SubmissionAnswerTests(TestCase):
         reply = self.ask(self.overview)
         self.assertIn("전체 제출 집계를 보류", reply)
         self.assertNotRegex(reply, "USDT|0건")
+        self.assertNotRegex(self.ask(self.realized), "USDT|0건|체결 기록이 없습니다")
         t = self.t = _Tape()
         t.submit()
         data = deepcopy(t.events[0]["data"])

@@ -1,12 +1,16 @@
 """Period-specific MEMORY answers using only the selected round's private evidence."""
 from collections import Counter
 from datetime import timedelta
-from math import fsum
+from math import fsum, isclose
 import re
 
 from agents.analysis_entry_memory import flat_before_cost
 from agents.analysis_schedule_timing import _kst
 
+_REALIZED = re.compile(
+    r"(?:memory(?:에게|한테)?)?당시개인원장기준(?:누적|부분매도포함)실현(?:순)?손익"
+    r"(?:은|는|이|을)?(?:알려줘|알려주세요|보여줘|보고해줘|정리해줘|얼마야?)?[?？.!。]*"
+)
 _ALL_SUBMISSIONS = re.compile(
     r"(?:memory(?:에게|한테)?)?당시개인원장기준전체(?:(?:7인)?제출(?:결과|성과)|손익)"
     r"(?:은|는|을|를)?(?:알려줘|알려주세요|보여줘|보고해줘|분석해줘|정리해줘)?[?？.!。]*"
@@ -22,6 +26,7 @@ _REQUEST = re.compile(
 # An unsupported date must not fall through to the latest settlement. This
 # broader detector can decline a question, never select a ledger interval.
 _PERIOD = re.compile(
+    r"누적실현|부분매도포함|"
     rf"(?:{_CALENDAR})(?!문)|그제|그저께|내일|올해|작년|내년|지난해|"
     r"(?:이번|지난|다음)(?:주(?!문)|달|분기)|[월화수목금토일]요일|일주일|"
     r"\d+(?:년(?!물)|개월|월|주|일|시(?:간)?|분|초)|\d{1,4}[-./:]\d{1,2}"
@@ -32,6 +37,8 @@ _FINANCIAL = re.compile(r"청산|손실|손익|수익|비용|수수료|슬리피
 def requested_period(question):
     """Require an explicit ledger scope to read every earlier filing in the account."""
     text = "".join(question.casefold().split())
+    if _REALIZED.fullmatch(text):
+        return "누적실현", True
     if _ALL_SUBMISSIONS.fullmatch(text):
         return "전체", True
     # An unqualified spread belongs to FLOW's book, not the owner's fills.
@@ -146,6 +153,38 @@ def _overview(events, cutoff):
     )
 
 
+def _realized(events, cutoff):
+    """Reconcile the private ledger without turning partial exits into closed trades."""
+    from agents.analysis_meeting_agenda import _partial_sale
+    from agents.analysis_trade_review import _outcomes
+
+    report, book = _outcomes(events, cutoff-1)
+    settled = report["settlements"]
+    closed = fsum(r["net"] for r in settled)
+    total = book["realized"]
+    active = [i for i in report["items"] if i["sold"] and i["state"] != "CLOSED"]
+    if active:
+        item, = active  # Only one position can be open in the private book.
+        orders = [o for o in report["orders"] if o["submission"] == item["seq"]]
+        partial = _partial_sale(orders, settled, book)
+        if not partial:
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    elif not isclose(total, closed, rel_tol=1e-12, abs_tol=1e-8):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH")
+    else:
+        partial = "미종결 매도 체결 없음"
+    text = f'당시 개인 원장 기준 · {_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+    if not settled and not active:
+        return text + "개인 모의 매도 체결 기록이 없습니다."
+    if settled:
+        latest = settled[0]
+        text += (f'전량 청산 {len(settled)}건 · 순손익 {closed:+.9g} USDT. '
+                 f'최근 청산 · 7인 제출 #{latest["submission"]} · 청산 기록 #{latest["sync_seq"]}. ')
+    else:
+        text += "전량 청산 0건. "
+    return text + f"{partial}. 누적 실현 순손익 {total:+.9g} USDT. 미실현 손익은 제외합니다."
+
+
 def answer(request, agent, data, history):
     """Only an explicit ledger query can go beyond retained MEMORY inputs.
 
@@ -162,6 +201,8 @@ def answer(request, agent, data, history):
     if request == ("전체", True):
         unavailable = ("이 회차에는 대조할 수 있는 이전 기록이 부족해 전체 제출 집계를 보류합니다. "
                        "7인 최종 제출 후 다음 확정봉에서 연구 회의를 열어 다시 질문하세요.")
+    if request == ("누적실현", True):
+        unavailable = "이 회차에 연결된 이전 기록이 부족해 누적 실현 손익을 확인할 수 없습니다. 다음 확정봉에서 연구 회의를 열어 다시 질문하세요."
     if history is None:
         return unavailable
     try:
@@ -172,6 +213,8 @@ def answer(request, agent, data, history):
             return unavailable
         proof = recall(events[:seq], events[seq-1]["created_ms"], seq)
         cutoff = proof["cutoff_ms"]
+        if ledger and period == "누적실현":
+            return _realized(list(indexed.values()), cutoff)
         if ledger and period == "전체":
             return _overview(list(indexed.values()), cutoff)
         start, end = _bounds(period, cutoff)
