@@ -443,6 +443,9 @@ export function validOrderHistory(r,asof) {
     previous=h.at_ms
   }
   const last=r.history.at(-1)?.status||'OPEN'
+  // The third eligible bar consumes the remainder's TTL immediately.
+  // An earlier partial may still await sync even when asof is later.
+  if (last==='PARTIAL' && previous>=r.expires_ms) return false
   return (r.status==='SETTLE_FIRST'?r.side==='BUY' && ['OPEN','PARTIAL'].includes(last):r.status===last) &&
     (r.status==='FILLED'?r.remaining<=1e-12:r.remaining>0) &&
     near(totalOf(r,'quantity')+r.remaining,r.quantity)
@@ -592,7 +595,7 @@ function paperFile(doc) {
   const ordered=[...events.keys()].sort((a,b)=>a-b)
   if ((head!==null && previous.active) ||
       ordered.some((n,i)=>i && events.get(n).time<events.get(ordered[i-1]).time) ||
-      !validScreeningLinks(doc.items)) throw Error()
+      !validScreeningLinks(doc.items) || !validPaperFills(doc.items)) throw Error()
   return envelope(paperFormat,doc,maxBytes)
 }
 
@@ -890,6 +893,7 @@ export const priceLoss=r=>r.gross<0 && !(r.gross>=-1e-8 && r.net < -1e-8)
 // Both callers have reconciled the final sell fill with its submission.
 // A delayed journal write can fall in a different week or month.
 const periodNote='검색한 모든 쪽의 전량 청산만 집계합니다. 마지막 매도 체결일 기준이며 한국 시간으로 월요일에 한 주가 시작됩니다. 주간과 월간은 같은 거래를 포함합니다.'
+const fillNote='매도 체결 기준 · 부분 매도 포함. 검색한 모든 쪽에서 매도한 수량만 체결일에 반영합니다. 미실현 손익은 제외합니다. 한국 시간으로 월요일에 한 주가 시작됩니다. 주간·월간·청산 손익은 서로 겹치므로 더하지 마세요.'
 const paperDate=ms=>new Date(ms+9*3600000)
 const paperDay=date=>date.toISOString().slice(0,10)
 // The authenticated response and the offline file have already checked
@@ -901,17 +905,67 @@ export const gradeFilters={
   excluded_grade:r=>!['SCORED','READY','PENDING'].includes(r.signal.status)
 }
 
-function sumSettlements(rows,key) {
+function sumBy(rows,value) {
   // Preserve small net amounts between large gains and losses.
   let sum=0, correction=0
-  for (const {settlement} of rows) {
-    const x=settlement[key], next=sum+x
+  for (const row of rows) {
+    const x=value(row), next=sum+x
     correction+=Math.abs(sum)>=Math.abs(x)?(sum-next)+x:(x-next)+sum
     sum=next
   }
   const result=sum+correction
   if (!Number.isFinite(result)) throw Error()
   return result
+}
+const sumSettlements=(rows,key)=>sumBy(rows,r=>r.settlement[key])
+
+// Replay V147 in fill order. Reconstructing even the first price from
+// notional can reverse the sign near break-even. Execution prices include
+// spread and slippage, and V149 forbids reversing an existing position.
+// Both callers have verified the source, order sequence, costs and cutoff.
+function sellFills(rows) {
+  const fills=[]
+  for (const row of rows) {
+    if (!row.sold) continue
+    const [buy,...sales]=row.orders
+    let held=0, average=0, deferred=0
+    for (const h of buy.history) {
+      if (!h.quantity) continue
+      average=held?(average*held+h.price*h.quantity)/(held+h.quantity):h.price
+      held+=h.quantity
+      deferred+=h.fee
+      if (held<=1e-12 || ![held,average,deferred].every(Number.isFinite)) throw Error()
+    }
+    const cycle=[]
+    for (const order of sales) {
+      for (const h of order.history) {
+        if (!h.quantity) continue // Expiry never reverses a partial sale.
+        if (h.quantity>held) throw Error()
+        const entry_fee=deferred*(h.quantity/held)
+        const net=(h.price-average)*h.quantity-entry_fee-h.fee
+        deferred-=entry_fee
+        held-=h.quantity
+        if (held<=1e-12) held=0
+        cycle.push({submission:row.seq,sell:order.seq,at_ms:h.at_ms,quantity:h.quantity,
+          entry_fee,exit_fee:h.fee,net})
+      }
+    }
+    if (!cycle.length || (held===0)!==!!row.settlement ||
+        (row.settlement && !cashMatches(sumBy(cycle,f=>f.net),row.settlement.net))) throw Error()
+    fills.push(...cycle)
+  }
+  return fills
+}
+
+// Before filtering, compare all sales (even from open positions) with
+// the authenticated book. A V1 offline file has no independent balance.
+export function validPaperFills(rows,realized) {
+  try {
+    const total=sumBy(sellFills(rows),f=>f.net)
+    return realized===undefined || cashMatches(total,realized)
+  } catch {
+    return false
+  }
 }
 
 export function gradeLines(rows) {
@@ -935,11 +989,10 @@ export function gradeLines(rows) {
   return lines
 }
 
-export function paperPeriods(rows) {
+function mapPeriods(rows,at,summarize) {
   const buckets=new Map()
   for (const row of rows) {
-    if (row.state!=='CLOSED' || !row.settlement) continue
-    const date=paperDate(row.settlement.closed_ms)
+    const date=paperDate(at(row))
     const month=paperDay(date).slice(0,7)
     date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7)
     for (const key of [month,paperDay(date)]) {
@@ -949,37 +1002,67 @@ export function paperPeriods(rows) {
   }
   return [...buckets.keys()].sort((a,b)=>a.length-b.length || b.localeCompare(a)).map(start=>{
     const group=buckets.get(start)
+    return {start,kind:start.length===7?'month':'week',count:group.length,...summarize(group)}
+  })
+}
+
+export function paperPeriods(rows) {
+  const closed=rows.filter(r=>r.state==='CLOSED' && r.settlement)
+  return mapPeriods(closed,r=>r.settlement.closed_ms,group=>{
     const losses=group.filter(r=>r.settlement.net<0)
     const priceLosses=losses.filter(r=>priceLoss(r.settlement))
     const cited=losses.length?losses.sort(({settlement:a},{settlement:b})=>a.net-b.net || a.sync_seq-b.sync_seq)[0]:
       group.sort(({settlement:a},{settlement:b})=>b.closed_ms-a.closed_ms || b.sync_seq-a.sync_seq)[0]
-    const result={start,kind:start.length===7?'month':'week',count:group.length,losses:losses.length,
-      priceLosses:priceLosses.length,costLosses:losses.length-priceLosses.length,cited}
+    const result={losses:losses.length,priceLosses:priceLosses.length,costLosses:losses.length-priceLosses.length,cited}
     for (const key of ['gross','net','fees','spread','slippage']) result[key]=sumSettlements(group,key)
     return result
   })
 }
 
-const periodValue=x=>x.toLocaleString('ko-KR',{maximumSignificantDigits:9})
+export function paperFillPeriods(rows) {
+  return mapPeriods(sellFills(rows),f=>f.at_ms,group=>{
+    const result={last:group.reduce((a,b)=>a.at_ms>b.at_ms?a:b)}
+    for (const key of ['quantity','net','entry_fee','exit_fee']) result[key]=sumBy(group,f=>f[key])
+    return result
+  })
+}
+
+const periodValue=new Intl.NumberFormat('ko-KR',{maximumSignificantDigits:9}).format
 const signedPeriod=x=>(x>0?'+':'')+periodValue(x)+' USDT'
+const periodTitle=r=>r.kind==='month'?'월간 '+r.start:'주간 '+r.start+' 시작'
 function periodLines(r) {
   const t=r.cited.settlement
   const date=paperDate(t.closed_ms).toISOString().slice(0,16).replace('T',' ')
   return [
-    (r.kind==='month'?'월간 ':'주간 ')+r.start+(r.kind==='week'?' 시작':'')+' · '+r.count+'건 · 순손익 '+signedPeriod(r.net),
+    periodTitle(r)+' · '+r.count+'건 · 순손익 '+signedPeriod(r.net),
     '비용 전 '+signedPeriod(r.gross)+' · 수수료 '+periodValue(r.fees)+' · 스프레드 '+periodValue(r.spread)+' · 슬리피지 '+periodValue(r.slippage)+' USDT',
     '손실 '+r.losses+'건 · 비용 전부터 손실 '+r.priceLosses+'건 · 비용 반영 후 손실 전환 '+r.costLosses+'건',
     (r.losses?'최대 손실':'최근 청산')+' · 제출 #'+r.cited.seq+' · 청산 기록 #'+t.sync_seq+' · '+date+' KST · '+signedPeriod(t.net)
   ]
 }
+function fillLines(r) {
+  const f=r.last
+  const date=paperDate(f.at_ms).toISOString().slice(0,16).replace('T',' ')
+  return [
+    periodTitle(r)+' · 매도 체결 '+r.count+'건 · 실현 순손익 '+signedPeriod(r.net),
+    '매도 수량 '+periodValue(r.quantity)+' BTC · 배분 매수 수수료 '+periodValue(r.entry_fee)+' USDT · 매도 수수료 '+periodValue(r.exit_fee)+' USDT',
+    '수수료는 순손익에, 스프레드와 슬리피지는 체결가에 반영했습니다.',
+    '최근 체결 · 제출 #'+f.submission+' · 매도 #'+f.sell+' · '+date+' KST · '+periodValue(f.quantity)+' BTC · '+signedPeriod(f.net)
+  ]
+}
+function periodReports(rows) {
+  return [
+    {title:'주별·월별 청산 손익',cls:'paper-periods',key:'period',note:periodNote,groups:paperPeriods(rows),lines:periodLines},
+    {title:'주별·월별 실현 손익',cls:'paper-fills',key:'fillPeriod',note:fillNote,groups:paperFillPeriods(rows),lines:fillLines}
+  ].filter(report=>report.groups.length)
+}
 export function paperPeriodText(rows) {
-  const groups=paperPeriods(rows)
-  return groups.length?['','주별·월별 청산 손익',periodNote,...groups.flatMap(periodLines)]:[]
+  return periodReports(rows).flatMap(({title,note,groups,lines})=>['',title,note,...groups.flatMap(lines)])
 }
 // Keep each decimal intact, including WebKit's Korean line breaks.
 export function amountLine(node,line) {
   let offset=0
-  for (const match of line.matchAll(/[+-]?[\d,]+(?:\.\d+)? USDT|[+-]?[\d,]+\.\d+/g)) {
+  for (const match of line.matchAll(/[+-]?[\d,]+(?:\.\d+)? (?:USDT|BTC)|[+-]?[\d,]+\.\d+/g)) {
     node.append(line.slice(offset,match.index))
     const value=document.createElement('span')
     value.textContent=match[0]
@@ -990,23 +1073,23 @@ export function amountLine(node,line) {
   node.append(line.slice(offset))
 }
 export function renderPaperPeriods(parent,rows) {
-  const groups=paperPeriods(rows)
-  if (!groups.length) return
   function add(node,tag,text) {
     const item=document.createElement(tag)
     if (text) item.textContent=text
     node.append(item)
     return item
   }
-  const panel=add(parent,'details')
-  panel.className='paper-periods'
-  add(panel,'summary','주별·월별 청산 손익 · KST')
-  add(panel,'p',periodNote)
-  for (const group of groups) {
-    const card=add(panel,'details')
-    card.dataset.period=group.kind
-    const [title,...lines]=periodLines(group)
-    amountLine(add(add(card,'summary'),'span'),title)
-    for (const line of lines) amountLine(add(card,'p'),line)
+  for (const report of periodReports(rows)) {
+    const panel=add(parent,'details')
+    panel.className=report.cls
+    add(panel,'summary',report.title+' · KST')
+    add(panel,'p',report.note)
+    for (const group of report.groups) {
+      const card=add(panel,'details')
+      card.dataset[report.key]=group.kind
+      const [title,...lines]=report.lines(group)
+      amountLine(add(add(card,'summary'),'span'),title)
+      for (const line of lines) amountLine(add(card,'p'),line)
+    }
   }
 }

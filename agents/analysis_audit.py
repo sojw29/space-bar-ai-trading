@@ -409,29 +409,62 @@ def audit_history(events, now):
     return dict(asof_ms=now, audit=_summary(events, now, complete=True))
 
 
-def submission_evidence(events, now, seq):
-    """Open exactly one scored V26 submission, independent of the recent desk window."""
+def submission_anchors(events, history):
+    """Bind a later original to this verified, owner-scoped audit page.
+
+    Keep the order of the audit, including when two submissions have the same
+    prices and publication time. No candles, forecasts or grades are added to
+    the unscored rows. The full transcript is checked again when it is opened.
+    """
+    anchors = []
+    for item in history["audit"]["items"]:
+        if (item["kind"] != "SUBMIT" or item["source"] != "BYBIT"
+                or item["status"] not in ("PENDING", "READY", "SCORED")):
+            continue
+        seq = item["seq"]
+        rows = events[seq-1]["data"]["rows"]
+        # Row strings keep the server's exact floating-point representation.
+        # A positional encoding also binds the full challenge and reply text.
+        values = [seq, item["close_ms"], item["published_ms"]]
+        values.extend(canonical(rows[name]) for name in NAMES)
+        values.extend([line["agent"], line["target"], line["text"]] for line in discussion(rows))
+        anchors.append(dict(seq=seq, digest=identity(values)))
+    return anchors
+
+
+def submission_evidence(events, now, seq, *, ungraded=False):
+    """Open an authenticated original, even if its later prices are not yet available."""
     try:
         _check(type(seq) is int and 0 < seq <= len(events) and events[seq-1]["kind"] == "SUBMIT")
         by_seq, _, graded = _snapshot(events, now)
-        grade, data = graded[seq], by_seq[seq]["data"]
-        _check(grade["kind"] == "SUBMIT" and grade["source"] == "BYBIT" and grade["status"] == "SCORED")
-        # Receipt replay already checked these rows against the pinned bars.
+        data = by_seq[seq]["data"]
+        _check(type(ungraded) is bool and ungraded == (seq not in graded))
+        if ungraded:
+            # Recompute from the original pinned bars only. A CSV, late
+            # submission, failed replay or unpinned legacy row cannot qualify.
+            meta = parse(by_seq[seq], by_seq)[0]
+            _check(meta["source"] == "BYBIT" and meta["status"] == "ELIGIBLE")
+        else:
+            meta = graded[seq]
+            _check(meta["kind"] == "SUBMIT" and meta["source"] == "BYBIT" and meta["status"] == "SCORED")
         # Preserve the exact UTF-8 input to each reference across JSON clients
         # that would otherwise reformat floating-point values.
         fields = {"agent", "task", "decision", "status", "metrics", "result", "evidence",
                   "counter", "risk", "invalid_if"}
         rows = {}
-        for name, vote in zip(NAMES, grade["rows"], strict=True):
+        if not ungraded:
+            for name, vote in zip(NAMES, meta["rows"], strict=True):
+                _check(vote["agent"] == name and identity(data["rows"][name]) == vote["reference"])
+        for name in NAMES:
             row = data["rows"][name]
-            _check(row.keys() == fields and vote["agent"] == name and identity(row) == vote["reference"])
+            _check(row.keys() == fields)
             rows[name] = canonical(row)
         # A row digest does not authenticate the transcript. Only return the
         # fixed-format debate if it exactly matches what was recorded.
         lines = discussion(data["rows"])
         _check(lines == data["discussion"])
-        return dict(seq=seq, audit_seq=grade["audit_seq"], asof_ms=now, close_ms=grade["close_ms"],
-                    published_ms=grade["published_ms"], rows=rows, discussion=lines)
+        return dict(seq=seq, audit_seq=None if ungraded else meta["audit_seq"], asof_ms=now,
+                    close_ms=meta["close_ms"], published_ms=meta["published_ms"], rows=rows, discussion=lines)
     except _ERRORS:
         raise ValueError("AUDIT_MISMATCH") from None
 

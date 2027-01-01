@@ -1,6 +1,7 @@
 """Exercise private paper requests with a real local observer and synthetic BTC bars."""
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from math import fsum, isclose
 import json
 import os
 import sys
@@ -68,6 +69,40 @@ def check_periods(target, seq=None, settlement=None):
         assert card.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
 
 
+def check_fills(target, seq, orders, realized=None):
+    panel = target.locator(".paper-fills")
+    sales = [h for o in orders if o["side"]=="SELL" for h in o["history"] if h["quantity"]]
+    if not sales:
+        expect(panel).to_have_count(0)
+        return []
+    sale, = sales  # Both test accounts have a single sell fill, one remains open.
+    buys = [h for o in orders if o["side"]=="BUY" for h in o["history"] if h["quantity"]]
+    bought = fsum(h["quantity"] for h in buys)
+    average = fsum(h["price"]*h["quantity"] for h in buys)/bought
+    allocated = fsum(h["fee"] for h in buys)*sale["quantity"]/bought
+    net = (sale["price"]-average)*sale["quantity"]-allocated-sale["fee"]
+    if realized is not None:
+        assert isclose(net,realized,abs_tol=1e-8)
+    when = datetime.fromtimestamp(sale["at_ms"]/1000, timezone(timedelta(hours=9)))
+    monday = when-timedelta(days=when.weekday())
+    panel.locator(":scope > summary").tap()
+    expect(panel).to_contain_text("매도 체결 기준 · 부분 매도 포함")
+    for kind,label in (("month",f"월간 {when:%Y-%m}"),("week",f"주간 {monday:%Y-%m-%d} 시작")):
+        card = panel.locator(f'[data-fill-period="{kind}"]')
+        title = card.locator("summary")
+        expect(title).to_contain_text(label+" · 매도 체결 1건 · 실현 순손익")
+        title.tap()
+        for text in ("배분 매수 수수료", "매도 수수료", "스프레드와 슬리피지",
+                     f'최근 체결 · 제출 #{seq} · 매도 #{sale["seq"]} · {when:%Y-%m-%d %H:%M} KST'):
+            expect(card).to_contain_text(text)
+        values = card.locator(".period-value")
+        amounts = [net,sale["quantity"],allocated,sale["fee"],sale["quantity"],net]
+        for text,value in zip(values.all_text_contents(),amounts,strict=True):
+            assert isclose(float(text.split()[0].replace(",","")),value,rel_tol=1e-8,abs_tol=1e-12)
+        assert card.evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+    return panel.locator("summary, p").all_text_contents()[1:]
+
+
 def paper_reader(browser, mobile, base, files, capture):
     """Reopen the actual downloads without a session or a network data source."""
     viewport = {"width":320,"height":688} if mobile else {"width":1320,"height":880}
@@ -122,7 +157,7 @@ def paper_reader(browser, mobile, base, files, capture):
         assert not page.context.cookies(base)
         if not mobile:  # WebKit offline mode blocks File.arrayBuffer(). Keep the route guard there.
             page.context.set_offline(True)
-        assert len(files)==9
+        assert len(files)==10
         blocks = []
         compared = []
         for raw in files:
@@ -133,12 +168,17 @@ def paper_reader(browser, mobile, base, files, capture):
             expect(number).to_have_value("")
             totals=q("#paper-summary")
             check_periods(totals,rows[-1]["seq"],rows[-1]["settlement"])
+            check_fills(totals,rows[-1]["seq"],rows[-1]["orders"])
             if any(row["settlement"] for row in rows):
                 expect(totals).to_contain_text("청산 1건 · 순손익")
                 expect(totals).to_contain_text("청산 거래 총비용")
                 check_cross(rows[-1])
             else:
-                expect(totals).not_to_contain_text("순손익")
+                if rows[-1]["sold"]:
+                    expect(totals).to_contain_text("실현 순손익")
+                    expect(totals).not_to_contain_text("주별·월별 청산 손익")
+                else:
+                    expect(totals).not_to_contain_text("순손익")
                 expect(comparison).to_have_count(0)
             for i,row in enumerate(rows):
                 card = cards.nth(i)
@@ -313,6 +353,8 @@ def exercise(browser, mobile, folder, capture=None):
         for row in raw["result"]["list"]:
             if int(row[0]) == END + INTERVAL_MS:
                 row[5] = 25.
+            if int(row[0]) == END + 3*INTERVAL_MS:
+                row[5] = 10.  # A separate account can sell only 0.10 of its 0.25 BTC.
             # Two deterministic paths with opposite mismatches. Change only
             # synthetic OHLC, never the ledger, ballot or calculated grade.
             if not mobile and int(row[0]) == END + 4*INTERVAL_MS:
@@ -363,11 +405,11 @@ def exercise(browser, mobile, folder, capture=None):
                         }""")
                         page.screenshot(path=str(capture / f"{name}-{page.viewport_size['width']}.png"))
 
-                def review(button="review", *, kind="trade"):
+                def review(button="review", *, kind="trade", surface=page):
                     action = "outcomes" if kind=="outcome" else kind+"_review"
-                    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                    with surface.expect_response(lambda r:r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"]==action) as reply:
-                        q("#"+kind+"-"+button).tap()
+                        surface.locator("#"+kind+"-"+button).tap()
                     res = reply.value
                     assert res.ok and res.headers["cache-control"]=="no-store"
                     body = res.json()
@@ -399,9 +441,9 @@ def exercise(browser, mobile, folder, capture=None):
                     else:
                         expect(q("#outcome-count")).to_contain_text("해당하는 제출이 없습니다")
 
-                def save_library(current):
-                    with page.expect_download() as download:
-                        assert review("library",kind="outcome")==current
+                def save_library(current, surface=page):
+                    with surface.expect_download() as download:
+                        assert review("library",kind="outcome",surface=surface)==current
                     assert download.value.suggested_filename==f'space-bar-paper-v{current["version"]}.json'
                     raw = download.value.path().read_bytes()
                     envelope = json.loads(raw)
@@ -477,6 +519,7 @@ def exercise(browser, mobile, folder, capture=None):
                     waiting = bool(settlement and not scored)
                     expect(cross_summary).to_have_text(compare_lines(scored, waiting))
                     check_periods(q("#outcome-periods"),seq,settlement)
+                    check_fills(q("#outcome-periods"),seq,doc["orders"],book["realized"])
                     if latest:
                         screenshot("outcome-periods",q("#outcome-periods"))
                     for i,row in enumerate(doc["items"]):
@@ -616,6 +659,57 @@ def exercise(browser, mobile, folder, capture=None):
                                                    url=base,httpOnly=True,sameSite="Strict")])
                     return latest
 
+                def partial_account():
+                    # Separate journal so the existing full-exit and MEMORY
+                    # scenarios continue to use their own, later sell order.
+                    account, header = accounts.handle({"action":"create"},"",None)
+                    cookie = header.split(";",1)[0]
+                    store = DeskStore(accounts)
+                    version = 0
+
+                    def run(action,**fields):
+                        nonlocal version
+                        body = dict(action=action,owner=account["id"],expected=version,
+                                    request_id=f"{version+1:032x}",**fields)
+                        result = store.handle(cookie,body,app.report)
+                        version = result["version"]
+                        return result["paper"]
+
+                    for action in ("convene","submit"):
+                        run(action,agent="ALL",source="BYBIT",close_ms=END)
+                    run("paper_buy",submission=2,mode="MARKET")
+                    return run,cookie.split("=",1)[1]
+
+                def check_partial_sale(book,session):
+                    assert book["pending"]["side"]=="SELL" and book["pending"]["status"]=="PARTIAL"
+                    assert isclose(book["quantity"],.15) and not book["closed"]
+                    other = browser.new_page(viewport=page.viewport_size,has_touch=True,is_mobile=mobile)
+                    other.on("pageerror",lambda exc:errors.append(str(exc)))
+                    try:
+                        other.context.add_cookies([dict(name=accounts.name,value=session,url=base,
+                                                        httpOnly=True,sameSite="Strict")])
+                        other.goto(base+"/dashboard")
+                        other.locator("#ballots [data-inspect=COMMANDER]").tap()
+                        other.locator("#desk-tabs [value=team]").tap()
+                        other.locator("#team-audit > summary").tap()
+                        current = review(kind="outcome",surface=other)
+                        doc = current["outcomes"]
+                        row, = doc["items"]
+                        assert row["state"]=="EXITING" and isclose(row["sold"],.1)
+                        periods = other.locator("#outcome-periods")
+                        check_periods(periods)
+                        lines = check_fills(periods,row["seq"],doc["orders"],book["realized"])
+                        assert lines
+                        with other.expect_download() as download:
+                            assert review("export",kind="outcome",surface=other)==current
+                        text = download.value.path().read_text(encoding="utf-8")
+                        assert "주별·월별 청산 손익" not in text and "주별·월별 실현 손익" in text
+                        assert all(line in text for line in lines)
+                        save_library(current,other)
+                        print("Open partial sale, KST fee allocation, live totals, TXT and JSON OK", flush=True)
+                    finally:
+                        other.close()
+
                 def check_comparison(latest, settlement):
                     # A newer, orderless submission must never inherit the older settlement.
                     session, = [c for c in page.context.cookies(base) if c["name"]==accounts.name]
@@ -623,6 +717,7 @@ def exercise(browser, mobile, folder, capture=None):
                     journal = DeskStore(accounts).journal
                     before = journal.read(cookie,latest["owner"])
                     current = check_outcome("CLOSED",closed,sale,buy,settlement=settlement,latest=latest)
+                    fill_lines = q("#outcome-periods .paper-fills").locator("summary, p").all_text_contents()[1:]
                     version, owner = current["version"], current["owner"]
                     fields = dict(owner=owner,expected=version)
                     for value,state in (("closed","CLOSED"),("active",None),("waiting",None),
@@ -642,6 +737,7 @@ def exercise(browser, mobile, folder, capture=None):
                     cross = "6봉 방향 오판 · 순이익" if mobile else "6봉 방향 적중 · 순손실"
                     assert raw.count(cross)==1 and cross in raw.partition(f'제출 #{settlement["submission"]} · COMMANDER')[-1]
                     assert "주별·월별 청산 손익" in raw and raw.count(f'청산 기록 #{settlement["sync_seq"]} · ')==2
+                    assert "주별·월별 실현 손익" in raw and fill_lines and all(line in raw for line in fill_lines)
                     seq = settlement["submission"]
                     for value in (f"제출 #{version}",f"제출 #{seq}","주문 없음","청산 완료",str(settlement["net"])+" USDT"):
                         assert value in raw
@@ -1211,8 +1307,12 @@ def exercise(browser, mobile, folder, capture=None):
                     check_same_close(vetoed_submission(),"SHIELD_VETO",1)
                     print("Same-close screening, cancelled buy, SHIELD veto, TXT and JSON PASS",flush=True)
                 else:
+                    split, session = partial_account()
                     advance(1)
                     advance(2)
+                    split("paper_sync")
+                    split("paper_cancel")
+                    split("paper_sell")
                     reopen()
                     expect(q("#paper-cancel")).to_be_disabled()
                     if mobile:
@@ -1263,6 +1363,7 @@ def exercise(browser, mobile, folder, capture=None):
                     q("#team-audit > summary").tap()
                     check_outcome("EXITING",sell,sell["pending"],buy)
                     advance(4)
+                    check_partial_sale(split("paper_sync"),session)
                     advance(5)
                     reopen()
                     closed = request("paper_sync")

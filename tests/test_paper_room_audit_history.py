@@ -5,7 +5,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_audit import audit_history, prepare, recorded, submission_evidence, summary
+from agents.analysis_audit import audit_history, prepare, recorded, submission_anchors, submission_evidence, summary
 from agents.analysis_desk_evidence import NAMES
 from agents.analysis_desk_store import _active, _analyze
 from agents.analysis_paper_session import attach_check
@@ -131,6 +131,53 @@ class AuditHistoryTests(TestCase):
             self.assertNotIn(private, canonical(doc))
         doc["discussion"][0]["text"] = "local edit"
         self.assertEqual(canonical(self.scored), before)
+
+    def test_ungraded_original_survives_paging_maturity_and_price_gaps(self):
+        events = self.no_orders
+        before = canonical(events)
+        history = audit_history(events, self.now)
+        self.assertNotIn(2, [r["seq"] for r in summary(events, self.now)["items"]])
+        self.assertEqual(history["audit"]["items"][-1]["status"], "READY")
+        anchors = submission_anchors(events, history)
+        self.assertEqual([a["seq"] for a in anchors], list(range(62, 0, -2)))
+        self.assertEqual(anchors, submission_anchors(self.scored, audit_history(self.scored, self.now)))
+        pending = submission_evidence(events[:2], events[1]["created_ms"], 2, ungraded=True)
+        ready = submission_evidence(events, self.now, 2, ungraded=True)
+        scored = submission_evidence(self.scored, self.now, 2)
+        self.assertEqual(ready, dict(pending, asof_ms=self.now))
+        self.assertEqual(ready, dict(scored, audit_seq=None))
+        self.assertEqual(len(ready["rows"]), 7)
+        self.assertEqual(len(ready["discussion"]), 13)
+        values = [2, ready["close_ms"], ready["published_ms"], *ready["rows"].values()]
+        values.extend([line["agent"], line["target"], line["text"]] for line in ready["discussion"])
+        self.assertEqual(anchors[-1], dict(seq=2, digest=identity(values)))
+        self.assertEqual(canonical(events), before)
+        self.assertNotIn("change_pct", ready)
+        for invalid, flag in ((events, False), (self.scored, True), (events, 1), (events, None)):
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                submission_evidence(invalid, self.now, 2, ungraded=flag)
+
+    def test_ungraded_original_checks_saved_bars_rows_and_full_challenge(self):
+        events = []
+        for _ in range(2):
+            _committee(events, report(self.bars[:55]))
+        doc = submission_evidence(events, self.now, 4, ungraded=True)
+        refs = submission_anchors(events, audit_history(events, self.now))
+        self.assertNotEqual(refs[0]["digest"], refs[1]["digest"])
+        for seq in (1, 3, 5, True, 2.0, "2", 0, -1):
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                submission_evidence(events, self.now, seq, ungraded=True)
+        for mutate in (lambda e: e["data"].pop("audit_bars"),
+                       lambda e: e["data"]["discussion"][6].update(text=e["data"]["discussion"][6]["text"]+"?"),
+                       lambda e: e["data"]["rows"]["ECHO"]["metrics"].update(private="injected"),
+                       lambda e: e["data"].update(source="CSV", status="HISTORY"),
+                       lambda e: e.update(created_ms=e["data"]["close_ms"]+I)):
+            damaged = deepcopy(events)
+            mutate(damaged[1])
+            with self.assertRaisesRegex(ValueError, "^AUDIT_MISMATCH$"):
+                submission_evidence(damaged[:2], self.now, 2, ungraded=True)
+            if damaged[1]["created_ms"] <= damaged[2]["created_ms"]:
+                self.assertEqual(submission_evidence(damaged, self.now, 4, ungraded=True), doc)
 
     def test_submission_evidence_requires_exact_scored_sequence_and_matching_debate(self):
         events = []

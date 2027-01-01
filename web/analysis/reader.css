@@ -191,8 +191,8 @@ nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
 @media (min-width:840px) and (min-height:690px) {
   #reader-filters,#reader-seven-filters,#paper-filters {position:sticky;top:16px}
 }
-.paper-periods {margin:12px 0;background:var(--panel);border-radius:10px;padding:0 12px}
-.paper-periods details {border-top:1px solid var(--line)}
-.paper-periods p {margin:4px 0 10px;color:var(--muted);font-size:14px}
-.paper-periods details p:last-child {color:var(--accent)}
-:is(.paper-periods,#paper-summary) .period-value{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+:is(.paper-periods,.paper-fills) {margin:12px 0;background:var(--panel);border-radius:10px;padding:0 12px}
+:is(.paper-periods,.paper-fills) details {border-top:1px solid var(--line)}
+:is(.paper-periods,.paper-fills) p {margin:4px 0 10px;color:var(--muted);font-size:14px}
+:is(.paper-periods,.paper-fills) details p:last-child {color:var(--accent)}
+#paper-summary .period-value{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

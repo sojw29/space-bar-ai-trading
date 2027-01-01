@@ -34,6 +34,8 @@ class Instructions(TestCase):
             ("PULSE 어제 솔라나 기사 언급은 몇 건이야?", "PULSE", "ASK"),
             ("지난 회의 예측이 맞았어?", "MEMORY", "ASK"),
             ("7인 제출 #2 결과가 맞았어?", "MEMORY", "ASK"),
+            ("당시 보관함 기준 7인 제출 #2의 청산 손익은?", "MEMORY", "ASK"),
+            ("당시 보관함 기준 7인 제출 #2의 주문 심사 결과는?", "MEMORY", "ASK"),
             ("7명 회의 결과", "MEMORY", "ASK"),
             ("V26 적중 여부", "MEMORY", "ASK"),
             ("이전 회의 결과 알려줘", "MEMORY", "ASK"),

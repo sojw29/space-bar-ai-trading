@@ -387,24 +387,42 @@ function validReport(result,journal,key) {
   return Number.isFinite(journal.session_expires) && exact(result,['owner','version','paper_only','orders_enabled',key]) &&
     result.owner===journal.owner && result.version===journal.version && result.paper_only===true && result.orders_enabled===false
 }
-// Compare each original UTF-8 record to its audited reference before parsing.
-// JSON.stringify would silently change decimal spellings such as 1.0.
-async function submissionEvidence(result,journal,entry,since) {
+const hasOriginal=e=>e.kind==='SUBMIT' && e.source==='BYBIT' && ['PENDING','READY','SCORED'].includes(e.status)
+function anchoredHistory(result,journal) {
+  if (!result) return false
+  const {anchors,...report}=result
+  if (!validCallReport(report,journal) || !Array.isArray(anchors)) return false
+  const entries=report.audit_history.audit.items.filter(hasOriginal)
+  if (anchors.length!==entries.length || !anchors.every((a,i)=>exact(a,['seq','digest']) &&
+      a.seq===entries[i].seq && typeof a.digest==='string' && /^[0-9a-f]{64}$/.test(a.digest))) return false
+  return new Map(anchors.map(a=>[a.seq,a.digest]))
+}
+async function submissionEvidence(result,journal,entry,history) {
   if (!validReport(result,journal,'submission_evidence')) return
-  const doc=result.submission_evidence
+  const doc=result.submission_evidence, scored=entry.status==='SCORED'
   if (!exact(doc,['seq','audit_seq','asof_ms','close_ms','published_ms','rows','discussion']) ||
-      !['seq','audit_seq','close_ms','published_ms'].every(k=>doc[k]===entry[k]) ||
-      !reportInstant(doc.asof_ms) || doc.asof_ms<since || doc.asof_ms>=journal.session_expires*1000 ||
+      !['seq','close_ms','published_ms'].every(k=>doc[k]===entry[k]) || doc.audit_seq!==(scored?entry.audit_seq:null) ||
+      !reportInstant(doc.asof_ms) || doc.asof_ms<history.asof_ms || doc.asof_ms>=journal.session_expires*1000 ||
       !exact(doc.rows,names) || !Array.isArray(doc.discussion)) return
   const rows={}
   for (const name of names) {
-    const text=doc.rows[name], grade=entry.rows.find(r=>r.agent===name)
-    if (typeof text!=='string' || await checksum(text)!==grade?.reference) return
+    const text=doc.rows[name], grade=entry.rows?.find(r=>r.agent===name)
+    if (typeof text!=='string' || (scored && await checksum(text)!==grade?.reference)) return
     const r=JSON.parse(text)
-    if (r?.agent!==name || r.status!==grade.status || r.decision!==grade.direction) return
+    if (!exact(r,['agent','task','decision','status','metrics','result','evidence','counter','risk','invalid_if']) ||
+        r.agent!==name || !code(labels,r.status) || !sides.includes(r.decision) ||
+        (r.status!=='COMPLETE' && r.decision!=='WAIT') || typeof r.task!=='string' || typeof r.invalid_if!=='string' ||
+        !r.metrics || typeof r.metrics!=='object' || Array.isArray(r.metrics) ||
+        !Object.values(r.metrics).every(v=>typeof v==='string' || Number.isFinite(v)) ||
+        (scored && (r.status!==grade.status || r.decision!==grade.direction))) return
     rows[name]=r
   }
-  if (!validTranscript(rows,doc.discussion)) return
+  if (rows.COMMANDER.decision!==entry.decision || !validTranscript(rows,doc.discussion)) return
+  // Bind every word of the debate as well as the seven originals to the
+  // selected submission. Keep canonical row strings (1.0 must not become 1).
+  const values=[doc.seq,doc.close_ms,doc.published_ms,...names.map(k=>doc.rows[k]),
+    ...doc.discussion.map(line=>[line.agent,line.target,line.text])]
+  if (await checksum(JSON.stringify(values))!==history.anchors.get(doc.seq)) return
   return {rows,discussion:doc.discussion}
 }
 function validTranscript(rows,lines) {
@@ -993,7 +1011,7 @@ function verifiedOutcomes(result,journal) {
   const all={...journal,audit}, source={symbol:'BTCUSDT',source:'BYBIT',asof_ms}
   if (!validOrders({...envelope,order_review:{...source,items:doc.orders}},all) ||
       !validTrades({...envelope,trade_review:{...source,items:doc.settlements}},all)) return null
-  const rows=linkOutcomes(doc,{exact,activeOrder,near,totalOf})
+  const rows=linkOutcomes(doc,{exact,activeOrder,near,totalOf,realized:journal.paper.realized})
   return rows?.every(r=>!r.signal.paper_buy_seq || r.signal.paper_buy_seq===r.buy_seq)?rows:null
 }
 
@@ -2941,7 +2959,8 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     }
     show(calls[0])
   }
-  function showHistory(doc,download,version,index,choices,calls) {
+  function showHistory({audit_history,calls},download,version,index,choices,anchors) {
+    const doc={...audit_history,anchors}
     if (!doc.audit.total) {
       historyNotice('감사 기록이 없습니다.')
       return showCalls(calls,doc)
@@ -3126,20 +3145,24 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     openBrief({agent:'MEMORY',roundSeq:round.seq,question:prompt})
   }
   function submissionPrediction(box,row,audit,archived) {
-    // A published evaluation can only be queried in a subsequent research
-    // round. The server decides whether it was retained in that round.
-    const round=journal.dialogue?.rounds.find(r=>r.source===row.source &&
-      r.seq>row.audit_seq && r.close_ms>row.recorded_ms)
-    if (!round) return add(box,'small','평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.')
-    predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData))
+    // An order can be known before the price evaluation. Never offer a
+    // prediction question in a round that could only see the submission.
+    const after=(seq,at)=>journal.dialogue?.rounds.find(r=>r.source===row.source && r.seq>seq && r.close_ms>at)
+    const graded=row.status==='SCORED' && after(row.audit_seq,row.recorded_ms)
+    const round=graded || after(row.seq,row.published_ms)
+    if (!round) return add(box,'small',row.status==='SCORED'?
+      '평가를 저장한 뒤 다음 확정봉으로 연구 회의를 열면 MEMORY에 질문할 수 있습니다.':
+      '제출 이후 새 확정봉으로 연구 회의를 열면 MEMORY에 모의 주문과 손익을 물어볼 수 있습니다.')
+    predictionForm(box,round,row.seq,true,()=>box.open && audit===(archived?fullAudit?.audit:auditData),
+      graded?'memory':'paper')
   }
   function predictionForm(item,round,seq,seven,available,mode='memory') {
     if (!round.remaining) return add(item,'small','이 분석의 업무·질문 12건을 모두 사용했습니다.')
     if (study()?.seq===round.seq && study().paused)
       return add(item,'small','회의를 재개한 뒤 MEMORY에 질문할 수 있습니다.')
-    const archiveOnly=mode==='archive'
+    const archiveOnly=mode==='archive', paperOnly=mode==='paper'
     const panel=add(item,seven?'div':'details',null,archiveOnly?'recall-archive-prediction':'recall-prediction')
-    add(panel,seven?'b':'summary',archiveOnly?'당시 보관함에서 예측 확인':'담당자별 예측 확인')
+    add(panel,seven?'b':'summary',paperOnly?'모의 주문과 손익 확인':archiveOnly?'당시 보관함에서 예측 확인':'담당자별 예측 확인')
     const source=add(add(panel,'label','조회 기준'),'select',null,'recall-source')
     if (!archiveOnly) add(source,'option','당시 기억').value='memory'
     add(source,'option','당시 보관함').value='archive'
@@ -3149,7 +3172,9 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     hint.setAttribute('aria-live','polite')
     function describeSource() {
       const analysis='분석 #'+round.seq
-      if (source.value==='archive') hint.textContent=analysis+' 기준 시각 전에 저장된 '+(seven?'7인 제출 #':'회의 #')+
+      if (paperOnly) hint.textContent=analysis+' 기준 시각 전 7인 제출 #'+seq+'의 기록을 '+
+        (source.value==='archive'?'당시 보관함과 개인 모의 원장에서':'당시 기억에서')+' 확인합니다. 이 분석 시점에는 가격 평가가 없습니다.'
+      else if (source.value==='archive') hint.textContent=analysis+' 기준 시각 전에 저장된 '+(seven?'7인 제출 #':'회의 #')+
         seq+'의 원본과 평가를 서버가 보관함에서 대조합니다. 당시 분석에 사용한 기억은 그대로 유지됩니다.'
       else if (mode==='assessment') hint.textContent=analysis+'의 기억 100건에는 회의 #'+seq+
         '의 평가만 남았습니다. 질문을 보내면 서버가 당시 보관함의 회의 원본과 평가를 대조합니다.'
@@ -3158,13 +3183,16 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     }
     describeSource()
     const options=seven?[...names,'ALL']:researchers
-    const agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')
-    add(agent,'option','담당자 선택').value=''
-    for (const name of options) add(agent,'option',name==='ALL'?'7명 전체':name).value=name
-    const ask=add(panel,'button','MEMORY 질문 채우기','recall-ask')
-    ask.type='button'
-    ask.disabled=true
-    ask.setAttribute('aria-controls','brief-form')
+    let agent,ask
+    if (!paperOnly) {
+      agent=add(add(panel,'label','예측한 담당자'),'select',null,'recall-agent')
+      add(agent,'option','담당자 선택').value=''
+      for (const name of options) add(agent,'option',name==='ALL'?'7명 전체':name).value=name
+      ask=add(panel,'button','MEMORY 질문 채우기','recall-ask')
+      ask.type='button'
+      ask.disabled=true
+      ask.setAttribute('aria-controls','brief-form')
+    }
     const subjectAsk=add(panel,'button',seven?'제출 #'+seq+' 모의 손익 질문 채우기':
       '회의 #'+seq+' 결론·평가 질문 채우기','recall-subject')
     subjectAsk.type='button'
@@ -3173,29 +3201,26 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     if (screening) {
       screening.type='button'
       screening.setAttribute('aria-controls','brief-form')
-      screening.onclick=event=>preparePrediction(event,round,note,
-        ()=>available() && !archiveOnly && source.value==='memory','7인 제출 #'+seq+'의 주문 심사 결과는?')
     }
     const note=add(panel,'small')
     note.setAttribute('role','status')
     const validSource=()=>source.value==='archive' || (!archiveOnly && source.value==='memory')
-    source.onchange=agent.onchange=()=>{
+    source.onchange=()=>{
       describeSource()
-      ask.disabled=!validSource() || !options.includes(agent.value)
-      // The paper lookup requires an actual SUBMIT in the frozen memory.
-      // A price-only archive cannot prove which trade the agent knew about.
-      subjectAsk.hidden=seven && source.value!=='memory'
-      if (screening) screening.hidden=subjectAsk.hidden
+      if (ask) ask.disabled=!validSource() || !options.includes(agent.value)
       note.textContent=''
     }
-    subjectAsk.onclick=event=>{
+    const prepareSubject=(event,prompt)=>{
       const selected=source.value
-      const ready=()=>available() && validSource() && source.value===selected &&
-        (seven?selected==='memory':panel.open)
+      const ready=()=>available() && validSource() && source.value===selected && (seven || panel.open)
       const prefix=selected==='archive'?'당시 보관함 기준 ':''
-      const prompt=seven?'7인 제출 #'+seq+'의 청산 손익은?':prefix+'15인 회의 #'+seq+' 결과가 맞았어?'
-      preparePrediction(event,round,note,ready,prompt)
+      preparePrediction(event,round,note,ready,prefix+prompt)
     }
+    subjectAsk.onclick=event=>prepareSubject(event,seven?'7인 제출 #'+seq+'의 청산 손익은?':
+      '15인 회의 #'+seq+' 결과가 맞았어?')
+    if (screening) screening.onclick=event=>prepareSubject(event,'7인 제출 #'+seq+'의 주문 심사 결과는?')
+    if (paperOnly) return
+    agent.onchange=source.onchange
     ask.onclick=event=>{
       const name=agent.value, selected=source.value
       const ready=()=>(seven || panel.open) && available() &&
@@ -3564,6 +3589,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     }
   }
   function addSubmissionEvidence(box,entry) {
+    const scored=entry.status==='SCORED'
     const label='제출 #'+entry.seq+' 당시 7인 분석과 토론 보기'
     const button=add(box,'button',label,'submission-open')
     button.type='button'
@@ -3589,8 +3615,9 @@ export function createDesk({time,checkedAt,decision,refresh}) {
       const notice=text=>{status.textContent=text}
       const active=()=>turn===view && box.open && box.isConnected && history===fullAudit
       const view={entry,active,notice,show(doc) {
-        notice('제출 #'+entry.seq+' · 감사 #'+entry.audit_seq+'와 7명 원본 대조 완료')
-        add(panel,'small','7인 제출 #'+entry.seq+' · '+stamp(entry.close_ms)+' 기준')
+        notice('제출 #'+entry.seq+' · '+(scored?'감사 #'+entry.audit_seq+'와 7명 원본 대조 완료':
+          '7명 원본 대조 완료 · 조회 당시 '+(entry.status==='PENDING'?'평가 구간 마감 대기':'마감 후 평가 미저장')))
+        add(panel,'small','7인 제출 #'+entry.seq+' · Bybit BTCUSDT 5분봉 · '+stamp(entry.close_ms)+' 기준')
         const select=add(panel,'select')
         select.setAttribute('aria-label','제출 #'+entry.seq+' 분석 담당자 또는 토론')
         for (const name of names) {
@@ -3604,9 +3631,9 @@ export function createDesk({time,checkedAt,decision,refresh}) {
           if (!active()) return
           if (select.value==='discussion') transcript(report,doc)
           else {
-            const grade=entry.rows.find(r=>r.agent===select.value)
-            if (!grade) return
             detail(report,doc.rows[select.value])
+            if (!scored) return
+            const grade=entry.rows.find(r=>r.agent===select.value)
             add(report,'p','사후 평가 · 30분 가격 변화 '+display(entry.change_pct)+'% · '+directionGrade(grade.hit),'submission-grade')
           }
         }
@@ -3691,7 +3718,13 @@ export function createDesk({time,checkedAt,decision,refresh}) {
       }
       if (check==='PAPER' && !noAuditSpace()) add(box,'small','이 제출의 모의 매수 후 저장한 시세로 평가할 수 있습니다. 체결 손익은 사용하지 않습니다.').dataset.checkInfo=check
       if (check==='SUBMISSION' && !noAuditSpace()) add(box,'small','후속 7인 제출에 저장된 Bybit 확정봉으로 평가할 수 있습니다. 평가를 저장하면 출처 번호가 표시됩니다.').dataset.checkInfo=check
-      if (e.status!=='SCORED') continue
+      if (e.status!=='SCORED') {
+        if (archived && hasOriginal(e)) {
+          addSubmissionEvidence(box,e)
+          submissionPrediction(box,e,audit,archived)
+        }
+        continue
+      }
       box.dataset.origin=historyOrigin(e)
       add(box,'small','감사 #'+e.audit_seq+' · '+stamp(e.recorded_ms)+' 기록'+(e.prior_seq?' · 참조 #'+e.prior_seq:''))
       if (e.quote_submission_seq) {
@@ -3716,7 +3749,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
           original===e.seq?'같은 구간에서 평가된 첫 제출입니다. 상승·하락만 적중률에 반영합니다.':
           '제출 #'+original+'와 중복된 구간입니다. 아래 결과는 적중률에서 제외합니다.')
       }
-      if (archived && seven && e.source==='BYBIT') addSubmissionEvidence(box,e)
+      if (archived && hasOriginal(e)) addSubmissionEvidence(box,e)
       if (seven) submissionPrediction(box,e,audit,archived)
       auditRows(box,e.rows,seven)
     }
@@ -5838,9 +5871,13 @@ export function createDesk({time,checkedAt,decision,refresh}) {
     if (evidence) {
       evidence.task=task
       request.submission_seq=evidence.entry.seq
+      if (evidence.entry.status!=='SCORED') request.ungraded=true
     }
     if (action==='archive') request.coverage=true
-    if (action==='audit_history') request.calls=true
+    if (action==='audit_history') {
+      request.calls=true
+      request.anchors=true
+    }
     if (checking) {
       request.preview=true
       if (allFinal) request.offer_final=true
@@ -5909,7 +5946,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
       const result=await response.json()
       if (!active()) return
       if (evidence) {
-        const doc=await submissionEvidence(result,current,evidence.entry,inspected.asof_ms)
+        const doc=await submissionEvidence(result,current,evidence.entry,inspected)
         if (!active() || !await signedIn() || !active()) return
         if (task.signal.aborted || !doc) throw Error()
         return evidence.show(doc)
@@ -5922,7 +5959,7 @@ export function createDesk({time,checkedAt,decision,refresh}) {
               result.audit_check.close_ms!==preliminary.close))) throw Error()
         return showCheck(result.audit_check,allFinal || requested!==null)
       }
-      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?validCallReport:
+      const validate=library?validLibraryReport:comparison?verifiedOutcomes:history?anchoredHistory:
         compareRoles?validBallots:recall?validRecall:validArchive
       const verified=orders || trades?await verifiedPaperHistory(result,current,{orders,signal:task.signal,active,close}):
         validate(result,current,request.round_seq)
@@ -5957,14 +5994,14 @@ export function createDesk({time,checkedAt,decision,refresh}) {
       }
       if (recall) return showRecall(result.recall,current.version,download,filter,purpose,index)
       if (submissions) {
-        showHistory(result.audit_history,false,current.version,index,choices,result.calls)
+        showHistory(result,false,current.version,index,choices,verified)
         const status=$('history-status')
         if (!file) return add(status,'small','저장할 7인 평가가 없습니다. Bybit 7인 제출의 30분 평가가 완료된 뒤 다시 확인하세요.')
         saveFile(file,'application/json','space-bar-submissions-v'+current.version+'.json')
         add(status,'small','7인 평가 파일 저장 요청 완료 · 회의 열람기의 7인 항목에서 여세요.')
         return
       }
-      if (history) return showHistory(result.audit_history,download,current.version,index,choices,result.calls)
+      if (history) return showHistory(result,download,current.version,index,choices,verified)
       if (orders) return showOrders(result.order_review,download,current.version,requested)
       if (trades) return showTrades(result.trade_review,download,current.version)
       showArchive(result,button,current.version,previousArchive)

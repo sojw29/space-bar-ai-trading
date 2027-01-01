@@ -255,6 +255,9 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
   for (const status of ['PARTIAL','SETTLE_FIRST']) {
     buy.status=status
     await verify(partial,5,t+5*step,[pending]) // no sync even after expiry
+    const stale=structuredClone(partial)
+    stale.orders[0].history[0].at_ms=buy.expires_ms
+    await assert.rejects(encode([stale],asof,5))
   }
   const cycle=structuredClone(closed)
   cycle.signal={...ungraded.signal,status:'READY'}
@@ -320,6 +323,123 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
     assert.ok(text.some(line=>line.includes('제출 #2 · 청산 기록 #6 · 2024-03-31 23:55 KST')))
   }
   console.log('KST final fill: same March settlement across PENDING, READY and SCORED in April OK')
+}
+
+{
+  const {paperFillPeriods,paperPeriods,paperPeriodText,validPaperFills}=await import('../web/analysis/library.js')
+  // One weighted entry. A single delayed journal write confirms a Sunday
+  // sale and a Monday sale on opposite sides of a KST month boundary.
+  const midnight=Date.parse('2026-06-01T00:00:00+09:00'), start=midnight-6*step
+  const quote={...ungraded.signal,close_ms:start,published_ms:start+1,start_ms:start+step,end_ms:start+7*step}
+  const lot=(seq,side,offset,price,quantity,status='FILLED')=>({
+    ...fill(seq,side,midnight+offset*step,price),quantity,status,fee:price*quantity*.00055})
+  const a=lot(2,'BUY',-4,96*1.0004,.25,'PARTIAL'), b=lot(2,'BUY',-3,104*1.0004,.75)
+  const first=lot(4,'SELL',-1,100*.9996,.4,'PARTIAL'), last=lot(4,'SELL',0,105*.9996,.6)
+  const buy={...order(a,null),history:[a,b]}
+  const partial={...order(first,'USER_EXIT'),status:'PARTIAL',remaining:.6}
+  const open={...ungraded,state:'EXITING',signal:quote,orders:[buy,partial],sold:.4,
+    bought:1,held:.6,fees:a.fee+b.fee+first.fee}
+  const saved=async (row,at,version)=> (await read(new Blob([await encode([row],at,version)]))).items
+  const before=await saved(open,midnight-step+1,5)
+  const expected=h=>(h.price-102*1.0004)*h.quantity-(a.fee+b.fee)*h.quantity-h.fee
+  const closeTo=(x,y)=>assert.ok(Math.abs(x-y)<1e-12,x+' vs '+y)
+  assert.ok(validPaperFills(before,expected(first)))
+  assert.equal(validPaperFills(before,0),false)
+  assert.deepEqual(paperPeriods(before),[])
+  assert.deepEqual(paperFillPeriods(before).map(g=>g.start),['2026-05','2026-05-25'])
+  const pending=paperPeriodText(before).join('\n')
+  assert.match(pending,/주별·월별 실현 손익/)
+  assert.match(pending,/매도 체결 기준 · 부분 매도 포함/)
+  assert.match(pending,/월간 2026-05 · 매도 체결 1건 · 실현 순손익 -/)
+  assert.match(pending,/최근 체결 · 제출 #1 · 매도 #4 · 2026-05-31 23:55 KST · 0.4 BTC/)
+  assert.doesNotMatch(pending,/주별·월별 청산 손익|2026-06/)
+  await assert.rejects(encode([open],midnight-step-1,5))
+
+  const sale={...order(first,'USER_EXIT'),history:[first,last]}
+  const fees=open.fees+last.fee, net=1-205*.0004-fees
+  const settlement={sync_seq:5,opened_ms:a.at_ms,closed_ms:last.at_ms,created_ms:midnight+10000,
+    reason:'USER_EXIT',gross:1,net,fees,spread:205*.0001,slippage:205*.0003}
+  const done={...open,state:'CLOSED',orders:[buy,sale],held:0,sold:1,fees,settlement}
+  const rows=await saved(done,midnight+10000,5)
+  const groups=paperFillPeriods(rows)
+  assert.deepEqual(groups.map(g=>[g.start,g.count]),[['2026-06',1],['2026-05',1],['2026-06-01',1],['2026-05-25',1]])
+  for (const [i,g] of groups.entries()) {
+    const h=i%2?first:last
+    assert.equal(g.quantity,h.quantity)
+    closeTo(g.net,expected(h))
+    closeTo(g.entry_fee,(a.fee+b.fee)*h.quantity)
+    closeTo(g.exit_fee,h.fee)
+  }
+  closeTo(groups[0].net+groups[1].net,net)
+  assert.deepEqual(paperPeriods(rows).map(g=>[g.start,g.net]),[['2026-06',net],['2026-06-01',net]])
+  assert.ok(validPaperFills(rows,net))
+  const deferred=a.fee+b.fee
+  assert.equal(groups[0].entry_fee,deferred-deferred*first.quantity)
+  assert.equal(validPaperFills(rows,expected(last)),false)
+  const moved=structuredClone(rows)
+  moved[0].settlement.net++
+  assert.equal(validPaperFills(moved,net),false)
+  const text=paperPeriodText(rows).join('\n')
+  assert.match(text,/주간 2026-06-01 시작 · 매도 체결 1건 · 실현 순손익 \+/)
+  assert.match(text,/배분 매수 수수료 .* USDT · 매도 수수료 .* USDT/)
+  const delayed=JSON.parse(JSON.stringify(done),(k,v)=>k.endsWith('_ms') && v!==null?v+step:v)
+  const merged=paperFillPeriods(await saved(delayed,midnight+step+10000,5))
+  assert.deepEqual(merged.map(g=>g.start),['2026-06','2026-06-01'])
+  for (const g of merged) {
+    assert.equal(g.count,2)
+    assert.equal(g.last.at_ms,midnight+step)
+    closeTo(g.net,net)
+    closeTo(g.entry_fee+g.exit_fee,fees)
+  }
+
+  // Expiry of the unfinished sale creates neither a fill nor a new fee.
+  const expiry={...partial,status:'EXPIRED',history:[first,{...lot(4,'SELL',1,0,0,'EXPIRED'),reason:'TTL'}]}
+  const held={...open,state:'HELD',orders:[buy,expiry],signal:{...quote,status:'READY'}}
+  assert.deepEqual(paperFillPeriods(await saved(held,midnight+step+1,6)),paperFillPeriods(before))
+  // The file may be written long after an earlier partial, but a partial
+  // on the last eligible bar requires an immediate terminal transition.
+  const late={...open,signal:held.signal}, asof=partial.expires_ms+1
+  assert.deepEqual(paperFillPeriods(await saved(late,asof,5)),paperFillPeriods(before))
+  const packet=JSON.parse(await encode([late],asof,5))
+  packet.document.items[0].orders[1].history[0].at_ms=partial.expires_ms
+  packet.sha256=createHash('sha256').update(JSON.stringify(packet.document)).digest('hex')
+  await assert.rejects(read(new Blob([JSON.stringify(packet)])))
+  const atExpiry=structuredClone(held)
+  atExpiry.orders[1].history[0].at_ms=partial.expires_ms
+  const justified=paperFillPeriods(await saved(atExpiry,asof,6))
+  assert.deepEqual(justified.map(g=>[g.start,g.count]),[['2026-06',1],['2026-06-01',1]])
+  closeTo(justified[0].net,expected(first))
+  const second=lot(7,'SELL',3,last.price,last.quantity)
+  const reissued={...done,signal:held.signal,orders:[buy,expiry,{...order(second,'USER_EXIT'),quantity:.6}],
+    settlement:{...settlement,sync_seq:8,closed_ms:second.at_ms,created_ms:second.at_ms+1}}
+  const again=paperFillPeriods(await saved(reissued,second.at_ms+1,8))
+  assert.deepEqual(again.map(g=>g.last.sell),[7,4,7,4])
+  closeTo(again[0].net+again[1].net,net)
+  assert.deepEqual(paperFillPeriods(max),[])
+  console.log('KST sell fills: weighted entry, open partial, expiry, reissue, cutoff, fees and monthly/weekly reconciliation OK')
+}
+
+{
+  // V147 keeps the first purchase price exactly. Dividing its notional
+  // back by the quantity changes the sign of this near-break-even exit.
+  const {paperFillPeriods}=await import('../web/analysis/library.js')
+  const cycle=structuredClone(closed)
+  const qty=.003, prices=[90038.70108,90137.79815457902]
+  cycle.bought=cycle.sold=qty
+  cycle.fees=0
+  for (const [i,o] of cycle.orders.entries()) {
+    const price=prices[i], fee=qty*price*5.5/10000
+    o.quantity=qty
+    Object.assign(o.history[0],{quantity:qty,price,fee})
+    cycle.fees+=fee
+  }
+  const cost=qty*prices[0]/1.0004, proceeds=qty*prices[1]/.9996
+  const net=2.1094237467877974e-14 // PositionLedger.apply in offline_position_ledger_v147
+  Object.assign(cycle.settlement,{gross:proceeds-cost,net,fees:cycle.fees,
+    spread:(proceeds+cost)*.0001,slippage:(proceeds+cost)*.0003})
+  const file=await read(new Blob([await encode([cycle,noOrder],asof,9)]))
+  assert.deepEqual(paperFillPeriods(file.items).map(g=>g.net),[net,net])
+  console.log('V147 realized net: first price and sequential entry fees preserve signs at break-even OK')
 }
 
 // Offline V1 has no sealed COMMANDER hit flag. Count the actual BUY owner's

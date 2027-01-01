@@ -628,6 +628,39 @@ class DeskHTTPTests(unittest.TestCase):
                                        close_ms=self.market["close_ms"], expected=expected,
                                        request_id=f"{expected:032x}"))
 
+    def test_ungraded_original_requires_explicit_owner_snapshot_and_no_market(self):
+        self._submissions(200)
+        body = dict(action="submission_evidence", owner=self.owner, expected=2, submission_seq=2, ungraded=True)
+        history = dict(action="audit_history", owner=self.owner, expected=2, calls=True, anchors=True)
+        other = self.accounts.handle(dict(action="create"), "", None)[1].split(";")[0]
+        with patch.object(self, "report", side_effect=AssertionError("unexpected market read")):
+            before = self.request(200, dict(action="view"))[0]
+            old = self.request(200, dict(action="audit_history", owner=self.owner, expected=2, calls=True))[0]
+            full = self.request(200, history)[0]
+            anchors = full.pop("anchors")
+            self.assertEqual(full, old)
+            self.assertEqual(len(anchors), 1)
+            self.assertEqual(anchors[0]["seq"], 2)
+            self.assertRegex(anchors[0]["digest"], r"^[a-f0-9]{64}$")
+            doc = self.request(200, body)[0]["submission_evidence"]
+            self.assertIsNone(doc["audit_seq"])
+            self.assertEqual(len(doc["rows"]), 7)
+            self.assertEqual(len(doc["discussion"]), 13)
+            for req, key in ((body, "ungraded"), (history, "anchors")):
+                self.request(403, req, headers={"Cookie": other})
+                self.request(409, dict(req, expected=1))
+                for invalid in (1, None, False, "true", {}):
+                    self.request(400, dict(req, **{key: invalid}))
+            self.request(400, dict(body, audit_seq=None))
+            self.request(400, dict(body, submission_seq=1))
+            self.request(400, dict(history, calls=False))
+            self.assertEqual(self.request(200, dict(action="view"))[0], before)
+        self._current(candles(207))
+        self.request(200, dict(action="audit", owner=self.owner, expected=2, request_id="e"*32))
+        self.request(409, body)
+        self.assertEqual(self.request(400, dict(body, expected=3))[0], dict(reason="AUDIT_MISMATCH"))
+        self.assertEqual(self.request(200, dict(history, expected=3))[0]["anchors"], anchors)
+
     def test_submission_evidence_is_one_read_only_owned_replay_without_current_prices(self):
         self._submissions(200)
         action = "submission_evidence"

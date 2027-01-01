@@ -281,9 +281,16 @@ def _sell_fills(events, cutoff):
         # One buy per submission. All purchases precede the first sale.
         # V147 allocates deferred entry fees in proportion to quantity sold.
         # Spread and slippage are already in each executed price.
-        buys = orders[item["buy_seq"]]["history"]
-        average = fsum(h["price"] * h["quantity"] for h in buys) / item["bought"]
-        fees = fsum(h["fee"] for h in buys)
+        # Preserve V147's exact update order. Even a single price*qty/qty
+        # round trip can reverse the sign of an almost flat realization.
+        held = average = deferred = 0.
+        for buy in orders[item["buy_seq"]]["history"]:
+            amount = buy["quantity"]
+            if amount:
+                average = ((average * held + buy["price"] * amount) / (held + amount)
+                           if held else buy["price"])
+                held += amount
+                deferred += buy["fee"]
         cycle = []
         for seq in item["sell_seqs"]:
             for fill in orders[seq]["history"]:
@@ -294,11 +301,19 @@ def _sell_fills(events, cutoff):
                 sync = syncs[at]
                 if not (seq < sync["seq"] <= orders[seq]["event_seq"] and at <= sync["created_ms"] < cutoff):
                     raise ValueError("RESEARCH_REPLAY_MISMATCH")
-                entry_fee = fees * (quantity / item["bought"])
+                if not 0 < quantity <= held:
+                    raise ValueError("RESEARCH_REPLAY_MISMATCH")
+                entry_fee = deferred * (quantity / held)
                 net = (fill["price"] - average) * quantity - entry_fee - fill["fee"]
+                deferred -= entry_fee
+                held -= quantity
+                if held <= 1e-12:
+                    held = deferred = 0.
                 cycle.append(dict(submission=item["seq"], sell=seq, at_ms=at, quantity=quantity,
                                   entry_fee=entry_fee, exit_fee=fill["fee"], net=net,
                                   sync_seq=sync["seq"], recorded_ms=sync["created_ms"]))
+        if (held == 0.) != (item["state"] == "CLOSED"):
+            raise ValueError("RESEARCH_REPLAY_MISMATCH")
         if item["state"] == "CLOSED":
             settlement = closed[item["seq"]]
             if (not isclose(fsum(r["net"] for r in cycle), settlement["net"], rel_tol=1e-12, abs_tol=1e-8)

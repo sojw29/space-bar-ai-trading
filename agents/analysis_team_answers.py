@@ -273,7 +273,8 @@ _PERIODS = ("오늘", "어제", "이번달", "지난달", "이번주", "지난�
 
 _CYCLE_TOPIC = r"손익|손실|수익|실현액|비용|청산|수수료|슬리피지|스프레드|주문|체결|매수|매도|미체결|보유|잔량"
 _CYCLE = re.compile(
-    r"(?:memory(?:에게|한테)?)?(?:개인)?(?:모의)?(?:원장(?:에서)?)?(?:7[인명]|v26)?제출"
+    r"(?:memory(?:에게|한테)?)?(?:(?P<archive>당시보관함기준)(?:7[인명]|v26)"
+    r"|(?:개인)?(?:모의)?(?:원장(?:에서)?)?(?:7[인명]|v26)?)제출"
     r"(?:(?:번호)?#([1-9][0-9]{0,8})번?|(?:번호)?([1-9][0-9]{0,8})번|번호([1-9][0-9]{0,8}))"
     r"(?:의|에서|은|는)?(?:개인)?(?:모의)?(?:매매|거래|매수|매도|체결|청산|실현|순|비용후)?"
     rf"(?:{_CYCLE_TOPIC}|주문(?:거부(?:사유|이유)|(?:사전)?심사)|매도(?:사유|이유|잔량과수수료|수수료와잔량))"
@@ -282,15 +283,19 @@ _CYCLE = re.compile(
 )
 
 
-def paper_submission(question):
+def _paper_lookup(question):
     """Only an explicit single submission, retaining spaces between digits."""
     text = "".join(question.casefold().split())
     if "매수" in text and "매도" in text:
-        return None
+        return None, False
     match = _CYCLE.fullmatch(text)
     if match and not re.search(r"\d\s+\d", question):
-        return int(match[1] or match[2] or match[3])
-    return None
+        return int(match[2] or match[3] or match[4]), bool(match["archive"])
+    return None, False
+
+
+def paper_submission(question):
+    return _paper_lookup(question)[0]
 
 
 def _cycle_question(text):
@@ -359,19 +364,24 @@ def _screening_answer(screening):
 def _cycle_answer(data, agent, question, history):
     from agents.analysis_trade_review import submission_cycle
 
-    number = paper_submission(question)
+    number, archive = _paper_lookup(question)
     if agent != "MEMORY" or number is None:
         return ("개인 모의 원장은 MEMORY에게 ‘7인 제출 #번호의 청산 손익은?’처럼 "
                 "제출 번호 하나만 지정해 직접 질문하세요.")
     text = "".join(question.split())
     screening = "주문" in text and "매도" not in text
-    result = submission_cycle(history.events, history.round_seq, data, number, screening=screening) if history else None
+    result = submission_cycle(history.events, history.round_seq, data, number,
+                              screening=screening, archive=archive) if history else None
     if not result:
+        if archive:
+            return "당시 보관함에서 기준 봉 마감 전 검증 가능한 해당 7인 제출을 확인할 수 없습니다."
         return "이 회차의 기억과 기준 봉 마감 전 개인 모의 원장에서 해당 제출을 확인할 수 없습니다."
     item, buy = result["item"], result["buy"]
     cutoff = min(data["frame"]["close_ms"], data["frame"]["asof_ms"])
     stamp = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
     intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+    if archive:
+        intro = "당시 보관함 기준 · " + intro
     if screening and not buy:
         intro += f'7인 제출 #{number}에는 연결된 주문이 없습니다. '
         decision = {"WAIT": "관망", "SHORT": "하락"}.get(item.get("decision"))

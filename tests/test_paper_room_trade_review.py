@@ -704,6 +704,64 @@ class SubmissionAnswerTests(TestCase):
         body = dict(action="consult", agent=agent, source="BYBIT", close_ms=self.t.close, question=question)
         return research(body, None, self.t.events)["answer"]
 
+    def test_archive_at_selected_round_excludes_equal_cutoff_and_future_settlement(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        # The sync was recorded exactly at the selected cutoff.
+        t.events[-1]["data"]["asof_ms"] = t.close
+        t.events[-1]["created_ms"] = t.close
+        _append(t.events, t.market, "research")
+        q = "당시 보관함 기준 7인 제출 #1의 청산 손익은?"
+        old = self.ask(q)
+        self.assertIn("매도 진행 중", old)
+        self.assertNotRegex(old, "청산 기록|실현 순손익")
+        payload = dict(agent="MEMORY", task="ASK", question=q, round_seq=6, reply_seq=0)
+        with patch("agents.analysis_team_answers._paper_lookup", return_value=(None, False)):
+            previous = brief(payload, t.events)
+        self.assertIn("번호 하나만", previous["replies"][0]["answer"])
+        t.append("BRIEF", previous)
+        t.at(65)
+        _append(t.events, t.market, "research")
+        self.assertIn("전량 청산 기록 #5", self.ask(q))
+        self.assertEqual(brief(payload, t.events)["replies"][0]["answer"], old)
+        self.assertEqual(summary(t.events)["items"][-1]["replies"], previous["replies"])
+
+    def test_archive_replays_exact_subject_without_saved_memory_and_rejects_forgery(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        empty = []
+        _append(empty, t.market, "research")
+        t.events.append(dict(empty[0], seq=6))
+        frozen = t.events[-1]["data"]
+        self.assertNotIn("memory", frozen["frame"]["inputs"])
+        ordinary = "7인 제출 #1의 청산 손익은?"
+        q = "당시 보관함 기준 " + ordinary
+        self.assertNotIn("USDT", self.ask(ordinary))
+        self.assertIn("전량 청산 기록 #5", self.ask(q))
+        for agent in ("ORG", "OFFICE", "AUDITOR"):
+            replies = brief(dict(agent=agent, task="ASK", question=q, round_seq=6, reply_seq=0), t.events)["replies"]
+            for reply in replies:
+                self.assertNotRegex(reply["answer"], "USDT|청산 기록")
+        for invalid in ("#1과 #2", "#1 2", "#01", "#2", "#5", "#6", "#7", "#0", "#-1"):
+            self.assertNotRegex(self.ask(q.replace("#1", invalid)), "USDT|청산 기록|매수 #")
+        for bad in ("어제 " + q, q + " 매도해", q.replace("7인", "15인"), q.replace("7인", "ETH")):
+            self.assertNotRegex(self.ask(bad), "USDT|청산 기록|매수 #")
+        for original, number, archive in ((deepcopy(frozen), 1, True), (frozen, True, True), (frozen, 1, 1)):
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                submission_cycle(t.events, 6, original, number, archive=archive)
+        for idx, path, key, wrong in ((0, ("rows", "COMMANDER"), "decision", "WAIT"),
+                                      (1, (), "submission", 2), (4, ("outcome",), "net", 100)):
+            forged = deepcopy(t.events)
+            data = forged[idx]["data"]
+            for field in path:
+                data = data[field]
+            data[key] = wrong
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+                submission_cycle(forged, 6, forged[-1]["data"], 1, archive=True)
+
     def test_same_close_siblings_no_order_and_cost_loss_for_only_one(self):
         t = self.t
         entry = t.bars[56]["close"]
@@ -1003,6 +1061,29 @@ class SubmissionAnswerTests(TestCase):
                 else:
                     self.assertNotIn("실현 순손익", reply)
                     self.assertNotIn("USDT", self.ask(self.realized))
+
+    def test_sell_fill_near_break_even_has_the_same_sign_and_value_as_position_ledger(self):
+        from agents.analysis_paper_period import _sell_fills
+        from agents.offline_paper_execution_v145 import simulate_fill
+        from agents.offline_position_ledger_v147 import PositionLedger
+
+        # Multiplying the first executed price by quantity and dividing back
+        # moves it by one ULP, enough to flip this tiny residual after fees.
+        ledger = PositionLedger()
+        history = []
+        for side, price in (("BUY", 90038.70108 / 1.0004), ("SELL", 90137.79815457902 / .9996)):
+            fill = simulate_fill(side=side, quantity=.003, reference_price=price, available_volume=1.,
+                                 spread_bps=2., slippage_bps=3., fee_bps=5.5)
+            ledger.apply(fill)
+            history.append(dict(price=fill.fill_price, fee=fill.fee, quantity=fill.quantity, at_ms=3*I))
+        item = dict(seq=1, state="CLOSED", buy_seq=2, sell_seqs=[4], bought=.003, sold=.003)
+        orders = [dict(seq=2, history=history[:1]), dict(seq=4, event_seq=5, history=history[1:])]
+        settlement = dict(submission=1, sync_seq=5, net=ledger.realized_pnl)
+        report = dict(items=[item], orders=orders, settlements=[settlement])
+        sync = dict(kind="PAPER_SYNC", seq=5, created_ms=3*I+1, data=dict(bars=[dict(timestamp_ms=2*I)]))
+        with patch("agents.analysis_trade_review._outcomes", return_value=(report, dict(realized=ledger.realized_pnl))):
+            row, = _sell_fills([sync], 4*I)
+        self.assertEqual(row["net"], ledger.realized_pnl)
 
     def test_sell_fills_split_one_delayed_sync_across_kst_day_week_and_month(self):
         t = self.t
@@ -1411,6 +1492,16 @@ class SubmissionAnswerTests(TestCase):
         self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
         before = canonical(t.events)
         row, = t.items()
+        archive = "당시 보관함 기준 7인 제출 #1의 청산 손익은?"
+        trade = self.ask(archive)
+        for phrase in ("당시 보관함 기준 · 개인 모의 원장", "7인 제출 #1 · 매수 #2", "전량 청산 기록 #105",
+                       f'비용 후 실현 순손익 {row["net"]:+.9g} USDT', f'수수료 {row["fees"]:.9g}',
+                       f'스프레드 {row["spread"]:.9g}', f'슬리피지 {row["slippage"]:.9g}'):
+            self.assertIn(phrase, trade)
+        self.assertNotRegex(trade, "평가 #|PRIVATE_|paper_check|audit_bars")
+        self.assertNotIn("USDT", self.ask("7인 제출 #1의 청산 손익은?"))
+        self.assertNotIn("USDT", self.ask(archive.replace("#1", "#3")))
+        self.assertEqual(canonical(t.events), before)
         result = self.ask(q)
         for part in ("당시 개인 원장 기준", "최근 기억 밖 1건", "개인 모의 전량 청산 1건",
                      f'실현 순손익 {row["net"]:+.9g} USDT', "7인 제출 #1 · 청산 기록 #105",

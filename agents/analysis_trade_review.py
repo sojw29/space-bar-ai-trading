@@ -469,42 +469,61 @@ def _sale_receipt(sales):
                 total_fees=fsum(h["fee"] for s in sales for h in s["history"] if h["quantity"]))
 
 
-def submission_cycle(events, round_seq, original, number, *, screening=False):
+def submission_cycle(events, round_seq, original, number, *, screening=False, archive=False):
     """Reconcile just the requested MEMORY subject with the strictly prior ledger.
 
-    A surviving price assessment cannot restore a missing private order. Only
-    a SUBMIT retained by this round authorizes a lookup of its own cycle.
+    A surviving price assessment cannot restore a missing private order.
+    Ordinary requests require a retained SUBMIT. An explicit archive request
+    resolves the original publication, never a proxy from a price assessment.
     """
     from agents.analysis_committee_archive import _submission
     from agents.analysis_submission_memory import _scope
 
     try:
-        _require(_positive(number))
-        memory, indexed = _scope(events, round_seq, original)
-        matches = [r for r in memory if r["kind"] == "SUBMIT" and r["seq"] == number]
-        if not matches:
-            return None
-        saved, = matches
-        if indexed[number]["created_ms"] >= saved["close_ms"] + I:
-            return None
+        _require(_positive(number) and type(archive) is bool)
+        saved = None
+        if archive:
+            from agents.analysis_submission_direction import _archived
+
+            subject, _ = _archived(events, round_seq, original, number)
+            if subject is None:
+                return None
+        else:
+            memory, indexed = _scope(events, round_seq, original)
+            matches = [r for r in memory if r["kind"] == "SUBMIT" and r["seq"] == number]
+            if not matches:
+                return None
+            saved, = matches
+            subject = indexed[number]
+            if subject["created_ms"] >= saved["close_ms"] + I:
+                return None
         cutoff = min(original["frame"]["close_ms"], original["frame"]["asof_ms"])
-        prefix = list(indexed.values())
+        prefix = [e for e in events[:round_seq-1] if e["created_ms"] < cutoff]
+        _require(prefix[number-1] is subject)
         report, book = _outcomes(prefix, cutoff-1, screening_seq=number if screening else None)
+        if archive:
+            # _outcomes replayed the pinned bars and all seven original rows.
+            signal, = [s for s in report["audit"]["items"] if s["seq"] == number]
+            if signal["source"] != "BYBIT" or signal["status"] not in ("PENDING", "READY", "SCORED"):
+                return None
         item, = [i for i in report["items"] if i["seq"] == number]
         orders = [o for o in report["orders"] if o["submission"] == number]
         entries = {number: _buy_receipt(orders[-1])} if orders else {}
-        _require(canonical(saved) == canonical(_submission(saved, prefix, cutoff, entries)))
+        if saved is not None:
+            _require(canonical(saved) == canonical(_submission(saved, prefix, cutoff, entries)))
+            if "outcome" not in saved and (item["state"] == "CLOSED" or orders and "entry_order" not in saved):
+                # Older frames may predate order evidence. Do not infer "no order".
+                return None
         # A completed non-LONG ballot was never a buy candidate. WAIT is also
         # the sentinel for a failed analysis, so keep that case unclassified.
-        if screening and not orders and indexed[number]["data"]["rows"]["COMMANDER"]["status"] == "COMPLETE":
-            item = dict(item, decision=saved["decision"])
-        if "outcome" not in saved and (item["state"] == "CLOSED" or orders and "entry_order" not in saved):
-            # Older frames may predate order evidence. Do not infer "no order".
-            return None
+        commander = subject["data"]["rows"]["COMMANDER"]
+        if screening and not orders and commander["status"] == "COMPLETE":
+            item = dict(item, decision=commander["decision"])
         settlement = partial = None
         if item["state"] == "CLOSED":
             settlement, = [s for s in report["settlements"] if s["submission"] == number]
-            _require(settlement["sync_seq"] == saved["outcome"]["sync_seq"])
+            if saved is not None:
+                _require(settlement["sync_seq"] == saved["outcome"]["sync_seq"])
         elif item["sold"]:
             from agents.analysis_meeting_agenda import _partial_sale
             partial = _partial_sale(orders, report["settlements"], book)

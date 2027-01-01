@@ -27,6 +27,39 @@ class ScreeningAnswers(TestCase):
         body = dict(action="consult", agent=agent, source="BYBIT", close_ms=t.close, question=q)
         return research(body, None, t.events)["answer"]
 
+    def test_archive_screening_replays_the_previous_book_not_its_same_bar_siblings(self):
+        t = self.t
+        t.buy()
+        t.submit()  # blocked by the pending order
+        t.command("paper_cancel")
+        t.submit()  # eligible quote, but the slot was already used
+        t.at(57)
+        empty = []
+        _append(empty, t.market, "research")
+        t.events.append(dict(empty[0], seq=6))
+        before = canonical(t.events)
+        for seq, expected, omitted in (
+                (1, "개인 모의 매수 #2", "선행 매수|대기 주문 존재"),
+                (3, "대기 주문 존재", "선행 매수|사용자 취소|USDT"),
+                (5, "같은 마감 봉의 진입 제한 · 선행 매수 #2", "대기 주문 존재|사용자 취소|USDT")):
+            q = f"당시 보관함 기준 7인 제출 #{seq}의 주문 심사 결과는?"
+            request = dict(agent="MEMORY", task="ASK", question=q, round_seq=6, reply_seq=0)
+            message = prepare(request, t.events)["replies"][0]["answer"]
+            self.assertIn("당시 보관함 기준 · 개인 모의 원장", message)
+            self.assertIn(f"7인 제출 #{seq}", message)
+            self.assertIn(expected, message)
+            self.assertNotRegex(message, omitted)
+            self.assertNotIn(expected, self.ask(seq))
+        self.assertEqual(canonical(t.events), before)
+        t.events[4]["data"]["paper_check"]["reason"] = "PRIVATE_MESSAGE"
+        message = prepare(request, t.events)["replies"][0]["answer"]
+        self.assertIn("근거를 확인할 수 없습니다", message)
+        self.assertNotRegex(message, "PRIVATE|선행 매수|통과")
+        del t.events[4]["data"]["audit_bars"]
+        message = prepare(request, t.events)["replies"][0]["answer"]
+        self.assertIn("당시 보관함에서", message)
+        self.assertNotRegex(message, "연결된 주문|선행 매수|통과")
+
     def test_wait_and_short_were_not_screened_or_denied(self):
         for side, label in (("WAIT", "관망"), ("SHORT", "하락")):
             with self.subTest(side=side):

@@ -137,6 +137,11 @@ const [short,cap,older]=[29,30,31].map(n=>sample(n))
 assert.deepEqual(await check(short),{ok:true,calls:0})
 assert.deepEqual(await check(cap),{ok:true,calls:1})
 assert.deepEqual(await check(older),{ok:true,calls:1})
+const wrongBalance=structuredClone(older)
+wrongBalance.journal.paper.realized+=.01
+assert.deepEqual(await check(wrongBalance),{ok:false,calls:1})
+delete wrongBalance.journal.paper.realized
+assert.deepEqual(await check(wrongBalance),{ok:false,calls:0})
 assert.deepEqual(await check(older,items=>items[0].net++),{ok:false,calls:0})
 // The oldest row passes a recent-only check. The last case also changes
 // the second report, so comparing lists alone would still be insufficient.

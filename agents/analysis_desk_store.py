@@ -59,6 +59,8 @@ def _validate(body):
         fields = {"action", "owner", "expected"}
         if action == "audit_history" and body.get("calls") is True:
             fields.add("calls")
+            if body.get("anchors") is True:
+                fields.add("anchors")
         if action == "meeting_entries":
             fields.update(("opening_seq", "before_seq"))
             if (type(body.get("opening_seq")) is not int or type(body.get("before_seq")) is not int
@@ -66,6 +68,8 @@ def _validate(body):
                 raise ValueError("DESK_REQUEST_INVALID")
         if action == "submission_evidence":
             fields.add("submission_seq")
+            if body.get("ungraded") is True:
+                fields.add("ungraded")
             if type(body.get("submission_seq")) is not int or not 0 < body["submission_seq"] < 2**53:
                 raise ValueError("DESK_REQUEST_INVALID")
         if action == "audit_check" and body.get("preview") is True:
@@ -428,6 +432,8 @@ class DeskStore:
                 try:
                     if key == "archive" and body.get("coverage") is True:
                         result, extra["coverage"] = committees.archive_with_coverage(events, now)
+                    elif key == "submission_evidence" and body.get("ungraded") is True:
+                        result = audit.submission_evidence(events, now, body["submission_seq"], ungraded=True)
                     elif key == "audit_check":
                         snapshot = report()
                         now = int(self.accounts.clock() * 1000)
@@ -442,6 +448,8 @@ class DeskStore:
                         result = render[key](events, now)
                         if key == "audit_history" and body.get("calls") is True:
                             extra["calls"] = meeting_coverage(events, now)
+                            if body.get("anchors") is True:
+                                extra["anchors"] = audit.submission_anchors(events, result)
                 finally:
                     # Even availability errors must not disclose a round after revocation.
                     self.journal.check_snapshot(cookie, owner, events, now)

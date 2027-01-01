@@ -477,9 +477,8 @@
       comparison.dataset.crossSummary=''
       add(comparison,'b','검색 결과 기준 · 6봉 방향은 저장 가격으로 재계산')
       for (const line of crossLines(closed,savedCrossOutcome)) add(comparison,'p',line,'meta')
-      renderPaperPeriods(summary,closed)
-      add(summary,'p','여러 쪽에 걸친 검색 결과를 합산합니다. 보유 중인 수량과 미체결 주문은 제외합니다.','meta')
     }
+    renderPaperPeriods(summary,rows)
     paperPage=renderList(rows,index,'paper-','조건에 맞는 제출이 없습니다.',renderPaperRow)
   }
   paperFile.onclick=paperFile.oncancel=()=>clear('')

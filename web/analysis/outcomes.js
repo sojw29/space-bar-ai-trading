@@ -1,4 +1,4 @@
-import {validPaperCosts,validScreening,validScreeningLinks,screeningText,shieldRecord,shieldLines,renderPaperPeriods,paperPeriodText,
+import {validPaperCosts,validPaperFills,validScreening,validScreeningLinks,screeningText,shieldRecord,shieldLines,renderPaperPeriods,paperPeriodText,
   gradeFilters,gradeLines,amountLine,crossFilters,crossOutcome,crossLabel,crossLines} from './library.js'
 
 // Private BTC submission history. Only the seven-person final ballot can own a
@@ -25,7 +25,7 @@ function firstSubmissions(items) {
 
 // Desk validates the three source reports against the authenticated journal.
 // Reconstruct every join before displaying a single row or offering a file.
-export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
+export function linkOutcomes(doc,{exact,activeOrder,near,totalOf,realized}) {
   const signals=doc.audit.items.filter(r=>r.kind==='SUBMIT')
   if (!Array.isArray(doc.items) || doc.items.length!==signals.length) return null
   const ballots=new Map(signals.map(r=>[r.seq,{signal:r,orders:[],settlement:null}]))
@@ -91,7 +91,7 @@ export function linkOutcomes(doc,{exact,activeOrder,near,totalOf}) {
     const duplicate=signal.status==='SCORED' && first.get(signal.start_ms)!==signal.seq
     rows.push({...r,signal,orders,settlement,duplicate:duplicate?first.get(signal.start_ms):null})
   }
-  return validScreeningLinks(rows,doc.audit.items)?rows:null
+  return validScreeningLinks(rows,doc.audit.items) && validPaperFills(rows,realized)?rows:null
 }
 
 // Both the visible page and the full plain-text report use the same values.
@@ -183,8 +183,8 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
   function render(index,selected=null) {
     const {filtered}=records
     $('periods').replaceChildren()
-    if (filter.value!=='all' && filtered.some(r=>r.settlement))
-      add($('periods'),'small','선택한 조건에 맞는 모든 쪽의 청산 내역을 합산합니다.')
+    if (filter.value!=='all' && filtered.some(r=>r.sold))
+      add($('periods'),'small','선택한 조건에 맞는 모든 쪽의 매도 체결을 합산합니다.')
     renderPaperPeriods($('periods'),filtered)
     const pages=Math.ceil(filtered.length/pageSize)
     page=Math.max(0,Math.min(index,pages-1))
@@ -224,7 +224,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     const lines=['SPACE BAR · 7인 제출별 예측과 모의 체결','BTCUSDT · 내 계정 전체 · '+reportTime(at),counts,
       '주문과 정산은 최종 제출 번호로만 연결합니다. 30분 가격 변화는 매매 손익과 별개입니다.',
       '같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 이후 중복 제출도 각각의 결과를 표시합니다.',
-      '전량 청산한 모의 거래만 손익을 표시합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
+      '청산 손익은 전량 매도일에, 실현 손익은 각 매도 체결일에 반영합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
       '개인 보관용 평문입니다. 계정이나 원장을 복원할 수 없습니다.']
     lines.push(...gradeLines(rows),...shieldLines(rows),...crossLines(rows),...paperPeriodText(rows))
     for (const r of rows) {

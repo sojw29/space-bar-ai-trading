@@ -16,12 +16,14 @@ from agents import analysis_audit, analysis_committee_archive, analysis_trade_re
 from agents.analysis_accounts import Accounts
 from agents.analysis_app import Research, WorkspaceServer, handler
 from agents import analysis_desk_store, analysis_team_store
+from agents.analysis_desk_evidence import NAMES
 from agents.analysis_desk_store import DeskStore
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
 from agents.ohlcv_indicators_v225 import completed_bars
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room import candles
 from test_paper_room_advisors import history
+from test_paper_room_audit_history import _committee
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 from test_paper_room_review_memory import _append as append_research
@@ -189,7 +191,8 @@ def submission_reader(browser, mobile, base, payload, target, committees, captur
         page.close()
 
 
-def exercise(browser, mobile, folder, capture=None, *, submission_only=False, final_only=False, all_final_only=False):
+def exercise(browser, mobile, folder, capture=None, *, submission_only=False, final_only=False, all_final_only=False,
+             ungraded_only=False):
     clock = [NOW]
     app = Research(history(TRAIN_BARS), public=True, observers={"bybit": observation(folder, "bybit")},
                    clock=lambda: clock[0])
@@ -289,12 +292,16 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             result = reply.value
             assert result.ok and result.headers["cache-control"] == "no-store"
             owner, version = current["owner"], current["version"]
-            assert result.request.post_data_json == dict(action="audit_history", owner=owner, expected=version, calls=True)
+            assert result.request.post_data_json == dict(action="audit_history", owner=owner, expected=version,
+                                                         calls=True, anchors=True)
             body = result.json()
             assert body["owner"] == owner and body["version"] == version
             assert body["paper_only"] and not body["orders_enabled"]
             document = body["audit_history"]
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
+            assert [a["seq"] for a in body["anchors"]] == [
+                e["seq"] for e in document["audit"]["items"] if e["kind"] == "SUBMIT" and e["source"] == "BYBIT"
+                and e["status"] in ("PENDING", "READY", "SCORED")]
             return document["audit"]
 
         def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None, page_states=None,
@@ -534,7 +541,12 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
                 doc["discussion"][6]["target"] = "COMMANDER"
                 return doc
 
-            for altered in (invalid_original, invalid_target):
+            def invalid_question(events, now, seq):
+                doc = action(events, now, seq)
+                doc["discussion"][6]["text"] += " 바뀐 질문"
+                return doc
+
+            for altered in (invalid_original, invalid_target, invalid_question):
                 with patch.object(analysis_audit, "submission_evidence", side_effect=altered):
                     with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"] == "submission_evidence"):
@@ -1245,19 +1257,46 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             for bar in bars:
                 bar["timestamp_ms"] += shift
             then = then.replace(second=10, microsecond=0) - timedelta(minutes=then.minute % 5)
-            account, cookie = past.handle({"action": "create"}, "", None)
-            with patch("agents.analysis_team_session.first_round", new=_local):
-                for n, (action, count) in enumerate((("convene", 55), ("submit", 55), ("audit", 62), ("research", 63))):
-                    market_data = report(bars[:count])
-                    close = market_data["market"]["close_ms"]
-                    then = then.fromtimestamp(close / 1000 + 10, then.tzinfo)
-                    request = dict(action=action, owner=account["id"], expected=n, request_id=f"{n+1:032x}")
-                    if action != "audit":
-                        request.update(agent="ALL", source="BYBIT", close_ms=close)
-                    current = store.handle(cookie, request, lambda: market_data)
-            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
-            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
-                                           url=base, httpOnly=True, sameSite="Strict")])
+            start = then
+
+            def open_journal(*actions):
+                nonlocal then
+                then = start
+                account, cookie = past.handle({"action": "create"}, "", None)
+                with patch("agents.analysis_team_session.first_round", new=_local):
+                    for n, (action, count) in enumerate(actions):
+                        market_data = report(bars[:count])
+                        close = market_data["market"]["close_ms"]
+                        then = then.fromtimestamp(close / 1000 + 10, then.tzinfo)
+                        request = dict(action=action, owner=account["id"], expected=n, request_id=f"{n+1:032x}")
+                        if action != "audit":
+                            request.update(agent="ALL", source="BYBIT", close_ms=close)
+                        current = store.handle(cookie, request, lambda: market_data)
+                _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+                page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                               url=base, httpOnly=True, sameSite="Strict")])
+                return account, session, current
+
+            initial = (("convene", 55), ("submit", 55))
+            _, _, current = open_journal(*initial, ("research", 56))
+            reopen()
+            assert read_history(current, history_button)["scored"] == 0
+            early = q('#history-items > details[data-seq="2"]')
+            early.locator("summary").first.tap()
+            expect(early.locator(".recall-subject")).to_be_visible()
+            expect(early.locator(".recall-screening")).to_be_visible()
+            expect(early.locator(".recall-agent")).to_have_count(0)
+            expect(early.locator(".recall-ask")).to_have_count(0)
+            early.locator(".recall-source").select_option("archive")
+            expect(early).to_contain_text("이 분석 시점에는 가격 평가가 없습니다")
+            early.locator(".recall-screening").tap()
+            expect(q("#brief-round")).to_have_value("3")
+            expect(q("#brief-question")).to_have_value("당시 보관함 기준 7인 제출 #2의 주문 심사 결과는?")
+            early_answer = command("brief", "#brief-send")
+            assert early_answer["paper"] == current["paper"] and early_answer["audit"]["scored"] == 0
+            expect(q('#brief-items .brief-answer[data-agent="MEMORY"]').first).to_contain_text("제출 당시 사전 심사")
+
+            account, session, current = open_journal(*initial, ("audit", 62), ("research", 63))
             reopen()
             card = q('#audit-items > details[data-seq="2"]')
             card.locator("summary").tap()
@@ -1273,8 +1312,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             expect(screening).to_be_visible()
             assert screening.bounding_box()["height"] >= 44
             source.select_option("archive")
-            expect(screening).to_be_hidden()
-            expect(profit).to_be_hidden()
+            expect(screening).to_be_visible()
+            expect(profit).to_be_visible()
             chooser.select_option("ALL")
             fill.tap()
             expect(q("#brief-agent")).to_have_value("MEMORY")
@@ -1375,6 +1414,23 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("MEMORY submission screening, frozen cutoff, no order and restored answer OK", flush=True)
             q("#brief-direct").tap()
+
+            for button, subject, detail in ((screening, "주문 심사 결과는?", "제출 당시 사전 심사"),
+                                             (profit, "청산 손익은?", "제출 #2에는 연결된 주문이 없어")):
+                reopen()
+                card.locator("summary").tap()
+                source.select_option("archive")
+                button.tap()
+                expect(q("#brief-agent")).to_have_value("MEMORY")
+                expect(q("#brief-round")).to_have_value("4")
+                expect(q("#brief-question")).to_have_value("당시 보관함 기준 7인 제출 #2의 " + subject)
+                sent = command("brief", "#brief-send")
+                assert all(sent[k] == checked[k] for k in ("team", "paper", "risk", "audit"))
+                expect(answer).to_contain_text("당시 보관함 기준 · 개인 모의 원장")
+                expect(answer).to_contain_text(detail)
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                q("#brief-direct").tap()
+            print("archived screening and settlement with separate pre-assessment controls OK", flush=True)
 
             # Select the original research round while a newer one is paused.
             # Its seven-person review must not fall back to the new meeting.
@@ -1890,6 +1946,93 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             print("WebKit 320" if mobile else "Chromium desktop",
                   "two missing windows, direct 0/12/13, queue, KST, filter, paging and logout OK")
 
+        def check_ungraded():
+            # Both the ready and pending submissions have left the 30-event desk.
+            # Repeated calls at the second close have identical reports, but different IDs.
+            step = (clock[0] - NOW) // timedelta(minutes=5)
+            then = clock[0] - timedelta(minutes=35)
+            past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
+            account, cookie = past.handle({"action": "create"}, "", None)
+            store = DeskStore(past)
+            events = []
+            for age, count in ((7, 1), (0, 16)):
+                then = clock[0] - timedelta(minutes=age*5)
+                bars = completed_bars("BTCUSDT", lambda _: market(step-age), now=then, strict=True)
+                snapshot = report(bars[-55:])
+                for _ in range(count):
+                    _committee(events, snapshot)
+                    for e in events[-2:]:
+                        store.journal.append(cookie, account["id"], expected=e["seq"]-1, request_id=f'{e["seq"]:032x}',
+                                             kind=e["kind"], data=e["data"])
+            _, session = accounts.handle(dict(action="login", code=account["code"]), "", None)
+            page.context.add_cookies([dict(name=accounts.name, value=session.split(";", 1)[0].split("=", 1)[1],
+                                           url=base, httpOnly=True, sameSite="Strict")])
+            current = dict(owner=account["id"], version=len(events))
+            with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                      r.request.post_data_json["action"] == "view") as view:
+                reopen()
+            assert view.value.json()["events"][0]["seq"] == 5
+            with patch.object(analysis_audit, "submission_anchors", return_value=[]):
+                history_button.tap()
+                expect(history_status).to_contain_text("조회 실패")
+                expect(history_items).to_have_count(0)
+                expect(history_export).to_be_hidden()
+            audit = read_history(current, history_button)
+            assert audit["total"] == audit["pending"] == 17 and audit["scored"] == 0
+            assert [(e["seq"], e["status"]) for e in audit["items"][-2:]] == [(4, "PENDING"), (2, "READY")]
+            evidence = analysis_audit.submission_evidence
+
+            def damaged(events, now, seq, *, ungraded):
+                doc = evidence(events, now, seq, ungraded=ungraded)
+                if seq == 2:
+                    doc["discussion"][6]["text"] += " 바뀐 질문"
+                else:
+                    doc["rows"]["ATLAS"] += " "
+                return doc
+
+            for seq, status in ((4, "평가 구간 마감 대기"), (2, "마감 후 평가 미저장")):
+                box = q(f'#history-items details[data-seq="{seq}"]')
+                box.locator("summary").tap()
+                original, report_box = box.locator(".submission-open"), box.locator(".submission-evidence")
+                with patch.object(analysis_audit, "submission_evidence", side_effect=damaged):
+                    original.tap()
+                    expect(original).to_contain_text("다시 조회")
+                    expect(box).to_contain_text("조회 실패")
+                    expect(report_box).to_be_empty()
+                with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                          r.request.post_data_json["action"] == "submission_evidence") as lookup:
+                    original.tap()
+                reply = lookup.value
+                assert reply.ok and reply.headers["cache-control"] == "no-store"
+                assert reply.request.post_data_json == dict(action="submission_evidence", owner=current["owner"],
+                                                            expected=current["version"], submission_seq=seq, ungraded=True)
+                doc = reply.json()["submission_evidence"]
+                assert doc["audit_seq"] is None and doc["seq"] == seq
+                source = events[seq-1]["data"]
+                assert len(doc["rows"]) == 7 and len(doc["discussion"]) == 13
+                assert doc["discussion"] == source["discussion"]
+                expect(box).to_contain_text("7명 원본 대조 완료 · 조회 당시 " + status)
+                expect(report_box).to_contain_text("Bybit BTCUSDT 5분봉")
+                select = report_box.locator("select")
+                expect(select.locator("option")).to_have_count(8)
+                for name in NAMES:
+                    row = source["rows"][name]
+                    assert json.loads(doc["rows"][name]) == row
+                    select.select_option(name)
+                    expect(report_box.locator(".desk-heading b")).to_contain_text(name)
+                    expect(report_box.locator(".desk-line span")).to_have_text(
+                        [row[k] for k in ("evidence", "counter", "risk", "invalid_if")])
+                    expect(report_box.locator(".desk-values dt")).to_have_text(sorted(row["metrics"]))
+                    expect(report_box.locator(".submission-grade")).to_have_count(0)
+                select.select_option("discussion")
+                expect(report_box.locator(".desk-speech p")).to_have_text([line["text"] for line in doc["discussion"]])
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                box.locator("summary").tap()
+                expect(report_box).to_be_empty()
+            assert len(store.journal.read(session, account["id"])) == len(events)
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "pending and ready submissions: seven reports, full debate and digest checks OK", flush=True)
+
         def check_submission_prices(committees=None):
             # An isolated owner submitted twice, seven bars apart, without
             # buying or running a 15-person round. The dashboard and local
@@ -2123,6 +2266,10 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
         try:
             page.on("request", monitor)
             page.goto(base + "/dashboard")
+            if ungraded_only:
+                check_ungraded()
+                assert not errors, errors
+                return
             if all_final_only:
                 check_all_final_audit()
                 assert not errors, errors
@@ -2455,6 +2602,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False, fi
             check_submission_prices(committee_bytes)
             check_submission_questions()
             check_final_limits()
+            check_ungraded()
             assert not page.evaluate("window.injected") and not errors, errors
             print("WebKit 320" if mobile else "Chromium desktop", "audit readiness, filters, quote reuse and isolation OK")
             print("WebKit 320" if mobile else "Chromium desktop",
@@ -2474,6 +2622,7 @@ if __name__ == "__main__":
             try:
                 with TemporaryDirectory() as folder:
                     exercise(browser, mobile, Path(folder), capture,
+                             ungraded_only=os.environ.get("AUDIT_UNGRADED_ONLY") == "1",
                              all_final_only=os.environ.get("AUDIT_ALL_FINAL_ONLY") == "1")
             finally:
                 browser.close()
