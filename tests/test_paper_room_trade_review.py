@@ -21,11 +21,13 @@ from agents.paper_room import INITIAL_EQUITY
 if __package__:
     from .test_paper_room import candles
     from .test_paper_room_audit_score import fixture
+    from .test_paper_room_audit_history import _committee, _grade
     from .test_paper_room_review_memory import _append
     from .test_paper_room_team_controls import report
 else:
     from test_paper_room import candles
     from test_paper_room_audit_score import fixture
+    from test_paper_room_audit_history import _committee, _grade
     from test_paper_room_review_memory import _append
     from test_paper_room_team_controls import report
 
@@ -582,6 +584,8 @@ class OutcomeTests(TestCase):
 
 
 class SubmissionAnswerTests(TestCase):
+    overview = "당시 개인 원장 기준 전체 제출 결과는?"
+
     def setUp(self):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("offline only")))
         self.t = _Tape()
@@ -752,6 +756,9 @@ class SubmissionAnswerTests(TestCase):
         question = "제출 #1 청산손익은?"
         old = self.ask(question)
         old_period = self.ask("이번 주 개인 모의 손익")
+        pending_overview = self.ask(self.overview)
+        self.assertIn("매도 중 1건 · 청산 완료 0건", pending_overview)
+        self.assertNotIn("USDT", pending_overview)
         self.assertNotIn("USDT", old_period)
         self.assertIn("매도 진행 중", old)
         self.assertNotIn("청산 기록", old)
@@ -767,6 +774,10 @@ class SubmissionAnswerTests(TestCase):
         prior = brief(dict(agent="MEMORY", task="ASK", question="이번 주 개인 모의 손익",
                            round_seq=6, reply_seq=0), t.events)
         self.assertEqual(prior["replies"][0]["answer"], old_period)
+        earlier_report = brief(dict(agent="MEMORY", task="ASK", question=self.overview, round_seq=6,
+                                    reply_seq=0), t.events)
+        self.assertEqual(earlier_report["replies"][0]["answer"], pending_overview)
+        self.assertIn("매도 중 0건 · 청산 완료 1건", self.ask(self.overview))
         self.assertIn("전량 체결", self.ask(sale))
         self.assertIn("잔량 0 BTC", self.ask(sale))
         earlier = brief(dict(agent="MEMORY", task="ASK", question=sale, round_seq=6, reply_seq=0), t.events)
@@ -790,6 +801,11 @@ class SubmissionAnswerTests(TestCase):
                 t.at(60)
                 _append(t.events, t.market, "research")
                 self.assertNotIn("USDT", self.ask("오늘 개인 모의 손익"))
+                expected = {"체결 대기": "매수 대기", "사용자 취소": "미체결 종료",
+                            "보유 중": "보유", "부분 매도": "매도 중"}
+                overview = self.ask(self.overview)
+                self.assertIn(expected[status]+" 1건", overview)
+                self.assertNotIn("USDT", overview)
                 reply = self.ask("7인 제출 #1 모의 손익")
                 self.assertIn(status, reply)
                 self.assertNotRegex(reply, "전량 청산 기록|비용 전|평가 #")
@@ -1040,7 +1056,15 @@ class SubmissionAnswerTests(TestCase):
                 else:
                     self.assertNotRegex(reply["answer"], "USDT|청산 기록|최근 기억 밖")
         self.assertEqual(canonical(t.events), before)
+        totals = self.ask(self.overview)
+        for value in ("전체 7인 제출 101건", "주문 없음 100건", "청산 완료 1건", "청산 기록 #105",
+                      f'실현 순손익 {row["net"]:+.9g} USDT'):
+            self.assertIn(value, totals)
+        self.assertNotIn("…", totals)
+        self.assertEqual(canonical(t.events), before)
         t.events[104]["data"]["outcome"]["net"] += 1
+        with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
+            self.ask(self.overview)
         with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
             self.ask(q)
 
@@ -1064,3 +1088,91 @@ class SubmissionAnswerTests(TestCase):
         self.assertIn("평가 #7", self.ask(q))
         past = brief(dict(agent="MEMORY", task="ASK", question=q, round_seq=6, reply_seq=0), t.events)
         self.assertEqual(first, past["replies"][0]["answer"])
+
+    def test_overview_is_explicit_and_replays_each_submission_not_each_candle(self):
+        t = self.t
+        t.submit()
+        t.buy()
+        t.submit()
+        t.exit()
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        frozen = t.events[-1]["data"]
+        before = canonical(t.events)
+        reply = self.ask(self.overview)
+        for text in ("전체 7인 제출 3건", "출처 · Bybit 3건 · CSV 0건", "주문 없음 2건",
+                     "청산 완료 1건", "가격 평가 · 완료 3건", "동일 구간 중복 2건",
+                     "적중 1/1건", "7인 제출 #2 · 청산 기록 #7"):
+            self.assertIn(text, reply)
+        for text in (self.overview, "MEMORY에게 당시 개인 원장 기준 전체 7인 제출 결과 알려줘",
+                     "당시 개인 원장 기준 전체 손익"):
+            self.assertEqual(route(text), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+            self.assertEqual(self.ask(text), reply)
+        for text in ("전체 제출 결과", "이번 달 전체 제출 결과", "개인 원장 기준 전체 손익",
+                     self.overview + "지금 주문해줘", "ETH " + self.overview, self.overview+" #1"):
+            self.assertNotIn("전체 7인 제출", self.ask(text))
+        self.assertNotIn("USDT", answer(frozen, "MEMORY", self.overview)["answer"])
+        for agent in ("ORG", "AUDITOR"):
+            doc = brief(dict(agent=agent, task="ASK", question=self.overview, round_seq=len(t.events),
+                             reply_seq=0), t.events)
+            for item in doc["replies"]:
+                self.assertNotRegex(item["answer"], "USDT|전체 7인 제출|주문 없음|청산 기록")
+        self.assertEqual(canonical(t.events), before)
+
+    def test_overview_no_order_includes_archive_and_wait_without_a_hypothetical_return(self):
+        t = self.t
+        t.bars[54]["volume"] = 1.
+        t.at(55)
+        t.submit()
+        copy = deepcopy(t.events[0]["data"])
+        copy.update(source="CSV", status="HISTORY")
+        del copy["audit_bars"], copy["paper_check"]
+        t.append("SUBMIT", copy)
+        t.audit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        reply = self.ask(self.overview)
+        for text in ("출처 · Bybit 1건 · CSV 1건", "주문 없음 2건", "가격 평가 · 완료 1건",
+                     "과거 자료 1건", "관망 1건", "방향 표본 없음"):
+            self.assertIn(text, reply)
+        self.assertNotRegex(reply, "USDT|적중 0/0|%")
+
+    def test_overview_keeps_touching_windows_and_excludes_duplicate_and_overlap(self):
+        t = self.t
+        t.bars = candles(77)
+        # Give the chair the volume confirmation required for direction,
+        # including both publications in the same evaluation window.
+        for index in (60, 61, 66):
+            t.bars[index]["volume"] = 2500.
+        for size in (55, 61, 62, 62, 67):
+            _committee(t.events, report(t.bars[:size]))
+        self.assertEqual(_grade(t.events, report(t.bars[:76])), 5)
+        t.at(77)
+        _append(t.events, t.market, "research")
+        reply = self.ask(self.overview)
+        for expected in ("주문 없음 5건", "가격 평가 · 완료 5건", "동일 구간 중복 1건",
+                         "겹침 1건 제외", "방향 적중 3/3건"):
+            self.assertIn(expected, reply)
+        self.assertNotIn("USDT", reply)
+
+    def test_overview_distinguishes_no_memory_late_unpinned_and_due(self):
+        t = self.t
+        _append(t.events, t.market, "research")
+        reply = self.ask(self.overview)
+        self.assertIn("전체 제출 집계를 보류", reply)
+        self.assertNotRegex(reply, "USDT|0건")
+        t = self.t = _Tape()
+        t.submit()
+        data = deepcopy(t.events[0]["data"])
+        del data["audit_bars"], data["paper_check"]
+        t.append("SUBMIT", data)
+        t.at(56)
+        t.append("SUBMIT", t.events[0]["data"])
+        t.at(65)
+        _append(t.events, t.market, "research")
+        answer = self.ask(self.overview)
+        for text in ("출처 · Bybit 3건", "가격 평가 · 완료 0건", "평가 가능 1건",
+                     "제출 지연 1건", "기준 미확인 1건", "방향 표본 없음"):
+            self.assertIn(text, answer)
+        self.assertNotIn("USDT", answer)

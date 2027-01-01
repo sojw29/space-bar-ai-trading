@@ -1,4 +1,5 @@
 """Period-specific MEMORY answers using only the selected round's private evidence."""
+from collections import Counter
 from datetime import timedelta
 from math import fsum
 import re
@@ -6,6 +7,10 @@ import re
 from agents.analysis_entry_memory import flat_before_cost
 from agents.analysis_schedule_timing import _kst
 
+_ALL_SUBMISSIONS = re.compile(
+    r"(?:memory(?:에게|한테)?)?당시개인원장기준전체(?:(?:7인)?제출(?:결과|성과)|손익)"
+    r"(?:은|는|을|를)?(?:알려줘|알려주세요|보여줘|보고해줘|분석해줘|정리해줘)?[?？.!。]*"
+)
 _REQUEST = re.compile(
     r"(?:memory(?:에게|한테)?)?(당시개인원장기준)?(오늘|어제|이번주|지난주|이번달|지난달)(?:의)?"
     r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:전량)?"
@@ -18,8 +23,10 @@ _FINANCIAL = re.compile(r"청산|손실|손익|수익|비용|수수료|슬리피
 
 
 def requested_period(question):
-    """One KST period, no position identifier, other asset, or trading instruction."""
+    """Require an explicit ledger scope to read every earlier filing in the account."""
     text = "".join(question.casefold().split())
+    if _ALL_SUBMISSIONS.fullmatch(text):
+        return "전체", True
     # An unqualified spread belongs to FLOW's book, not the owner's fills.
     if "스프레드" in text and not re.search("개인|모의|매매|거래|원장|청산|실현", text):
         return None
@@ -93,6 +100,45 @@ def _attribution(rows, outside):
     return text
 
 
+def _overview(events, cutoff):
+    """Use the same order attribution as Outcomes, without inferring reasons for no order."""
+    from agents.analysis_audit_stats import latest_disjoint
+    from agents.analysis_trade_review import _outcomes
+
+    # One ledger replay. No re-screening, rounding of partial fills or
+    # cross-joining the six-bar forecasts to orders sharing the same candle.
+    report, _ = _outcomes(events, cutoff-1)
+    signals = [s for s in report["audit"]["items"] if s["kind"] == "SUBMIT"]
+    sources = Counter(s["source"] for s in signals)
+    states = Counter(i["state"] for i in report["items"])
+    grades = Counter(s["status"] for s in signals)
+    forecasts = []
+    for signal in signals:
+        if signal["status"] == "SCORED":
+            chair, = (row for row in signal["rows"] if row["agent"] == "COMMANDER")
+            if chair["direction"] in ("LONG", "SHORT") and type(chair["hit"]) is bool:
+                forecasts.append((signal, chair["hit"]))
+    selected, duplicates, overlaps = latest_disjoint(forecasts)
+    neutral = grades["SCORED"] - len(forecasts)
+    accuracy = (f'방향 적중 {sum(hit for _, hit in selected)}/{len(selected)}건'
+                if selected else "방향 표본 없음")
+    return (
+        f'당시 개인 원장 기준 · 전체 7인 제출 {len(signals)}건 · '
+        f'{_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
+        f'출처 · Bybit {sources["BYBIT"]}건 · CSV {sources["CSV"]}건. '
+        f'주문 없음 {states["NO_ORDER"]}건 · 매수 대기 {states["PENDING"]}건 · '
+        f'미체결 종료 {states["UNFILLED"]}건 · 보유 {states["HELD"]}건 · '
+        f'매도 중 {states["EXITING"]}건 · 청산 완료 {states["CLOSED"]}건. '
+        f'가격 평가 · 완료 {grades["SCORED"]}건 · 기간 대기 {grades["PENDING"]}건 · '
+        f'평가 가능 {grades["READY"]}건 · 과거 자료 {grades["ARCHIVE"]}건 · '
+        f'제출 지연 {grades["LATE"]}건 · 기준 미확인 {grades["UNPINNED"]}건. '
+        f'평가 구간 · 6봉 방향 예측 중 동일 구간 중복 {duplicates}건 · 겹침 {overlaps}건 제외. '
+        f'COMMANDER · 평가 완료 중 관망 {neutral}건 · 최신 방향 우선 · {accuracy}. '
+        '전량 청산 손익은 가격 평가와 별도로 제출별 실제 모의 체결만 합산합니다. '
+        + _describe(report["settlements"])
+    )
+
+
 def answer(request, agent, data, history):
     """Only an explicit ledger query can go beyond retained MEMORY inputs.
 
@@ -106,6 +152,9 @@ def answer(request, agent, data, history):
     if agent != "MEMORY":
         return "개인 모의 기간별 손익은 MEMORY에게 직접 질문하세요."
     unavailable = "이 회차에 연결된 기록으로는 기간 전체를 확인할 수 없습니다. 연구 탭의 7인 제출 결과 비교를 확인하세요."
+    if request == ("전체", True):
+        unavailable = ("이 회차에는 대조할 수 있는 이전 기록이 부족해 전체 제출 집계를 보류합니다. "
+                       "7인 최종 제출 후 다음 확정봉에서 연구 회의를 열어 다시 질문하세요.")
     if history is None:
         return unavailable
     try:
@@ -116,6 +165,8 @@ def answer(request, agent, data, history):
             return unavailable
         proof = recall(events[:seq], events[seq-1]["created_ms"], seq)
         cutoff = proof["cutoff_ms"]
+        if ledger and period == "전체":
+            return _overview(list(indexed.values()), cutoff)
         start, end = _bounds(period, cutoff)
         # The final fill determines the reporting period. The journal write
         # determines when the round can know it. Neither uses the ask time.
