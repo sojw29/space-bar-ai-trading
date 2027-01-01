@@ -50,7 +50,7 @@ def describe_share(data, row, text):
         if not accepted("trades", receipt, close, row["asof_ms"], bars[-1]):
             raise ValueError()
         count = len(receipt["rows"])
-        if count < 100 and row["status"] == "INSUFFICIENT":
+        if count < 100 and (row["status"] == "INSUFFICIENT" or "onchain" in row["metrics"]):
             return (f"일반 체결 표본이 {count}건으로 WHALE 분석 기준인 100건에 미달해 "
                     "비중 계산을 보류합니다." + retry)
         if (row["status"] != "PARTIAL" or not row["verifiable"] or "prints" not in row["metrics"]

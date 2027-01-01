@@ -238,13 +238,13 @@ def frame(report, *, events=(), policy=None):
                 elif ("trade_gap" in coverage and "close_ms" in coverage and "trades_origin" not in coverage
                       and not chart_conflict(report.get("observations", {}))):
                     frozen["inputs"]["trade_gap"] = deepcopy(coverage["trade_gap"])
-        for key in ("macro", "treasury", "cpi", "empsit", "trades", "depth", "perp"):
+        for key in ("macro", "treasury", "cpi", "empsit", "onchain", "trades", "depth", "perp"):
             # Explicit failures override even a well-formed cached receipt.
             # Require explicit, slot-bound READY markers on newer feeds.
             if (coverage.get(key, "READY") != "READY" or key == "macro" and "rate_gap" in coverage
                     or key == "trades" and "trade_gap" in coverage):
                 continue
-            if key in ("treasury", "cpi", "empsit") and (key not in coverage or "close_ms" not in coverage):
+            if key in ("treasury", "cpi", "empsit", "onchain") and (key not in coverage or "close_ms" not in coverage):
                 continue
             if key in ("trades", "depth", "perp") and chart_conflict(report.get("observations", {})):
                 continue
@@ -292,6 +292,9 @@ def calculate(obs):
     if "trades" in obs["inputs"] or "trade_gap" in obs["inputs"]:
         from agents.analysis_prints import calculate as prints
         base = prints(obs, base)
+    if "onchain" in obs["inputs"]:
+        from agents.analysis_chain_evidence import calculate as blocks
+        base = blocks(obs, base)
     if "depth" in obs["inputs"]:
         from agents.analysis_depth import calculate as depth
         base = depth(obs, base)
@@ -302,7 +305,7 @@ def calculate(obs):
 
 
 def _worker(obs):
-    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit"}:
+    if not obs["inputs"].keys() & {"flow", "universe", "macro", "trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "onchain"}:
         return team.isolated(obs)
     # Pinned trials retain their own unmodified worker and calculation.
     # Only the allowlisted specialists can receive these projections.
@@ -321,7 +324,7 @@ def first_round(frozen, compute=_worker, names=None):
 
 
 def _dispatch(frozen, compute, names):
-    if not frozen["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit"}:
+    if not frozen["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "onchain"}:
         return team.first_round(frozen, compute, names)
     # The registered runner cannot authorize new sources. Keep its pinned
     # permissions and execution model, extending only the research projection.

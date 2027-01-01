@@ -19,6 +19,7 @@ from agents.paper_room_news import PRIMARY
 from analysis_peers_browser import supplements
 from test_paper_room_advisors import history
 from test_paper_room_bls import CPI, JOBS, read as read_bls
+from test_paper_room_chain import receipt as chain_receipt
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 from test_paper_room_treasury import sample as treasury_feed
@@ -899,7 +900,7 @@ def exercise(browser, mobile, folder):
             q("#team-question").fill("")
             expect(prompt).to_be_visible()
             expect(q("#chart-prompts")).to_be_hidden()
-            expect(prompt.locator("input")).to_have_count(2)
+            expect(prompt.locator("input")).to_have_count(3)
             assert prompt.locator("input").evaluate_all("xs=>xs.every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1)")
             prompt.locator("input").first.tap()
             expect(prompt).to_be_hidden()
@@ -917,7 +918,7 @@ def exercise(browser, mobile, folder):
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("WHALE closed volume share, no current tape, saved reply, unchanged ballot and reload OK")
             q("#team-agent").select_option("WHALE")
-            prompt.locator("input").last.tap()
+            prompt.locator('input[value="직전 5분봉과 체결 크기 비교"]').tap()
             expect(q("#team-question")).to_have_value("직전 5분봉과 이번 5분봉의 체결 크기 분포를 비교해줘.")
             held_pair = command("#team-ask button", "consult")
             pair_reply = held_pair["team"]["questions"][-1]
@@ -1122,13 +1123,13 @@ def exercise(browser, mobile, folder):
                 assert fact in direct["answer"]
                 expect(q("#team-questions")).to_contain_text(fact)
 
-            def export_nova():
+            def export_metrics(name):
                 with page.expect_download() as download:
                     q("#team-export").tap()
                 doc = json.loads(download.value.path().read_bytes())
-                return next(o["metrics"] for o in doc["opinions"] if o["agent"] == "NOVA")
+                return next(o["metrics"] for o in doc["opinions"] if o["agent"] == name)
 
-            exported = export_nova()
+            exported = export_metrics("NOVA")
             assert exported["treasury"] == expected and "spread_bps" not in exported
 
             # The page was reloaded with supplementary feeds unavailable.
@@ -1238,21 +1239,27 @@ def exercise(browser, mobile, folder):
                     expect(curve).to_have_count(0)
                     expect(nova).to_contain_text("저장된 근거를 대조할 수 없습니다")
                     expect(q("#risk-stop")).to_be_visible()
-                    assert "treasury" not in export_nova(), damage
+                    assert "treasury" not in export_metrics("NOVA"), damage
             assert answered["paper"] == previous["paper"] and not errors, errors
             print("NOVA Treasury curve during NY Fed date mismatch, saved question, export and tamper guards OK")
             print("NOVA separate NY Fed dates, malformed receipt, frozen direct and older questions OK")
 
             # Only a new meeting may use the two verified BLS releases.
             releases = bls_sources(close2)
-            report.update(sources=releases, source_coverage=dict(close_ms=close2, collecting=False,
-                                                                 cpi="READY", empsit="READY"))
+            chain = chain_receipt(close2+9000)
+            tape = confirmed_sample(close2, report["market"]["bars"][-1]["close"])
+            report.update(sources=dict(releases, onchain=chain, trades=tape), source_coverage=dict(
+                close_ms=close2, collecting=False, cpi="READY", empsit="READY", onchain="READY",
+                trades="READY", trades_origin="PRE_CLOSE"))
             page.reload()
             command(opener, "view")
             team.tap()
             expect(q("#team-sources [data-feed=cpi]")).to_have_text("미국 CPI-U · 수신 완료")
             expect(q("#team-sources [data-feed=empsit]")).to_have_text("미국 고용 · 수신 완료")
             expect(nova.locator(".source-bls")).to_have_count(0)
+            chain_card = whale.locator(".source-onchain")
+            expect(q("#team-sources [data-feed=onchain]")).to_contain_text("수신 완료")
+            expect(chain_card).to_have_count(0)
             meeting = command("#desk-research", "research")
             proof = evidence(meeting)
             row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
@@ -1271,18 +1278,38 @@ def exercise(browser, mobile, folder):
             measured(jobs, "bls", dict(nonfarm_change=-6000, unemployment_pct=4), nonfarm_change="명", unemployment_pct="%")
             expect(cpi).to_contain_text("2025-01-13 22:30:00.000 KST")
             expect(jobs).to_contain_text("2025-01-08 22:30:00.000 KST")
+            block_row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "WHALE")
+            assert proof["onchain"]["id"] == block_row["input_ids"]["onchain"]
+            assert block_row["metrics"]["onchain"] == chain
+            whale.locator("summary").tap()
+            expect(whale.locator(".source-prints")).to_be_visible()
+            expect(chain_card).to_be_visible()
+            for text in ("mempool.space", "899995~900000", "21:10:09.000 KST", "거스름돈"):
+                expect(chain_card).to_contain_text(text)
+            totals = {k: sum(b[k] for b in chain["blocks"]) for k in ("tx_count", "fees_sat", "output_sat")}
+            measured(chain_card, "onchain", totals, tx_count="건", fees_sat="sat", output_sat="sat")
             reviewed = command("#desk-review", "review")
             assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and t["reference"] == row["opinion_id"]
                        and "CPI-U" in t["text"] and "-6,000명" in t["text"]
                        for t in reviewed["team"]["review"]["exchanges"])
+            fact = block_row["evidence"][-1]
+            assert any(t["speaker"] == "DEVIL" and t["target"] == "WHALE" and fact in t["text"]
+                       and t["reference"] == block_row["opinion_id"] for t in reviewed["team"]["review"]["exchanges"])
             report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False,
-                                                          cpi="EXPIRED", empsit="INVALID"))
+                                                          cpi="EXPIRED", empsit="INVALID", onchain="EXPIRED"))
             page.reload()
             assert command(opener, "view")["team"] == reviewed["team"]
             team.tap()
             expect(q("#team-sources [data-feed=cpi]")).to_contain_text("자료 만료")
             expect(q("#team-sources [data-feed=empsit]")).to_contain_text("검증 실패")
             expect(q("#team-bls-gap")).to_contain_text("데이터 새로고침")
+            expect(q("#team-sources [data-feed=onchain]")).to_contain_text("자료 만료")
+            q("#team-agent").select_option("WHALE")
+            q('#whale-prompts input[value="BTC 블록 집계"]').tap()
+            expect(q("#team-question")).to_have_value("BTC 블록 집계")
+            block_answer = command("#team-ask button", "consult")["team"]["questions"][-1]
+            assert fact in block_answer["answer"] and block_answer["reference"] == block_row["opinion_id"]
+            expect(q("#team-questions")).to_contain_text(fact)
             q("#team-agent").select_option("NOVA")
             prompts = q("#nova-prompts")
             for label, snippet in (("미국 CPI", "전월 대비 -0.1%"), ("비농업 고용·실업률", "실업률 4.0%"),
@@ -1303,26 +1330,64 @@ def exercise(browser, mobile, folder):
             assert command(opener, "view")["team"] == reply["team"]
             team.tap()
             assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
-            exported = export_nova()
+            exported = export_metrics("NOVA")
             assert all(exported[k] == r for k, r in releases.items())
 
-            def damaged_bls(self, cookie, body):
+            expect(q("#team-questions")).to_contain_text(fact)
+            exported = export_metrics("WHALE")
+            assert exported["onchain"] == dict(totals, source="MEMPOOL", first_height=899995, last_height=900000,
+                                               received_ms=close2+9000)
+            assert exported["prints"] == block_row["metrics"]["prints"]
+
+            def damaged_sources(self, cookie, body):
                 data = original(self, cookie, body)
                 if body["action"] == "view":
                     metrics = next(o["metrics"] for o in data["team"]["opinions"] if o["agent"] == "NOVA")
                     metrics["cpi"]["monthly_sa_pct"] = 0.1
                     metrics["empsit"]["received_ms"] = close2+11000
+                    blocks = next(o["metrics"]["onchain"]["blocks"] for o in data["team"]["opinions"]
+                                  if o["agent"] == "WHALE")
+                    blocks[1]["fees_sat"] += 1
                 return data
 
             q("#desk-close").tap()
-            with patch.object(Scheduler, "handle", new=damaged_bls):
+            with patch.object(Scheduler, "handle", new=damaged_sources):
                 command(opener, "view")
                 team.tap()
                 expect(nova.locator(".source-bls")).to_have_count(0)
                 expect(q("#risk-stop")).to_be_visible()
-                assert not releases.keys() & export_nova().keys()
+                assert not releases.keys() & export_metrics("NOVA").keys()
+                expect(chain_card).to_have_count(0)
+                assert export_metrics("WHALE") == {"prints": block_row["metrics"]["prints"]}
             assert not errors, errors
+            def broken_block_link(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    inputs = data["team"]["evidence"]["inputs"]
+                    if damage == "missing":
+                        del inputs["onchain"]
+                    else:
+                        inputs["onchain"]["id"] = "0"*64
+                return data
+
+            with patch.object(Scheduler, "handle", new=broken_block_link):
+                for damage in ("missing", "id"):
+                    q("#desk-close").tap()
+                    command(opener, "view")
+                    team.tap()
+                    expect(q("#evidence-notice")).to_contain_text("연결할 수 없습니다")
+                    expect(q("#evidence-rows [data-input]")).to_have_count(0)
+                    expect(chain_card).to_have_count(0)
+                    expect(whale.locator(".source-prints")).to_have_count(1)
+                    expect(flow.locator(".source-prints")).to_have_count(1)
+                    expect(nova.locator(".source-bls")).to_have_count(2)
+                    expect(q("#risk-stop")).to_be_visible()
+                    assert export_metrics("WHALE") == {"prints": block_row["metrics"]["prints"]}
+                    assert releases.keys() <= export_metrics("NOVA").keys()
+            assert not errors, errors
+            print("WHALE missing or mismatched block receipt isolated from prints and two US releases OK")
             print("NOVA BLS CPI and jobs, schedule, saved answers, DEVIL, reload, export and tamper guards OK")
+            print("WHALE BTC block totals, preserved prints, DEVIL, prompt, reload, export and mismatch OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",

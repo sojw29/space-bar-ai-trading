@@ -1076,12 +1076,20 @@ function validStudy(team) {
 
 // A source receipt describes what was passed to a role, not what it proved.
 // Keep this optional view independent of current feeds and of risk controls.
-function evidenceFor(team) {
-  const doc=team.evidence, hash=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
+function evidenceFor(team,{excludeBlocks=false}={}) {
+  let doc=team.evidence
+  const hash=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
   const map=v=>v && typeof v==='object' && !Array.isArray(v)
   if (!exact(doc,['round_seq','frame_id','asof_ms','inputs']) || doc.round_seq!==team.seq ||
       !hash(doc.frame_id) || !reportInstant(doc.asof_ms) || doc.asof_ms<team.close_ms ||
       !map(doc.inputs) || !Object.hasOwn(doc.inputs,'bars')) return null
+  // The full table and WHALE block card require every link. Independent
+  // cards can still verify their own receipts if just this optional one
+  // was lost in transit. Never mutate the meeting or substitute an ID.
+  if (excludeBlocks && Object.hasOwn(doc.inputs,'onchain')) {
+    const {onchain,...inputs}=doc.inputs
+    doc={...doc,inputs}
+  }
   for (const [key,r] of Object.entries(doc.inputs)) {
     if (!code(inputRoles,key) || !exact(r,['id','count','label','status']) || !hash(r.id) ||
         !Number.isSafeInteger(r.count) || r.count<0 || !code(inputStates,r.status) ||
@@ -1092,10 +1100,11 @@ function evidenceFor(team) {
   const seen=new Set()
   for (const r of team.opinions) {
     const keys=Object.keys(doc.inputs).filter(k=>inputRoles[k].includes(r.agent))
+    const blockId=excludeBlocks && r.agent==='WHALE' && hash(r.input_ids?.onchain)
     if (r.frame_id!==doc.frame_id || r.asof_ms!==doc.asof_ms || !hash(r.opinion_id) || seen.has(r.opinion_id) ||
         r.verifiable!==['OBSERVED','PARTIAL'].includes(r.status) || r.verifiable!==!!r.evidence.length ||
         (r.status!=='OBSERVED' && (!r.missing.length || r.direction!=='WAIT')) ||
-        (r.verifiable && !keys.length) || !exact(r.input_ids,keys) ||
+        (r.verifiable && !keys.length && !blockId) || !exact(r.input_ids,blockId?[...keys,'onchain']:keys) ||
         !keys.every(k=>doc.inputs[k].id===r.input_ids[k])) return null
     seen.add(r.opinion_id)
   }
@@ -1189,7 +1198,7 @@ function sourceMetrics(team,opinion) {
   // A pre-close sample must be linked to that saved round, even on reload.
   // Only ordinary post-close samples can predate the evidence projection.
   if (early || Object.hasOwn(team,'evidence')) {
-    const receipt=evidenceFor(team)?.inputs.trades
+    const receipt=evidenceFor(team,{excludeBlocks:true})?.inputs.trades
     if (receipt?.status!=='PARTIAL' || receipt.count!==p.count || receipt.id!==opinion.input_ids?.trades ||
         receipt.label.includes('마감 전 수신')!==early || opinion.market_status!=='CURRENT' ||
         opinion.status!=='PARTIAL' || opinion.family!=='VOLUME' || opinion.direction!=='WAIT') return {}
@@ -1199,6 +1208,43 @@ function sourceMetrics(team,opinion) {
   if (agent==='FLOW' && (!printVolume(p.buy_count,p.buy_btc) || !printVolume(p.sell_count,p.sell_btc) ||
       p.buy_count+p.sell_count!==p.count || !flowAgrees(p.volume_btc,p.buy_btc+p.sell_btc))) return {}
   return {prints:pick(p,keys)}
+}
+// Miner timestamps are not ordered clocks. Use the links and heights of
+// this meeting's six blocks. Only the aggregate enters the downloaded report.
+function chainMetrics(team,opinion) {
+  const {close_ms,asof_ms,metrics:{onchain:d,prints}}=opinion
+  if (opinion.agent!=='WHALE' || !exact(d,['source','received_ms','blocks']) || d.source!=='MEMPOOL' ||
+      opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' || opinion.market_status!=='CURRENT' ||
+      opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!==(prints?'VOLUME':'ONCHAIN') ||
+      ![close_ms,asof_ms,d.received_ms].every(flowTime) || close_ms%300000 || d.received_ms<close_ms ||
+      d.received_ms>asof_ms || asof_ms>=close_ms+300000 || !Array.isArray(d.blocks) || d.blocks.length!==6) return {}
+  const doc=evidenceFor(team)
+  if (!readyInput(doc,opinion,'onchain',6)) return {}
+  const keys=['height','id','previous','timestamp_ms','tx_count','weight','fees_sat','output_sat']
+  const id=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s) && !/^0+$/.test(s)
+  const within=(n,low,high)=>Number.isSafeInteger(n) && n>=low && n<=high
+  const seen=new Set(), totals={tx_count:0,fees_sat:0,output_sat:0}
+  for (const [i,b] of d.blocks.entries()) {
+    const newer=d.blocks[i-1]
+    if (!exact(b,keys) || !id(b.id) || !id(b.previous) || seen.has(b.id) ||
+        !within(b.height,1,2**31-1) || !within(b.tx_count,1,20000) || !within(b.weight,324+240*b.tx_count,4000000) ||
+        !within(b.fees_sat,0,21000000*1e8) || !within(b.output_sat,0,Number.MAX_SAFE_INTEGER) ||
+        !flowTime(b.timestamp_ms) || b.timestamp_ms%1000 || b.timestamp_ms>d.received_ms ||
+        asof_ms-b.timestamp_ms>(i?24:2)*3600000 ||
+        (i && (newer.height!==b.height+1 || newer.previous!==b.id))) return {}
+    seen.add(b.id)
+    if (seen.has(b.previous)) return {}
+    for (const key of Object.keys(totals)) totals[key]+=b[key]
+  }
+  if (!Object.values(totals).every(Number.isSafeInteger)) return {}
+  const first_height=d.blocks[5].height, last_height=d.blocks[0].height
+  const label='mempool.space BTC · 블록 '+first_height+'~'+last_height
+  const fact=label+' · 거래 '+totals.tx_count.toLocaleString('en-US')+'건(채굴 보상 거래 포함) · 수수료 '+
+    totals.fees_sat.toLocaleString('en-US')+' sat · 출력액 '+totals.output_sat.toLocaleString('en-US')+
+    ' sat · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST'
+  if (doc.inputs.onchain.label!==label || opinion.evidence.length!==(prints?2:1) ||
+      opinion.evidence[opinion.evidence.length-1]!==fact) return {}
+  return {onchain:{source:d.source,received_ms:d.received_ms,first_height,last_height,...totals}}
 }
 function printVolume(count,volume) {
   return Number.isSafeInteger(count) && count>=0 && Number.isFinite(volume) &&
@@ -1221,7 +1267,7 @@ function treasuryMetrics(team,opinion) {
       d.received_ms>asof_ms || asof_ms-d.received_ms>7200000) return {}
   const day=civilDay(d.date)
   if (!Number.isFinite(day)) return {}
-  const doc=evidenceFor(team)
+  const doc=evidenceFor(team,{excludeBlocks:true})
   if (!readyInput(doc,opinion,'treasury',2) ||
       doc.inputs.treasury.label!=='미국 재무부 · 2년물·10년물 · 기준일 '+d.date) return {}
   try {
@@ -1259,7 +1305,7 @@ function blsMetrics(team,opinion) {
       opinion.market_status!=='CURRENT' || opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' ||
       opinion.family!=='MACRO' || !flowTime(close_ms) || close_ms%300000 || !flowTime(asof_ms) ||
       asof_ms<close_ms || asof_ms>=close_ms+300000 || !Object.keys(blsSeries).some(k=>Object.hasOwn(metrics,k))) return {}
-  const doc=evidenceFor(team), result={}
+  const doc=evidenceFor(team,{excludeBlocks:true}), result={}
   for (const [key,label] of Object.entries(blsSeries)) {
     const d=metrics[key], cpi=key==='cpi'
     const fields=cpi?['monthly_sa_pct','yearly_nsa_pct']:['nonfarm_change','unemployment_pct']
@@ -1403,7 +1449,7 @@ function peerMetrics({agent,source,close_ms,asof_ms,metrics:{universe,peer}}) {
 function correlationMetrics(team,o) {
   if (o.agent!=='QUANT' || o.source!=='BYBIT' || o.status!=='PARTIAL' || !o.verifiable ||
       o.direction!=='WAIT' || o.market_status!=='CURRENT' || !Array.isArray(o.metrics.correlations)) return {}
-  const receipt=evidenceFor(team)?.inputs.paired
+  const receipt=evidenceFor(team,{excludeBlocks:true})?.inputs.paired
   const rows=o.metrics.correlations, close=o.close_ms
   if (!receipt || receipt.id!==o.input_ids.paired || receipt.count!==rows.length ||
       ![1,2].includes(rows.length) || receipt.status!==(rows.length===2?'READY':'PARTIAL') ||
@@ -1443,7 +1489,8 @@ function minutes(team) {
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
-        ...sourceMetrics(team,o),...treasuryMetrics(team,o),...blsMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
+        ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...blsMetrics(team,o),
+        ...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -3432,7 +3479,7 @@ export function createDesk({time,decision,refresh}) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
     const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',trades:'Bybit 체결',
-      depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정'}
+      depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정',onchain:'BTC 블록 집계'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
     if (!feeds.length) return
@@ -3470,6 +3517,8 @@ export function createDesk({time,decision,refresh}) {
         ' 발표를 확인하지 못해 해당 수치를 보류합니다. 다음 5분봉 마감 15초 뒤 ‘데이터 새로고침’으로 다시 확인하세요.')
       note.id='team-bls-gap'
     }
+    if (['INVALID','EXPIRED','FAILED','EMPTY'].includes(coverage.onchain))
+      add(box,'small','mempool.space의 BTC 블록 6개를 확인하지 못했습니다. 다음 5분봉 마감 후 ‘데이터 새로고침’으로 다시 확인하세요.')
     if (coverage.trades==='READY' && coverage.trades_origin==='PRE_CLOSE')
       add(box,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 수신한 일부 표본을 이번 봉에서만 사용합니다.')
     if (coverage.trades==='INVALID' && coverage.trades_error==='CHART_CONFLICT')
@@ -3604,6 +3653,24 @@ export function createDesk({time,decision,refresh}) {
       }
       for (const [field,name] of Object.entries(blsTimes)) sourceTime(panel,name,d[field])
     }
+  }
+  function teamChain(parent,team,opinion) {
+    if (opinion.agent!=='WHALE' || opinion.status==='ERROR' ||
+        (!Object.hasOwn(opinion.metrics,'onchain') && !Object.hasOwn(opinion.input_ids||{},'onchain'))) return
+    const {onchain:d}=chainMetrics(team,opinion)
+    if (!d) return add(parent,'p','BTC 블록 집계와 회의에 저장된 근거를 대조할 수 없습니다.','desk-limit')
+    const panel=add(parent,'div',null,'source-report source-onchain')
+    add(panel,'b','BTC 블록 집계 · mempool.space')
+    add(panel,'small','회의 당시 6개 블록 · 높이 '+d.first_height+'~'+d.last_height)
+    const stats=add(panel,'dl')
+    for (const [field,label,unit] of [['tx_count','거래 수','건'],['fees_sat','수수료 합계',' sat'],['output_sat','출력액 합계',' sat']]) {
+      const cell=add(stats,'div')
+      add(cell,'dt',label)
+      add(cell,'dd',d[field].toLocaleString('ko-KR')+unit).dataset.onchain=field
+    }
+    sourceTime(panel,'서버 수신',d.received_ms)
+    add(panel,'small','블록 시각은 채굴자가 기록합니다. 채굴 보상 거래도 집계하며 출력액에는 거스름돈이 포함될 수 있습니다. '+
+      '이 집계로 순이체액이나 특정 투자자의 의도를 알 수 없습니다.')
   }
   function teamSources(parent,team,opinion) {
     const {metrics,agent}=opinion
@@ -4182,6 +4249,7 @@ export function createDesk({time,decision,refresh}) {
       teamDepth(item,saved,r)
       teamPerp(item,saved,r)
       teamSources(item,saved,r)
+      teamChain(item,saved,r)
       teamTreasury(item,saved,r)
       teamBls(item,saved,r)
       teamPeers(item,r)

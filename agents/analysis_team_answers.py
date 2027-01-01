@@ -698,6 +698,8 @@ def _supplements(row):
     """FLOW appends facts and prepends counters in the order prints, depth, perp."""
     if not row["verifiable"]:
         return {}
+    if row["agent"] == "WHALE" and "prints" in row["metrics"]:
+        return {"prints": (row["evidence"][0], row["counter"][0])}
     present = [k for k in ("perp", "depth", "prints") if k in row["metrics"]]
     return {k: (row["evidence"][-1-i], row["counter"][i]) for i, k in enumerate(present)}
 
@@ -1173,7 +1175,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit"}
+    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "onchain"}
     agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
@@ -1215,6 +1217,14 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             parts.extend(_question_scope(agent, text))
             if task == "VERIFY":
                 parts.append("검산 대상은 원래 후보 선정 의견입니다.")
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
+    if task in ("ASK", "VERIFY") and name == "WHALE" and row["status"] != "ERROR":
+        from agents.analysis_chain_evidence import explain
+        message = explain(row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
             parts.append(message)
             return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                         answer=_bounded(parts, row["opinion_id"]))
@@ -1339,7 +1349,9 @@ def replies(data, agent, task, question, *, review=None, parent=None, history=No
     rows = _opinions(data, review)
     targets = [agent] if agent in ROLES else CHANNELS[agent]["members"]
     period = periods.requested_period(question) if task == "ASK" else None
-    if task == "ASK" and (period or _cycle_question(text)):
+    # A fee on BTC blocks is not an expense in the personal paper ledger.
+    block_question = agent == "WHALE" and any(t in text for t in ("블록", "네트워크", "온체인", "mempool"))
+    if task == "ASK" and not block_question and (period or _cycle_question(text)):
         message = (periods.answer(period, agent, data, history) if period
                    else _cycle_answer(data, agent, question, history))
         return [dict(agent=name, status=rows[name]["status"], reference=rows[name]["opinion_id"],

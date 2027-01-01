@@ -12,7 +12,8 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_bls, analysis_depth, analysis_perp, analysis_prints, analysis_rates, analysis_treasury
+from agents import analysis_bls, analysis_chain, analysis_depth, analysis_perp, analysis_prints
+from agents import analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -21,7 +22,7 @@ from agents.paper_room_timing import slot_ms
 
 
 _FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
-          "trades": (analysis_prints, 1048576),
+          "trades": (analysis_prints, 1048576), "onchain": (analysis_chain, analysis_chain.SIZE_LIMIT),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
 _BLS = frozenset(analysis_bls.URLS)
 _BYBIT = frozenset(("trades", "depth", "perp"))
@@ -61,10 +62,11 @@ def _fetch(key, *, at_ms=None):
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
         if response.status != 200 or response.url != url:
             raise ValueError("SOURCE_RESPONSE_INVALID")
-        if key in _BLS and (len(response.headers.get_all("Content-Type", [])) != 1
-                            or response.headers.get_content_type() != "text/html"
-                            or response.headers.get_content_charset("utf-8") != "utf-8"):
-            raise ValueError("SOURCE_RESPONSE_INVALID")
+        if key in _BLS or key == "onchain":
+            if (len(response.headers.get_all("Content-Type", [])) != 1
+                    or response.headers.get_content_type() != mime
+                    or response.headers.get_content_charset("utf-8") != "utf-8"):
+                raise ValueError("SOURCE_RESPONSE_INVALID")
         body = response.read(limit+1)
     if len(body) > limit:
         raise ValueError("SOURCE_TOO_LARGE")
@@ -106,7 +108,7 @@ def checked_peers(peers, observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False):
+    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False):
         self._keys = ("macro", "trades")
         if treasury:
             self._keys += ("treasury",)
@@ -116,6 +118,8 @@ class Sources:
             self._keys += ("perp",)
         if bls:
             self._keys += ("cpi", "empsit")
+        if onchain:
+            self._keys += ("onchain",)
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -143,7 +147,7 @@ class Sources:
             # the prior pair. A failed refresh must not resurrect old rates.
             self._latest.pop(key, None)
             self._rate_gap = None
-        elif key == "treasury" or key in _BLS:
+        elif key in ("treasury", "onchain") or key in _BLS:
             self._latest.pop(key, None)
         self._attempted[key] = close
         self._busy.add(key)
@@ -206,6 +210,8 @@ class Sources:
                                              provider_ms=raw["time"], received_ms=received, page_count=len(page),
                                              first_ms=int(page[-1]["time"]) if page else None,
                                              last_ms=int(page[0]["time"]) if page else None)
+                elif key == "onchain":
+                    receipt = analysis_chain.parse(raw, received_ms=received, close_ms=close, asof_ms=received)
                 elif key in _BLS:
                     receipt = analysis_bls.parse(key, raw, received_ms=received, close_ms=close, asof_ms=received)
                 else:
@@ -223,6 +229,8 @@ class Sources:
                     # A missing monthly resource is not a valid empty Atom feed.
                     # Keep only this fixed diagnostic, never the error body or URL.
                     status = "HTTP_404"
+        except analysis_chain.ExpiredBlocks:
+            status = "EXPIRED"
         except analysis_rates.RateDateGap as exc:
             status, gap = "INVALID", exc.receipt
         except ValueError as exc:
@@ -250,7 +258,7 @@ class Sources:
                 self._busy.discard(key)
 
     def poll(self, now, primary, *, blocked):
-        """At most one page per Bybit feed per close. Refresh successful rate pairs hourly."""
+        """At most one page per Bybit or block feed per close. Refresh successful rate pairs hourly."""
         close, cutoff = slot_ms(now), _ms(now)
         rows, states = {}, {}
         try:
@@ -283,7 +291,8 @@ class Sources:
                         (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
-                due = key in _BYBIT or key in _BLS or not old or cutoff-old["received_ms"] >= 3600000
+                due = (key in _BYBIT or key in _BLS or key == "onchain" or not old
+                       or cutoff-old["received_ms"] >= 3600000)
                 if key == "treasury" and old and not analysis_treasury.valid(old, close, cutoff):
                     due = True  # Refetch the new month's file after New York midnight.
                 if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
@@ -313,6 +322,8 @@ class Sources:
                     states[key] = state
                 elif not old:
                     states[key] = "WAITING"
+                elif key == "onchain" and analysis_chain.expired(old, cutoff):
+                    states[key] = "EXPIRED"
                 elif accepted(key, old, close, cutoff, bar):
                     rows[key] = deepcopy(old)
                     states[key] = "READY"

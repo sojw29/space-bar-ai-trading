@@ -126,7 +126,7 @@ def summary(events):
     if state is None:
         return None
     data = state.data
-    roles = EXTENDED if data["frame"]["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "treasury", "cpi", "empsit"} else ROLES
+    roles = EXTENDED if data["frame"]["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "treasury", "cpi", "empsit", "onchain"} else ROLES
     opinions = [dict(o, title=roles[o["agent"]].title, task=roles[o["agent"]].assignment)
                 for o in data["opinions"]]
     revisions = [{key: change[key] for key in _REVISION_FIELDS} for change in data.get("revisions", [])]

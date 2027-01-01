@@ -46,6 +46,11 @@ def _describe(key, frame):
         return _item(len(value), f"{label} BTCUSDT · 5분 확정봉 {len(value)}개")
     if key in ("news", "rss"):
         return _headlines(key, frame)
+    if key == "onchain":
+        from agents.analysis_chain_evidence import label
+        if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
+            return _item(0, "비트코인 블록 집계 검증 실패", "UNAVAILABLE")
+        return _item(len(value["blocks"]), label(value))
     if key in ("cpi", "empsit"):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "미국 노동통계국 발표 검증 실패", "UNAVAILABLE")

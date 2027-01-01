@@ -24,13 +24,17 @@ _SAMPLE = ("source", "symbol", "provider_ms", "received_ms", "first_ms", "last_m
 def confirmed_receipt(frame, whale=None):
     """Recheck the saved diagnostic or pre-close receipt, never later availability."""
     inputs = frame["inputs"]
+    if "onchain" in inputs or (whale and ("onchain" in whale["input_ids"] or "onchain" in whale["metrics"])):
+        from agents.analysis_chain_evidence import check_saved
+        check_saved(frame, whale)
     if "trade_gap" in inputs or whale and "trade_gap" in whale["input_ids"]:
         gap = inputs.get("trade_gap")
         if (not whale or "trades" in inputs or frame["source"] != "BYBIT" or frame["symbol"] != "BTCUSDT"
                 or frame["status"] != "CURRENT" or not analysis_prints.valid_gap(gap, frame["close_ms"], frame["asof_ms"])
                 or whale["input_ids"].get("trade_gap") != identity(gap)):
             raise ValueError("RESEARCH_REPLAY_MISMATCH")
-        if whale["status"] != "ERROR":
+        # check_saved already replayed mixed network and gap observations.
+        if whale["status"] != "ERROR" and "onchain" not in inputs:
             from agents.analysis_peer_frame import calculate
             agent = ResearchAgent("WHALE")
             saved = agent.analyze(agent.observe(frame), calculate)
@@ -48,7 +52,7 @@ def confirmed_receipt(frame, whale=None):
 
 def check_confirmed_prints(frame, rows):
     """Compare the saved statements with the same private page. Never retry failed workers."""
-    if frame is None and "trade_gap" in rows["WHALE"]["input_ids"]:
+    if frame is None and {"onchain", "trade_gap"}.intersection(rows["WHALE"]["input_ids"]):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
     page = confirmed_receipt(frame, rows["WHALE"]) if frame is not None else None
     roles = ("WHALE", "FLOW")
@@ -94,8 +98,13 @@ def _validated_round(opinions):
         if not isinstance(ids, dict) or not ids.keys() <= set(ROLES[name].sources):
             raise ValueError("INVALID_INPUT_IDS")
         metrics = row["metrics"]
-        if "trade_gap" in ids and ("trades" in ids or metrics or row["status"] not in ("INSUFFICIENT", "ERROR")):
-            raise ValueError("INCONSISTENT_EVIDENCE")
+        if "onchain" in ids or "onchain" in metrics:
+            from agents.analysis_chain_evidence import check as check_chain
+            check_chain(row)
+        if "trade_gap" in ids:
+            expected = "PARTIAL" if "onchain" in metrics else "INSUFFICIENT"
+            if "trades" in ids or metrics.keys() - {"onchain"} or row["status"] not in (expected, "ERROR"):
+                raise ValueError("INCONSISTENT_EVIDENCE")
         if {"cpi", "empsit"}.intersection(ids) or {"cpi", "empsit"}.intersection(metrics):
             from agents.analysis_bls_evidence import check as check_bls
             check_bls(row)
@@ -172,7 +181,9 @@ def _exchange(rows, speaker, target, issue):
         challenge = own["evidence"][0]
     reply = Agent(target).respond(question, other)
     text = f"{target}의 근거 · {question['subject'][0]} {challenge} {issue}"
-    fact = reply["evidence"][0 if target == "NOVA" and "spread_bps" in other["metrics"] else -1]
+    first = (target == "NOVA" and "spread_bps" in other["metrics"]
+             or target == "WHALE" and "prints" in other["metrics"])
+    fact = reply["evidence"][0 if first else -1]
     if target == "FLOW" and "perp" in other["metrics"]:
         # The change, when available, shares the ticker's evidence and
         # counter. Do not include an extra trade sample or add another vote.
@@ -328,6 +339,9 @@ def review(opinions):
     if "prints" in rows["WHALE"]["metrics"]:
         exchanges.extend(_exchange(rows, "FLOW", "WHALE",
                                    "이 표본의 큰 체결을 특정 투자자의 매매나 자금 이동으로 볼 수 있습니까?"))
+    if "onchain" in rows["WHALE"]["metrics"]:
+        from agents.analysis_chain_evidence import exchange as block_exchange
+        exchanges.extend(block_exchange(rows))
     exchanges.extend(_news_exchange(rows))
     exchanges.extend(_entry_exchange(rows))
     conditions = [condition for name in ("SHIELD", "CHART", "DEVIL", "STRATEGY")

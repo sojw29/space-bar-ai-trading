@@ -336,7 +336,7 @@ class Research:
         if (compare_okx or compare_peers or research_sources) and not public:
             raise ValueError("PUBLIC_READS_REQUIRED")
         self.compare_okx = compare_okx
-        self.sources = Sources(clock, depth=True, perp=True, treasury=True, bls=True) if research_sources else None
+        self.sources = Sources(clock, depth=True, perp=True, treasury=True, bls=True, onchain=True) if research_sources else None
         self.peers = Peers(clock) if compare_peers else None
         self.reference = None
         self.clock = clock
@@ -1470,7 +1470,8 @@ def main():
                         help="Offline BTC_5m.csv with epoch seconds. Validate all rows and use up to the latest 10000 bars")
     parser.add_argument("--public", action="store_true", help="Read public Bybit candles and RSS on demand")
     parser.add_argument("--research-sources", action="store_true",
-                        help="Read NY Fed rates, US Treasury yields, US BLS releases, Bybit trades, depth, funding and open interest for private research")
+                        help="Read NY Fed rates, US Treasury yields, US BLS releases, Bitcoin block aggregates, "
+                             "Bybit trades, depth, funding and open interest for private research")
     parser.add_argument("--compare-peers", action="store_true",
                         help="Compare Bybit ETH and SOL to BTC in private research, plus OKX when paired")
     parser.add_argument("--compare-okx", action="store_true",
