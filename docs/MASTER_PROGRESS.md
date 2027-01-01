@@ -1,6 +1,6 @@
 # SPACE BAR · 개발 현황
 
-[최근 작업과 검증 결과](#2027-01-01-kst--상대강도와-미주문-내역) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+[최근 작업과 검증 결과](#2027-01-01-kst--마지막-평가와-체결-누락) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
 
 ## PHASE 1 · 2026-12-29 UTC
 
@@ -715,3 +715,11 @@ PHASE 9·10·11·13. `work/research-organization`의 [Draft PR #1082](https://gi
 - 직전 PR 워크플로는 137개 모두 성공했다. 작업 143건 성공, PR 대상 외 2건이다. [분석 앱 1,015건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53116666703)과 [모의 엔진 1,719건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53116667329)은 중복을 포함한다. 압축본에서 17개 Python 시험을 재실행하고 57종의 브라우저·Node 기록과 필수 시나리오 25개를 대조했다.
 - 이번 변경은 [상대강도 비교](AGENT_CAPABILITIES.md)와 [미주문 분류](PAPER_TRADING.md)다. 가격 단위에 따른 동률 오판을 수정하고, 과거 회의 응답에 후속 제출이 섞이지 않는지 확인했다. 로컬 서버 시험 79·88·92건과 Node 3종 및 시나리오용 Python 17건을 실행했다. 현재 변경의 CI 결과는 별도 확인한다.
 - [기준](RELEASE_CHECKLIST.md)은 16/20이다. 다음 검증은 전문 원자료, 실제 장기 귀속, 독립 검증 기간과 롤백, 실물 iPhone이다. 추가 비용 0원. 실거래·외부 배포·main 병합은 없다.
+
+## 2027-01-01 KST · 마지막 평가와 체결 누락
+
+- PHASE 3·9·11·13·14. 누적 [초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)에서 `work/research-organization`의 `27cec0a` 뒤에 `a8a23a8`를 적용했다. 기준 브랜치 `work/refresh-start-recovery`의 `f12a2db`와 main의 `fcb1053`은 그대로다.
+- 직전 빌드의 프리뷰 파일 14개가 해당 커밋과 일치했다. 18시 25분 KST Bybit 200개 확정봉으로 7인 계산·13개 발언·제출·재열람을 확인했다. 전문 역할은 관측 완료 6명, 일부 관측 8명, MEMORY는 새 계정에 과거 기록이 없었다. 18시 35분 봉으로 지연 복구도 확인했다. 직전 PR 검사 137개 성공, 작업 143개 성공과 조건부 생략 2개. [분석 앱 1,022건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53118860129)과 [모의 엔진 1,726건](https://github.com/sojw29/space-bar-ai-trading/actions/runs/53118861357)은 일부 중복된다.
+- [마지막 평가](PERFORMANCE_REPORT.md)로 1,003건 모의 원장에 남은 6건을 저장해 총 338건을 평가했다. [차트 충돌](AGENT_CAPABILITIES.md) 시 잘못 보이던 재사용 안내를 수정했다. [모바일 검사](MOBILE_QA.md)는 WebKit과 Chromium에서 실행했다.
+- 이번 로컬 서버 시험 67, 131, 176, 154건, 시나리오 관련 17건, 모의 원장·제출·연구 파일 Node 3종이 통과했다. 매수 내역을 기억하는 회차의 중복 검산을 줄이고 홈에서 숨은 백테스트 표를 여는 시점을 늦췄다. 기기 응답 속도 향상은 미확정이다.
+- [출시 기준](RELEASE_CHECKLIST.md)은 16/20이다. 전문 입력 전체, 장기 회의·체결 검증, 사전 등록한 미래 구간과 롤백, 실물폰이 남았다. 추가 비용 0원. 실주문, 자동 병합, 외부 배포를 하지 않았다.
