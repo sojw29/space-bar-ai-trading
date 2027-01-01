@@ -1,6 +1,6 @@
 # SPACE BAR · 개발 현황
 
-[최근 작업과 검증 결과](#dollar-and-ranks) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+[최근 작업과 검증 결과](#choose-round) · [달러와 순위](#dollar-and-ranks) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
 
 ## PHASE 1 · 2026-12-29 UTC
 
@@ -869,3 +869,12 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - 16번 소집하고 각각 최종 제출하면 첫 회의가 최근 이벤트 30건에서 밀려났다. 원장에는 [7명의 계산과 발언 13개](MEETING_ENGINE.md#original-and-sales)가 남았지만 가격 평가 저장 전에는 전문을 다시 열 수 없었다. 전체 감사의 원본 조회와 사후 채점을 분리했다.
 - [당시 보관함 질문](AGENT_CAPABILITIES.md#original-and-sales)과 [주간·월간 부분 매도](PAPER_TRADING.md#original-and-sales)를 연결했다. 보관함은 지정한 연구 시점 이전만 조회한다.
 - 서버 회귀 243건, [모바일 모사](MOBILE_QA.md#original-and-sales), 시차·원장 [검산](PERFORMANCE_REPORT.md#original-and-sales)을 진행했다. [전체 16/20](RELEASE_CHECKLIST.md#original-and-sales)을 유지한다. 다음 검증 대상은 장기 표본과 미지원 자료다. 신규 비용과 외부 배포는 없다.
+
+<a id="choose-round"></a>
+## 2027-01-02 KST · 단계 5, 8, 9, 11, 13 · 이전 회차 질문과 이동평균
+
+`work/research-organization` · 구현 `6997621` · [전체 현황](MASTER_PROGRESS.md#choose-round)
+
+- 이전 기준은 `8c5b3bd`다. [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)의 기준 브랜치와 선행 변경을 유지했다. 작업 전 프리뷰의 응답 14개는 이전 커밋과 같았다. 절전 직후 200개 봉을 보유했어도 시각이 지난 경우에는 지연 상태였다.
+- [7인 제출의 기준 회차](MEETING_ENGINE.md#choose-round), [CHART의 이동평균](AGENT_CAPABILITIES.md#choose-round), [과거 개인 원장](PAPER_TRADING.md#choose-round), [MEMORY 실패와 파일 검사](RISK_MANAGEMENT.md#choose-round)를 수정했다. 모델, 전략 및 실제 주문 권한 변경은 없다.
+- 서버 260건과 별도 통합 시나리오 관련 Python 80건을 실행했다. 두 집합은 겹친다. [화면 시험](MOBILE_QA.md#choose-round)과 [판정 근거](PERFORMANCE_REPORT.md#choose-round)를 함께 본다. 출시 조건은 [16/20](RELEASE_CHECKLIST.md#choose-round)이다. 다음 검증은 전문 자료 범위, 장기 성과 귀속, 사전 등록 독립 구간과 실물 기기다. 추가 결제는 없었다.
