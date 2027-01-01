@@ -136,6 +136,9 @@ def _overview(events, cutoff):
     neutral = grades["SCORED"] - len(forecasts)
     accuracy = (f'방향 적중 {sum(hit for _, hit in selected)}/{len(selected)}건'
                 if selected else "방향 표본 없음")
+    # READY only dates the window. This historical read neither fetches the
+    # missing prices nor checks whether a new receipt would fit the journal.
+    pending = "미평가 건은 시세와 저장 여유를 별도로 확인해야 합니다. " if grades["READY"] else ""
     return (
         f'당시 개인 원장 기준 · 전체 7인 제출 {len(signals)}건 · '
         f'{_kst(cutoff):%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
@@ -144,8 +147,8 @@ def _overview(events, cutoff):
         f'미체결 종료 {states["UNFILLED"]}건 · 보유 {states["HELD"]}건 · '
         f'매도 중 {states["EXITING"]}건 · 청산 완료 {states["CLOSED"]}건. '
         f'가격 평가 · 완료 {grades["SCORED"]}건 · 기간 대기 {grades["PENDING"]}건 · '
-        f'평가 가능 {grades["READY"]}건 · 과거 자료 {grades["ARCHIVE"]}건 · '
-        f'제출 지연 {grades["LATE"]}건 · 기준 미확인 {grades["UNPINNED"]}건. '
+        f'마감 후 미평가 {grades["READY"]}건 · 과거 자료 {grades["ARCHIVE"]}건 · '
+        f'제출 지연 {grades["LATE"]}건 · 기준 미확인 {grades["UNPINNED"]}건. {pending}'
         f'평가 구간 · 6봉 방향 예측 중 동일 구간 중복 {duplicates}건 · 겹침 {overlaps}건 제외. '
         f'COMMANDER · 평가 완료 중 관망 {neutral}건 · 최신 방향 우선 · {accuracy}. '
         '전량 청산 손익은 가격 평가와 별도로 제출별 실제 모의 체결만 합산합니다. '

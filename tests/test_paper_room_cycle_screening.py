@@ -3,9 +3,9 @@ from unittest import TestCase
 from unittest.mock import patch
 
 if __package__:
-    from .test_paper_room_trade_review import _Tape, _append, candles, fixture
+    from .test_paper_room_trade_review import _Tape, _append, _committee, candles, fixture
 else:
-    from test_paper_room_trade_review import _Tape, _append, candles, fixture
+    from test_paper_room_trade_review import _Tape, _append, _committee, candles, fixture
 
 from agents.analysis_paper_session import Personal, attach_check
 from agents.analysis_risk_policy import change, state
@@ -26,6 +26,47 @@ class ScreeningAnswers(TestCase):
         self.assertEqual(route(q), dict(view="BRIEF", agent="MEMORY", task="ASK"))
         body = dict(action="consult", agent=agent, source="BYBIT", close_ms=t.close, question=q)
         return research(body, None, t.events)["answer"]
+
+    def test_wait_and_short_were_not_screened_or_denied(self):
+        for side, label in (("WAIT", "관망"), ("SHORT", "하락")):
+            with self.subTest(side=side):
+                t = self.t = _Tape()
+                if side == "WAIT":
+                    t.bars[54]["volume"] = 1.
+                else:
+                    for row in t.bars:
+                        row.update(open=200-row["open"], close=200-row["close"],
+                                   high=200-row["low"], low=200-row["high"])
+                t.at(55)
+                _committee(t.events, t.market)
+                submission = t.events[-1]["data"]
+                self.assertEqual(submission["rows"]["COMMANDER"]["decision"], side)
+                self.assertNotIn("paper_check", submission)
+                t.audit()
+                t.at(65)
+                _append(t.events, t.market, "research")
+                before = canonical(t.events)
+                reply = self.ask(2, "주문 심사 결과")
+                self.assertEqual(self.ask(2), reply)
+                for text in ("제출 #2", "연결된 주문이 없습니다", "최종 판단은 " + label, "심사 대상이 아닙니다"):
+                    self.assertIn(text, reply)
+                self.assertNotRegex(reply, "근거를 확인할 수 없습니다|거부|통과|USDT|SHIELD")
+                self.assertNotIn("최종 판단", self.ask(2, agent="AUDITOR"))
+                self.assertEqual(canonical(t.events), before)
+
+    def test_legacy_error_sentinel_never_becomes_a_completed_wait(self):
+        t = self.t
+        t.bars[54]["volume"] = 1.
+        t.at(55)
+        _committee(t.events, t.market)
+        data = t.events[-1]["data"]
+        del data["audit_bars"]
+        data["rows"]["COMMANDER"]["status"] = "ERROR"
+        t.at(65)
+        _append(t.events, t.market, "research")
+        reply = self.ask(2)
+        self.assertIn("사전 심사 근거를 확인할 수 없습니다", reply)
+        self.assertNotRegex(reply, "관망|심사 대상이 아닙니다|통과|SHIELD")
 
     def test_cancelled_buy_blocks_same_bar_without_transferring_the_order(self):
         t = self.t

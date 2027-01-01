@@ -115,6 +115,7 @@ class TeamAnswerTests(TestCase):
                 self.assertEqual(route(text), dict(view="BRIEF", agent="CHART", task="ASK"))
             msg = answer(data, "CHART", text)["answer"]
             self.assertIn("확인할 수 없습니다", msg)
+            self.assertIn("기본 지표는 5분봉 기준입니다", msg)
             self.assertNotRegex(msg, r"rsi14|macd|%|20봉 평균|상승 추세")
         self.assertIn("rsi14", answer(data, "CHART", "5분봉 RSI")["answer"])
         self.assertEqual(route("5분봉 ATR 알려줘"), dict(view="BRIEF", agent="CHART", task="ASK"))
@@ -193,6 +194,92 @@ class TeamAnswerTests(TestCase):
                 answer(data, "CHART", "4시간봉 변화율")
             with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
                 answer(data, "CHART", "4시간봉 RSI")
+
+    def test_five_minute_return_and_studies_cite_only_requested_values(self):
+        bars = candles(200)
+        bars[-1].update(open=125., high=126., low=120., close=122.5)
+        data = analysis(bars=bars)
+        before = canonical(data)
+        chart = by_name(data)["CHART"]
+        metrics = chart["metrics"]
+        for question, expected in (
+            ("Bybit BTC 5분봉 변화율", ("시가 대비 종가 변화율은 -2%",)),
+            ("CHART BTCUSDT 5분봉 MACD", (f"MACD(12,26) {metrics['macd']:.10g} USDT",
+                                        f"신호선(9) {metrics['macd_signal9']:.10g} USDT")),
+            ("5분봉 ADX(14)와 볼린저밴드", (f"ADX(14) {metrics['adx14']:.10g}",
+                                       f"하단 {metrics['band_lower']:.10g}", f"중심 {metrics['sma20']:.10g}",
+                                       f"상단 {metrics['band_upper']:.10g}")),
+            ("5분봉 VWAP 알려줘", (f"VWAP 근삿값 {metrics['hlc3_vwap20_proxy']:.10g} USDT",)),
+        ):
+            with self.subTest(question):
+                self.assertEqual(route(question), dict(view="BRIEF", agent="CHART", task="ASK"))
+                reply = answer(data, "CHART", question)
+                self.assertEqual(reply["reference"], chart["opinion_id"])
+                for token in ("Bybit BTCUSDT", "2023-11-15 23:55 KST", "확정 5분봉", *expected):
+                    self.assertIn(token, reply["answer"])
+                self.assertNotRegex(reply["answer"], r"rsi14|change_1h_pct|atr14|상승 추세")
+        self.assertEqual(canonical(data), before)
+
+    def test_chart_regression_and_breakout_do_not_share_their_last_bar(self):
+        bars = candles(200)
+        for bar in bars:
+            bar.update(open=100, high=110, low=90, close=100, volume=0)
+        question = "BTC 5분봉 추세선과 돌파 실패 알려줘"
+        self.assertEqual(route(question), dict(view="BRIEF", agent="CHART", task="ASK"))
+        for high, low, close, result, condition in (
+            (111, 89, 100, "상단 돌파 실패 · 하단 이탈 실패", "종가가 직전 범위 안"),
+            (110, 90, 110, "상단 미돌파 · 하단 미이탈", "종가가 직전 범위 안"),
+            (120, 96, 120, "종가 상단 돌파 · 하단 미이탈", "다음 종가가 110 이하"),
+            (102, 80, 80, "상단 미돌파 · 종가 하단 이탈", "다음 종가가 90 이상"),
+        ):
+            bars[-1].update(high=high, low=low, close=close)
+            data = analysis(bars=bars, source="CSV", status="HISTORY")
+            original = canonical(data)
+            text = answer(data, "CHART", question)["answer"]
+            for token in ("과거 CSV", "직전 20봉의 지지선 90, 저항선 110", result, condition,
+                          "고가와 저가가 나타난 순서는 알 수 없습니다", "투표에 중복 반영하지 않습니다"):
+                self.assertIn(token, text)
+            # Twenty closes at 100 except the last. The centred sum of
+            # squared indices is 665. The latest observation is 9.5 above x̄.
+            delta = close-100
+            slope = 9.5*delta/665
+            fitted = 100+delta/20+9.5*slope
+            self.assertIn(f"기울기 {slope:+.9g} USDT/봉", text)
+            self.assertIn(f"추세선 값 {fitted:.10g} USDT", text)
+            self.assertIn(f"차이(종가−추세선) {close-fitted:+.9g} USDT", text)
+            check, = replies(data, "CHART", "VERIFY", question)
+            self.assertIn(result, check["answer"])
+            self.assertIn("VWAP 계산을 보류", answer(data, "CHART", "5분봉 VWAP")["answer"])
+            self.assertEqual(original, canonical(data))
+
+    def test_chart_rejects_other_assets_dates_and_reversed_return_bases(self):
+        data = analysis(200)
+        for q in ("ETH 5분봉 ADX", "OKX BTC 5분봉 MACD", "과거 CSV 5분봉 VWAP", "XRP 추세선",
+                  "5분봉 MACD(5,10,3)", "어제 5분봉 돌파 실패", "5분봉과 15분봉 추세선", "15분봉 ADX",
+                  "4시간봉 볼린저밴드", "1시간봉 VWAP", "5분봉 종가 대비 시가 변화율",
+                  "15분봉 종가 대비 시가 변화율", "종가 15분봉 시가 변화율", "BTC 5분봉 가격",
+                  "미완성 5분봉 RSI", "일봉 ADX14", "1 5분봉 MACD", "지난주 5분봉 RSI"):
+            message = answer(data, "CHART", q)["answer"]
+            self.assertIn("확인할 수 없습니다", message, q)
+            self.assertNotRegex(message, r"adx14|rsi14|macd|%|추세선 값|20봉 평균|확정 5분봉", q)
+        csv = analysis(200, source="CSV", status="HISTORY")
+        self.assertIn("확인할 수 없습니다", answer(csv, "CHART", "Bybit 5분봉 변화율")["answer"])
+
+    def test_chart_replays_saved_five_minute_opinion_and_round_cutoff(self):
+        valid = analysis(200)
+        for altered in ("asof", "prices", "study"):
+            data = deepcopy(valid)
+            if altered == "asof":
+                data["asof"] = "2023-11-15T14:55:11+00:00"
+            elif altered == "prices":
+                data["frame"]["inputs"]["bars"][-21]["low"] -= 1
+            else:
+                row = by_name(data)["CHART"]
+                row["metrics"]["macd_signal9"] += 1
+                row["opinion_id"] = identity({k:v for k,v in row.items() if k != "opinion_id"})
+            for question in ("5분봉 추세선", "5분봉 MACD", "5분봉 변화율", "15분봉 ATR"):
+                with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH", msg=(altered, question)):
+                    answer(data, "CHART", question)
 
     def test_counter_gaps_conditions_and_verify_select_distinct_original_fields(self):
         self.assertEqual(set(TASKS), {"ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY"})

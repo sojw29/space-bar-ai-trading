@@ -5,7 +5,7 @@ from math import fsum
 from unittest import TestCase
 from unittest.mock import patch
 
-from agents.analysis_audit import audit_history, plan, prepare, verify_pending
+from agents.analysis_audit import audit_history, plan, prepare, readiness, verify_pending
 from agents.analysis_desk_evidence import run
 from agents.analysis_paper_session import Personal, _check
 from agents.analysis_risk_policy import change, state
@@ -1285,6 +1285,29 @@ class SubmissionAnswerTests(TestCase):
             self.assertIn(expected, reply)
         self.assertNotIn("USDT", reply)
 
+    def test_overview_does_not_promise_an_assessment_after_prices_have_expired(self):
+        t = self.t
+        bars = candles(320)
+        _committee(t.events, report(bars[:55]))
+        t.market = report(bars[-55:])
+        t.close = t.market["market"]["close_ms"]
+        t.now = t.close + 10_000
+        self.assertEqual(audit_history(t.events, t.now)["audit"]["items"][0]["status"], "READY")
+        self.assertEqual(readiness(t.events, t.market, t.now)["items"], [dict(seq=2, state="GAP")])
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+        answer = self.ask(self.overview)
+        for text in ("마감 후 미평가 1건", "시세와 저장 여유", "방향 표본 없음", "주문 없음 1건"):
+            self.assertIn(text, answer)
+        self.assertNotRegex(answer, "평가 가능|USDT|적중 0/0")
+        self.assertEqual(canonical(t.events), before)
+        payload = dict(agent="MEMORY", task="ASK", round_seq=len(t.events), reply_seq=0, question=self.overview)
+        prior = brief(payload, t.events)
+        self.assertEqual(prior["replies"][0]["answer"], answer)
+        prior["replies"][0]["answer"] = "이전 버전의 답변 · 평가 가능 1건"
+        t.append("BRIEF", prior)
+        self.assertEqual(summary(t.events)["items"][-1]["replies"], prior["replies"])
+
     def test_overview_distinguishes_no_memory_late_unpinned_and_due(self):
         t = self.t
         _append(t.events, t.market, "research")
@@ -1302,7 +1325,7 @@ class SubmissionAnswerTests(TestCase):
         t.at(65)
         _append(t.events, t.market, "research")
         answer = self.ask(self.overview)
-        for text in ("출처 · Bybit 3건", "가격 평가 · 완료 0건", "평가 가능 1건",
+        for text in ("출처 · Bybit 3건", "가격 평가 · 완료 0건", "마감 후 미평가 1건",
                      "제출 지연 1건", "기준 미확인 1건", "방향 표본 없음"):
             self.assertIn(text, answer)
         self.assertNotIn("USDT", answer)

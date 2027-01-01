@@ -479,6 +479,10 @@ def submission_cycle(events, round_seq, original, number, *, screening=False):
         orders = [o for o in report["orders"] if o["submission"] == number]
         entries = {number: _buy_receipt(orders[-1])} if orders else {}
         _require(canonical(saved) == canonical(_submission(saved, prefix, cutoff, entries)))
+        # A completed non-LONG ballot was never a buy candidate. WAIT is also
+        # the sentinel for a failed analysis, so keep that case unclassified.
+        if screening and not orders and indexed[number]["data"]["rows"]["COMMANDER"]["status"] == "COMPLETE":
+            item = dict(item, decision=saved["decision"])
         if "outcome" not in saved and (item["state"] == "CLOSED" or orders and "entry_order" not in saved):
             # Older frames may predate order evidence. Do not infer "no order".
             return None

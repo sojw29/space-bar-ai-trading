@@ -112,7 +112,11 @@ def _correlations(row, text, wanted):
 
 _CANDLE = re.compile(r"\d+(?:초|분|시간|일|주|개월|[mhdw])봉?|(?:초|분|시간|일|주|월|연)봉|[일주월]간")
 _BUCKETS = {"5분봉": ("5m", 1), "15분봉": ("15m", 3), "1시간봉": ("1h", 12), "4시간봉": ("4h", 48)}
-_CHART_STUDY = re.compile(r"(rsi|atr)(?:\(14\)|14)?")
+_CHART_STUDY = re.compile(
+    r"(?P<rsi>rsi(?:\(14\)|14)?)|(?P<atr>atr(?:\(14\)|14)?)|(?P<adx>adx(?:\(14\)|14)?)|"
+    r"(?P<macd>macd(?:\(12,26,9\))?)|(?P<bands>볼린저밴드)|(?P<vwap>vwap)|"
+    r"(?P<trend>(?:20봉)?추세선)|(?P<breakout>돌파실패|이탈실패|지지선(?:과저항선)?|저항선(?:과지지선)?)"
+)
 _STUDY_WORDS = re.compile(
     r"chart|차트|비트코인|btc(?:/?usdt)?|최근|직전|마지막|이번|저장된|확정된?|닫힌|완료된?|"
     r"기준|얼마야?|어때|알려|보여|확인|다시계산|재계산|계산|검산|해줘|주세요|에게|에서|인가요|그리고|및|"
@@ -120,64 +124,84 @@ _STUDY_WORDS = re.compile(
 )
 _CHART_WORDS = re.compile(
     r"chart|차트|비트코인|btc(?:/?usdt)?|최근|직전|마지막|이번|저장된|확정된?|닫힌|완료된?|"
-    r"검산|다시계산|재계산|시가|종가|대비|기준|가격|변화율|변동률|등락률|수익률|변화|마감|종료|시각|언제|몇|퍼센트|"
+    r"검산|다시계산|재계산|시가대비종가|기준|변화율|변동률|등락률|수익률|변화|마감|종료|시각|언제|몇|퍼센트|"
     r"얼마야?|어떻게|어때|알려|보여|확인|해줘|주세요|에게|에서|인가요|[의은는이가을를좀줘해돼나요]|[?？!.,%]"
 )
 
 
 def _chart_interval_request(text):
-    # A rolling duration such as "4시간" need not be the last aligned 4h candle.
-    # Keep such requests out of the generic five-minute metrics response.
-    periods = _CANDLE.findall(text)
-    return bool(periods) and (periods != ["5분봉"] or bool(_CHART_STUDY.search(text)))
+    # Even explicit 5m requests must check symbol, venue, parameters and
+    # direction. Never fall back to all BTC metrics for a different market.
+    return bool(_CANDLE.search(text) or _CHART_STUDY.search(text))
 
 
 def _chart_bucket(data, row, text):
     """Cite stored bucket returns or calculate a requested study on the same data."""
+    from agents.analysis_chart_studies import checked_bars, closed_studies, latest_studies
+    from agents.analysis_team import _ms
+
     periods = _CANDLE.findall(text)
-    requested = _CHART_STUDY.findall(text)
-    words = _CANDLE.sub("", text)
+    requested = [m.lastgroup for m in _CHART_STUDY.finditer(text)]
+    if requested and not periods:
+        periods = ["5분봉"]
+    venue = r"(?:과거)?csv" if row["source"] == "CSV" else r"bybit|바이비트"
+    words = re.sub(venue, "", _CANDLE.sub("", text))
     extra = (_STUDY_WORDS.sub("", _CHART_STUDY.sub("", words)) if requested else _CHART_WORDS.sub("", words))
-    if len(periods) != 1 or periods[0] not in _BUCKETS or extra or len(requested) != len(set(requested)):
+    if (len(periods) != 1 or periods[0] not in _BUCKETS or extra or len(requested) != len(set(requested))
+            or (not requested and not re.search(r"변화율|변동률|등락률|수익률|마감|종료", words))
+            or (periods != ["5분봉"] and set(requested) - {"rsi", "atr"})):
         return ("요청한 주기와 조건의 수치를 확인할 수 없습니다. 기본 지표는 5분봉 기준입니다. "
-                "15분봉·1시간봉·4시간봉의 변화율은 한 주기씩 질문하세요. "
+                "BTCUSDT 확정봉의 변화율은 5분봉·15분봉·1시간봉·4시간봉 중 한 주기씩 질문하세요. "
+                "MACD·ADX·볼린저밴드·VWAP·추세선·돌파 실패는 5분봉에서 확인할 수 있습니다. "
                 "RSI와 ATR은 확정봉이 15개 이상 필요합니다. ‘15분봉 RSI와 ATR 알려줘’처럼 질문하세요.")
     label = periods[0]
     key, count = _BUCKETS[label]
     metrics = row["metrics"]
     change, end = metrics.get("change_"+key+"_pct"), metrics.get("close_"+key+"_ms")
     source = "과거 CSV" if row["source"] == "CSV" else "Bybit"
-    if requested and not row["verifiable"]:
+    if row["market_status"] == "DELAYED":
+        source += " 지연 시세"
+    if not row["verifiable"]:
         return f"이 회차의 5분봉을 검증하지 못해 {label} 지표 계산을 보류합니다."
+    try:
+        frozen = data["frame"]
+        if "asof" in data and _ms(data["asof"]) != row["asof_ms"]:
+            raise ValueError()
+    except (ValueError, TypeError, LookupError, ArithmeticError, OSError):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
     if requested:
-        from agents.analysis_chart_studies import closed_studies
-        n, rsi, atr = closed_studies(data["frame"], row, count)
-        if n < 15:
-            return (f"{source} BTCUSDT · 확정 {label} {n}개만 있어 계산을 보류합니다. "
-                    "14주기 지표는 이전 종가를 포함해 최소 15개가 필요합니다. "
-                    "미완성 봉을 제외했습니다. 더 짧은 주기로 질문하세요.")
         if count == 1:
             end = row["close_ms"]
+            n, result = latest_studies(frozen, row, requested)
+        else:
+            n, rsi, atr = closed_studies(frozen, row, count)
+            if n < 15:
+                return (f"{source} BTCUSDT · 확정 {label} {n}개만 있어 계산을 보류합니다. "
+                        "14주기 지표는 이전 종가를 포함해 최소 15개가 필요합니다. "
+                        "미완성 봉을 제외했습니다. 더 짧은 주기로 질문하세요.")
+            values = {"rsi": f"RSI(14) {rsi:.8g}", "atr": f"ATR(14) {atr:.8g} USDT"}
+            result = " · ".join(values[k] for k in requested)
         at = datetime.fromtimestamp(end // 1000, timezone(timedelta(hours=9)))
-        values = {"rsi": f"RSI(14) {rsi:.8g}", "atr": f"ATR(14) {atr:.8g} USDT"}
-        if count == 1:
-            # Keep the exact original searchable metric names in 5m replies.
-            values = {"rsi": f"rsi14 {rsi:.10g}", "atr": f"atr14 {atr:.10g} USDT"}
-        return (f"{source} BTCUSDT · {at:%Y-%m-%d %H:%M} KST 마감 · 확정 {label} {n}개로 "
-                f"계산했습니다. {' · '.join(values[k] for k in requested)}. "
+        action = "개를 검산했습니다" if count == 1 else "개로 계산했습니다"
+        return (f"{source} BTCUSDT · {at:%Y-%m-%d %H:%M} KST 마감 · 확정 {label} {n}{action}. {result}. "
                 "기존 5분봉에서 나온 값이므로 투표에 중복 반영하지 않습니다.")
-    if not row["verifiable"] or (end is None and change is None):
+    bars = checked_bars(frozen, row)
+    if count != 1 and end is None and change is None:
         return f"이 회차에는 완전한 {label}의 변화율이 없습니다. 미완성 봉은 사용하지 않습니다."
     try:
-        bars = data["frame"]["inputs"]["bars"]
+        from agents.analysis_team_signals import _pct
         close = row["close_ms"]
         stop = len(bars) - close // INTERVAL_MS % count
-        if (type(end) is not int or type(change) not in (int, float) or stop < count
-                or row["input_ids"].get("bars") != identity(bars)
+        if stop < count:
+            raise ValueError()
+        actual = _pct(bars[stop-count]["open"], bars[stop-1]["close"])
+        if count == 1:
+            end, change = close, actual
+        if (type(end) is not int or type(change) not in (int, float)
                 or end != close - close % (count * INTERVAL_MS) or end > row["asof_ms"]
                 or bars[stop-1]["timestamp_ms"] + INTERVAL_MS != end
                 or bars[stop-count]["timestamp_ms"] + count * INTERVAL_MS != end
-                or change != 100 * (bars[stop-1]["close"] / bars[stop-count]["open"] - 1)):
+                or change != actual):
             raise ValueError()
         at = datetime.fromtimestamp(end // 1000, timezone(timedelta(hours=9)))
     except (ValueError, TypeError, LookupError, ArithmeticError, OSError):
@@ -217,7 +241,7 @@ def source_question(text):
         missing = [label for label, pattern in series if re.search(pattern, text)]
         if missing:
             return agent, "·".join(missing)
-    if _chart_interval_request(text) and re.search(r"변화율|변동률|등락률|수익률|마감|rsi|macd|atr|adx|vwap", text):
+    if _CHART_STUDY.search(text) or (_CANDLE.search(text) and re.search(r"변화율|변동률|등락률|수익률|마감", text)):
         return "CHART", "확정봉"
     return None
 
@@ -331,7 +355,12 @@ def _cycle_answer(data, agent, question, history):
     stamp = datetime.fromtimestamp(cutoff/1000, timezone(timedelta(hours=9)))
     intro = f'개인 모의 원장 · {stamp:%Y-%m-%d %H:%M} KST 마감 전 기록 기준. '
     if screening and not buy:
-        return intro + f'7인 제출 #{number}에는 연결된 주문이 없습니다. ' + _screening_answer(item.get("screening"))
+        intro += f'7인 제출 #{number}에는 연결된 주문이 없습니다. '
+        decision = {"WAIT": "관망", "SHORT": "하락"}.get(item.get("decision"))
+        if decision:
+            return (intro + f"제출 당시 COMMANDER의 최종 판단은 {decision}입니다. "
+                    "상승 판단일 때만 모의 매수를 검토하므로 이 제출은 심사 대상이 아닙니다.")
+        return intro + _screening_answer(item.get("screening"))
     if screening and ("거부" in text or "심사" in text):
         return intro + "매수 요청이 접수됐습니다. " + entries.describe(dict(buy, submission=number))
     selling = "매도" in text
