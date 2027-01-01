@@ -265,6 +265,25 @@ class TeamAnswerTests(TestCase):
         csv = analysis(200, source="CSV", status="HISTORY")
         self.assertIn("확인할 수 없습니다", answer(csv, "CHART", "Bybit 5분봉 변화율")["answer"])
 
+    def test_chart_generic_questions_do_not_substitute_a_different_market(self):
+        other = ("OKX BTC 거래량", "ETH 추세", "BTC/EUR 가격", "BTCUSDC 근거",
+                 "이더리움 추세", "바이낸스 BTC 분석", "BTC와 SOL 비교", "업비트 비트코인 지표",
+                 "XRP 판단", "BTC 현물 종가", "CSV 근거", "리플 거래량")
+        for data, queries in ((self.data, other), (analysis(source="CSV", status="HISTORY"), ("Bybit 추세",))):
+            original = by_name(data)["CHART"]
+            for query in queries:
+                for task in ("ASK", "VERIFY"):
+                    reply, = replies(data, "CHART", task, query)
+                    self.assertIn("확인할 수 없습니다", reply["answer"], (task, query))
+                    self.assertNotIn(original["summary"], reply["answer"])
+                    self.assertNotIn(original["evidence"][0], reply["answer"])
+                    self.assertEqual(reply["reference"], original["opinion_id"])
+        combined = answer(self.data, "CHART", "5분봉 RSI랑 MACD 알려줘")["answer"]
+        self.assertIn("rsi14 ", combined)
+        self.assertIn("MACD(12,26)", combined)
+        for q in ("BTC 추세", "CHART Bybit BTC/USDT 분석", "바이비트 비트코인 거래량", "판단 근거는?"):
+            self.assertIn(self.rows["CHART"]["summary"], answer(self.data, "CHART", q)["answer"])
+
     def test_chart_replays_saved_five_minute_opinion_and_round_cutoff(self):
         valid = analysis(200)
         for altered in ("asof", "prices", "study"):

@@ -119,7 +119,7 @@ _CHART_STUDY = re.compile(
 )
 _STUDY_WORDS = re.compile(
     r"chart|차트|비트코인|btc(?:/?usdt)?|최근|직전|마지막|이번|저장된|확정된?|닫힌|완료된?|"
-    r"기준|얼마야?|어때|알려|보여|확인|다시계산|재계산|계산|검산|해줘|주세요|에게|에서|인가요|그리고|및|"
+    r"기준|얼마야?|어때|알려|보여|확인|다시계산|재계산|계산|검산|해줘|주세요|에게|에서|인가요|그리고|이랑|랑|및|"
     r"[와과의은는이가을를좀줘해돼나요]|[?？!.,·/]"
 )
 _CHART_WORDS = re.compile(
@@ -133,6 +133,18 @@ def _chart_interval_request(text):
     # Even explicit 5m requests must check symbol, venue, parameters and
     # direction. Never fall back to all BTC metrics for a different market.
     return bool(_CANDLE.search(text) or _CHART_STUDY.search(text))
+
+
+def _outside_chart_market(row, text):
+    # Free-form questions can skip both the interval and the indicator name.
+    # Check market qualifiers before echoing the selected opinion or a parent.
+    venue = r"(?:과거)?csv" if row["source"] == "CSV" else r"bybit|바이비트"
+    rest = re.sub(venue, "", text)
+    rest = re.sub(r"btc(?:/?usdt)?|비트코인|sma(?:20|50)?|risk_stop|long|short|wait|"
+                  + "|".join(key.lower() for key in ROLES), "", rest)
+    return bool(re.search(
+        r"[a-z]|바이비트|바이낸스|오케이엑스|업비트|빗썸|코인베이스|현물|원화|유로|"
+        r"이더리움|솔라나|리플|도지|에이다|아발란체|코인(?!시장)|나스닥|주식|주가", rest))
 
 
 def _chart_bucket(data, row, text):
@@ -1151,6 +1163,10 @@ def _reply(data, row, task, text, review, parent, request, history, question):
         if task == "VERIFY":
             parts.append("검산 대상은 저장된 5분봉 원본 의견입니다.")
         parts.append(_chart_bucket(data, row, text))
+    elif task in ("ASK", "VERIFY") and name == "CHART" and _outside_chart_market(row, text):
+        parts.extend(_question_scope(agent, text))
+        parts.append("요청한 종목이나 시장 조건을 확인할 수 없습니다. "
+                     "이 회차의 BTCUSDT 기준으로 ‘비트코인 판단 근거는?’처럼 질문하세요.")
     elif task == "COUNTER":
         if row["verifiable"]:
             parts.extend(row["counter"])
