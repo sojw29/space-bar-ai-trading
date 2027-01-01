@@ -488,7 +488,7 @@ def exercise(browser, mobile, folder):
             # The current chart no longer includes depth. Use only the cited
             # opinion's saved levels, not the latest tape or a simulated trade.
             q("#team-agent").select_option("FLOW")
-            flow_prompt = q("#flow-prompts input")
+            flow_prompt = q('#flow-prompts input[value="1 BTC 호가 평균가"]')
             expect(flow_prompt).to_be_visible()
             assert flow_prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
             flow_prompt.tap()
@@ -673,7 +673,8 @@ def exercise(browser, mobile, folder):
             # Same owner's immediately preceding close has one saved quote.
             # A later same-close report had no ticker. It cannot replace it.
             fresh = perp(end)
-            fresh.update(oi_btc="20", oi_value_usdt="1998.00", provider_ms=end+6500, received_ms=end+6880)
+            fresh.update(oi_btc="20", oi_value_usdt="1998.00", funding_rate="0.000008",
+                         provider_ms=end+6500, received_ms=end+6880)
             report["sources"] = {"perp": fresh}
             report["source_coverage"].update(perp="READY", trades="EMPTY")
             page.reload()
@@ -707,6 +708,37 @@ def exercise(browser, mobile, folder):
             restored = command(opener, "view")
             assert restored["team"] == reviewed["team"]
             team.tap()
+            # The feed has been removed. A draft must only use this round's
+            # two saved observations, and never change its vote or ledger.
+            q("#team-agent").select_option("FLOW")
+            funding_prompt = q('#flow-prompts input[value="펀딩비율 변화"]')
+            expect(funding_prompt).to_be_visible()
+            assert funding_prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            funding_prompt.tap()
+            expect(q("#team-question")).to_have_value("직전 관측 대비 펀딩비율 변화")
+            expect(funding_prompt).to_be_hidden()
+            queried = command("#team-ask button", "consult")
+            reply = queried["team"]["questions"][-1]
+            assert reply["reference"] == row["opinion_id"]
+            assert queried["paper"] == restored["paper"] and queried["team"]["opinions"] == restored["team"]["opinions"]
+            for phrase in ("+0.000683%", "+0.0008%", "305.000초", "펀딩비율 증감 +0.000117%p"):
+                assert phrase in reply["answer"]
+                expect(q("#team-questions")).to_contain_text(phrase)
+            page.reload()
+            assert command(opener, "view")["team"]["questions"][-1] == reply
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("펀딩비율 증감 +0.000117%p")
+            citations = q("#team-questions .answer-citation")
+            for token in ("21:00:01.500 KST", "21:05:06.500 KST", "+0.000117%p", "305.000초"):
+                citation = citations.filter(has_text=token)
+                expect(citation).to_have_text(token)
+                assert citation.evaluate("""el=>{
+                    const r = document.createRange()
+                    r.selectNodeContents(el)
+                    return r.getClientRects().length===1
+                }""")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("FLOW funding change from saved observations / reply after reload / paper unchanged OK", flush=True)
             with page.expect_download() as out:
                 q("#team-export").tap()
             doc = json.loads(out.value.path().read_bytes())

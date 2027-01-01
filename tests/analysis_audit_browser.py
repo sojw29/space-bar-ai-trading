@@ -297,7 +297,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert document["asof_ms"] == int(clock[0].timestamp() * 1000)
             return document["audit"]
 
-        def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None):
+        def inspect_prices(current, states, *, blocked=False, turn=None, prefix_count=None, page_states=None):
             button = {None: "#history-check", 1: "#preview-next", 0: "#preview-previous"}[turn]
             with page.expect_response(lambda r: r.url.endswith("/api/desk") and
                                       r.request.post_data_json["action"] == "audit_check") as reply:
@@ -314,7 +314,8 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             rows = check["items"]
             assert [r["state"] for r in rows] == states
             if turn:
-                queued = [dict(seq=r["seq"], state="DIRECT") for r in rows if r["state"] == "QUEUED"]
+                ids = [r["seq"] for r in rows if r["state"] == "QUEUED"]
+                queued = [dict(seq=n, state=s) for n, s in zip(ids, page_states or ["DIRECT"]*len(ids), strict=True)]
                 assert check["page"] == dict(number=turn, items=queued)
             else:
                 assert "page" not in check
@@ -1318,16 +1319,15 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             capture_history("error-answer", entry)
             print("WebKit 320" if mobile else "Chromium desktop", "7-agent submission question, draft, cutoff and restore OK")
 
-        def check_windows():
-            # Real meeting pairs in a separate journal. The first two windows
-            # precede both the rolling chart and any later 55-bar witnesses.
+        def research_windows(windows):
+            # Real meeting pairs in a separate journal for each scenario.
             step = (clock[0] - NOW) // timedelta(minutes=5)
-            then = clock[0] - timedelta(minutes=280*5)
+            then = clock[0] - timedelta(minutes=windows[0][0]*5)
             past = Accounts(folder / "private", base, clock=lambda: then.timestamp())
             account, cookie = past.handle({"action": "create"}, "", None)
             store = DeskStore(past)
             events = []
-            for age, count in ((280, 1), (279, 1), (200, 1), (188, 1), (187, 12)):
+            for age, count in windows:
                 then = clock[0] - timedelta(minutes=age*5)
                 bars = completed_bars("BTCUSDT", lambda _: market(step-age), now=then, strict=True)
                 snapshot = report(bars[-55:])
@@ -1343,6 +1343,46 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             reopen()
             expect(diagnosis).to_be_empty()
             rows = read_history(current, history_button)
+            return current, rows, events, session, account
+
+        def check_queued_windows():
+            # The first 24 opinions use a 55-bar witness ten bars later.
+            # The witness itself has no future prices until the rolling
+            # chart, which separately covers the final two meeting pairs.
+            current, rows, events, session, account = research_windows(((280, 12), (270, 1), (188, 1), (187, 1)))
+            assert rows["pending"] == rows["total"] == 30
+            states = ["WITNESS"]*24 + ["QUEUED"]*6
+            journal = DeskStore(accounts).journal
+            frozen = journal.read(session, account["id"])
+            with patch("agents.analysis_team_store.MAX_EVENTS", len(events)):
+                first = inspect_prices(current, states, blocked=True)
+                expect(diagnosis.locator("article")).to_have_count(0)
+                tail = inspect_prices(current, states, blocked=True, turn=1, page_states=["GAP"]*2 + ["DIRECT"]*4)
+                assert [s["seq"] for s in tail] == [40, 41, 43, 44]
+                expect(history_items.locator("[data-check=QUEUED]")).to_have_count(6)
+                expect(q("#history-gaps, #history-urgent")).to_have_count(0)
+                expect(diagnosis.locator("article")).to_have_count(2)
+                for seq, selector, title, attr in ((37, "#preview-gaps", "시세 공백", "gap"),
+                                                  (40, "#preview-urgent", "직접 시세 만료 임박", "direct")):
+                    block = unsaved.locator(selector)
+                    expect(block.locator("summary")).to_have_text(f"현재 페이지 · {title} 1구간 · 2건")
+                    block.locator("summary").tap()
+                    start = events[seq-1]["data"]["close_ms"]
+                    group = block.locator(f'article[data-{attr}="{start}"]')
+                    expect(group.locator("li")).to_have_text([f"#{seq} · 15인 독립 분석", f"#{seq+1} · 15인 최종 검토"])
+                    times = group.locator("time").evaluate_all("xs=>xs.map(t=>Date.parse(t.dateTime))")
+                    assert times == [start+n*INTERVAL_MS for n in (0, 7, 1, 7)]
+                expect(q("#preview-urgent article")).to_have_attribute("data-remaining", "12")
+                assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                assert inspect_prices(current, states, blocked=True, turn=0) == first
+                expect(diagnosis.locator("article")).to_have_count(0)
+                assert journal.read(session, account["id"]) == frozen
+            print("WebKit 320" if mobile else "Chromium desktop",
+                  "queued preview: separate missing and expiring windows, queue intact and warnings cleared OK", flush=True)
+
+        def check_windows():
+            # The first two windows precede the chart and any later 55-bar witnesses.
+            current, rows, events, session, account = research_windows(((280, 1), (279, 1), (200, 1), (188, 1), (187, 12)))
             assert rows["pending"] == rows["total"] == 32
             states = ["GAP"]*4 + ["DIRECT"]*24 + ["QUEUED"]*4
             # Price availability is independent of space for the next verified
@@ -1422,7 +1462,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             assert journal.read(session, account["id"]) == frozen
             # Rechecking the same prices with available storage clears the block.
             inspect_prices(current, states)
-            expect(diagnosis).to_contain_text("전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST")
+            expect(diagnosis).to_contain_text("전체 대조 기준 · Bybit BTCUSDT · 5분봉 · KST · 대기 목록 제외")
             expect(q("#history-check-status")).to_contain_text("다음 평가 대기 4건")
             expect(run).to_be_enabled()
             expect(q("#audit-guide")).not_to_contain_text("개인 기록 한도 초과")
@@ -1512,6 +1552,20 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             before = len(audits)
             with patch("agents.analysis_team_store.MAX_TOTAL_BYTES", exact-1):
                 offer = inspect_prices(current, states, blocked=True, prefix_count=23)
+                ids = [s["seq"] for s in scores]
+                badges = history_items.locator("[data-check=DIRECT]")
+                assert badges.evaluate_all("xs=>xs.map(x=>+x.closest('[data-seq]').dataset.seq)") == ids[::-1]
+                expect(badges).to_have_text(["저장 불가 · 현재 차트"] + ["앞 23건 묶음 저장 가능 · 현재 차트"]*23)
+                expect(history_items.locator("[data-check=DIRECT][data-blocked]")).to_have_count(1)
+                expect(unsaved.locator("details[data-preview-seq] summary small:first-child")).to_have_text(
+                    ["앞 23건에 포함"]*23 + ["이번 저장에서 제외"])
+                inspect_prices(current, states, blocked=True, turn=1)
+                expect(badges).to_have_text(["전체 묶음 저장 불가 · 현재 차트"]*24)
+                expect(unsaved).to_contain_text("일부 저장 가능 여부는 첫 쪽에서 확인하세요")
+                assert inspect_prices(current, states, blocked=True, turn=0, prefix_count=23) == offer
+                expect(badges).to_have_text(["저장 불가 · 현재 차트"] + ["앞 23건 묶음 저장 가능 · 현재 차트"]*23)
+                print("WebKit 320" if mobile else "Chromium desktop",
+                      "partial save badges match 23 exact IDs and clear on queue navigation OK", flush=True)
                 assert journal.read(session, account["id"]) == frozen and len(audits) == before
                 saved = command("audit", "#preview-save")
                 assert len(audits) == before+1 and audits[-1]["prefix"] == offer
@@ -2090,6 +2144,7 @@ def exercise(browser, mobile, folder, capture=None, *, submission_only=False):
             committee_bytes = committees.value.path().read_bytes()
             check_recall(current, revised["team"]["seq"], finished["version"]-1, final["version"])
             check_windows()
+            check_queued_windows()
             check_paper_prices()
             check_submission_prices(committee_bytes)
             check_submission_questions()

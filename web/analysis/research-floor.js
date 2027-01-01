@@ -757,7 +757,7 @@ export function createResearchFloor(root,options={}) {
       const recent=add(body,'div','floor-recent')
       recent.setAttribute('role','status')
       recent.setAttribute('aria-atomic','true')
-      const recentJump=jumpLink(body,'floor-recent-jump')
+      const recentJump=turnLink(body,'floor-recent-jump')
       const votesLabel=add(body,'small','floor-votes')
       const roster=add(body,'small','floor-participation')
       const focus=add(body,'div','floor-focus')
@@ -783,11 +783,11 @@ export function createResearchFloor(root,options={}) {
       card.tabIndex=-1
       card.setAttribute('aria-atomic','true')
       const links=add(body,'div','floor-links')
-      const pair=jumpLink(links,'floor-pair')
-      const latest=jumpLink(links,'floor-latest')
+      const pair=turnLink(links,'floor-pair')
+      const latest=turnLink(links,'floor-latest')
       const bySpeaker=new Map()
-      const detail=add(links,'button','floor-detail')
-      const sourceDetail=add(links,'button','floor-source')
+      const detail=turnLink(links,'floor-detail')
+      const sourceDetail=turnLink(links,'floor-source')
       const receiptHint=add(body,'small','floor-receipt-hint','최근 업무·질문 12건 중 이번 회차의 마지막 개인 답변입니다. 담당자를 선택해 확인하세요.')
       const seats=add(body,'div','floor-agents')
       seats.setAttribute('role','group')
@@ -888,14 +888,6 @@ export function createResearchFloor(root,options={}) {
         if (index===steps.length-1) index=0
         advance()
       })
-      listen(detail,'click',()=>{
-        move(index)
-        if (live()) options.onSelect?.(steps[index].turn.speaker)
-      })
-      listen(sourceDetail,'click',()=>{
-        move(index)
-        if (live()) options.onSelect?.(agents.find(a=>a.reference===steps[index].turn.reference).agent)
-      })
       function move(i) {
         if (!steps[i]) return
         stop()
@@ -911,21 +903,26 @@ export function createResearchFloor(root,options={}) {
         card.focus({preventScroll:true})
         card.scrollIntoView({block:'nearest'})
       }
-      function jumpLink(parent,id) {
-        // An append can arrive between pointerdown and click (or Space
-        // down/up). Never retarget a button while it is being pressed.
+      function turnLink(parent,id) {
+        // An append or playback tick can arrive during a press. Bind the
+        // immutable turn, even if the same speaker now cites another opinion.
         let link=add(parent,'button',id), destination=null
-        return (i,label)=>{
+        return (i,label,opinion)=>{
           if (destination===i) return
           destination=i
           const next=document.createElement('button')
           next.type='button'
           next.id=id
           next.hidden=i===undefined
-          next.setAttribute('aria-controls','floor-turn')
+          if (!opinion) next.setAttribute('aria-controls','floor-turn')
           if (!next.hidden) {
             next.textContent=label
-            next.onclick=()=>{if (live() && link===next) jump(i)}
+            next.onclick=()=>{
+              if (!live() || link!==next || !next.isConnected) return
+              if (!opinion) return jump(i)
+              move(i)
+              if (live() && link===next) options.onSelect?.(opinion)
+            }
           }
           link.replaceWith(next)
           link=next
@@ -963,9 +960,8 @@ export function createResearchFloor(root,options={}) {
         const counterpart=steps[step.pair], recentIndex=bySpeaker.get(speaker)
         pair(step.pair,counterpart && counterpart.action+' 보기 · '+counterpart.turn.speaker)
         latest(recentIndex===index?undefined:recentIndex,'최근 발언 · '+activity(steps[recentIndex]))
-        detail.textContent=speaker+' 분석 상세'
-        sourceDetail.hidden=speaker===cited.agent
-        sourceDetail.textContent=cited.agent+' 근거 보기'
+        detail(index,speaker+' 분석 상세',speaker)
+        sourceDetail(speaker===cited.agent?undefined:index,cited.agent+' 근거 보기',cited.agent)
         card.setAttribute('aria-live',playing?'off':'polite')
         // Appends preserve the selected turn. Leave its text selection and
         // screen-reader position intact while announcing the separate save.

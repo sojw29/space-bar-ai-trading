@@ -1,5 +1,6 @@
 """Read-only Korean answers drawn from one private, already published round."""
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import re
 
 from agents import analysis_committee_direction as direction, analysis_entry_memory as entries
@@ -53,6 +54,19 @@ _COMPARISON_WORDS = re.compile(
     _CHANGE.pattern + r"|관측값|시점|간격|얼마나|퍼센트|에비해|" +
     _FLOW_WORDS.pattern + r"|했|됐|었|하면|나요|어|서|지|보다|부터|봉|양|야"
 )
+# A quote difference is a percentage-point change, not a relative return,
+# a settlement or the OI change already cited in the original opinion.
+_FUNDING_MARKET = (r"(?:(?:bybit|바이비트)(?:의|에서)?)?"
+                   r"(?:(?:btc(?:/?usdt)?|비트코인)(?:무기한)?(?:의)?)?")
+_PRIOR_QUOTE = r"(?:직전|이전)관측(?:값)?(?:대비|에비해|과비교한|과비교해)?"
+_RATE_NAME = r"(?:펀딩비율|펀딩률|펀딩율|펀딩금리|fundingrate)(?:의|이|은|는)?"
+_FUNDING_CHANGE = re.compile(
+    r"(?:flow(?:에게|한테)?)?"
+    rf"(?:{_FUNDING_MARKET}(?:{_PRIOR_QUOTE})?|{_PRIOR_QUOTE}{_FUNDING_MARKET})"
+    rf"{_RATE_NAME}(?:증감|변화|변동|차이)(?:폭)?(?:는|은|가|를|을)?"
+    r"(?:얼마(?:야|인가요)?|알려줘|알려주세요|보여줘)?[.?？!]*"
+)
+_RATE_COMPARISON = re.compile(rf"(?:{_RATE_NAME}|펀딩비|funding)(?:차이|비교)")
 TASKS = ("ASK", "COUNTER", "GAPS", "CONDITIONS", "VERIFY")
 
 
@@ -666,6 +680,47 @@ def _flow_topics(request):
     return labels + (text.split("·") if text else [])
 
 
+def _funding_change(data, row, text):
+    """Read two validated quotes already paired by this round's OI analysis."""
+    from agents.analysis_audit_score import _round
+    from agents.analysis_peer_frame import reproduces_flow
+    from agents.analysis_perp import _kst
+    from agents.analysis_team import _ms
+
+    if not _FUNDING_CHANGE.fullmatch(text):
+        return ("같은 계약의 정산 전 펀딩비율 두 건만 비교합니다. "
+                "‘직전 관측 대비 펀딩비율 변화’처럼 한 항목만 질문하세요.")
+    if row["status"] == "ERROR":
+        return "이 회차의 FLOW 분석 오류로 펀딩비율 비교를 보류합니다. 새 분석을 요청하세요."
+    if ("oi_change" not in row["metrics"] or row["market_status"] != "CURRENT"
+            or row["source"] != "BYBIT" or row["symbol"] != "BTCUSDT"):
+        return ("이 회차에 비교할 Bybit BTCUSDT 무기한 관측분 두 건이 없습니다. "
+                "연속된 두 마감에서 시세 수신을 확인하고 다시 분석하세요.")
+    # _opinions has revalidated the two receipts and their cutoffs. The
+    # follow-up must additionally reproduce the selected round's FLOW vote.
+    try:
+        original = {"source": row["source"], "close_ms": row["close_ms"], **data}
+        asof = _ms(data["asof"]) if "asof" in data else row["asof_ms"]
+        _round(original, asof, "CURRENT")
+        frozen = data["frame"]
+        if not row["verifiable"] or not reproduces_flow(frozen, row):
+            raise ValueError()
+        previous, current = frozen["inputs"]["oi_change"], frozen["inputs"]["perp"]
+        prior = previous["receipt"]
+    except (LookupError, TypeError, ValueError, ArithmeticError, OSError, AttributeError):
+        raise ValueError("RESEARCH_REPLAY_MISMATCH") from None
+    if prior["next_funding_ms"] != current["next_funding_ms"]:
+        return "두 관측의 정산 예정 시각이 달라 비교를 보류합니다. 같은 정산 구간의 다음 관측 후 다시 분석하세요."
+    before, after = (100 * Decimal(q["funding_rate"]) for q in (prior, current))
+    elapsed = current["provider_ms"] - prior["provider_ms"]
+    return (f"Bybit BTCUSDT 무기한 · 정산 예정 {_kst(current['next_funding_ms'])}. "
+            f"직전 분석 #{previous['previous_seq']} · {_kst(prior['provider_ms'])} {before.normalize():+f}%, "
+            f"이번 관측 · {_kst(current['provider_ms'])} {after.normalize():+f}%. "
+            f"실제 관측 간격 {elapsed // 1000}.{elapsed % 1000:03d}초 · "
+            f"펀딩비율 증감 {(after-before).normalize():+f}%p. "
+            "정산 전 공개 비율입니다. 확정 펀딩비나 개인 정산액은 확인할 수 없습니다.")
+
+
 def _question_scope(agent, text):
     """Keep the same read-only boundaries even when calculation failed."""
     def has(*words):
@@ -790,8 +845,8 @@ def _ask(data, agent, row, text, review, request):
             yield "펀딩비율과 미결제약정이 한 시점에만 있어 증감을 계산할 수 없습니다. 같은 계약의 다른 시각 자료가 필요합니다."
             return
         if change and (_CHANGE.search(text) or topics == [_PERP_LABELS[1]]):
-            if _PERP_LABELS[0] in topics or _PERP_LABELS[2] in topics:
-                yield "직전 관측과 비교한 항목은 미결제약정뿐입니다. 펀딩비율과 가격의 증감은 확인할 수 없습니다."
+            if _PERP_LABELS[2] in topics:
+                yield "표시가격과 지수가격의 두 시점 간 증감은 확인할 수 없습니다."
                 return
             # Adjacent five-minute candles do not guarantee snapshots
             # exactly five minutes apart. Always cite the actual interval.
@@ -1031,7 +1086,11 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                         answer=_bounded(parts, row["opinion_id"]))
     if task == "ASK" and name in ("WHALE", "FLOW"):
         if name == "FLOW":
-            message = analysis_flow_depth.describe(data, row, question)
+            if (_PERP_LABELS[0] in _flow_topics(request)
+                    and (_CHANGE.search(text) or _RATE_COMPARISON.search(text))):
+                message = _funding_change(data, row, text)
+            else:
+                message = analysis_flow_depth.describe(data, row, question)
         else:
             message = (describe_share(data, row, text) if whale_share_question(text)
                        else whale_comparison.compare(data, history, text))

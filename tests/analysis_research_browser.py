@@ -46,9 +46,19 @@ def check_watch(page, base, saved, mobile):
         expect(q("#team-question")).to_have_value("")
         q("#team-question").blur()
         q("#floor-index").select_option(index=0)
+        held_detail = q("#floor-detail").element_handle()
         q("#floor-play").tap()
-        with incoming("watch") as poll:
-            expect(q("#floor-play")).to_have_text("재생 멈춤")
+        # Holding the original speaker's detail through a replay tick must
+        # neither pause playback nor open the next analyst's opinion.
+        held_detail.focus()
+        page.keyboard.down("Space")
+        try:
+            with incoming("watch") as poll:
+                expect(q("#floor-play")).to_have_text("재생 멈춤")
+            expect(q("#floor-index")).not_to_have_value("0", timeout=12000)
+        finally:
+            page.keyboard.up("Space")
+        assert not held_detail.evaluate("n=>n.isConnected")
         assert poll.value.ok and poll.value.request.post_data_json == dict(action="watch", owner=owner)
         head = poll.value.json()
         assert set(head) == {"owner", "version", "session_expires", "session_remaining_ms",
@@ -57,7 +67,6 @@ def check_watch(page, base, saved, mobile):
         assert head["session_expires"] == saved["session_expires"] and head["session_remaining_ms"] > 0
         assert head["paper_only"] is True and head["orders_enabled"] is False
         # A same-version check must not replace the room or stop the 5s replay.
-        expect(q("#floor-index")).not_to_have_value("0", timeout=12000)
         expect(q("#floor-play")).to_have_text("재생 멈춤")
         assert "view" not in calls
         q("#floor-play").tap()
@@ -550,6 +559,14 @@ def exercise(browser, base, samples, mobile, capture):
     if turns:
         q("#floor-index").select_option(index=15)
         expect(q("#floor-turn")).to_contain_text(turns[0]["text"])
+        # A second challenge can keep the speaker but change the subject.
+        if len(turns)>2:
+            held=[q(selector).element_handle() for selector in ("#floor-detail","#floor-source")]
+            q("#floor-index").select_option(index=17)
+            assert all(not button.evaluate("n=>n.isConnected") for button in held)
+            expect(q("#floor-detail")).to_have_text(turns[2]["speaker"]+" 분석 상세")
+            expect(q("#floor-source")).to_have_text(turns[2]["target"]+" 근거 보기")
+            q("#floor-index").select_option(index=15)
         q("#floor-pair").tap()
         expect(q("#floor-turn")).to_contain_text(turns[1]["text"])
         expect(q("#floor-reference")).to_contain_text(turns[0]["reference"][:12])

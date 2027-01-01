@@ -341,6 +341,76 @@ def specialist(data, name="FLOW"):
     return next(o for o in data["opinions"] if o["agent"] == name)
 
 
+class FundingChange(TestCase):
+    question = "직전 관측 대비 펀딩비율 변화"
+
+    def quotes(self, before="0.00001", after="0.00000683", n=69):
+        events = []
+        a, b = regular(n-1, previous=True), regular(n)
+        a["sources"]["perp"]["funding_rate"] = before
+        b["sources"]["perp"]["funding_rate"] = after
+        _append(events, a, "research", "review")
+        _append(events, b, "revise", "review")
+        return events
+
+    def test_exact_percentage_points_from_saved_quotes_only(self):
+        events = self.quotes()
+        original = btc.canonical(events)
+        data = events[2]["data"]
+        with patch.object(sources, "_fetch", side_effect=AssertionError):
+            for question in (self.question, "Bybit BTCUSDT 무기한 직전 관측 대비 펀딩비율 변화는?",
+                             "FLOW에게 직전 관측 대비 BTC 펀딩률 증감 알려줘"):
+                self.assertEqual(route(question)["agent"], "FLOW")
+                reply = answer(data, "FLOW", question, review=events[3]["data"]["review"])
+                self.assertEqual(reply["reference"], specialist(data)["opinion_id"])
+                for token in ("직전 분석 #1", "12:55:07.000 KST +0.001%", "13:00:01.500 KST +0.000683%",
+                              "정산 예정 2023-11-15 17:00:00.000 KST", "294.500초", "펀딩비율 증감 -0.000317%p",
+                              "확정 펀딩비나 개인 정산액은 확인할 수 없습니다"):
+                    self.assertIn(token, reply["answer"])
+                self.assertNotIn("0.003 BTC", reply["answer"])
+        self.assertEqual(original, btc.canonical(events))
+
+    def test_zero_and_sign_crossing_do_not_use_relative_returns(self):
+        for before, after, delta in (("0", "0", "+0"), ("-0.00000001", "0.00000002", "+0.000003")):
+            data = self.quotes(before, after)[2]["data"]
+            self.assertIn(f"펀딩비율 증감 {delta}%p", answer(data, "FLOW", self.question)["answer"])
+
+    def test_do_not_substitute_oi_or_cross_contract_time_and_settlement_boundaries(self):
+        events = self.quotes()
+        first = answer(events[0]["data"], "FLOW", self.question)["answer"]
+        self.assertIn("연속된 두 마감", first)
+        self.assertNotIn("%", first)
+        boundary = self.quotes(n=117)[2]["data"]
+        self.assertIn("oi_change", specialist(boundary)["metrics"])
+        result = answer(boundary, "FLOW", self.question)["answer"]
+        self.assertIn("정산 예정 시각이 달라", result)
+        self.assertNotIn("%", result)
+        for q in ("OKX 펀딩비율 변화", "ETHUSDT 펀딩비율 변화", "BTC 현물 펀딩비율 변화", "내 계좌 펀딩비율 변화",
+                  "확정 펀딩비율 변화", "5분 전 펀딩비율 변화", "1시간 펀딩비율 차이", "펀딩비율 변화율",
+                  "펀딩비율과 OI 변화", "펀딩비율 변화와 기준가", "호가와 펀딩비율 증감", "펀딩비율 추이"):
+            result = answer(events[2]["data"], "FLOW", q)["answer"]
+            self.assertNotIn("%", result, q)
+            self.assertNotIn("0.003 BTC", result, q)
+
+    def test_recheck_timestamps_and_full_flow_evidence(self):
+        saved = self.quotes()[2]["data"]
+        for altered in ("prior", "current", "asof", "vote"):
+            data = deepcopy(saved)
+            inputs = data["frame"]["inputs"]
+            if altered == "prior":
+                inputs["oi_change"]["receipt"]["funding_rate"] = "0.00002"
+            elif altered == "current":
+                inputs["perp"]["received_ms"] += I
+            elif altered == "asof":
+                data["asof"] = "2023-11-15T04:00:11+00:00"
+            else:
+                flow = specialist(data)
+                flow["summary"] = "altered"
+                flow["opinion_id"] = btc.identity({k:v for k,v in flow.items() if k != "opinion_id"})
+            with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH", msg=altered):
+                answer(data, "FLOW", self.question)
+
+
 class AdjacentQuotes(TestCase):
     def setUp(self):
         self.events = []
