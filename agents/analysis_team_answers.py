@@ -1047,11 +1047,50 @@ def _context(row, parent):
 _FAILURES = {"TIMEOUT": "분석 시간 초과", "WORKER_START": "분석 시작 실패", "ANALYSIS_FAILED": "계산 실패"}
 
 
+def _observer_recovery(row):
+    """Describe only the selected control's recorded input gap, never today's feed."""
+    if row["verifiable"] or row["agent"] not in ("SHIELD", "EXECUTOR", "AUDITOR"):
+        return None
+    missing, ids = row["missing"], row["input_ids"]
+    # An unavailable worker can carry arbitrary error labels. Only the control
+    # calculation emits matching reason codes and records which inputs arrived.
+    if row["metrics"].get("reasons") not in (missing, ["ADMIN_STOP", *missing]):
+        return None
+    if row["status"] == "ERROR":
+        if missing == ["INVALID_LEDGER"] and "ledger" in ids:
+            reason = "이 회차의 잔고와 손익을 검증하지 못했습니다."
+        elif missing == ["INVALID_RISK"] and "risk" in ids:
+            reason = "이 회차의 위험 한도 검증에 실패했습니다."
+        else:
+            return None
+    elif row["status"] == "INSUFFICIENT" and (
+            ("MISSING_LEDGER" in missing and "ledger" not in ids)
+            or ("MISSING_RISK" in missing and "risk" not in ids and row["agent"] != "AUDITOR")):
+        if row["source"] == "CSV":
+            reason = "이 회차는 과거 CSV 분석으로 현재 관측 자료를 사용하지 않습니다."
+        elif row["market_status"] == "DELAYED":
+            reason = "이 회차에는 BTC 시세가 지연되어 관측 자료를 사용하지 않았습니다."
+        else:
+            # Delay, a chart mismatch and an absent observer all leave the
+            # same frozen opinion. Do not attribute it to a particular outage.
+            subject = "원장과 위험 한도" if "MISSING_RISK" in missing else "원장"
+            reason = (f"이 회차에 필요한 {subject} 자료를 확인하지 못했습니다. "
+                      "저장된 기록만으로는 원인을 구분할 수 없습니다.")
+    else:
+        return None
+    if row["source"] == "BYBIT" and row["agent"] in ("SHIELD", "EXECUTOR"):
+        reason += " 같은 봉에서는 신규 모의 진입이 차단됩니다. 다음 확정봉을 기다리세요."
+    return (reason + " 공개 관측 원장과 개인 모의 원장은 별개입니다. "
+            "Bybit BTCUSDT 차트와 공개 관측 원장이 같은 마감 기준으로 검증된 뒤 새 회의에서 다시 확인하세요. "
+            "질문으로 기존 판단이나 위험 설정이 바뀌지 않습니다.")
+
+
 def _failure(row, task, review):
     # A worker error says nothing about source availability. Never quote raw
     # exceptions or infer a market observation from the presence of inputs.
     missing = row["missing"]
     reason = _FAILURES.get(missing[0], "분석 오류") if len(missing) == 1 else "분석 오류"
+    recovery = _observer_recovery(row) if task != "COUNTER" else None
     yield f"{reason}로 이 회차의 판단을 보류했습니다."
     if task == "COUNTER":
         yield "검증된 반대 근거가 없습니다."
@@ -1059,8 +1098,10 @@ def _failure(row, task, review):
         yield "판단 변경 조건을 확인할 수 없습니다."
     elif task == "VERIFY":
         yield "비교할 원본 계산 결과가 없어 검산할 수 없습니다."
-    else:
+    elif not recovery:
         yield "자료가 부족한지는 이 오류만으로 알 수 없습니다."
+    if recovery:
+        yield recovery
     yield "검산해도 최초 의견과 투표는 바뀌지 않습니다."
     if row["source"] == "BYBIT" and row["agent"] in ("SHIELD", "EXECUTOR"):
         if review is None:
@@ -1068,7 +1109,7 @@ def _failure(row, task, review):
         else:
             yield "이 회차의 최종 검토 결과 · " + _VERDICTS[review["decision"]]
         yield "같은 봉의 신규 모의 진입은 차단됩니다. 다음 확정봉에서 위험을 다시 검토하세요. 기존 정지와 한도는 유지됩니다."
-    else:
+    elif not recovery:
         yield "새 회의에서 다시 분석하세요."
 
 
@@ -1204,7 +1245,9 @@ def _reply(data, row, task, text, review, parent, request, history, question):
     elif task != "COUNTER":
         if not row["verifiable"]:
             parts.append("확인 가능한 분석 근거가 없어 판단을 보류합니다.")
-        if explanation["missing"]:
+        if recovery := _observer_recovery(row):
+            parts.append(recovery)
+        elif explanation["missing"]:
             parts.append("추가 확인 필요 · " + ", ".join(explanation["missing"]))
     return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                 answer=_bounded(parts, row["opinion_id"]))

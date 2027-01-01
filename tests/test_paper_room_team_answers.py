@@ -482,6 +482,109 @@ class TeamAnswerTests(TestCase):
                 self.assertNotRegex(message, r"7인 제출 #\d|COMMANDER|평가 #|KST|%|방향과 일치")
         self.assertEqual(canonical(self.data), before)
 
+    def test_missing_observer_explains_recovery_without_inventing_a_historical_cause(self):
+        view = report(candles(55))["observations"]["bybit"]
+        seen = []
+        for bybit in (None, dict(view, status="DELAYED", close_ms=view["close_ms"] - INTERVAL_MS),
+                      dict(view, checked="2021-01-01T00:00:00+00:00"),
+                      dict(view, chart_check={"status": "DIFFERENT"})):
+            # An available OKX book cannot stand in for a Bybit observation.
+            saved = analysis(observations={"okx": view, **({"bybit": bybit} if bybit else {})})
+            original = canonical(saved)
+            discussion = review(saved["opinions"])
+            self.assertTrue(discussion["shield_veto"])
+            self.assertTrue(discussion["entry_blocked"])
+            with patch("socket.socket", side_effect=AssertionError("network")), \
+                    patch.object(Agent, "analyze", side_effect=AssertionError("analysis")):
+                messages = []
+                for name in ("SHIELD", "EXECUTOR", "AUDITOR"):
+                    row = by_name(saved)[name]
+                    msg = answer(saved, name, "원장 상태와 거부 이유는?", review=discussion)["answer"]
+                    messages.append(msg)
+                    self.assertEqual(row["status"], "INSUFFICIENT")
+                    for text in ("이 회차", "공개 관측 원장", "개인 모의 원장", "Bybit", "같은 마감", "새 회의"):
+                        self.assertIn(text, msg)
+                    self.assertEqual("다음 확정봉" in msg, name != "AUDITOR")
+                    self.assertNotRegex(msg, r"지연|수집 실패|잔고 0|모의 현금|차트 불일치")
+                    self.assertTrue(msg.endswith("의견 ID " + row["opinion_id"]))
+                    if name == "AUDITOR":
+                        self.assertNotIn("위험 한도", msg)
+                    else:
+                        self.assertIn(discussion["reason"], msg)
+                seen.append(tuple(messages))
+            self.assertEqual(canonical(saved), original)
+        self.assertEqual(len(set(seen)), 1)
+
+    def test_observer_recovery_is_scoped_to_the_recorded_market_and_task(self):
+        for state, origin, marker in (("HISTORY", "CSV", "과거 CSV"), ("DELAYED", "BYBIT", "시세가 지연")):
+            saved = analysis(source=origin, status=state)
+            for task in ("ASK", "GAPS", "VERIFY", "CONDITIONS"):
+                replies_ = replies(saved, "CONTROL", task, "자료 누락 원인은?")
+                for reply in replies_:
+                    if reply["agent"] == "DEVIL":
+                        self.assertNotIn("공개 관측 원장", reply["answer"])
+                    else:
+                        self.assertIn(marker, reply["answer"])
+                        self.assertEqual("다음 확정봉" in reply["answer"],
+                                         origin == "BYBIT" and reply["agent"] != "AUDITOR")
+                        self.assertIn("새 회의", reply["answer"])
+            self.assertNotIn("새 회의", answer(saved, "SHIELD", "반대 의견만")["answer"])
+            self.assertIn("질문으로 주문", answer(saved, "EXECUTOR", "실거래 주문해")["answer"])
+            self.assertIn("긴급 정지", answer(saved, "SHIELD", "신규 거래를 중지해")["answer"])
+        for name in ("SHIELD", "EXECUTOR", "AUDITOR"):
+            self.assertNotIn("새 회의", answer(self.data, name, "원장 확인")["answer"])
+
+    def test_invalid_observer_is_distinct_from_a_failed_worker(self):
+        for field, phrase in (("equity", "잔고와 손익"), ("levels", "위험 한도")):
+            view = report(candles(55))["observations"]["bybit"]
+            if field == "levels":
+                view["ledger"]["levels"]["daily_floor"] = -1
+            else:
+                view["ledger"][field] += 1
+            saved = analysis(observations={"bybit": view})
+            for name in ("SHIELD", "EXECUTOR", "AUDITOR"):
+                msg = answer(saved, name, "원장 상태는?")["answer"]
+                if field == "levels" and name == "AUDITOR":
+                    self.assertNotIn("위험 한도", msg)
+                    continue
+                self.assertEqual(by_name(saved)[name]["status"], "ERROR")
+                self.assertIn(phrase, msg)
+                self.assertIn("공개 관측 원장", msg)
+                self.assertNotIn("누락", msg)
+                for task in ("GAPS", "VERIFY", "CONDITIONS"):
+                    self.assertIn(phrase, replies(saved, name, task, "원장 상태는?")[0]["answer"])
+        broken = analysis(compute=lambda obs: unavailable("TIMEOUT", error=True))
+        for name in ("SHIELD", "EXECUTOR", "AUDITOR"):
+            msg = answer(broken, name, "원장 누락이야?")["answer"]
+            self.assertIn("시간 초과", msg)
+            self.assertNotIn("공개 관측 원장", msg)
+
+    def test_older_consult_text_replays_unchanged_after_new_observer_guidance(self):
+        from agents.analysis_team_scene import scene
+        from agents.analysis_team_session import research, summary
+
+        market = dict(report(candles(55)), observations={})
+        prefix = dict(source="BYBIT", close_ms=market["market"]["close_ms"])
+        with patch("agents.analysis_team_session.first_round", side_effect=lambda f: first_round(f, calculate)):
+            first = research(dict(prefix, action="research", agent="ALL"), market, [])
+        stamp = first["frame"]["asof_ms"]
+        question = dict(prefix, agent="SHIELD", question="위험 한도는?")
+        row = by_name(first)["SHIELD"]
+        original = (f"SHIELD 규칙 기반 답변 · {row['summary']} 이 회차의 최종 검토 기록은 아직 없습니다. "
+                    "확인 가능한 분석 근거가 없어 판단을 보류합니다. 추가 확인 필요 · MISSING_LEDGER, MISSING_RISK "
+                    "의견 ID " + row["opinion_id"])
+        old = dict(question, answer=original, reference=row["opinion_id"], initial_seq=1, asof=first["asof"])
+        events = [dict(seq=1, kind="RESEARCH", data=first, created_ms=stamp),
+                  dict(seq=2, kind="CONSULT", data=old, created_ms=stamp+1)]
+        # The next chart and its healthy ledger must never become the answer's evidence.
+        new = research(dict(question, action="consult"), report(candles(56)), events)
+        self.assertEqual(new["reference"], old["reference"])
+        self.assertIn("공개 관측 원장", new["answer"])
+        events.append(dict(seq=3, kind="CONSULT", data=new, created_ms=stamp+2))
+        restored = summary(events)
+        self.assertEqual([q["answer"] for q in restored["questions"]], [original, new["answer"]])
+        self.assertEqual(len(scene(events, restored)["entries"]), 3)
+
     def test_review_bound_to_one_round_and_no_false_claim_of_veto(self):
         market = analysis(56)
         discussion = review(market["opinions"])

@@ -2827,7 +2827,9 @@ function setStatusText(id,text) {
 }
 
 function health() {
-  desk.update(data,{lost,checking,fault:chartFault,current:data && currentBar()})
+  const view=data?.observations?.bybit
+  desk.update(data,{lost,checking,fault:chartFault,current:data && currentBar(),
+    priceVerified:!!view && !lost && !checking && !chartFault && validPriceCheck('bybit',view,viewTime())})
   if (data) {
     previousTick=viewTime()
     nextChange=nextClockChange(previousTick)

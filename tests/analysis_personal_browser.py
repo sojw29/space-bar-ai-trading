@@ -616,6 +616,51 @@ def exercise(browser, mobile, folder, capture=None):
                     assert book["paper_only"] and not book["orders_enabled"]
                     return response if full else book
 
+                def check_observer_gate(proposal):
+                    # A previously approved proposal may still match the public
+                    # candle after the independent observer becomes unavailable.
+                    feed = q("#risk-feed")
+                    expect(feed).to_have_attribute("data-state","MATCHED")
+                    expect(q("#paper-buy")).to_be_enabled()
+                    if not feed.evaluate("n=>n.open"):
+                        feed.locator("summary").tap()
+                    actions = []
+
+                    def track(req):
+                        if req.url.endswith("/api/desk"):
+                            actions.append(req.post_data_json["action"])
+
+                    def poll(state):
+                        with page.expect_response("**/api/analysis") as reply:
+                            q("#risk-feed-refresh").tap()
+                        response = reply.value
+                        assert response.ok and response.request.method=="GET"
+                        report = response.json()
+                        assert report["market"]["close_ms"]==proposal["close_ms"]
+                        assert report["desk"]["observer"]["state"]==state
+                        expect(q("#refresh:enabled")).to_have_count(1)
+                        expect(feed).to_have_attribute("data-state",state)
+                        expect(q("#paper-mode")).to_have_value(mode)
+
+                    page.on("request",track)
+                    try:
+                        with app.lock:
+                            saved = app.observations.pop("bybit")
+                        try:
+                            poll("PENDING")
+                            expect(q("#paper-buy")).to_be_disabled()
+                            expect(q("#paper-mode")).to_be_disabled()
+                        finally:
+                            with app.lock:
+                                app.observations["bybit"] = saved
+                        poll("MATCHED")
+                        expect(q("#paper-buy")).to_be_enabled()
+                        expect(q("#paper-mode")).to_be_enabled()
+                        assert set(actions) <= {"watch"}, actions
+                    finally:
+                        page.remove_listener("request",track)
+                    feed.locator("summary").tap()
+
                 def question_about_entry(research, order, event_seq):
                     team = research["team"]
                     opinion, = [r for r in team["opinions"] if r["agent"]=="MEMORY"]
@@ -931,6 +976,10 @@ def exercise(browser, mobile, folder, capture=None):
                 expect(q("#paper-terms")).to_contain_text("전량 보호 매도를 예약합니다.")
                 q("#paper-terms summary").tap()
                 q("#paper-mode").select_option(mode)
+                if mode=="LIMIT":
+                    check_observer_gate(submitted["proposal"])
+                    print("Observer MATCHED to PENDING and back on unchanged close, preserved LIMIT OK",
+                          "mobile" if mobile else "desktop", flush=True)
                 pending = request("paper_buy")
                 assert pending["pending"]["side"]=="BUY" and not pending["quantity"]
                 assert pending["pending"]["limit"]==(submitted["proposal"]["price"] if mode=="LIMIT" else None)

@@ -1494,6 +1494,64 @@ export function sessionDeadline(previous,start,ms) {
     tick:Math.min(previous?.tick??Infinity,start.tick+ms)}
 }
 
+const feedStates={
+  HISTORY:['과거 CSV','과거 자료 분석에는 현재 원장과 위험 한도를 연결하지 않습니다.'],
+  STALE_MARKET:['시세 대기','최신 Bybit 확정봉을 받은 뒤 다시 확인하세요.'],
+  MISSING:['연결 안 됨','서버의 Bybit 관측 원장 연결을 확인하세요. 개인 모의 잔고로 대체할 수 없습니다.'],
+  PENDING:['검산 중','서버가 저장된 원장과 관측 이력을 확인하고 있습니다.'],
+  DELAYED:['마감 지연','서버에서 다음 관측 기록을 받아야 합니다. 멈췄다면 원장과 관측 이력을 검증한 뒤 수집을 재개하세요.'],
+  FAILED:['수집 실패','거래소 응답과 요청 제한을 확인하세요. 정상 관측이 저장되면 다시 대조합니다.'],
+  UNVERIFIED:['검증 보류','원장과 관측 이력의 무결성 및 기준 시각을 확인하세요.'],
+  PRICE_CONFLICT:['시세 불일치','거래소와 원장의 같은 시각 확정봉이 일치해야 합니다. 원본 자료를 보존하고 다시 대조하세요.'],
+  NO_COMPARISON:['차트 대조 대기','같은 마감의 원장과 차트가 모두 검증된 뒤 다시 확인하세요.'],
+  INVALID_LEDGER:['잔고 검산 실패','관측 원장의 잔고와 체결 비용, 손익을 다시 대조해야 합니다.'],
+  INVALID_RISK:['위험 검산 실패','관측 원장의 평가액과 일일 손실·낙폭 한도를 다시 대조해야 합니다.'],
+  POSITION_OPEN:['관측 포지션 보유','독립 관측 원장에 보유 수량이 있어 신규 진입 검토를 차단합니다. 개인 보유분과는 별개입니다.'],
+  DAILY_STOP:['일일 손실 제한','다음 UTC 거래일에 관측 한도와 새 확정봉을 확인하세요.'],
+  DRAWDOWN_HALT:['낙폭 제한','관측 원장의 최대 낙폭 제한이 적용 중입니다. 한도 검증 전에는 재개할 수 없습니다.'],
+  MATCHED:['동일 마감 확인','관측 자료를 대조했습니다. 신규 모의 진입은 개인 한도와 SHIELD의 별도 심사를 받습니다.'],
+  OFFLINE:['연결 실패','연결을 복구한 뒤 현재 시세와 관측 원장을 다시 확인하세요.'],
+  CHECKING:['재확인 중','서버에서 새 기준 시각과 시세를 확인하고 있습니다.']
+}
+
+// A diagnostic can narrow the controls offered by the UI. Never trust a
+// positive label independently of the latest chart and public snapshot.
+export function observerState(data,health) {
+  if (health.fault) return 'UNVERIFIED'
+  if (health.lost) return 'OFFLINE'
+  if (health.checking) return 'CHECKING'
+  const info=data?.desk?.observer, code=info?.state
+  if (data?.paper_only!==true || data.orders_enabled!==false ||
+      data.live_trading_approved!==false || data.symbol!=='BTCUSDT') return 'UNVERIFIED'
+  if (data.source==='CSV' && data.status==='HISTORY') return 'HISTORY'
+  if (data.source!=='BYBIT' || !health.current || data.status!=='CURRENT') return 'STALE_MARKET'
+  if (typeof code!=='string' || !Object.hasOwn(feedStates,code) ||
+      ['HISTORY','STALE_MARKET','OFFLINE','CHECKING'].includes(code)) return 'UNVERIFIED'
+  const view=data.observations?.bybit, end=data.market?.close_ms, asof=Date.parse(data.asof)
+  if (!Number.isSafeInteger(end) || end<=0 || end%300000 || !(end<=asof && asof<end+300000)) return 'UNVERIFIED'
+  if (code==='MISSING') return view===undefined?code:'UNVERIFIED'
+  if (code==='PENDING') return view?.status==='PENDING'?code:'UNVERIFIED'
+  const close=info.close_ms, checked=Date.parse(view?.checked)
+  if (view?.orders_enabled!==false || view.paper_only!==true ||
+      !Number.isSafeInteger(close) || close<=0 || close%300000 || close!==view.close_ms ||
+      !(close<=checked && checked<=asof) || !Number.isSafeInteger(info.gap_bars) ||
+      info.gap_bars<0 || end-close!==info.gap_bars*300000) return 'UNVERIFIED'
+  if (code==='FAILED') return view.status==='FAILED'?code:'UNVERIFIED'
+  if (code==='DELAYED') return info.gap_bars && view.status==='DELAYED'?code:'UNVERIFIED'
+  if (info.gap_bars || view.status!=='CURRENT') return 'UNVERIFIED'
+  if (!['POSITION_OPEN','DAILY_STOP','DRAWDOWN_HALT','MATCHED'].includes(code)) return code
+  const book=view.ledger, last=Array.isArray(data.market.bars) && data.market.bars.at(-1)
+  if (!health.priceVerified || view.chart_check?.status!=='MATCHED' || view.chart_check.differences!==0 ||
+      last?.timestamp_ms!==end-300000 || !Number.isFinite(last.close) || last.close<=0 ||
+      book?.close!==last.close || !Number.isFinite(book.quantity) || book.quantity<0) return 'UNVERIFIED'
+  const {daily_stopped:daily,drawdown_halted:halted}=book.levels??{}
+  if (typeof daily!=='boolean' || typeof halted!=='boolean') return 'UNVERIFIED'
+  if (code==='DAILY_STOP') return daily?code:'UNVERIFIED'
+  if (code==='DRAWDOWN_HALT') return halted?code:'UNVERIFIED'
+  if (daily || halted || (book.quantity>0)!==(code==='POSITION_OPEN')) return 'UNVERIFIED'
+  return code
+}
+
 export function createDesk({time,decision,refresh}) {
   const dialog=$('research-desk'), select=$('desk-name'), content=$('desk-content')
   const stamp=value=>value?time(value,true,true)+' '+$('zone').textContent:'확인 대기'
@@ -1650,17 +1708,53 @@ export function createDesk({time,decision,refresh}) {
     }
     // Only a fresh, matched paper ledger qualifies for a server-side check.
     // SHIELD enforces all thresholds again before lifting the stop.
-    const book=data.observations?.bybit
-    return action==='risk_resume' && risk.halted && !oldReport() && !health.lost &&
-      !health.checking && !health.fault && health.current && data.status==='CURRENT' &&
-      data.source==='BYBIT' && book?.status==='CURRENT' && book.chart_check?.status==='MATCHED' &&
-      book.paper_only===true && book.orders_enabled===false && book.close_ms===data.market.close_ms &&
-      book.ledger?.levels?.daily_stopped===false && book.ledger.levels.drawdown_halted===false &&
-      book.ledger.quantity===0
+    return action==='risk_resume' && risk.halted && !oldReport() && observerReady()
+  }
+  // The public observer is not the owner's paper book. This live check must
+  // never be used as a diagnosis of an older saved committee decision.
+  const feed=$('risk-feed'), feedRefresh=$('risk-feed-refresh')
+  const feedState=()=>observerState(data,health)
+  const observerReady=()=>!refreshingFeed && !newerHeads.has(journal) && feedState()==='MATCHED'
+  function drawFeed() {
+    const info=data.desk?.observer, code=feedState()
+    const [label,advice]=feedStates[code]
+    const timed=Number.isSafeInteger(info?.gap_bars) && info.state===code && code!=='UNVERIFIED'
+    const gap=timed && info.gap_bars?' · '+info.gap_bars+'봉 차이':''
+    const title='관측 원장 · '+label+gap
+    const lines=[]
+    if (timed) lines.push('Bybit BTCUSDT · 5분봉','차트 마감 '+stamp(data.market.close_ms),
+      '원장 마감 '+stamp(info.close_ms))
+    lines.push(advice)
+    if (code!=='HISTORY') lines.push('현재 자료만 확인합니다. 저장된 회의와 개인 모의 원장은 바뀌지 않습니다.')
+    const detail=lines.join('\n')
+    if (feed.dataset.state!==code) feed.dataset.state=code
+    if ($('risk-feed-title').textContent!==title) $('risk-feed-title').textContent=title
+    if ($('risk-feed-detail').textContent!==detail) $('risk-feed-detail').textContent=detail
+    feed.hidden=false
+    feedRefresh.disabled=!!op || document.hidden || refreshingFeed
+  }
+  let refreshingFeed=false
+  feedRefresh.onclick=async()=>{
+    if (refreshingFeed || feed.hidden || !dialog.open || !journal || op || document.hidden) return
+    refreshingFeed=true
+    drawRisk()
+    drawPaper()
+    try { await refresh() }
+    finally {
+      refreshingFeed=false
+      if (!feed.hidden && journal && dialog.open) { drawRisk(); drawPaper() }
+    }
   }
   let shownPolicy
   function hideRisk() {
     $('team-risk').hidden=true
+    if (!feed.hidden) {
+      feed.hidden=true
+      feed.open=false
+      delete feed.dataset.state
+      $('risk-feed-title').replaceChildren()
+      $('risk-feed-detail').replaceChildren()
+    }
     if (shownPolicy==null) return
     shownPolicy=null
     $('risk-panel').open=false
@@ -1671,6 +1765,7 @@ export function createDesk({time,decision,refresh}) {
     if (tab!=='team' || !journal) return hideRisk()
     const risk=journal.risk
     $('team-risk').hidden=false
+    drawFeed()
     $('risk-stop').hidden=risk.halted
     $('risk-resume').hidden=!risk.halted
     $('risk-stop').disabled=!riskAllowed('risk_stop')
@@ -1729,7 +1824,8 @@ export function createDesk({time,decision,refresh}) {
     if (q.policy_version!==journal.risk.version) return paperReasons.POLICY_CHANGED
     if (q.source!=='BYBIT' || !matches(q)) return paperReasons.STALE
     if (!paperCurrent() || oldReport()) return '현재 시세와 위험 정책을 다시 확인하세요.'
-    return q.reason==='READY'?'':explainPaper(q.reason)
+    if (q.reason!=='READY') return explainPaper(q.reason)
+    return observerReady()?'':'현재 관측 원장과 최신 기록을 다시 확인하세요.'
   }
   function paperAllowed(action) {
     if (tab!=='team' || !journal || op || access || document.hidden ||
@@ -4587,6 +4683,7 @@ export function createDesk({time,decision,refresh}) {
       // Don't offer to submit it again while a draft delays the read.
       newerHeads.set(current,head.version)
       if (!syncTeam) draw()
+      else { drawRisk(); drawPaper() }
       if (defer()) return
       const result=await read({action:'view'},clock())
       if (!active() || defer()) return

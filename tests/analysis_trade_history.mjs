@@ -1,7 +1,51 @@
 // Read and TXT share this gate. Synthetic trades mirror the five events per
 // round trip or three per cancelled buy and the two different 30-row caps.
 import assert from 'node:assert/strict'
-import {verifiedPaperHistory,validCallReport,sessionDeadline} from '../web/analysis/desk.js'
+import {verifiedPaperHistory,validCallReport,sessionDeadline,observerState} from '../web/analysis/desk.js'
+// A later read of the public observer can invalidate a proposal without
+// changing its price or the user's private paper book.
+{
+  const end=1800000000000, at=offset=>new Date(end+offset).toISOString()
+  const flags={paper_only:true,orders_enabled:false}
+  const info={state:'MATCHED',gap_bars:0,close_ms:end}
+  const levels={daily_stopped:false,drawdown_halted:false}
+  const view={...flags,status:'CURRENT',close_ms:end,checked:at(0),
+    chart_check:{status:'MATCHED',differences:0},ledger:{close:100,quantity:0,levels}}
+  const data={...flags,source:'BYBIT',status:'CURRENT',symbol:'BTCUSDT',live_trading_approved:false,
+    market:{close_ms:end,bars:[{timestamp_ms:end-300000,close:100}]},asof:at(2000),
+    desk:{observer:info},observations:{bybit:view}}
+  const state=(extra={})=>observerState(data,{current:true,priceVerified:true,...extra})
+  assert.equal(state(),'MATCHED')
+  assert.equal(state({lost:true}),'OFFLINE')
+  assert.equal(state({checking:true}),'CHECKING')
+  assert.equal(state({current:false}),'STALE_MARKET')
+  for (const bad of [{priceVerified:false},{lost:true,fault:'invalid close'}])
+    assert.equal(state(bad),'UNVERIFIED')
+  for (const mutate of [
+    d=>d.desk.observer.state={toString:0},d=>d.desk.observer.state='HISTORY',
+    d=>d.orders_enabled=true,d=>d.symbol='ETHUSDT',d=>d.asof=at(300000),
+    d=>d.observations.bybit.checked=at(2001),d=>d.observations.bybit.chart_check.differences=1,
+    d=>d.observations.bybit.ledger.levels.daily_stopped=true,d=>d.market.bars[0].close++,
+    d=>d.observations.bybit.ledger.quantity=1,d=>delete d.desk.observer,
+  ]) {
+    const copy=structuredClone(data)
+    mutate(copy)
+    assert.equal(observerState(copy,{current:true,priceVerified:true}),'UNVERIFIED')
+  }
+  info.state='POSITION_OPEN'
+  view.ledger.quantity=1
+  assert.equal(state(),'POSITION_OPEN')
+  view.status=info.state='FAILED'
+  assert.equal(state(),'FAILED')
+  view.status=info.state='DELAYED'
+  assert.equal(state(),'UNVERIFIED')
+  view.close_ms=info.close_ms=end-22*300000
+  info.gap_bars=22
+  assert.equal(state(),'DELAYED')
+  info.gap_bars=21
+  assert.equal(state(),'UNVERIFIED')
+  console.log('Public observer: verified, delayed, conflicting, offline and open-position controls OK')
+}
 
 // An adjusted clock followed by sleep must preserve both original limits.
 const initial=sessionDeadline(null,{wall:0,tick:0},100000)

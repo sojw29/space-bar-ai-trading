@@ -28,6 +28,7 @@ from agents.analysis_desk_evidence import inspect_market
 from agents.analysis_audit import AuditConflict
 from agents.analysis_desk_store import DeskStore
 from agents.analysis_risk_policy import ReleaseDenied
+from agents.analysis_paper_guard import observer_readiness
 from agents.analysis_schedule import Scheduler
 from agents.analysis_drawdown import drawdown_window
 from agents.analysis_evaluation import evaluate
@@ -1343,6 +1344,7 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                 report = dict(current, sandbox=accounts is not None, office=bool(three))
                 report["snapshot_id"] = snapshot_id(snapshot(report))
                 report["desk"] = desk_summary(report, getattr(research, "archive_checked", None))
+                report["desk"]["observer"] = observer_readiness(report)
                 content, version = _analysis_response(report, self.headers.get_all("X-Chart-Ballots"))
                 mime = "application/json"
                 if encoding == "gzip":

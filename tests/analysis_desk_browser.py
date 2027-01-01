@@ -500,6 +500,8 @@ def check_research_policy(browser, base, mobile):
         open_team()
         expect(q("#desk-login")).to_be_visible()
         expect(q("#team-risk")).to_be_hidden()
+        feed = q("#risk-feed")
+        expect(feed).to_be_hidden()
         q("#desk-login").tap()
         page.get_by_text("체험 계정 생성", exact=True).tap()
         q("#account-body code").wait_for()
@@ -519,7 +521,39 @@ def check_research_policy(browser, base, mobile):
                       exposure_bps=1575, participation_bps=29)
         for key, value in limits.items():
             q(f"#risk-limits [name={key}]").fill(f"{value/100:.2f}")
+        # Refresh the public evidence while all five limits have unsaved edits.
+        # The normal read-only journal watch may run alongside the chart GET.
+        expect(feed).to_have_attribute("data-state","HISTORY")
+        expect(feed.locator("summary")).to_contain_text("관측 원장")
+        if not feed.evaluate("n=>n.open"):
+            feed.locator("summary").tap()
+        expect(q("#risk-feed-detail")).to_be_visible()
+        expect(q("#risk-feed-refresh")).to_be_visible()
+        actions = []
+
+        def track(request):
+            if request.url.endswith("/api/desk"):
+                actions.append(request.post_data_json["action"])
+
+        page.on("request",track)
+        try:
+            with page.expect_response("**/api/analysis") as poll:
+                q("#risk-feed-refresh").tap()
+            response = poll.value
+            assert response.ok and response.request.method == "GET"
+            assert response.json()["desk"]["observer"]["state"] == "HISTORY"
+            expect(q("#refresh:enabled")).to_have_count(1)
+            expect(feed).to_have_attribute("data-state","HISTORY")
+            expect(q("#risk-status")).to_contain_text("v0")
+            expect(q("#risk-set")).to_be_enabled()
+            for key, value in limits.items():
+                expect(q(f"#risk-limits [name={key}]")).to_have_value(f"{value/100:.2f}")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            assert set(actions) <= {"watch"}, actions
+        finally:
+            page.remove_listener("request",track)
         changed = command("#risk-set","risk_set")
+        assert changed["version"] == first["version"]+1
         assert changed["risk"]["limits"] == limits and changed["team"] == first["team"]
         expect(q("#risk-stale")).to_be_visible()
         expect(q("#desk-review")).to_be_disabled()
@@ -552,7 +586,13 @@ def check_research_policy(browser, base, mobile):
         q("#desk-tabs [value=detail]").tap()
         expect(q("#team-risk")).to_be_hidden()
         expect(q("#risk-history li")).to_have_count(0)
+        expect(feed).to_be_hidden()
+        expect(q("#risk-feed[data-state]")).to_have_count(0)
+        for field in ("title","detail"):
+            expect(q("#risk-feed-"+field)).to_have_text("")
         assert not errors, errors
+        print("SHIELD observer CSV, public refresh, five unsaved limits and tab cleanup OK",
+              "mobile" if mobile else "desktop", flush=True)
         print("SHIELD: tighter limits, stopped, restored, stale review, CSV lock",
               "mobile" if mobile else "desktop", flush=True)
     finally:

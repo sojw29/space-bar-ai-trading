@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from agents.analysis_app import market_view
 from agents.analysis_paper_book import Book
-from agents.analysis_paper_guard import check_bar, check_entry, check_feed
+from agents.analysis_paper_guard import check_bar, check_entry, check_feed, observer_readiness
 from agents.analysis_risk_policy import state
 from agents.analysis_team import calculate, first_round, frame, identity
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS
@@ -98,6 +98,72 @@ class PersonalGuardTests(TestCase):
         self.denied("NO_LONG", data=data)
         data["market"]["meeting"] = replay(candles())["latest"]["meeting"]
         self.denied("CALCULATION_FAILED", data=data)
+
+    def test_current_observer_label_does_not_grant_entry_or_use_personal_limits(self):
+        data = report(candles(56))
+        original = deepcopy(data)
+        close = data["market"]["close_ms"]
+        self.assertEqual(observer_readiness(data),
+                         dict(state="POSITION_OPEN", close_ms=close, gap_bars=0))
+        self.assertEqual(data, original)
+        self.assertIsNone(check_feed(data, self.policy))  # A pending buy has a separate gate.
+        self.assertIn("POSITION_OPEN", self.denied("SHIELD_VETO", data=data))
+        self.assertEqual(observer_readiness(self.data),
+                         dict(state="MATCHED", close_ms=close-INTERVAL_MS, gap_bars=0))
+        book = data["observations"]["bybit"]["ledger"]
+        for key, reason in (("daily_stopped", "DAILY_STOP"), ("drawdown_halted", "DRAWDOWN_HALT")):
+            book["levels"][key] = True
+            self.assertEqual(observer_readiness(data)["state"], reason)
+            book["levels"][key] = False
+        book["levels"]["day_pnl"] += 1
+        self.assertEqual(observer_readiness(data)["state"], "INVALID_RISK")
+        book["costs"]["total"] += 1
+        self.assertEqual(observer_readiness(data)["state"], "INVALID_LEDGER")
+
+    def test_observer_freshness_uses_bar_closes_not_verification_time(self):
+        close = self.view["close_ms"]
+        def describe(**changes):
+            return observer_readiness(dict(self.data, observations={"bybit":dict(self.view, **changes)}))
+        for count in (1, 4, 26):
+            stamp = close-count*INTERVAL_MS
+            for source in ("DELAYED", "FAILED"):
+                status = describe(status=source, close_ms=stamp)
+                self.assertEqual(status, dict(state=source, close_ms=stamp, gap_bars=count))
+        for changes, reason in (
+                (dict(close_ms=close+INTERVAL_MS), "UNVERIFIED"),
+                (dict(close_ms=close-1), "UNVERIFIED"),
+                (dict(close_ms=float(close)), "UNVERIFIED"),
+                (dict(close_ms=close-INTERVAL_MS), "UNVERIFIED"),
+                (dict(status="DELAYED"), "UNVERIFIED"),
+                (dict(orders_enabled=True), "UNVERIFIED"),
+                (dict(paper_only=False), "UNVERIFIED"),
+                (dict(checked="2023-01-01T00:00:00"), "UNVERIFIED"),
+                (dict(checked="2099-01-01T00:00:00+00:00"), "UNVERIFIED"),
+                (dict(chart_check={}), "NO_COMPARISON"),
+                (dict(chart_check=dict(status="DIFFERENT")), "PRICE_CONFLICT"),
+                (dict(chart_check=dict(status="MATCHED", differences=1)), "UNVERIFIED"),
+                (dict(ledger=dict(self.view["ledger"],close=1)), "PRICE_CONFLICT"),
+                (dict(ledger={}), "UNVERIFIED")):
+            with self.subTest(changes=list(changes), reason=reason):
+                self.assertEqual(describe(**changes)["state"], reason)
+
+    def test_observer_diagnostic_excludes_private_and_untrusted_input(self):
+        self.assertEqual(observer_readiness(dict(self.data, observations={"okx":self.view})), {"state":"MISSING"})
+        for change, reason in ((dict(source="CSV",status="HISTORY"),"HISTORY"),
+                               (dict(source="BYBIT",status="HISTORY"),"STALE_MARKET"),
+                               (dict(status="DELAYED"),"STALE_MARKET"),
+                               (dict(live_trading_approved=True),"UNVERIFIED"),
+                               (dict(symbol="ETHUSDT"),"UNVERIFIED"),
+                               (dict(observations=None),"UNVERIFIED")):
+            self.assertEqual(observer_readiness(dict(self.data, **change)), dict(state=reason))
+        for status in ("PENDING", "UNVERIFIED", "PRIVATE_CODE"):
+            data = dict(self.data, observations={"bybit":{"status":status, "owner":"NEVER_SHOW"}})
+            self.assertEqual(observer_readiness(data), dict(state="PENDING" if status=="PENDING" else "UNVERIFIED"))
+        data = dict(self.data, owner="NEVER_SHOW", risk={"halted":True}, desk=dict(observer={"state":"MATCHED"}))
+        data["observations"] = {"bybit":dict(self.view, chart_check={"status":"DIFFERENT"})}
+        self.assertEqual(observer_readiness(data)["state"], "PRICE_CONFLICT")
+        self.assertIsNotNone(check_feed(data,self.policy))
+        self.assertNotIn("NEVER_SHOW", json.dumps(observer_readiness(data)))
 
     def test_scope_clock_and_current_observer_required(self):
         for change in (dict(source="CSV", status="HISTORY"), dict(status="DELAYED")):

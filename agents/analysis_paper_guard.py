@@ -6,7 +6,7 @@ transaction. A positive result is a close-price estimate, never a fill.
 from agents.analysis_desk_evidence import inspect_market, run
 from agents.analysis_paper_book import _DAY, _DUST
 from agents.analysis_risk_policy import state, validate_policy
-from agents.analysis_team import Agent, calculate, first_round, frame, identity
+from agents.analysis_team import Agent, _ms, calculate, first_round, frame, identity
 from agents.analysis_team_controls import _check_book, _guards, _number
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
 from agents.offline_paper_execution_v145 import simulate_fill
@@ -62,6 +62,71 @@ def check_feed(report: dict, policy: dict) -> str | None:
         return str(exc)
     except Exception:
         return "CALCULATION_FAILED"
+
+
+def observer_readiness(report: dict) -> dict:
+    """Public V26 input diagnostics only. Never authorize an action or change an opinion.
+
+    Compare closes, not the time at which a stopped file was rechecked. The
+    offset includes the current close. It is not a count of backfilled bars.
+    """
+    unknown = {"state": "UNVERIFIED"}
+    try:
+        if (report["orders_enabled"] is not False or report["paper_only"] is not True
+                or report["live_trading_approved"] is not False or report["symbol"] != "BTCUSDT"):
+            return unknown
+        if report["source"] == "CSV" and report["status"] == "HISTORY":
+            return {"state": "HISTORY"}
+        if report["source"] != "BYBIT" or report["status"] != "CURRENT":
+            return {"state": "STALE_MARKET"}
+        close = report["market"]["close_ms"]
+        asof = _ms(report["asof"])
+        if (type(close) is not int or close <= 0 or close % INTERVAL_MS
+                or not close <= asof < close + INTERVAL_MS
+                or report["market"]["bars"][-1]["timestamp_ms"] + INTERVAL_MS != close):
+            return unknown
+        observations = report.get("observations", {})
+        if not isinstance(observations, dict):
+            return unknown
+        if "bybit" not in observations:
+            return {"state": "MISSING"}
+        view = observations["bybit"]
+        status = view["status"]
+        if status == "PENDING":
+            return {"state": "PENDING"}
+        if status not in ("CURRENT", "DELAYED", "FAILED"):
+            return unknown
+        seen = view["close_ms"]
+        if (type(seen) is not int or not 0 < seen <= close or seen % INTERVAL_MS
+                or view["paper_only"] is not True or view["orders_enabled"] is not False
+                or not seen <= _ms(view["checked"]) <= asof):
+            return unknown
+        timing = dict(close_ms=seen, gap_bars=(close - seen) // INTERVAL_MS)
+        if status == "FAILED":
+            return dict(state="FAILED", **timing)
+        if (status == "DELAYED") != (seen != close):
+            return unknown
+        if seen != close:
+            return dict(state="DELAYED", **timing)
+        check = view.get("chart_check", {})
+        if check.get("status") == "DIFFERENT":
+            return dict(state="PRICE_CONFLICT", **timing)
+        if check.get("status") != "MATCHED":
+            return dict(state="NO_COMPARISON", **timing)
+        if check.get("differences", 0) != 0:
+            return unknown
+        if view["ledger"]["close"] != report["market"]["bars"][-1]["close"]:
+            return dict(state="PRICE_CONFLICT", **timing)
+        # Invoke the same ledger reconciliation and public risk checks as
+        # the paper guard. No private policy, balance or pending order here.
+        reason = check_feed(report, state([]))
+        if reason is not None:
+            if reason not in ("DAILY_STOP", "DRAWDOWN_HALT", "INVALID_LEDGER", "INVALID_RISK"):
+                return unknown
+            return dict(state=reason, **timing)
+        return dict(state="POSITION_OPEN" if view["ledger"]["quantity"] else "MATCHED", **timing)
+    except (ArithmeticError, LookupError, TypeError, ValueError, AttributeError, OSError):
+        return unknown
 
 
 def check_bar(bars: list, policy: dict) -> str | None:
