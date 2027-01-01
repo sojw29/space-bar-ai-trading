@@ -746,8 +746,8 @@ def exercise(browser, mobile, folder):
             fresh = perp(end)
             fresh.update(oi_btc="20", oi_value_usdt="1998.00", funding_rate="0.000008", index_price="99.9",
                          provider_ms=end+6500, received_ms=end+6880)
-            report["sources"] = {"perp": fresh}
-            report["source_coverage"].update(perp="READY", trades="EMPTY")
+            report["sources"] = {"perp": fresh, "depth": depth(end)}
+            report["source_coverage"].update(perp="READY", depth="READY", trades="EMPTY")
             page.reload()
             command(opener, "view")
             team.tap()
@@ -858,9 +858,14 @@ def exercise(browser, mobile, folder):
             report.update(snapshot_report())
             close2 = report["market"]["close_ms"]
             assert close2 == end+300000
-            report["sources"] = {"trades": confirmed_sample(close2, report["market"]["bars"][-1]["close"])}
+            book = depth(close2)
+            book["bids"][0][1] = "3.280"
+            book["asks"][0] = ["99.905", "4.575"]
+            book["snapshot_ms"] -= 1000
+            report["sources"] = {"trades": confirmed_sample(close2, report["market"]["bars"][-1]["close"]),
+                                 "depth": book}
             report["source_coverage"] = dict(close_ms=close2, collecting=False, trades="READY",
-                                             trades_origin="PRE_CLOSE")
+                                             depth="READY", trades_origin="PRE_CLOSE")
             page.reload()
             command(opener, "view")
             team.tap()
@@ -892,6 +897,33 @@ def exercise(browser, mobile, folder):
             expect(q("#team-sources")).not_to_contain_text(note)
             expect(q("#desk-team .source-prints")).to_have_count(2)
             expect(whale.locator(".source-prints")).to_contain_text("마감 전 수신")
+
+            # Both post-close books are gone from the live response. Reuse only the
+            # immediately preceding meeting and this meeting, with actual sample times.
+            q("#team-agent").select_option("FLOW")
+            depth_prompt = q('#flow-prompts input[value="직전 봉과 호가 비교"]')
+            expect(depth_prompt).to_be_visible()
+            assert depth_prompt.evaluate("n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1")
+            depth_prompt.tap()
+            expect(q("#team-question")).to_have_value("직전 5분봉과 이번 5분봉의 호가 불균형과 스프레드를 비교해줘.")
+            expect(depth_prompt).to_be_hidden()
+            adjacent = command("#team-ask button", "consult")
+            comparison = adjacent["team"]["questions"][-1]
+            current_flow = next(o for o in early["team"]["opinions"] if o["agent"] == "FLOW")
+            assert comparison["reference"] == current_flow["opinion_id"]
+            assert adjacent["team"]["opinions"] == early["team"]["opinions"] and adjacent["paper"] == early["paper"]
+            for text in ("5단계 호가 비교", f'직전 분석 #{updated["team"]["seq"]}', f'이번 분석 #{early["team"]["seq"]}',
+                         "관측 간격 299.000초", "매수 잔량 증감 +1 BTC", "매도 잔량 증감 -1 BTC",
+                         "불균형 증감 +", "스프레드 증감 -", "주문 의도"):
+                assert text in comparison["answer"], (text, comparison["answer"])
+                expect(q("#team-questions")).to_contain_text(text)
+            page.reload()
+            assert command(opener, "view")["team"] == adjacent["team"]
+            team.tap()
+            expect(q("#team-questions")).to_contain_text("관측 간격 299.000초")
+            expect(q("#team-questions .answer-citation").filter(has_text="299.000초")).to_have_text("299.000초")
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            print("FLOW adjacent depth, elapsed time, immutable ballots, absent feed and reload OK", flush=True)
 
             # With no current feed, only the sealed round's quantity and
             # matching volume may be used. Switching recipients preserves drafts.

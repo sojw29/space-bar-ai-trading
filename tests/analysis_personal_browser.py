@@ -186,6 +186,13 @@ def paper_reader(browser, mobile, base, files, capture):
             if rows[-1]["settlement"]:
                 match = "waiting" if rows[-1]["signal"]["status"]=="PENDING" else scored
                 compared.append(match)
+                if match=="waiting":
+                    state.select_option("due")
+                    expect(cards).to_have_count(0)
+                    expect(totals).not_to_contain_text("순손익")
+                    state.select_option("pending_grade")
+                    expect(totals).to_contain_text("평가 기간 진행 중 · 청산 1건 · 순손익")
+                    expect(totals).not_to_contain_text("가장 이른 마감")
                 for value in ("hit_loss","miss_profit","waiting"):
                     state.select_option(value)
                     expect(cards).to_have_count(int(value==match))
@@ -532,6 +539,9 @@ def exercise(browser, mobile, folder, capture=None):
                     else:
                         screenshot("outcome-"+state.lower(),outcome_cards.last)
                         if waiting:
+                            expect(q("#outcome-summary")).to_contain_text("평가 기간 진행 중 · 청산 1건 · 순손익")
+                            outcome_filter(current["owner"],"pending_grade","CLOSED")
+                            outcome_filter(current["owner"],"due",None)
                             for value in ("hit_loss","miss_profit","waiting"):
                                 outcome_filter(current["owner"],value,"CLOSED" if value=="waiting" else None)
                             expect(outcome_cards).to_have_attribute("data-cross","waiting")
@@ -1322,6 +1332,29 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(q("#trade-items")).to_contain_text("평가 가능")
                     assert ready["trade_review"]["items"][0]["grade"]=="READY"
                     assert orders(closed,sale,buy,grade="READY")["version"]==ready["version"]
+                    mature = review(kind="outcome")
+                    assert mature["version"]==ready["version"]
+                    due_note = "마감 후 미평가 · 청산 1건 · 순손익"
+                    totals = q("#outcome-summary")
+                    expect(totals).to_contain_text(due_note)
+                    expect(totals).to_contain_text("마감 후 미평가 · 가장 이른 마감")
+                    expect(totals).not_to_contain_text("평가 기간 진행 중 · 청산")
+                    outcome_filter(mature["owner"],"pending_grade",None)
+                    outcome_filter(mature["owner"],"due","CLOSED")
+                    value = totals.locator(".period-value")
+                    expect(value).to_have_count(1)
+                    assert value.evaluate("""node=>{
+                        const r=document.createRange()
+                        r.selectNodeContents(node)
+                        return r.getClientRects().length===1 && node.scrollWidth<=node.clientWidth+1
+                    }""")
+                    screenshot("outcome-due",totals)
+                    with page.expect_download() as file:
+                        assert review("export",kind="outcome")["outcomes"]==mature["outcomes"]
+                    lines = file.value.path().read_text(encoding="utf-8")
+                    assert due_note in lines and "마감 후 미평가 · 가장 이른 마감" in lines
+                    expect(q("#outcome-filter")).to_have_value("due")
+                    print("Frozen deadlines before scoring, personal exit, saved TXT and filters OK",flush=True)
                     with page.expect_response(lambda r:r.url.endswith("/api/desk") and
                                               r.request.post_data_json["action"]=="audit") as audited:
                         q("#audit-run").tap()

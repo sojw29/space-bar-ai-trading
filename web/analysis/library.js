@@ -849,6 +849,48 @@ export const priceLoss=r=>r.gross<0 && !(r.gross>=-1e-8 && r.net < -1e-8)
 const periodNote='검색한 모든 쪽의 전량 청산만 집계합니다. 마지막 매도 체결일 기준이며 한국 시간으로 월요일에 한 주가 시작됩니다. 주간과 월간은 같은 거래를 포함합니다.'
 const paperDate=ms=>new Date(ms+9*3600000)
 const paperDay=date=>date.toISOString().slice(0,10)
+// The authenticated response and the offline file have already checked
+// end_ms against their own cutoff. A later clock cannot turn a saved
+// PENDING record into READY, or prove that a missing score is a price gap.
+export const gradeFilters={
+  due:r=>r.signal.status==='READY',
+  pending_grade:r=>r.signal.status==='PENDING',
+  excluded_grade:r=>!['SCORED','READY','PENDING'].includes(r.signal.status)
+}
+
+function sumSettlements(rows,key) {
+  // Preserve small net amounts between large gains and losses.
+  let sum=0, correction=0
+  for (const {settlement} of rows) {
+    const x=settlement[key], next=sum+x
+    correction+=Math.abs(sum)>=Math.abs(x)?(sum-next)+x:(x-next)+sum
+    sum=next
+  }
+  const result=sum+correction
+  if (!Number.isFinite(result)) throw Error()
+  return result
+}
+
+export function gradeLines(rows) {
+  if (!rows.length) return []
+  const due=rows.filter(gradeFilters.due), pending=rows.filter(gradeFilters.pending_grade)
+  const excluded=rows.filter(gradeFilters.excluded_grade).length
+  const scored=rows.length-pending.length-due.length-excluded
+  const lines=['가격 평가 '+scored+'건 중 중복 '+rows.filter(r=>r.duplicate).length+'건',
+    '평가 기간 진행 중 '+pending.length+'건 · 마감 후 미평가 '+due.length+'건 · 평가 제외 '+excluded+'건']
+  for (const [label,group] of [['마감 후 미평가',due],['평가 기간 진행 중',pending]]) {
+    if (!group.length) continue
+    const sales=group.filter(r=>r.state==='CLOSED' && r.settlement)
+    const first=group.reduce((a,b)=>a.signal.end_ms<b.signal.end_ms ||
+      (a.signal.end_ms===b.signal.end_ms && a.seq<b.seq)?a:b)
+    const time=paperDate(first.signal.end_ms).toISOString().slice(0,16).replace('T',' ')
+    lines.push(label+' · '+(group===due?'가장 이른 마감':'다음 마감')+' '+time+' KST · 제출 #'+first.seq)
+    if (sales.length) lines.push(label+' · 청산 '+sales.length+'건 · 순손익 '+signedPeriod(sumSettlements(sales,'net')))
+  }
+  if (due.length) lines.push('마감 후 미평가 사유는 회의 성과 감사에서 시세와 저장 상태를 확인하세요.')
+  return lines
+}
+
 export function paperPeriods(rows) {
   const buckets=new Map()
   for (const row of rows) {
@@ -869,17 +911,7 @@ export function paperPeriods(rows) {
       group.sort(({settlement:a},{settlement:b})=>b.closed_ms-a.closed_ms || b.sync_seq-a.sync_seq)[0]
     const result={start,kind:start.length===7?'month':'week',count:group.length,losses:losses.length,
       priceLosses:priceLosses.length,costLosses:losses.length-priceLosses.length,cited}
-    for (const key of ['gross','net','fees','spread','slippage']) {
-      // Sum mixed signs without dropping small results between large ones.
-      let sum=0, correction=0
-      for (const {settlement} of group) {
-        const x=settlement[key], next=sum+x
-        correction+=Math.abs(sum)>=Math.abs(x)?(sum-next)+x:(x-next)+sum
-        sum=next
-      }
-      result[key]=sum+correction
-      if (!Number.isFinite(result[key])) throw Error()
-    }
+    for (const key of ['gross','net','fees','spread','slippage']) result[key]=sumSettlements(group,key)
     return result
   })
 }
@@ -900,6 +932,19 @@ export function paperPeriodText(rows) {
   const groups=paperPeriods(rows)
   return groups.length?['','주별·월별 청산 손익',periodNote,...groups.flatMap(periodLines)]:[]
 }
+// Keep each decimal intact, including WebKit's Korean line breaks.
+export function amountLine(node,line) {
+  let offset=0
+  for (const match of line.matchAll(/[+-]?[\d,]+(?:\.\d+)? USDT|[+-]?[\d,]+\.\d+/g)) {
+    node.append(line.slice(offset,match.index))
+    const value=document.createElement('span')
+    value.textContent=match[0]
+    value.className='period-value'
+    node.append(value)
+    offset=match.index+match[0].length
+  }
+  node.append(line.slice(offset))
+}
 export function renderPaperPeriods(parent,rows) {
   const groups=paperPeriods(rows)
   if (!groups.length) return
@@ -908,16 +953,6 @@ export function renderPaperPeriods(parent,rows) {
     if (text) item.textContent=text
     node.append(item)
     return item
-  }
-  // Keep each decimal intact, including WebKit's Korean line breaks.
-  function amountLine(node,line) {
-    let offset=0
-    for (const match of line.matchAll(/[+-]?[\d,]+(?:\.\d+)? USDT|[+-]?[\d,]+\.\d+/g)) {
-      node.append(line.slice(offset,match.index))
-      add(node,'span',match[0]).className='period-value'
-      offset=match.index+match[0].length
-    }
-    node.append(line.slice(offset))
   }
   const panel=add(parent,'details')
   panel.className='paper-periods'

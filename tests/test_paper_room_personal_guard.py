@@ -165,6 +165,23 @@ class PersonalGuardTests(TestCase):
         self.assertIsNotNone(check_feed(data,self.policy))
         self.assertNotIn("NEVER_SHOW", json.dumps(observer_readiness(data)))
 
+    def test_contradictory_match_never_clears_new_or_pending_entry(self):
+        for change in (dict(differences=1), dict(differences=False), dict(differences=0.0),
+                       dict(differences=0, fields=["close"]), dict(fields=[]),
+                       dict(first_close_ms=self.view["close_ms"]), dict(first_close_ms=None)):
+            with self.subTest(change=change):
+                self.view["chart_check"] = dict(status="MATCHED", **change)
+                before = deepcopy(self.data)
+                self.assertEqual(observer_readiness(self.data), {"state": "UNVERIFIED"})
+                self.assertEqual(check_feed(self.data, self.policy), "MISSING_LEDGER")
+                self.denied("MISSING_LEDGER")
+                self.assertEqual(self.data, before)
+        for check in (dict(status="MATCHED"), dict(status="MATCHED", differences=0)):
+            self.view["chart_check"] = check
+            self.assertEqual(observer_readiness(self.data)["state"], "MATCHED")
+            self.assertIsNone(check_feed(self.data, self.policy))
+            self.assertTrue(check_entry(self.data, self.policy, self.book)["eligible"])
+
     def test_scope_clock_and_current_observer_required(self):
         for change in (dict(source="CSV", status="HISTORY"), dict(status="DELAYED")):
             data = dict(self.data, **change)

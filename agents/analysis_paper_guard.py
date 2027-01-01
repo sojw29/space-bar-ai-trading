@@ -6,6 +6,7 @@ transaction. A positive result is a close-price estimate, never a fill.
 from agents.analysis_desk_evidence import inspect_market, run
 from agents.analysis_paper_book import _DAY, _DUST
 from agents.analysis_risk_policy import state, validate_policy
+from agents.analysis_sources import chart_conflict, ledger_report
 from agents.analysis_team import Agent, _ms, calculate, first_round, frame, identity
 from agents.analysis_team_controls import _check_book, _guards, _number
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS, validate_candles
@@ -33,7 +34,7 @@ def _current(report, policy):
     if report.get("source") != "BYBIT" or report.get("status") != "CURRENT":
         raise _Denied("STALE_MARKET")
     try:
-        frozen = frame(report, policy=policy if policy["version"] else None)
+        frozen = frame(ledger_report(report), policy=policy if policy["version"] else None)
     except ValueError as exc:
         raise _Denied("INVALID_POLICY" if str(exc) == "RISK_REPORT_STALE" else "INVALID_BARS") from exc
     if not {"risk", "ledger"} <= frozen["inputs"].keys():
@@ -113,7 +114,7 @@ def observer_readiness(report: dict) -> dict:
             return dict(state="PRICE_CONFLICT", **timing)
         if check.get("status") != "MATCHED":
             return dict(state="NO_COMPARISON", **timing)
-        if check.get("differences", 0) != 0:
+        if chart_conflict(observations):
             return unknown
         if view["ledger"]["close"] != report["market"]["bars"][-1]["close"]:
             return dict(state="PRICE_CONFLICT", **timing)

@@ -621,11 +621,14 @@ sys.stdout.buffer.write(canonical([rows, sorted(sys.modules)]).encode())
         current["sources"] = dict(sample(current), trades=parse_prints(page(), current["market"]["close_ms"]+2000))
         saved = session.frame(current)
         previous = [dict(kind="RESEARCH", created_ms=saved["asof_ms"], data=dict(frame=saved))]
-        for check in (dict(status="DIFFERENT"), *(dict(status="MATCHED", differences=value)
+        for check in (dict(status="DIFFERENT"), dict(status="MATCHED", fields=[]),
+                      dict(status="MATCHED", differences=0, first_close_ms=current["market"]["close_ms"]),
+                      *(dict(status="MATCHED", differences=value)
                       for value in (1, -1, None, "0", 0., False))):
             current["observations"]["bybit"]["chart_check"] = check
             inputs = session.frame(current, events=previous)["inputs"]
             self.assertNotIn("trades", inputs)
+            self.assertFalse({"ledger", "risk", "outcomes"} & inputs.keys())
             self.assertIn("macro", inputs)
         current["observations"]["bybit"]["chart_check"] = dict(status="MATCHED", differences=0)
         self.assertEqual(session.frame(current, events=previous), saved)

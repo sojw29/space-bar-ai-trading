@@ -1,12 +1,12 @@
 import {validPaperCosts,validScreening,validScreeningLinks,screeningText,shieldRecord,shieldLines,renderPaperPeriods,paperPeriodText,
-  crossFilters,crossOutcome,crossLabel,crossLines} from './library.js'
+  gradeFilters,gradeLines,amountLine,crossFilters,crossOutcome,crossLabel,crossLines} from './library.js'
 
 // Private BTC submission history. Only the seven-person final ballot can own a
 // personal order. Fifteen-person reviews may share a window but never a fill.
 const stateLabels={NO_ORDER:'주문 없음',PENDING:'체결 대기',UNFILLED:'미체결 종료',
   HELD:'보유 중',EXITING:'청산 진행',CLOSED:'청산 완료'}
 const ballotStates={COMPLETE:'분석 완료',ABSTAIN:'판단 유보',INSUFFICIENT:'데이터 부족',ERROR:'분석 오류'}
-const filters={all:()=>true,no_order:r=>r.state==='NO_ORDER',shield:shieldRecord,unfilled:r=>r.state==='UNFILLED',
+const filters={...gradeFilters,all:()=>true,no_order:r=>r.state==='NO_ORDER',shield:shieldRecord,unfilled:r=>r.state==='UNFILLED',
   active:r=>['PENDING','HELD','EXITING'].includes(r.state),closed:r=>r.state==='CLOSED',
   ...Object.fromEntries(Object.entries(crossFilters).map(([key,match])=>[key,r=>match(crossOutcome(r))]))}
 const pageSize=10
@@ -226,7 +226,7 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
       '같은 구간에서 평가된 첫 제출만 담당자별 적중률에 반영합니다. 이후 중복 제출도 각각의 결과를 표시합니다.',
       '전량 청산한 모의 거래만 손익을 표시합니다. 미체결분의 가상 손익은 계산하지 않습니다.',
       '개인 보관용 평문입니다. 계정이나 원장을 복원할 수 없습니다.']
-    lines.push(...shieldLines(rows),...crossLines(rows),...paperPeriodText(rows))
+    lines.push(...gradeLines(rows),...shieldLines(rows),...crossLines(rows),...paperPeriodText(rows))
     for (const r of rows) {
       lines.push('',title(r),r.signal.source+' · 제출 '+reportTime(r.signal.published_ms))
       for (const section of sections(r,reportTime,String))
@@ -242,12 +242,10 @@ export function createOutcomes({add,available,signedIn,decision,auditStatuses,pa
     const count=name=>rows.filter(filters[name]).length
     const counts='전체 '+rows.length+'건 · 주문 없음 '+count('no_order')+'건 · 미체결 종료 '+count('unfilled')+
       '건 · 진행 중 '+count('active')+'건 · 청산 완료 '+count('closed')+'건'
-    const assessed=rows.filter(r=>r.signal.status==='SCORED')
-    const duplicates=assessed.filter(r=>r.duplicate).length
     const saved=file?' · JSON 저장 요청 완료 · 회의 열람기의 모의 기록에서 여세요.':exporting?' · TXT 저장 요청 완료':''
     status.textContent=(selected>=0?title(rows[selected]):'7인 최종 제출 '+rows.length+'건')+saved
     add(summary,'b',counts)
-    add(summary,'small','가격 평가 '+assessed.length+'건 중 중복 '+duplicates+'건')
+    for (const line of gradeLines(rows)) amountLine(add(summary,'small'),line)
     for (const line of shieldLines(rows)) add(summary,'small',line)
     add(summary,'b','전체 제출 기준 · Bybit BTCUSDT 모의 청산')
     const comparison=add(summary,'div')

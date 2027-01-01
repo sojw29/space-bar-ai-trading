@@ -19,6 +19,7 @@ from agents import analysis_team_instructions as instructions
 from agents import analysis_trade_review as trades
 from agents.analysis_accounts import digest
 from agents.analysis_desk_evidence import NAMES, discussion, run
+from agents.analysis_sources import ledger_report
 from agents.analysis_team_activity import Activity
 from agents.analysis_team_roles import ROLES
 from agents.analysis_team_scene import scene
@@ -427,7 +428,9 @@ class DeskStore:
                     raise ValueError("DESK_PRICE_CONFLICT")
                 check = book.validate_commit
             elif body["action"] in risk.ACTIONS:
-                data = risk.change(body, events, report, self.accounts.clock)
+                # Only resume asks for evidence. Stop and limit changes
+                # must still work without a price feed.
+                data = risk.change(body, events, lambda: ledger_report(report()), self.accounts.clock)
             elif body["action"] in RESEARCH:
                 with self.activity.track(owner, body, scope=scope):
                     data = research(body, snapshot, events)

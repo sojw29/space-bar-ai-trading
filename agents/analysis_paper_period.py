@@ -111,10 +111,23 @@ def _attribution(rows, outside=None):
     several ballots. Never infer a pending grade from the execution prices.
     """
     scored = [r for r in rows if r["grade"] == "SCORED"]
-    pending = sum(r["grade"] in ("PENDING", "READY") for r in rows)
+    # These grades already use the selected round's strict cutoff. An
+    # elapsed window does not establish that its prices can be recovered.
+    waiting = sum(r["grade"] == "PENDING" for r in rows)
+    elapsed = [r for r in rows if r["grade"] == "READY"]
+    pending = waiting + len(elapsed)
     old = len(rows) - len(scored) - pending
     prefix = "청산 거래 중 " if outside is None else f"제출 원본이 최근 기억 밖 {outside}건 · "
-    text = prefix + f"평가 전 {pending}건 · 평가 기준 미확인 {old}건."
+    text = prefix + f"평가 전 {pending}건"
+    if pending:
+        text += f" (기간 대기 {waiting}건 · 마감 후 미평가 {len(elapsed)}건)"
+    text += f" · 평가 기준 미확인 {old}건."
+    if elapsed:
+        first = min(elapsed, key=lambda r: (r["end_ms"], r["submission"]))
+        text += (f' 가장 이른 미평가 구간 · 제출 #{first["submission"]} · 청산 기록 #{first["sync_seq"]} · '
+                 f'6봉 마감 {_kst(first["end_ms"]):%Y-%m-%d %H:%M} KST.')
+        if outside is not None:  # The all-submissions report already explains this check.
+            text += " 전체 감사에서 시세와 저장 여유를 확인하세요."
     if scored:
         hits = [r for r in scored if r["change_pct"] > 0]
         losses = [r for r in hits if r["net"] < 0]

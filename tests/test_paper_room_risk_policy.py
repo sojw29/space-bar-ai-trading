@@ -183,6 +183,19 @@ class RiskPolicyTests(unittest.TestCase):
             self.store.handle(self.cookie, self.command("risk_resume"), lambda: latched)
         self.assertEqual(self.view()["risk"]["history"][0]["reason"], "DAILY_STOP")
 
+    def test_resume_refuses_contradictory_chart_receipts_without_clearing_the_stop(self):
+        stopped = self.send("risk_stop")
+        view = self.data["observations"]["bybit"]
+        for change in (dict(differences=1), dict(differences=False), dict(differences=0.0),
+                       dict(fields=[]), dict(first_close_ms=view["close_ms"])):
+            with self.subTest(change=change):
+                view["chart_check"] = dict(status="MATCHED", **change)
+                with self.assertRaisesRegex(ValueError, "RISK_RESUME_BLOCKED"):
+                    self.send("risk_resume")
+                self.assertEqual(self.view(), stopped)
+        view["chart_check"] = dict(status="MATCHED", differences=0)
+        self.assertFalse(self.send("risk_resume")["risk"]["halted"])
+
     def test_expired_slot_and_concurrent_tightening_cannot_reuse_clearance(self):
         self.send("risk_stop")
         pending = self.command("risk_resume")

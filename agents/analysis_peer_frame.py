@@ -155,7 +155,9 @@ def frame(report, *, events=(), policy=None):
     Drop individual sources on receipt, schema, clock or overlap mismatch.
     An absent supplement must reproduce the existing BTC-only snapshot exactly.
     """
-    frozen = team.frame(report, events=events, policy=policy)
+    from agents.analysis_sources import accepted, chart_conflict, checked_peers, ledger_report
+
+    frozen = team.frame(ledger_report(report), events=events, policy=policy)
     peers = report.get("peers")
     sources = report.get("sources")
     if frozen["status"] != "CURRENT":
@@ -164,7 +166,6 @@ def frame(report, *, events=(), policy=None):
     # collection stack on the server side of the JSON boundary.
     from agents import analysis_research_news
     from agents.analysis_peer_receipt import valid
-    from agents.analysis_sources import accepted, chart_conflict, checked_peers
 
     analysis_research_news.attach(frozen, report)
     if events:

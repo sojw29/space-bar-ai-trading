@@ -258,7 +258,7 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
 }
 
 {
-  const {paperPeriods,paperPeriodText}=await import('../web/analysis/library.js')
+  const {paperPeriods,paperPeriodText,gradeFilters,gradeLines}=await import('../web/analysis/library.js')
   // Sunday 23:55 KST final fill, Monday 00:00 journal sync, 00:10 price window end.
   // The second of two identical signals owns the trade, not the first ballot.
   const monday=Date.parse('2024-04-01T00:00:00+09:00'), close=monday-5*step, end=close+7*step
@@ -279,6 +279,17 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
     const saved=await read(new Blob([await encode(rows,at,graded?9:6)]))
     assert.equal(saved.items[0].signal.status,status)
     assert.equal(saved.items[0].duplicate,graded?1:null)
+    const details=gradeLines(saved.items)
+    assert.ok(details[1].includes('평가 기간 진행 중 '+(status==='PENDING'?2:0)+'건 · 마감 후 미평가 '+(status==='READY'?2:0)+'건'))
+    assert.equal(saved.items.filter(gradeFilters.due).length,status==='READY'?2:0)
+    assert.equal(saved.items.filter(gradeFilters.pending_grade).length,status==='PENDING'?2:0)
+    assert.equal(saved.items.filter(gradeFilters.excluded_grade).length,0)
+    assert.equal(details.filter(s=>s.includes('순손익')).length,graded?0:1)
+    if (!graded) {
+      assert.ok(details[2].includes('2024-04-01 00:10 KST · 제출 #1'))
+      assert.ok(details[3].includes('· 청산 1건 · 순손익 -'))
+    }
+    assert.deepEqual(gradeLines(saved.items.slice().reverse()),details)
     assert.deepEqual(paperPeriods(saved.items).map(g=>[g.kind,g.start,g.count,g.net,g.cited.seq]),[
       ['month','2024-03',1,cycle.settlement.net,2],['week','2024-03-25',1,cycle.settlement.net,2]])
     const text=paperPeriodText(saved.items)
@@ -318,4 +329,23 @@ console.log('Paper library: optional submission-time checks, veto reasons, no re
     assert.equal(classify({...exit,signal}),'excluded')
   assert.equal(classify({...exit,state:'EXITING'}),null)
   console.log('Paper V1 rechecked six-bar comparisons, matching prices, waiting and duplicate ownership OK')
+}
+
+{
+  const {gradeFilters,gradeLines}=await import('../web/analysis/library.js')
+  const rows=['ARCHIVE','UNPINNED','LATE','READY','READY','PENDING','SCORED'].map((status,i)=>
+    ({...noOrder,seq:i+1,signal:{...signal,status,end_ms:t+i*step}}))
+  assert.deepEqual(gradeLines([]),[])
+  assert.deepEqual(rows.filter(gradeFilters.excluded_grade).map(r=>r.seq),[1,2,3])
+  const mixed=gradeLines(rows.reverse())
+  assert.ok(mixed.includes('평가 기간 진행 중 1건 · 마감 후 미평가 2건 · 평가 제외 3건'))
+  assert.ok(mixed.some(line=>line.endsWith('제출 #4')))
+  assert.ok(mixed.some(line=>line.endsWith('제출 #6')))
+  assert.ok(!mixed.some(line=>/손익|시세 공백/.test(line)))
+  const settled=rows.filter(r=>r.seq>=4 && r.seq<7).map((row,i)=>({...row,
+    state:'CLOSED',settlement:{net:[1.5,2.5,-4.5][i]}}))
+  const parts=gradeLines(settled)
+  assert.ok(parts.includes('마감 후 미평가 · 청산 2건 · 순손익 -2 USDT'))
+  assert.ok(parts.includes('평가 기간 진행 중 · 청산 1건 · 순손익 +1.5 USDT'))
+  console.log('Frozen submission deadlines, separate realized amounts and exclusion reasons OK')
 }

@@ -1,6 +1,7 @@
 """Local V26 quotes and real paper engine replay, without a server or network."""
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 from math import fsum
 from unittest import TestCase
 from unittest.mock import patch
@@ -1453,7 +1454,8 @@ class SubmissionAnswerTests(TestCase):
         q = "당시 개인 원장 기준 오늘 청산"
         first = self.ask(q)
         self.assertIn("최근 기억 밖 0건", first)
-        self.assertIn("평가 전 1건", first)
+        self.assertIn("평가 전 1건 (기간 대기 1건 · 마감 후 미평가 0건)", first)
+        self.assertNotIn("가장 이른 미평가", first)
         self.assertNotRegex(first, "적중|평가 #")
         for extra in ("이번 달과 지난 달 비용 비교", "작년 청산", "이번 달 주문해", "오늘 BTC와 ETH 손실",
                       "오늘 제출 #1 손익", "이번 달 매도해", "이번 주 통계", "당시 개인 원장 기준 오늘 손익"):
@@ -1464,6 +1466,53 @@ class SubmissionAnswerTests(TestCase):
         self.assertIn("평가 #7", self.ask(q))
         past = brief(dict(agent="MEMORY", task="ASK", question=q, round_seq=6, reply_seq=0), t.events)
         self.assertEqual(first, past["replies"][0]["answer"])
+
+    def test_settlements_distinguish_elapsed_windows_from_pending_at_the_saved_cutoff(self):
+        t = self.t
+        t.submit()  # Same price window, no order. Only the next signal owns a settlement.
+        t.buy()
+        t.exit()
+        t.audit()
+        for shift in (100, 200, 300):
+            t.bars = candles(65)
+            for bar in t.bars:
+                bar["timestamp_ms"] += shift*I
+            t.at(55)
+            t.buy()
+            t.exit()
+        t.at(62)
+        # The last six-bar window closes exactly at this research cutoff.
+        # The current chart can grade it, but the frozen round cannot yet.
+        self.assertEqual(readiness(t.events, t.market, t.now)["items"],
+                         [dict(seq=8, state="GAP"), dict(seq=13, state="GAP"), dict(seq=18, state="DIRECT")])
+        _append(t.events, t.market, "research")
+        selected = len(t.events)
+        before = canonical(t.events)
+        q = "당시 개인 원장 기준 이번 달 청산"
+        monthly = self.ask(q)
+        overview = self.ask(self.overview)
+        self.assertIn("동일 구간 중복 1건", overview)
+        for reply in (monthly, overview):
+            self.assertIn("전량 청산 4건", reply)
+            self.assertIn("평가 전 3건 (기간 대기 1건 · 마감 후 미평가 2건)", reply)
+            self.assertIn("제출 #8 · 청산 기록 #12 · 6봉 마감 2023-11-15 20:45 KST", reply)
+            self.assertIn("시세와 저장 여유", reply)
+            self.assertIn("청산한 거래의 6봉 상승 적중 1/1건", reply)
+            self.assertNotRegex(reply, "시세 누락|평가 가능|…")
+        today = self.ask("당시 개인 원장 기준 오늘 청산")
+        self.assertIn("평가 전 2건 (기간 대기 1건 · 마감 후 미평가 1건)", today)
+        self.assertIn("제출 #13 · 청산 기록 #17 · 6봉 마감 2023-11-16 05:05 KST", today)
+        self.assertNotIn("제출 #8", today)
+        self.assertEqual(canonical(t.events), before)
+        t.audit()
+        t.at(63)
+        _append(t.events, t.market, "research")
+        updated = self.ask(q)
+        self.assertIn("평가 전 2건 (기간 대기 0건 · 마감 후 미평가 2건)", updated)
+        self.assertIn("청산한 거래의 6봉 상승 적중 2/2건", updated)
+        saved = json.loads(canonical(t.events))
+        prior = brief(dict(agent="MEMORY", task="ASK", question=q, round_seq=selected, reply_seq=0), saved)
+        self.assertEqual(prior["replies"][0]["answer"], monthly)
 
     def test_overview_is_explicit_and_replays_each_submission_not_each_candle(self):
         t = self.t

@@ -107,8 +107,23 @@ def chart_conflict(observations, venue="bybit"):
     if "chart_check" not in primary:
         return False
     check = primary["chart_check"]
+    # Older comparisons recorded only MATCHED. If a count is present it
+    # must be an integer zero. Even empty discrepancy fields contradict a
+    # match because the observer only adds them for a DIFFERENT receipt.
     return (type(check) is not dict or check.get("status") != "MATCHED"
-            or type(check.get("differences", 0)) is not int or check.get("differences", 0) != 0)
+            or type(check.get("differences", 0)) is not int or check.get("differences", 0) != 0
+            or "first_close_ms" in check or "fields" in check)
+
+
+def ledger_report(report):
+    """Withhold disputed Bybit inputs before the registered BTC frame is frozen.
+
+    Keep the original report intact for independently checked evidence and
+    diagnostics. The BTC frame still requires a positive, current match.
+    """
+    if chart_conflict(report.get("observations", {})):
+        return dict(report, observations={})
+    return report
 
 
 def checked_peers(peers, observations):

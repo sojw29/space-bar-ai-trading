@@ -425,6 +425,9 @@
             <option value="hit_loss">적중 후 순손실</option>
             <option value="miss_profit">오판 후 순이익</option>
             <option value="waiting">정산 후 방향 평가 대기</option>
+            <option value="due">마감 후 미평가</option>
+            <option value="pending_grade">평가 기간 진행 중</option>
+            <option value="excluded_grade">가격 평가 제외</option>
           </select>
           <small id="outcome-count" role="status"></small>
         </div>
@@ -735,8 +738,9 @@
           <input type="button" data-question="오늘 ETH 뉴스 몇 건이야?" value="ETH 뉴스" aria-label="회의 기준 오늘 이더리움 뉴스 언급 건수 질문 작성">
           <input type="button" data-question="오늘 SOL 뉴스 몇 건이야?" value="SOL 뉴스" aria-label="회의 기준 오늘 솔라나 뉴스 언급 건수 질문 작성">
         </span>
-        <span id="flow-prompts" data-prompt-for="FLOW" role="group" aria-label="호가 평균가와 펀딩비율 및 괴리율 변화 질문 작성" hidden>
+        <span id="flow-prompts" data-prompt-for="FLOW" role="group" aria-label="5단계 호가 비교와 평균가, 펀딩비율 및 괴리율 변화 질문 작성" hidden>
           <input type="button" data-question="5단계 호가에서 1 BTC 매수·매도 평균가는?" value="1 BTC 호가 평균가" aria-label="5단계 호가에서 1 BTC 매수·매도 평균가 질문 작성">
+          <input type="button" data-question="직전 5분봉과 이번 5분봉의 호가 불균형과 스프레드를 비교해줘." value="직전 봉과 호가 비교" aria-label="직전 5분봉과 이번 5분봉의 호가 불균형과 스프레드 비교 질문 작성">
           <input type="button" data-question="직전 관측 대비 펀딩비율 변화" value="펀딩비율 변화" aria-label="직전 관측 대비 펀딩비율 변화 질문 작성">
           <input type="button" data-question="직전 관측 대비 괴리율 변화" value="괴리율 변화" aria-label="직전 관측 대비 표시가격과 지수가격의 괴리율 변화 질문 작성">
         </span>

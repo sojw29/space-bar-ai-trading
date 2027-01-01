@@ -195,4 +195,4 @@ nav span {text-align:center;min-width:54px;color:var(--muted);font-size:14px}
 .paper-periods details {border-top:1px solid var(--line)}
 .paper-periods p {margin:4px 0 10px;color:var(--muted);font-size:14px}
 .paper-periods details p:last-child {color:var(--accent)}
-.paper-periods .period-value{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+:is(.paper-periods,#paper-summary) .period-value{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

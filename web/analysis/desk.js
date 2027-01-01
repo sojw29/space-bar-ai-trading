@@ -1723,6 +1723,9 @@ function answerText(parent,reply) {
   } else if (reply.agent==='HUNTER' && (body.includes('변동성(RMS).') || body.includes('5봉 상대강도.')) && body.includes('증감 ')) {
     groupAnswer(/ (?=이전 \d{4}-|최근 \d{4}-|(?:BTC|ETH|SOL)USDT |각 종목의 최근 값|우위는 BTC 대비)/,
       /\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|(?:증감 )?[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?%p?/g)
+  } else if (reply.agent==='FLOW' && body.includes('5단계 호가 비교 (KST).')) {
+    groupAnswer(/ (?=(?:직전|이번) 분석 #|관측 간격 |매수 잔량 증감 |불균형 증감 |불균형은 |직전 의견 ID )/,
+      /(?:직전|이번) 분석 #\d+|\d{4}-\d\d-\d\d \d\d:\d\d|\d\d:\d\d:\d\d\.\d{3}|[+-]?\d+(?:\.\d+)?(?: (?:BTC|USDT|bp)|%p?|초)|\d+\.\d+/g)
   } else if (reply.agent==='FLOW' && body.includes('괴리율 증감 ') && body.includes(' bp.')) {
     groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |각 시점의 괴리율)/,
       /직전 분석 #\d+|\d{4}-\d\d-\d\d|\d\d:\d\d:\d\d\.\d{3} KST|[+-]?\d+(?:\.\d+)? (?:bp|USDT)|\d+\.\d{3}초/g)
