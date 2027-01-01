@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 from analysis_viewport_browser import resize
@@ -14,6 +15,7 @@ from agents.analysis_app import Research, WorkspaceServer, handler
 from agents.analysis_desk_evidence import NAMES
 from agents.paper_room_advisors import TRAIN_BARS
 from test_paper_room_advisors import history
+from test_paper_room_observer import NOW, market
 
 
 def exercise(browser, base, mobile, *, online=False, capture=None, advance=None):
@@ -315,6 +317,8 @@ def check_desk_recovery(page, before):
         page.context.set_offline(True)
         try:
             expect(q("#desk-state")).to_have_text("서버 연결 실패")
+            expect(q("#desk-meta")).to_contain_text("참석 상태 확인 대기")
+            expect(q("#desk-meta")).not_to_contain_text("접속 중")
             expect(q("#desk-run")).to_be_hidden()
             assert not q(".desk-speech").count()
             expect(q("#desk-content details")).to_have_count(0)
@@ -341,6 +345,116 @@ def check_desk_recovery(page, before):
               after["version"], "no repeated writes", flush=True)
     finally:
         page.remove_listener("request", track)
+
+
+def check_seven_market_recovery(browser, base, mobile):
+    """Keep an open meeting while its public candle expires or the market endpoint fails."""
+    page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
+                            has_touch=True, is_mobile=mobile, service_workers="block")
+    page.set_default_timeout(15000)
+    q = page.locator
+    state, meta, content = q("#desk-state"), q("#desk-meta"), q("#desk-content")
+    turns = content.locator("details").first
+    errors, actions = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("request", lambda r: actions.append(r.post_data_json["action"])
+            if r.url.endswith("/api/desk") else None)
+
+    def desk(action):
+        return page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                    r.request.post_data_json["action"] == action)
+
+    def fail_market():
+        page.route("**/api/analysis", lambda route: route.abort(), times=1)
+        with page.expect_event("requestfailed", predicate=lambda r:r.url.endswith("/api/analysis")):
+            q("#refresh").evaluate("b=>b.click()")
+        meeting("서버 연결 실패", False)
+
+    def meeting(status, opened):
+        ready = status == "분석 완료"
+        expect(state).to_have_text(status)
+        expect(state).to_have_attribute("data-tone", "normal" if ready else "hold" if status=="데이터 만료" else "error")
+        expect(content).to_contain_text("7명 참석 중 · 추가 분석 가능" if ready else "저장된 회의록 · 추가 분석 보류")
+        if not ready:
+            expect(content).not_to_contain_text("추가 분석 가능")
+            expect(meta).not_to_contain_text("접속 중")
+        for button in ("#desk-run", "#desk-submit", "#desk-ask button"):
+            expect(q(button)).to_be_enabled(enabled=ready)
+        expect(turns).to_have_js_property("open", opened)
+        expect(turns.locator(".desk-speech p")).to_have_text([s["text"] for s in lines])
+
+    try:
+        page.goto(base+"/dashboard")
+        q("#health.good").wait_for()
+        opener = q("#ballots [data-inspect=COMMANDER]")
+        opener.tap()
+        q("#desk-login").tap()
+        page.get_by_text("체험 계정 생성", exact=True).tap()
+        q("#account-body code").wait_for()
+        q("#close-account").tap()
+        opener.tap()
+        with desk("convene") as response:
+            q("#desk-convene").tap()
+        assert response.value.ok
+        before = response.value.json()
+        record = before["events"][-1]["data"]
+        lines = record["discussion"]
+        assert record["source"] == "BYBIT" and len(lines) == 13
+        meeting("분석 완료", True)
+        turns.locator("summary").tap()
+        # Age only the browser's view. Leave the server, journal and cookie untouched.
+        page.evaluate("() => {window.savedNow=Date.now; Date.now=()=>window.savedNow()+300001}")
+        try:
+            meeting("데이터 만료", False)
+            turns.locator("summary").tap()
+        finally:
+            page.evaluate("() => {Date.now=window.savedNow; delete window.savedNow}")
+        meeting("분석 완료", True)
+
+        # A market-only failure keeps the authenticated transcript. The same
+        # verified close must restore the controls without reopening details.
+        turns.locator("summary").tap()
+        fail_market()
+        with page.expect_response("**/api/analysis") as market_read:
+            q("#refresh").evaluate("b=>b.click()")
+        assert market_read.value.ok
+        meeting("분석 완료", False)
+        fail_market()
+        q("#desk-tabs [value=detail]").tap()
+        expect(content).to_contain_text(record["rows"]["COMMANDER"]["evidence"])
+        expect(meta).not_to_contain_text("접속 중")
+        expect(q("#desk-run")).to_be_disabled()
+        q("#desk-tabs [value=meeting]").tap()
+        meeting("서버 연결 실패", True)
+
+        # A failed journal read must instead remove the private record.
+        def reject_view(route):
+            if route.request.post_data_json["action"] == "view":
+                route.fulfill(status=503, body="")
+            else:
+                route.continue_()
+
+        page.route("**/api/desk", reject_view)
+        with desk("view") as failed:
+            q("#desk-retry").tap()
+        assert failed.value.status == 503
+        page.unroute("**/api/desk", reject_view)
+        expect(state).to_have_text("분석 오류")
+        expect(meta).to_contain_text("참석 상태 확인 대기")
+        expect(meta).not_to_contain_text("접속 중")
+        expect(content.locator(".desk-speech")).to_have_count(0)
+        with desk("view") as restored:
+            q("#desk-retry").tap()
+        assert restored.value.ok
+        after = restored.value.json()
+        for key in ("owner", "version", "events", "active"):
+            assert after[key] == before[key], key
+        meeting("분석 완료", True)
+        assert [a for a in actions if a not in ("view", "watch")] == ["convene"], actions
+        assert not errors, errors
+        print("Seven seats: stale candle, market failure, transcript state and journal recovery OK", flush=True)
+    finally:
+        page.close()
 
 
 def intervene(page, reviewed, advance, capture):
@@ -603,6 +717,11 @@ def run():
     samples = history(TRAIN_BARS+1)
     research = Research(samples[:-1])
     later = Research(samples)
+    current = Research(samples[:-1], public=True, clock=lambda: NOW)
+    for key in current.next_attempt:
+        current.next_attempt[key] = float("inf")
+    with patch("agents.analysis_app.fetch_public", return_value=market()):
+        current.update("market")
     with TemporaryDirectory() as folder, sync_playwright() as pw:
         with WorkspaceServer(("127.0.0.1",0),handler(research)) as server:
             base=f"http://127.0.0.1:{server.server_port}"
@@ -617,6 +736,10 @@ def run():
                     server.RequestHandlerClass=handler(research,accounts)
                     browser=engine.launch(executable_path=os.environ.get(path))
                     try:
+                        isolated = Accounts(Path(folder)/engine.name,base,clock=lambda: NOW.timestamp())
+                        server.RequestHandlerClass=handler(current,isolated)
+                        check_seven_market_recovery(browser,base,mobile)
+                        server.RequestHandlerClass=handler(research,accounts)
                         check_trial_outage(browser,base,mobile)
                         exercise(browser,base,mobile,advance=advance)
                         check_research_policy(browser,base,mobile)

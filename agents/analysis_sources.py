@@ -60,12 +60,15 @@ def _number(s):
     return n
 
 
-def _fetch(key, *, at_ms=None):
+def _fetch(key, *, at_ms=None, previous=False):
     if key in _BLS:
         url, limit, mime = analysis_bls.URLS[key], analysis_bls.SIZE_LIMIT, "text/html"
     else:
         module, limit = _FEEDS[key]
-        url = module.url(at_ms) if key == "treasury" else module.URL
+        if key == "treasury":
+            url = module.previous_url(at_ms) if previous else module.url(at_ms)
+        else:
+            url = module.URL
         mime = {"treasury": "application/atom+xml,application/xml",
                 "fx": "application/xml,text/xml", "ecb_policy": "text/html"}.get(key, "application/json")
     request = Request(url, headers={"Accept": mime})
@@ -144,6 +147,7 @@ class Sources:
         self._status = {}
         self._latest = {}
         self._rate_gap = None
+        self._treasury_history = None
         self._next_trades = None
         self._trade_gap = None
 
@@ -164,6 +168,8 @@ class Sources:
             self._rate_gap = None
         elif key in ("treasury", "onchain") or key in _REUSABLE:
             self._latest.pop(key, None)
+            if key == "treasury":
+                self._treasury_history = None
         self._attempted[key] = close
         self._busy.add(key)
         try:
@@ -190,9 +196,29 @@ class Sources:
                     and monotonic() >= self._bybit_wait()[0]):
                 self._start("trades", close, cutoff)
 
+    def _previous_curve(self, failed_url, close, before):
+        """The current month's 404 stands regardless of this optional lookup."""
+        try:
+            start = _ms(self.clock())
+            if (failed_url == analysis_treasury.url(before)
+                    and before <= start < close + I - _TIMEOUT*1000):
+                # previous_url rejects dates beyond the five-day window.
+                raw = _fetch("treasury", at_ms=start, previous=True)
+                received = _ms(self.clock())
+                if start <= received < close + I:
+                    return analysis_treasury.parse_previous(raw, received), 0, None
+        except HTTPError as exc:
+            with exc:
+                reason = "HTTP_RATE_LIMITED" if exc.code == 429 else "HTTP_UNAVAILABLE"
+                return None, http_wait(exc, self.clock), reason
+        except (OSError, HTTPException, RuntimeError, ArithmeticError, TypeError, LookupError,
+                AttributeError, ValueError):
+            pass
+        return None, 0, None
+
     def _read(self, key, close, start):
         status, receipt, delay, reason = "FAILED", None, 0, None
-        gap = None
+        gap, history = None, None
         provisional, trade_gap, missed_prime = None, None, False
         try:
             before = _ms(self.clock())
@@ -244,6 +270,8 @@ class Sources:
                     # A missing monthly resource is not a valid empty Atom feed.
                     # Keep only this fixed diagnostic, never the error body or URL.
                     status = "HTTP_404"
+            if status == "HTTP_404":
+                history, delay, reason = self._previous_curve(exc.geturl(), close, before)
         except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates, analysis_policy_rates.ExpiredRates):
             status = "EXPIRED"
         except analysis_rates.RateDateGap as exc:
@@ -267,6 +295,9 @@ class Sources:
                     self._next_trades, self._trade_gap = provisional, trade_gap
                 elif key == "macro":
                     self._rate_gap = gap
+                elif key == "treasury":
+                    # Never admit the historical receipt to _latest or a meeting.
+                    self._treasury_history = history
                 if receipt is not None:
                     self._latest[key] = receipt
                 self._status[key] = status
@@ -297,6 +328,13 @@ class Sources:
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
+                if key == "treasury" and attempt == close and self._status.get(key) == "HTTP_404":
+                    # A history request may have started a Treasury cooldown.
+                    # Preserve the actual current-month result on this close.
+                    states.update(treasury="FAILED", treasury_error="HTTP_404")
+                    if analysis_treasury.valid_previous(self._treasury_history, close, cutoff):
+                        states["treasury_history"] = deepcopy(self._treasury_history)
+                    continue
                 # ECB observations and BLS releases each retain their own receipt
                 # timestamp. Recheck both age and calendar before reuse.
                 if key in _REUSABLE and old and accepted(key, old, close, cutoff, bar):
@@ -326,9 +364,6 @@ class Sources:
                     continue
                 if attempt == close and self._status.get(key) != "READY":
                     state = self._status[key]
-                    if key == "treasury" and state == "HTTP_404":
-                        states["treasury_error"] = state
-                        state = "FAILED"
                     if key == "trades" and state == "EMPTY":
                         if analysis_prints.valid_gap(self._trade_gap, close, cutoff):
                             states["trade_gap"] = deepcopy(self._trade_gap)

@@ -1,5 +1,5 @@
 """Read-only US Treasury daily yield curve. Atom updates are not release times."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import re
 from xml.etree import ElementTree as ET
@@ -36,15 +36,41 @@ def _ny(ms):
     return datetime.fromtimestamp(ms//1000, ZoneInfo("America/New_York")).date()
 
 
-def url(at_ms):
+def _month(day, previous):
+    if not previous:
+        return day.replace(day=1)
+    # Even the final day of the previous month would be too old after day 5.
+    _require(day.day <= 5)
+    return (day.replace(day=1)-timedelta(days=1)).replace(day=1)
+
+
+def _url(at_ms, previous):
     try:
-        return _BASE + _QUERY + f"&field_tdr_date_value_month={_ny(at_ms):%Y%m}"
+        return _BASE + _QUERY + f"&field_tdr_date_value_month={_month(_ny(at_ms), previous):%Y%m}"
     except _ERRORS:
         raise ValueError("INVALID_TREASURY_YIELDS") from None
 
 
+def url(at_ms):
+    return _url(at_ms, False)
+
+
+def previous_url(at_ms):
+    """Only the directly preceding New York month, never a caller-supplied date."""
+    return _url(at_ms, True)
+
+
 def valid(receipt, close_ms, asof_ms):
     """Do not carry a quote across a change of New York query month."""
+    return _valid(receipt, close_ms, asof_ms, previous=False)
+
+
+def valid_previous(receipt, close_ms, asof_ms):
+    """For a same-slot dashboard note only. Not a current observation."""
+    return _valid(receipt, close_ms, asof_ms, previous=True)
+
+
+def _valid(receipt, close_ms, asof_ms, *, previous):
     try:
         if (type(receipt) is not dict or receipt.keys() != _KEYS or receipt["source"] != "UST"
                 or type(close_ms) is not int or close_ms <= 0 or close_ms % INTERVAL_MS
@@ -55,7 +81,8 @@ def valid(receipt, close_ms, asof_ms):
         day = date.fromisoformat(receipt["date"])
         update, received = receipt["updated_ms"], receipt["received_ms"]
         return (day.isoformat() == receipt["date"] and day <= _ny(update)
-                and all(d.replace(day=1) == day.replace(day=1) and 0 <= (d-day).days <= 5
+                and (not previous or close_ms <= received)
+                and all(_month(d, previous) == day.replace(day=1) and 0 <= (d-day).days <= 5
                         for d in (_ny(received), _ny(asof_ms)))
                 and close_ms <= asof_ms < close_ms + INTERVAL_MS
                 and update <= received <= asof_ms <= received+MAX_AGE_MS)
@@ -123,6 +150,15 @@ def _entry(entry, month, updated):
 
 def parse(raw_bytes, received_ms):
     """Validate the complete monthly response before selecting its latest date."""
+    return _parse(raw_bytes, received_ms, previous=False)
+
+
+def parse_previous(raw_bytes, received_ms):
+    """Validate a fresh, separate response for the previous month."""
+    return _parse(raw_bytes, received_ms, previous=True)
+
+
+def _parse(raw_bytes, received_ms, *, previous):
     try:
         _require(type(raw_bytes) is bytes and 0 < len(raw_bytes) <= SIZE_LIMIT)
         raw = raw_bytes.decode("utf-8-sig")
@@ -147,7 +183,7 @@ def parse(raw_bytes, received_ms):
         if _ATOM+"link" in header:
             _require(not _text(header[_ATOM+"link"], {"rel": "self", "title": _TITLE, "href": _TITLE}))
         updated = _updated(header[_ATOM+"updated"])
-        month = _ny(received_ms).replace(day=1)
+        month = _month(_ny(received_ms), previous)
         _require(0 < updated <= received_ms)
         if not entries:
             return None
@@ -159,7 +195,7 @@ def parse(raw_bytes, received_ms):
             rows[day] = dict(source="UST", date=day.isoformat(), updated_ms=updated,
                              received_ms=received_ms, two_pct=two, ten_pct=ten)
         receipt = rows[max(rows)]
-        _require(valid(receipt, received_ms - received_ms % INTERVAL_MS, received_ms))
+        _require(_valid(receipt, received_ms - received_ms % INTERVAL_MS, received_ms, previous=previous))
         return receipt
     except _ERRORS:
         raise ValueError("INVALID_TREASURY_YIELDS") from None

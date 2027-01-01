@@ -2959,17 +2959,24 @@ function interrupt(offline) {
 let ballotVersion, firstAnalysisRead=true
 // A missing historical simulation cannot invalidate independently verified
 // market data. Only cache results after checking their content and cost pair.
-async function loadTrials(next,signal,started) {
+async function loadTrials(next,signal,started,wall) {
   if (!studyClockHold && data?.trials && data.trials_path===next.trials_path) {
     next.trials=data.trials
     next.cost_impact=data.cost_impact
+    return
+  }
+  // A zero-delay timer still starts the request. After a slow first body
+  // or tab suspension, reserve the remaining time for chart checks.
+  const budget=8500-Math.max(performance.now()-started,Date.now()-wall)
+  if (budget<=0) {
+    next.trialIssue='백테스트 자료 수신 보류 · 시세 응답이 늦어 과거 전략 결과와 새 시장 보고서를 다음 확인까지 보류합니다.'
     return
   }
   const controller=new AbortController()
   const stop=()=>controller.abort()
   signal.addEventListener('abort',stop,{once:true})
   // Leave time for the chart's own verification inside its ten-second deadline.
-  const timeout=setTimeout(stop,Math.max(0,Math.min(5000,8500-(performance.now()-started))))
+  const timeout=setTimeout(stop,Math.min(5000,budget))
   let received=false
   try {
     const response=await fetch(next.trials_path,{cache:'no-store',signal:controller.signal})
@@ -3064,7 +3071,7 @@ async function refresh() {
     delete next.trials
     delete next.cost_impact
     delete next.trialIssue
-    await loadTrials(next,controller.signal,started)
+    await loadTrials(next,controller.signal,started,wall)
     const hashes=await chartHashes(next)
     issue=reloadIssue(next,hashes)
     if (issue) throw Error()

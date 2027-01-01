@@ -1088,21 +1088,40 @@ def exercise(browser, mobile, folder):
             # Change only the next meeting's feed at the same market close.
             # A newly available +22 bp curve cannot replace NOVA's saved -12 bp.
             warning = q("#team-treasury-error")
+            history_note = q("#team-treasury-history")
+            # The dashboard clock is January 1 in New York. This is a fresh
+            # request for December's XML, not a cached response from that month.
+            prior_curve = analysis_treasury.parse_previous(
+                treasury_feed("2024-12-31", "2024-12-31T20:47:00Z"), close2+8000)
             recovered = analysis_treasury.parse(raw, close2+9000)
-            for state, reason, label in (("FAILED", None, "수집 실패"),
-                                         ("FAILED", "HTTP_404", "수집 실패"),
-                                         ("READY", None, "수신 완료"),
-                                         ("FAILED", "HTTP_404", "수집 실패"),
-                                         ("EMPTY", "HTTP_404", "이번 달 자료 없음"),
-                                         ("FAILED", "HTTP_503", "수집 실패")):
+            invalid = (dict(prior_curve, source="OTHER"), dict(prior_curve, date="2024-12-26"),
+                       dict(prior_curve, received_ms=close2-1), dict(prior_curve, received_ms=close2+10001),
+                       dict(prior_curve, updated_ms=close2+8001), dict(prior_curve, updated_ms=close2-2*86400000),
+                       dict(prior_curve, two_pct="4.85"), dict(prior_curve, slope_bps=22), recovered)
+            for state, reason, label, prior in (
+                    ("FAILED", None, "수집 실패", None),
+                    ("FAILED", "HTTP_404", "수집 실패", None),
+                    ("FAILED", "HTTP_404", "수집 실패", prior_curve),
+                    ("READY", None, "수신 완료", None),
+                    ("READY", "HTTP_404", "수신 완료", prior_curve),
+                    ("FAILED", None, "수집 실패", prior_curve),
+                    *(("FAILED", "HTTP_404", "수집 실패", item) for item in invalid),
+                    ("FAILED", "HTTP_404", "수집 실패", prior_curve),
+                    ("EMPTY", "HTTP_404", "이번 달 자료 없음", prior_curve),
+                    ("FAILED", "HTTP_503", "수집 실패", prior_curve)):
                 live = dict(close_ms=close2, collecting=False, treasury=state)
                 if reason:
                     live["treasury_error"] = reason
+                if prior:
+                    live["treasury_history"] = prior
                 report.update(sources={"treasury": recovered} if state == "READY" else {}, source_coverage=live)
                 expect(q("#refresh")).to_be_enabled()
                 with page.expect_response(lambda r: r.url.endswith("/api/analysis")) as reply:
                     q("#refresh").evaluate("button=>button.click()")
                 assert reply.value.ok and reply.value.json()["source_coverage"] == live
+                # Consecutive malformed responses have the same failure label.
+                # Wait for the new render before testing that the note is absent.
+                expect(q("#refresh")).to_be_enabled()
                 expect(feed).to_have_text("미국 국채 2년·10년 · " + label)
                 if state == "FAILED" and reason == "HTTP_404":
                     expect(warning).to_be_visible()
@@ -1111,7 +1130,16 @@ def exercise(browser, mobile, folder):
                     assert warning.evaluate("n=>n.scrollWidth<=n.clientWidth")
                 else:
                     expect(warning).to_have_count(0)
+                if state == "FAILED" and reason == "HTTP_404" and prior is prior_curve:
+                    expect(history_note).to_be_visible()
+                    for phrase in ("전월 참고용", "2024-12-31", "2년물 4.85%", "10년물 5.07%", "회의 입력 제외"):
+                        expect(history_note).to_contain_text(phrase)
+                    assert history_note.evaluate("n=>n.scrollWidth<=n.clientWidth")
+                else:
+                    expect(history_note).to_have_count(0)
+                    expect(q("#team-sources")).not_to_contain_text("4.85%")
                 expect(curve).to_contain_text("-12 bp")
+                expect(curve).not_to_contain_text("4.85%")
                 assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
             print("NOVA Treasury HTTP 404, recovery, stale error exclusion and frozen curve OK", flush=True)
             report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False, treasury="EMPTY"))
@@ -1266,6 +1294,7 @@ def exercise(browser, mobile, folder):
             tape = confirmed_sample(close2, report["market"]["bars"][-1]["close"])
             report.update(sources=dict(nova_sources, onchain=chain, trades=tape), source_coverage=dict(
                 close_ms=close2, collecting=False, cpi="READY", empsit="READY", fx="READY", ecb_policy="READY",
+                treasury="FAILED", treasury_error="HTTP_404", treasury_history=prior_curve,
                 onchain="READY", trades="READY", trades_origin="PRE_CLOSE"))
             page.reload()
             command(opener, "view")
@@ -1285,9 +1314,15 @@ def exercise(browser, mobile, folder):
             expect(chain_card).to_have_count(0)
             q("#team-agent").select_option("WHALE")
             expect(block_prompt).to_be_hidden()
+            expect(history_note).to_be_visible()
             meeting = command("#desk-research", "research")
             proof = evidence(meeting)
             row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
+            for key in ("treasury", "treasury_history"):
+                assert key not in proof and key not in row["input_ids"] and key not in row["metrics"]
+            expect(curve).to_have_count(0)
+            expect(nova).not_to_contain_text("4.85%")
+            print("Treasury prior-month 404 reference, tamper guards and new meeting exclusion OK", flush=True)
             for key, release in nova_sources.items():
                 assert proof[key]["id"] == row["input_ids"][key] and proof[key]["count"] == (3 if key == "cpi" else 2)
                 assert proof[key]["status"] == "READY" and row["metrics"][key] == release

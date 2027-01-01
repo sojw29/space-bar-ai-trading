@@ -1122,7 +1122,8 @@ const feedLabels={READY:'수신 완료',WAITING:'수신 대기',COLLECTING:'수�
 const revisions={EMPTY:'표시 없음',FLAGGED:'수정 표시',UNKNOWN:'확인 불가'}
 const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','target_low_pct','target_high_pct',
   'effr_revision','sofr_revision','spread_bps']
-const treasuryKeys=['source','date','updated_ms','received_ms','two_pct','ten_pct','slope_bps']
+const curveReceiptKeys=['source','date','updated_ms','received_ms','two_pct','ten_pct']
+const treasuryKeys=[...curveReceiptKeys,'slope_bps']
 const blsSeries={cpi:'CPI-U',empsit:'고용'}
 const blsTimes={embargo_ms:'공개 가능',received_ms:'서버 수신',scheduled_ms:'다음 발표 예정'}
 const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
@@ -1267,6 +1268,26 @@ function readyInput(doc,opinion,key,count) {
   return receipt?.status==='READY' && receipt.count===count && typeof receipt.id==='string' &&
     /^[a-f0-9]{64}$/.test(receipt.id) && receipt.id===opinion.input_ids?.[key]
 }
+const curveUnits=n=>Math.round(n*1e6)
+const validYields=d=>[d.two_pct,d.ten_pct].every(n=>Number.isFinite(n) && n>-100 && n<=100 && curveUnits(n)/1e6===n)
+
+// A separate, same-candle lookup can explain a missing month. Never attach
+// this quote to the NOVA opinion, its citations or a saved meeting.
+function previousCurve({close_ms:close,treasury_history:d},asof) {
+  if (!exact(d,curveReceiptKeys) || d.source!=='UST' || !validYields(d) ||
+      typeof asof!=='string' || !/(?:Z|[+-]\d\d:\d\d)$/.test(asof)) return null
+  const cutoff=Date.parse(asof), day=civilDay(d.date)
+  if (![close,d.updated_ms,d.received_ms,cutoff].every(flowTime) || close%300000 ||
+      d.updated_ms>d.received_ms || d.received_ms<close || d.received_ms>cutoff ||
+      cutoff>=close+300000 || !Number.isFinite(day)) return null
+  try {
+    const [updated,...dates]=civilDays('America/New_York',d.updated_ms,d.received_ms,cutoff)
+    // Within five days, a different month can only be the preceding one.
+    if (day<=updated && dates.every(t=>t>day && t-day<=5*86400000 &&
+        new Date(t).getUTCMonth()!==new Date(day).getUTCMonth())) return d
+  } catch {return null}
+  return null
+}
 function treasuryMetrics(team,opinion) {
   const d=opinion.metrics.treasury, {close_ms,asof_ms}=opinion
   if (opinion.agent!=='NOVA' || !exact(d,treasuryKeys) || d.source!=='UST' ||
@@ -1287,9 +1308,7 @@ function treasuryMetrics(team,opinion) {
   } catch {return {}}
   // The Treasury feed quotes at most six decimals in percent. Subtract
   // those integers first to avoid rounding a small inversion to zero.
-  const units=n=>Math.round(n*1e6)
-  if (![d.two_pct,d.ten_pct].every(n=>Number.isFinite(n) && n>-100 && n<=100 && units(n)/1e6===n) ||
-      d.slope_bps!==(units(d.ten_pct)-units(d.two_pct))/1e4) return {}
+  if (!validYields(d) || d.slope_bps!==(curveUnits(d.ten_pct)-curveUnits(d.two_pct))/1e4) return {}
   return {treasury:pick(d,treasuryKeys)}
 }
 // Both rates are per euro. Keep the unrounded fractions until the final
@@ -1905,6 +1924,7 @@ export function createDesk({time,decision,refresh}) {
     study().opinions[0].asof_ms<journal.risk.effective_ms)
   const oldReport=()=>journal?.risk.effective_ms!=null && !(Date.parse(data.asof)>=journal.risk.effective_ms)
   const active=()=>matches(journal?.active)
+  const missingJournal=()=>access==='offline' || access==='error'
   const newerHeads=new WeakMap()
   const pendingSeven=()=>tab!=='team' && newerHeads.has(journal)
   const recent=()=>journal?.events.slice().reverse()||[]
@@ -1913,11 +1933,15 @@ export function createDesk({time,decision,refresh}) {
     value.toLocaleString('ko-KR',{maximumSignificantDigits:9}):value
   function displayState(heading=false) {
     if (health.fault) return ['분석 오류',health.fault+' · 차트를 다시 확인하세요.']
-    if (health.lost || access==='offline') return ['서버 연결 실패','네트워크를 확인하고 다시 연결하세요. 기존 기록만 표시합니다.']
+    if (health.lost || access==='offline') return ['서버 연결 실패',journal?
+      '시세 연결을 복구한 뒤 다시 확인하세요. 저장된 기록만 표시합니다.':
+      '네트워크 연결을 복구한 뒤 다시 확인하세요.']
     if (health.checking || (data.status==='HISTORY' && data.pending.includes('market')))
       return ['데이터 수집 중','공개 시세를 확인하는 동안 이전 분석만 표시합니다.']
     if (data.status!=='HISTORY' && !health.current)
-      return ['데이터 만료','최근 확정봉을 기다립니다. 만료된 근거로 새 회의를 열 수 없습니다.']
+      return ['데이터 만료',tab!=='team' && active()?
+        '시세를 다시 확인하세요. 기준 봉이 바뀌면 새 회의를 소집하세요.':
+        '최근 확정봉을 기다립니다. 만료된 근거로 새 회의를 열 수 없습니다.']
     if (!data.desk) return ['분석 대기','분석가 정보가 없는 서버 응답입니다. 프리뷰를 다시 여세요.']
     if (data.desk.status!=='READY' || !row() || access==='error')
       return ['분석 오류','근거 대조 또는 기록 확인에 실패했습니다. 다시 확인하세요.']
@@ -1934,6 +1958,12 @@ export function createDesk({time,decision,refresh}) {
         oldPolicy()?'이전 정책':saved.review?'검토 완료':saved.round>1?'수정 의견 저장':'최초 의견 저장','']
     }
     return [labels[row().status],row().status==='INSUFFICIENT'?row().invalid_if:'']
+  }
+  function showState([label,reason]) {
+    const state=$('desk-state')
+    if (state.textContent!==label) state.textContent=label
+    state.dataset.tone=health.lost || health.fault || missingJournal() || label===labels.ERROR?'error':
+      reason || label===labels.ABSTAIN?'hold':'normal'
   }
   function canWrite(status) {
     return journal && !journal.audit_sealed && !op && !pendingSeven() && ['분석 완료','판단 유보'].includes(status)
@@ -3648,6 +3678,14 @@ export function createDesk({time,decision,refresh}) {
       const note=add(box,'small','미국 재무부의 이번 달 국채 자료를 찾지 못했습니다(HTTP 404). 새 회의에는 이전 달 금리를 대신 넣지 않습니다.')
       note.id='team-treasury-error'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
+      const prior=previousCurve(coverage,data.asof)
+      if (prior) {
+        const ref=add(box,'small')
+        ref.id='team-treasury-history'
+        add(ref,'b','미국 재무부 · 전월 참고용 · 회의 입력 제외')
+        add(ref,'span',prior.date+' 기준 · 2년물 '+prior.two_pct+'% · 10년물 '+prior.ten_pct+'%')
+        add(ref,'span','자료 수신 '+stamp(prior.received_ms))
+      }
     }
     if (gap) {
       const note=add(box,'small','뉴욕 기준 적용일 · EFFR '+gap.effr_date+' / SOFR '+gap.sofr_date+
@@ -4514,7 +4552,8 @@ export function createDesk({time,decision,refresh}) {
     if (tab==='history') {
       const events=recent().filter(e=>e.data.rows?.[select.value])
       add(content,'p',journal?'최근 '+journal.events.length+'건 중 '+select.value+' 참여 '+events.length+'건 · 계정 만료 시 삭제됩니다.':
-        '내 보관함에 로그인하면 분석·질문·회의 기록을 확인할 수 있습니다.')
+        missingJournal()?'저장 기록을 불러오지 못했습니다. 연결과 보관함을 다시 확인하세요.':
+          '내 보관함에 로그인하면 분석·질문·회의 기록을 확인할 수 있습니다.')
       for (const {kind,data:d,created_ms,seq} of events) {
         const item=add(content,'details')
         const row=d.rows[select.value]
@@ -4530,12 +4569,12 @@ export function createDesk({time,decision,refresh}) {
     }
     const latest=recent().find(e=>e.data.meeting_id)
     if (!latest) {
-      add(content,'p','회의를 소집하면 독립 분석 6건을 발표하고 서로의 근거를 검토합니다. COMMANDER가 위험 조건을 확인한 뒤 결론을 기록합니다.')
+      add(content,'p',missingJournal()?'참석 상태 확인 대기 · 보관함에서 회의록을 다시 확인하세요.':
+        '회의를 소집하면 독립 분석 6건을 발표하고 서로의 근거를 검토합니다. COMMANDER가 위험 조건을 확인한 뒤 결론을 기록합니다.')
       return
     }
     const finished=latest.kind==='SUBMIT'
-    add(content,'b',pendingSeven()?'새 기록 확인 중 · 이전 회의록':finished?'최종 의견 제출 완료':
-      active()?'7명 참석 중 · 추가 분석 가능':'기준 봉 변경 · 이전 회의')
+    add(content,'b').id='desk-meeting-status'
     add(content,'p',latest.data.source+' · '+stamp(latest.data.close_ms)+' 마감')
     if (finished) {
       add(content,'p',latest.data.rows.COMMANDER.result,'desk-verdict')
@@ -4596,7 +4635,7 @@ export function createDesk({time,decision,refresh}) {
   function draw() {
     if (!dialog.open || !data) return
     const [status,why]=displayState(), name=select.value
-    text('state',workHeading?displayState(true)[0]:status)
+    showState(workHeading?displayState(true):[status,why])
     const locked=!canWrite(status), team=tab==='team', saved=study()
     const latest=recent().find(e=>matches(e.data) && e.data.rows?.[name])
     select.hidden=team
@@ -4610,7 +4649,7 @@ export function createDesk({time,decision,refresh}) {
     const warning=!limited && data.failed.includes('market')?' · 공개 시세 수집 실패':''
     add(meta,'b',(history?'과거 CSV':'Bybit 무기한')+' · '+stamp(data.market.close_ms)+' 마감'+warning)
     if (limited) add(meta,'span','Bybit 요청 제한 · '+(wait.remaining_seconds===null?
-      '자동 요청 중지':'허용 시각 이후 접속 중 자동 재확인'),'desk-limit')
+      '자동 요청 중지':'연결되면 허용 시각 이후 자동 재확인'),'desk-limit')
     if (team) {
       const coverage=data.peer_coverage
       if (journal && paperCurrent() && coverage?.close_ms===data.market.close_ms &&
@@ -4652,9 +4691,14 @@ export function createDesk({time,decision,refresh}) {
       add(meta,'span','15명 연구팀에는 주문 권한이 없습니다. 개인 원장은 모의 전용입니다.')
     } else {
       add(meta,'span','마지막 분석 '+stamp(latest?.created_ms || data.desk?.checked))
-      add(meta,'span',data.source==='CSV'?'다음 분석 · 직접 실행':
-        '다음 분석 · '+(health.current?stamp(next)+' 마감 후':'다음 확정봉 수신 후')+' · 접속 중')
+      const nextRun=missingJournal()?'보관함 재확인 후':health.lost?'연결 복구 후':
+        health.checking?'시세 확인 후':health.fault || data.desk?.status!=='READY'?'자료 검증 후':
+        history?(data.pending.includes('market')?'시세 확인 후':'직접 실행'):
+        health.current?stamp(next)+' 마감 후 · 접속 중':'다음 확정봉 수신 후'
+      add(meta,'span','다음 분석 · '+nextRun)
       add(meta,'span',pendingSeven()?'저장 기록 변경 · 참석 상태 확인 대기':
+        missingJournal()?'참석 상태 확인 대기':
+        active() && locked?'7명 회의 기록 보존 · 추가 분석 보류':
         active()?'7명 회의 참석 중 · 추가 분석은 전체 근거를 다시 대조합니다.':
         latest?.kind==='SUBMIT'?'회의 종료 · 최종 의견 저장됨':'규칙 검토 참여 · 소집 대기')
     }
@@ -4671,7 +4715,7 @@ export function createDesk({time,decision,refresh}) {
     if (team && journal && !document.hidden) schedule.show(journal,!!op,paperCurrent())
     else schedule.clear()
     $('library-public').hidden=$('desk-login').hidden=access!=='login'
-    $('desk-retry').hidden=!why && !['offline','error'].includes(access) && !(team && oldReport())
+    $('desk-retry').hidden=!why && !missingJournal() && !(team && oldReport())
     $('desk-retry').disabled=!!op
     $('desk-controls').hidden=!data.sandbox && !why
     for (const k of ['run','all','submit','convene']) {
@@ -4714,10 +4758,21 @@ export function createDesk({time,decision,refresh}) {
     select.disabled=!!op
     for (const b of $('desk-tabs').children) b.ariaPressed=String(b.value===tab)
     const key=JSON.stringify([data.snapshot_id,data.desk?.checked,journal?.owner,journal?.version,
-      saved?.seq,!!saved?.review,tab,name,pendingSeven(),$('zone').textContent])
+      saved?.seq,!!saved?.review,tab,name,pendingSeven(),missingJournal(),$('zone').textContent])
     if (key!==rendered) {
       rendered=key
       drawContent()
+    }
+    // Availability can change without a new snapshot. Update only the label
+    // so the reader's expanded speeches survive expiry and reconnection.
+    if (tab==='meeting') {
+      const heading=$('desk-meeting-status')
+      if (heading) {
+        const finished=recent().find(e=>e.data.meeting_id)?.kind==='SUBMIT'
+        const label=pendingSeven()?'새 기록 확인 중 · 이전 회의록':finished?'최종 의견 제출 완료':
+          !active()?'기준 봉 변경 · 이전 회의':locked?'저장된 회의록 · 추가 분석 보류':'7명 참석 중 · 추가 분석 가능'
+        if (heading.textContent!==label) heading.textContent=label
+      }
     }
     const ask=$('memory-entry-ask')
     if (ask) ask.disabled=!!op || !!access || !saved || saved.paused || !briefData?.rounds[0]?.remaining
@@ -4915,7 +4970,7 @@ export function createDesk({time,decision,refresh}) {
   function setWorkHeading(value) {
     if (workHeading===value) return
     workHeading=value
-    if (dialog.open && data) text('state',displayState(true)[0])
+    if (dialog.open && data) showState(displayState(true))
   }
   function showWork(info) {
     if (!info) {
