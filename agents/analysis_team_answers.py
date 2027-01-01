@@ -638,12 +638,14 @@ def _opinions(data, review):
         if "paired" in rows["QUANT"]["input_ids"] or "paired" in data.get("frame", {}).get("inputs", {}):
             from agents.analysis_correlations import check
             check(data.get("frame"), rows)
-        if "frame" in data or "oi_change" in flow["input_ids"]:
+        if ("frame" in data or "oi_change" in flow["input_ids"]
+                or {"cpi", "empsit"}.intersection(rows["NOVA"]["input_ids"])):
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
-            if {"macro", "treasury"}.intersection(frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()):
+            nova_keys = frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()
+            if nova_keys & {"macro", "treasury", "cpi", "empsit"}:
                 from agents.analysis_rates import check_saved
                 check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
@@ -990,7 +992,7 @@ def _ask(data, agent, row, text, review, request):
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
         elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
-            if "treasury" in row["metrics"]:
+            if {"treasury", "cpi", "empsit"}.intersection(row["metrics"]):
                 yield "EFFR와 SOFR의 적용일이 달라 차이를 계산하지 않았습니다."
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
@@ -1171,7 +1173,8 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    agent = ResearchAgent(name) if row["input_ids"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury"} else Agent(name)
+    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit"}
+    agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
     if (task == "ASK" and name == "MEMORY" and request is None and periods.scoped(text)
@@ -1212,6 +1215,18 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             parts.extend(_question_scope(agent, text))
             if task == "VERIFY":
                 parts.append("검산 대상은 원래 후보 선정 의견입니다.")
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
+    # Older CPI/NFP questions keep their original missing-series replies.
+    # New BLS aliases must not fall back to the generic Fed summary either.
+    if (task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR"
+            and ({"cpi", "empsit"}.intersection(row["input_ids"])
+                 or not request and re.search(r"bls|노동통계국|인플레이션|미국물가", text))):
+        from agents.analysis_bls_questions import explain
+        message = explain(row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
             parts.append(message)
             return dict(agent=name, status=row["status"], reference=row["opinion_id"],
                         answer=_bounded(parts, row["opinion_id"]))
@@ -1290,8 +1305,8 @@ def _reply(data, row, task, text, review, parent, request, history, question):
         if not request or name != request[0]:
             if parent is not None:
                 parts.extend(_context(row, parent))
-            # A Treasury curve must never stand in for a missing NY Fed pair.
-            if not (name == "NOVA" and _fed_question(text) and "treasury" in row["metrics"]
+            # A curve or a labor report must never stand in for a missing NY Fed pair.
+            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit"}.intersection(row["metrics"])
                     and "spread_bps" not in row["metrics"]):
                 parts.append(explanation["summary"])
         before = len(parts)

@@ -104,6 +104,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],treasury:['NOVA'],
+  cpi:['NOVA'],empsit:['NOVA'],
   trades:['WHALE','FLOW'],trade_gap:['WHALE'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
@@ -1109,6 +1110,8 @@ const revisions={EMPTY:'표시 없음',FLAGGED:'수정 표시',UNKNOWN:'확인 �
 const rateKeys=['source','effective_date','received_ms','effr_pct','sofr_pct','target_low_pct','target_high_pct',
   'effr_revision','sofr_revision','spread_bps']
 const treasuryKeys=['source','date','updated_ms','received_ms','two_pct','ten_pct','slope_bps']
+const blsSeries={cpi:'CPI-U',empsit:'고용'}
+const blsTimes={embargo_ms:'공개 가능',received_ms:'서버 수신',scheduled_ms:'다음 발표 예정'}
 const printKeys=['source','symbol','received_ms','provider_ms','first_ms','last_ms','count','volume_btc']
 const confirmationKeys=['confirm_provider_ms','confirm_received_ms']
 const printRoles={WHALE:['median_btc','p99_btc','max_btc'],FLOW:['buy_count','buy_btc','sell_count','sell_btc']}
@@ -1232,6 +1235,61 @@ function treasuryMetrics(team,opinion) {
   if (![d.two_pct,d.ten_pct].every(n=>Number.isFinite(n) && n>-100 && n<=100 && units(n)/1e6===n) ||
       d.slope_bps!==(units(d.ten_pct)-units(d.two_pct))/1e4) return {}
   return {treasury:pick(d,treasuryKeys)}
+}
+// Match the frozen BLS release, not the calendar or availability at viewing
+// time. The two releases can refer to different months around publication.
+function blsCalendar(d) {
+  if (typeof d.period!=='string' || !/^20\d\d-(?:0[1-9]|1[0-2])$/.test(d.period) ||
+      typeof d.issue!=='string' || !/^USDL-\d\d-\d{4}$/.test(d.issue)) return false
+  try {
+    const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hourCycle:'h23',hour:'2-digit',minute:'2-digit'})
+    const [year,month]=d.period.split('-').map(Number)
+    // At 08:30 in New York the UTC date is the same in both EST and EDT.
+    return [d.embargo_ms,d.scheduled_ms].every((t,index)=>{
+      const date=new Date(t), expected=new Date(Date.UTC(year,month+index,1))
+      return t%60000===0 && ny.format(t)==='08:30' && ![0,6].includes(date.getUTCDay()) &&
+        date.getUTCFullYear()===expected.getUTCFullYear() && date.getUTCMonth()===expected.getUTCMonth() &&
+        (index===1 || d.issue.slice(5,7)===String(date.getUTCFullYear()).slice(-2))
+    })
+  } catch {return false}
+}
+function blsMetrics(team,opinion) {
+  const {close_ms,asof_ms,metrics}=opinion
+  if (opinion.agent!=='NOVA' || opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' ||
+      opinion.market_status!=='CURRENT' || opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' ||
+      opinion.family!=='MACRO' || !flowTime(close_ms) || close_ms%300000 || !flowTime(asof_ms) ||
+      asof_ms<close_ms || asof_ms>=close_ms+300000 || !Object.keys(blsSeries).some(k=>Object.hasOwn(metrics,k))) return {}
+  const doc=evidenceFor(team), result={}
+  for (const [key,label] of Object.entries(blsSeries)) {
+    const d=metrics[key], cpi=key==='cpi'
+    const fields=cpi?['monthly_sa_pct','yearly_nsa_pct']:['nonfarm_change','unemployment_pct']
+    const keys=['provider','release','issue','period',...Object.keys(blsTimes),...fields]
+    if (!exact(d,keys) || d.provider!=='BLS' || d.release!==key ||
+        !Object.keys(blsTimes).every(k=>flowTime(d[k])) || d.embargo_ms>d.received_ms ||
+        d.received_ms>asof_ms || asof_ms-d.received_ms>7200000 || asof_ms>=d.scheduled_ms ||
+        !blsCalendar(d) || !readyInput(doc,opinion,key,2) ||
+        doc.inputs[key].label!=='미국 노동통계국 · '+label+' · 기준월 '+d.period) continue
+    const pct=n=>Number.isFinite(n) && n>=-99.9 && n<100 && Math.round(n*10)/10===n
+    if (cpi ? !pct(d.monthly_sa_pct) || !pct(d.yearly_nsa_pct) :
+        !pct(d.unemployment_pct) || d.unemployment_pct<0 || !Number.isSafeInteger(d.nonfarm_change) ||
+        Math.abs(d.nonfarm_change)<1000 || Math.abs(d.nonfarm_change)>999999999) continue
+    const fact='미국 노동통계국 · '+d.period+' '+label+' · '+blsRows(d)
+      .map(([,name,value,adjustment])=>name+' '+value+(adjustment?' ('+adjustment+')':'')).join(' · ')
+    const timing=[d.issue,...Object.entries(blsTimes).map(([k,name])=>name+' '+reportClock(d[k]+kstOffset)+' KST')].join(' · ')
+    if (opinion.evidence.includes(fact) && opinion.evidence.includes(timing)) result[key]=pick(d,keys)
+  }
+  return result
+}
+function blsRows(d) {
+  const signed=n=>(n<0 || Object.is(n,-0)?'-':'+')+Math.abs(n).toFixed(1)+'%'
+  if (d.release==='cpi') return [
+    ['monthly_sa_pct','전월 대비',signed(d.monthly_sa_pct),'계절조정'],
+    ['yearly_nsa_pct','전년 대비',signed(d.yearly_nsa_pct),'계절조정 전']
+  ]
+  return [
+    ['nonfarm_change','비농업 고용 증감',(d.nonfarm_change>0?'+':'')+d.nonfarm_change.toLocaleString('en-US')+'명'],
+    ['unemployment_pct','실업률',d.unemployment_pct.toFixed(1)+'%']
+  ]
 }
 function flowSnapshot(team,opinion,key,keys,count) {
   const d=opinion.metrics[key]
@@ -1385,7 +1443,7 @@ function minutes(team) {
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
-        ...sourceMetrics(team,o),...treasuryMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
+        ...sourceMetrics(team,o),...treasuryMetrics(team,o),...blsMetrics(team,o),...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
     revisions:team.revisions.map(r=>pick(r,['agent','previous','current','old','new','reasons'])),
@@ -3373,7 +3431,7 @@ export function createDesk({time,decision,refresh}) {
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
-    const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',trades:'Bybit 체결',
+    const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',trades:'Bybit 체결',
       depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
@@ -3405,6 +3463,12 @@ export function createDesk({time,decision,refresh}) {
         '. 두 적용일이 달라 EFFR와 SOFR 비교를 보류합니다.')
       note.id='team-rate-gap'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
+    }
+    const withheld=Object.keys(blsSeries).filter(k=>['INVALID','EXPIRED','FAILED','EMPTY'].includes(coverage[k]))
+    if (withheld.length) {
+      const note=add(box,'small',withheld.map(k=>names[k]).join('·')+
+        ' 발표를 확인하지 못해 해당 수치를 보류합니다. 다음 5분봉 마감 15초 뒤 ‘데이터 새로고침’으로 다시 확인하세요.')
+      note.id='team-bls-gap'
     }
     if (coverage.trades==='READY' && coverage.trades_origin==='PRE_CLOSE')
       add(box,'small','마감 후 조회에 해당 봉의 일반 체결 없음 · 마감 전 수신한 일부 표본을 이번 봉에서만 사용합니다.')
@@ -3518,6 +3582,28 @@ export function createDesk({time,decision,refresh}) {
     sourceTime(panel,'재무부 자료 갱신',d.updated_ms)
     sourceTime(panel,'서버 수신',d.received_ms)
     add(panel,'small','장중 실시간 금리와 실제 발표 시각은 확인할 수 없습니다.')
+  }
+  function teamBls(parent,team,opinion) {
+    if (opinion.agent!=='NOVA' || opinion.status==='ERROR') return
+    const verified=blsMetrics(team,opinion)
+    for (const [key,label] of Object.entries(blsSeries)) {
+      if (!Object.hasOwn(opinion.metrics,key) && !Object.hasOwn(opinion.input_ids||{},key)) continue
+      const d=verified[key]
+      if (!d) {
+        add(parent,'p','미국 '+label+' 발표와 회의에 저장된 근거를 대조할 수 없습니다.','desk-limit')
+        continue
+      }
+      const panel=add(parent,'div',null,'source-report source-bls source-'+key)
+      add(panel,'b',d.period+' 미국 '+(key==='cpi'?'소비자물가 (CPI-U)':'고용'))
+      add(panel,'small','미국 노동통계국 · '+d.issue)
+      const stats=add(panel,'dl')
+      for (const [field,name,value,adjustment] of blsRows(d)) {
+        const cell=add(stats,'div')
+        add(cell,'dt',name+(adjustment?' · '+adjustment:''))
+        add(cell,'dd',value).dataset.bls=field
+      }
+      for (const [field,name] of Object.entries(blsTimes)) sourceTime(panel,name,d[field])
+    }
   }
   function teamSources(parent,team,opinion) {
     const {metrics,agent}=opinion
@@ -4097,6 +4183,7 @@ export function createDesk({time,decision,refresh}) {
       teamPerp(item,saved,r)
       teamSources(item,saved,r)
       teamTreasury(item,saved,r)
+      teamBls(item,saved,r)
       teamPeers(item,r)
       teamCorrelations(item,saved,r)
       for (const [label,lines] of [['판단 근거',r.evidence],['반대 근거',r.counter],['시나리오',r.scenarios],

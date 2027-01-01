@@ -126,7 +126,7 @@ def summary(events):
     if state is None:
         return None
     data = state.data
-    roles = EXTENDED if data["frame"]["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "treasury"} else ROLES
+    roles = EXTENDED if data["frame"]["inputs"].keys() & {"trades", "trade_gap", "depth", "perp", "rss", "treasury", "cpi", "empsit"} else ROLES
     opinions = [dict(o, title=roles[o["agent"]].title, task=roles[o["agent"]].assignment)
                 for o in data["opinions"]]
     revisions = [{key: change[key] for key in _REVISION_FIELDS} for change in data.get("revisions", [])]
@@ -145,8 +145,10 @@ def _stored_frame(data):
             or any(o["frame_id"] != frozen["id"] for o in data["opinions"])):
         raise ValueError("RESEARCH_REPLAY_MISMATCH")
     confirmed_receipt(frozen, next((o for o in data["opinions"] if o["agent"] == "WHALE"), None))
-    rates = {"macro", "treasury"}
-    if rates.intersection(frozen["inputs"]) or any(rates.intersection(o["input_ids"]) for o in data["opinions"]):
+    rates = {"macro", "treasury", "cpi", "empsit"}
+    if rates.intersection(frozen["inputs"]) or any(
+            rates.intersection(o["input_ids"]) or {"cpi", "empsit"}.intersection(o["metrics"])
+            for o in data["opinions"]):
         from agents.analysis_rates import check_saved
         check_saved(frozen, {o["agent"]: o for o in data["opinions"]}["NOVA"])
     if "paired" in frozen["inputs"] or any("paired" in o["input_ids"] for o in data["opinions"]):

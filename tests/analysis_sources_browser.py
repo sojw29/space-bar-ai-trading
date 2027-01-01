@@ -18,6 +18,7 @@ from agents.paper_room_advisors import TRAIN_BARS
 from agents.paper_room_news import PRIMARY
 from analysis_peers_browser import supplements
 from test_paper_room_advisors import history
+from test_paper_room_bls import CPI, JOBS, read as read_bls
 from test_paper_room_observation_log import observation
 from test_paper_room_observer import NOW, market
 from test_paper_room_treasury import sample as treasury_feed
@@ -107,6 +108,17 @@ def rates_at(close, effr="2024-12-30", sofr="2024-12-30"):
 def sources(close, price, count=100):
     raw = trade_page(close, price, count)
     return dict(macro=rates_at(close), trades=analysis_prints.parse(raw, close+2000))
+
+
+def bls_sources(close):
+    # Synthetic release calendar to match this browser fixture's 2025-01-01 clock.
+    def parse(body, key):
+        body = (body.replace(b"2026", b"2024").replace(b"2027", b"2025")
+                .replace(b"USDL-26-", b"USDL-24-").replace(b"Thursday, December", b"Tuesday, December")
+                .replace(b"Friday, December", b"Wednesday, December")
+                .replace(b"Wednesday, January", b"Monday, January").replace(b"Friday, January", b"Wednesday, January"))
+        return read_bls(body, key, at=close+9000)
+    return {"cpi": parse(CPI, "cpi"), "empsit": parse(JOBS, "empsit")}
 
 
 def exercise(browser, mobile, folder):
@@ -1230,6 +1242,87 @@ def exercise(browser, mobile, folder):
             assert answered["paper"] == previous["paper"] and not errors, errors
             print("NOVA Treasury curve during NY Fed date mismatch, saved question, export and tamper guards OK")
             print("NOVA separate NY Fed dates, malformed receipt, frozen direct and older questions OK")
+
+            # Only a new meeting may use the two verified BLS releases.
+            releases = bls_sources(close2)
+            report.update(sources=releases, source_coverage=dict(close_ms=close2, collecting=False,
+                                                                 cpi="READY", empsit="READY"))
+            page.reload()
+            command(opener, "view")
+            team.tap()
+            expect(q("#team-sources [data-feed=cpi]")).to_have_text("미국 CPI-U · 수신 완료")
+            expect(q("#team-sources [data-feed=empsit]")).to_have_text("미국 고용 · 수신 완료")
+            expect(nova.locator(".source-bls")).to_have_count(0)
+            meeting = command("#desk-research", "research")
+            proof = evidence(meeting)
+            row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
+            for key, release in releases.items():
+                assert proof[key]["id"] == row["input_ids"][key] and proof[key]["count"] == 2
+                assert proof[key]["status"] == "READY" and row["metrics"][key] == release
+                expect(q(f"#evidence-rows [data-input={key}]")).to_have_count(1)
+            panel.locator("summary").tap()
+            nova.locator("summary").tap()
+            cpi, jobs = nova.locator(".source-cpi"), nova.locator(".source-empsit")
+            for card in (cpi, jobs):
+                expect(card).to_be_visible()
+                expect(card).to_contain_text("2024-11")
+                expect(card).to_contain_text("2025-01-01 21:10:09.000 KST")
+            measured(cpi, "bls", dict(monthly_sa_pct=-0.1, yearly_nsa_pct=3.7), monthly_sa_pct="%", yearly_nsa_pct="%")
+            measured(jobs, "bls", dict(nonfarm_change=-6000, unemployment_pct=4), nonfarm_change="명", unemployment_pct="%")
+            expect(cpi).to_contain_text("2025-01-13 22:30:00.000 KST")
+            expect(jobs).to_contain_text("2025-01-08 22:30:00.000 KST")
+            reviewed = command("#desk-review", "review")
+            assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and t["reference"] == row["opinion_id"]
+                       and "CPI-U" in t["text"] and "-6,000명" in t["text"]
+                       for t in reviewed["team"]["review"]["exchanges"])
+            report.update(sources={}, source_coverage=dict(close_ms=close2, collecting=False,
+                                                          cpi="EXPIRED", empsit="INVALID"))
+            page.reload()
+            assert command(opener, "view")["team"] == reviewed["team"]
+            team.tap()
+            expect(q("#team-sources [data-feed=cpi]")).to_contain_text("자료 만료")
+            expect(q("#team-sources [data-feed=empsit]")).to_contain_text("검증 실패")
+            expect(q("#team-bls-gap")).to_contain_text("데이터 새로고침")
+            q("#team-agent").select_option("NOVA")
+            prompts = q("#nova-prompts")
+            for label, snippet in (("미국 CPI", "전월 대비 -0.1%"), ("비농업 고용·실업률", "실업률 4.0%"),
+                                   ("다음 BLS 발표 일정", "다음 발표 예정 2025-01-08")):
+                expect(prompts).to_be_visible()
+                assert prompts.locator("input").evaluate_all(
+                    "xs=>xs.length===3 && xs.every(n=>n.offsetHeight>=44 && n.scrollWidth<=n.clientWidth+1)")
+                prompts.locator(f'input[value="{label}"]').tap()
+                expect(q("#team-question")).to_have_value(label)
+                expect(prompts).to_be_hidden()
+                reply = command("#team-ask button", "consult")
+                message = reply["team"]["questions"][-1]
+                assert message["reference"] == row["opinion_id"] and snippet in message["answer"]
+                assert reply["team"]["opinions"] == meeting["team"]["opinions"]
+                assert reply["team"]["review"] == reviewed["team"]["review"] and reply["paper"] == previous["paper"]
+                expect(q("#team-questions")).to_contain_text(snippet)
+            page.reload()
+            assert command(opener, "view")["team"] == reply["team"]
+            team.tap()
+            assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            exported = export_nova()
+            assert all(exported[k] == r for k, r in releases.items())
+
+            def damaged_bls(self, cookie, body):
+                data = original(self, cookie, body)
+                if body["action"] == "view":
+                    metrics = next(o["metrics"] for o in data["team"]["opinions"] if o["agent"] == "NOVA")
+                    metrics["cpi"]["monthly_sa_pct"] = 0.1
+                    metrics["empsit"]["received_ms"] = close2+11000
+                return data
+
+            q("#desk-close").tap()
+            with patch.object(Scheduler, "handle", new=damaged_bls):
+                command(opener, "view")
+                team.tap()
+                expect(nova.locator(".source-bls")).to_have_count(0)
+                expect(q("#risk-stop")).to_be_visible()
+                assert not releases.keys() & export_nova().keys()
+            assert not errors, errors
+            print("NOVA BLS CPI and jobs, schedule, saved answers, DEVIL, reload, export and tamper guards OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")
             print("FLOW adjacent OI, actual elapsed time, replay, read-only export and isolated damage OK")
             print("WebKit 320 text only" if mobile else "Chromium desktop WebGL",

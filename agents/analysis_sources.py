@@ -12,7 +12,7 @@ from time import monotonic
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agents import analysis_depth, analysis_perp, analysis_prints, analysis_rates, analysis_treasury
+from agents import analysis_bls, analysis_depth, analysis_perp, analysis_prints, analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -23,6 +23,7 @@ from agents.paper_room_timing import slot_ms
 _FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
           "trades": (analysis_prints, 1048576),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
+_BLS = frozenset(analysis_bls.URLS)
 _BYBIT = frozenset(("trades", "depth", "perp"))
 _TIMEOUT = 6
 EARLY_START_MS = 2_000
@@ -49,23 +50,33 @@ def _number(s):
 
 
 def _fetch(key, *, at_ms=None):
-    module, limit = _FEEDS[key]
     xml = key == "treasury"
-    url = module.url(at_ms) if xml else module.URL
-    request = Request(url, headers={"Accept": "application/atom+xml,application/xml" if xml else "application/json"})
+    if key in _BLS:
+        url, limit, mime = analysis_bls.URLS[key], analysis_bls.SIZE_LIMIT, "text/html"
+    else:
+        module, limit = _FEEDS[key]
+        url = module.url(at_ms) if xml else module.URL
+        mime = "application/atom+xml,application/xml" if xml else "application/json"
+    request = Request(url, headers={"Accept": mime})
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
         if response.status != 200 or response.url != url:
+            raise ValueError("SOURCE_RESPONSE_INVALID")
+        if key in _BLS and (len(response.headers.get_all("Content-Type", [])) != 1
+                            or response.headers.get_content_type() != "text/html"
+                            or response.headers.get_content_charset("utf-8") != "utf-8"):
             raise ValueError("SOURCE_RESPONSE_INVALID")
         body = response.read(limit+1)
     if len(body) > limit:
         raise ValueError("SOURCE_TOO_LARGE")
-    if xml:
+    if xml or key in _BLS:
         return body
     return json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_number, parse_float=_number)
 
 
 def accepted(key, receipt, close, cutoff, bar):
     """Reconcile the optional execution sample with the matching closed chart."""
+    if key in _BLS:
+        return analysis_bls.valid(key, receipt, close, cutoff)
     if not _FEEDS[key][0].valid(receipt, close, cutoff):
         return False
     return key != "trades" or analysis_prints.matches_bar(receipt, close, bar)
@@ -95,7 +106,7 @@ def checked_peers(peers, observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False, perp=False, treasury=False):
+    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False):
         self._keys = ("macro", "trades")
         if treasury:
             self._keys += ("treasury",)
@@ -103,6 +114,8 @@ class Sources:
             self._keys += ("depth",)
         if perp:
             self._keys += ("perp",)
+        if bls:
+            self._keys += ("cpi", "empsit")
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -130,7 +143,7 @@ class Sources:
             # the prior pair. A failed refresh must not resurrect old rates.
             self._latest.pop(key, None)
             self._rate_gap = None
-        elif key == "treasury":
+        elif key == "treasury" or key in _BLS:
             self._latest.pop(key, None)
         self._attempted[key] = close
         self._busy.add(key)
@@ -193,6 +206,8 @@ class Sources:
                                              provider_ms=raw["time"], received_ms=received, page_count=len(page),
                                              first_ms=int(page[-1]["time"]) if page else None,
                                              last_ms=int(page[0]["time"]) if page else None)
+                elif key in _BLS:
+                    receipt = analysis_bls.parse(key, raw, received_ms=received, close_ms=close, asof_ms=received)
                 else:
                     receipt = _FEEDS[key][0].parse(raw, received)
                 status = "READY" if receipt is not None else "EMPTY"
@@ -220,7 +235,7 @@ class Sources:
         finally:
             with self._lock:
                 if delay:
-                    self._wait[key] = monotonic() + delay, reason
+                    self._wait["bls" if key in _BLS else key] = monotonic() + delay, reason
                 if missed_prime:
                     # The early worker missed its window before any network
                     # request. Permit the ordinary first read at POLL_OFFSET.
@@ -256,18 +271,26 @@ class Sources:
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
-                deadline, reason = self._bybit_wait() if key in _BYBIT else self._wait.get(key, (0, None))
+                # Each monthly release keeps its own timestamp. Reuse a
+                # verified receipt for at most two hours, never past the
+                # announced replacement, even while the other feed retries.
+                if key in _BLS and old and analysis_bls.valid(key, old, close, cutoff):
+                    rows[key], states[key] = deepcopy(old), "READY"
+                    continue
+                venue = "bls" if key in _BLS else key
+                deadline, reason = self._bybit_wait() if key in _BYBIT else self._wait.get(venue, (0, None))
                 if (not old or available < close) and (
                         (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
-                due = key in _BYBIT or not old or cutoff-old["received_ms"] >= 3600000
+                due = key in _BYBIT or key in _BLS or not old or cutoff-old["received_ms"] >= 3600000
                 if key == "treasury" and old and not analysis_treasury.valid(old, close, cutoff):
                     due = True  # Refetch the new month's file after New York midnight.
                 if (attempt < close and due and close + POLL_OFFSET*1000 <= cutoff < close + I - _TIMEOUT*1000):
                     # Preserve the short-lived trade sample first. A later
                     # poll can read the next feed once the venue is free.
-                    if key in _BYBIT and not self._busy.isdisjoint(_BYBIT):
+                    if ((key in _BYBIT and not self._busy.isdisjoint(_BYBIT))
+                            or (key in _BLS and not self._busy.isdisjoint(_BLS))):
                         states[key] = "WAITING"
                         continue
                     states[key] = self._start(key, close, cutoff)

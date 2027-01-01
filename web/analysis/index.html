@@ -692,6 +692,11 @@
           <select id="team-agent" aria-label="연구팀 질문 대상"></select>
           <label for="team-question">규칙 기반 질문 <span id="team-count"></span></label>
         </div>
+        <span id="nova-prompts" data-prompt-for="NOVA" role="group" aria-label="회의 당시 미국 노동통계국 자료 질문 작성" hidden>
+          <input type="button" data-question="미국 CPI" value="미국 CPI" aria-label="미국 소비자물가 전월·전년 대비 변화 질문 작성">
+          <input type="button" data-question="비농업 고용·실업률" value="비농업 고용·실업률" aria-label="미국 비농업 고용 증감과 실업률 질문 작성">
+          <input type="button" data-question="다음 BLS 발표 일정" value="다음 BLS 발표 일정" aria-label="미국 노동통계국 다음 발표 일정 질문 작성">
+        </span>
         <span id="chart-prompts" data-prompt-for="CHART" role="group" aria-label="확정봉 지표 질문 작성" hidden>
           <input type="button" data-question="15분봉 RSI와 ATR 알려줘" value="15분봉 RSI·ATR" aria-label="15분봉 RSI와 ATR 질문 작성">
           <input type="button" data-question="1시간봉 RSI와 ATR 알려줘" value="1시간봉 RSI·ATR" aria-label="1시간봉 RSI와 ATR 질문 작성">

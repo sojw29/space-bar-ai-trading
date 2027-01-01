@@ -96,6 +96,9 @@ def _validated_round(opinions):
         metrics = row["metrics"]
         if "trade_gap" in ids and ("trades" in ids or metrics or row["status"] not in ("INSUFFICIENT", "ERROR")):
             raise ValueError("INCONSISTENT_EVIDENCE")
+        if {"cpi", "empsit"}.intersection(ids) or {"cpi", "empsit"}.intersection(metrics):
+            from agents.analysis_bls_evidence import check as check_bls
+            check_bls(row)
         if "treasury" in ids or "treasury" in metrics:
             from agents.analysis_yield_curve import check
             check(row)
@@ -316,6 +319,9 @@ def review(opinions):
     if "spread_bps" in rows["NOVA"]["metrics"]:
         exchanges.extend(_exchange(rows, "ATLAS", "NOVA",
                                    "두 금리의 적용일과 수신 시각, 차이를 해석할 때의 한계는 무엇입니까?"))
+    if {"cpi", "empsit"}.intersection(rows["NOVA"]["metrics"]):
+        from agents.analysis_bls_evidence import exchange as release_exchange
+        exchanges.extend(release_exchange(rows))
     if "treasury" in rows["NOVA"]["metrics"]:
         from agents.analysis_yield_curve import exchange
         exchanges.extend(exchange(rows))

@@ -192,10 +192,17 @@ def check_saved(frame, nova):
     from agents.analysis_team import canonical, identity
     try:
         inputs = frame["inputs"]
-        for key in ("macro", "treasury"):
+        for key in ("macro", "treasury", "cpi", "empsit"):
             if key in inputs or key in nova["input_ids"]:
                 if identity(inputs[key]) != nova["input_ids"][key]:
                     raise ValueError()
+        releases = {"cpi", "empsit"}.intersection(inputs)
+        if releases or {"cpi", "empsit"}.intersection(nova["metrics"]):
+            from agents import analysis_bls, analysis_bls_evidence
+            for key in releases:
+                if not analysis_bls.valid(key, inputs[key], frame["close_ms"], frame["asof_ms"]):
+                    raise ValueError()
+            analysis_bls_evidence.check(nova)
         if "treasury" in inputs:
             from agents import analysis_treasury
             if not analysis_treasury.valid(inputs["treasury"], frame["close_ms"], frame["asof_ms"]):
@@ -205,7 +212,7 @@ def check_saved(frame, nova):
         if "macro" in inputs:
             item = inputs["macro"]
             if type(item) is dict and item.keys() == _FIELDS:
-                if "treasury" not in inputs:
+                if "treasury" not in inputs and not releases:
                     return  # Preserve the original numeric receipt's replay path.
                 if not valid(item, frame["close_ms"], frame["asof_ms"]):
                     raise ValueError()
