@@ -248,6 +248,44 @@ def check_modal_rotation(page, dialog):
     resize(page,original)
 
 
+def check_preview_startup(browser, app, mobile):
+    """A launcher can connect before the account and research engines are ready."""
+    with WorkspaceServer(("127.0.0.1", 0), handler(None)) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        page = browser.new_page(has_touch=True, is_mobile=mobile, viewport={"width":320,"height":688})
+        errors, writes = [], []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda req: writes.append(req.method) if req.method == "POST" else None)
+        try:
+            response = page.goto(url + "/#office")
+            assert response.status == 503 and response.headers.get("retry-after") == "3"
+            expect(page.locator("h1")).to_contain_text("트레이딩룸을 준비")
+            assert page.evaluate("document.body.scrollWidth<=innerWidth")
+            assert not writes and not errors
+            # An unrelated gateway's 200 is insufficient to reload.
+            class Gateway(handler(None)):
+                def do_HEAD(self):
+                    self.send_response(200)
+                    self.end_headers()
+
+            server.RequestHandlerClass = Gateway
+            with page.expect_response(lambda r: r.request.method == "HEAD" and r.status == 200):
+                page.get_by_role("button", name="지금 다시 확인").tap()
+            expect(page.locator("[role=status]")).to_contain_text("/ 12")
+            expect(page.locator("h1")).to_contain_text("트레이딩룸을 준비")
+            assert not writes and not errors
+            server.RequestHandlerClass = handler(app)
+            expect(page.locator("#ballots [data-inspect=COMMANDER]")).to_have_count(1, timeout=18000)
+            assert page.url == url + "/#office" and not errors, errors
+            print("WebKit" if mobile else "Chromium", "startup 503, gateway held, workspace marker and office route restored OK")
+        finally:
+            page.close()
+            server.shutdown()
+            thread.join(3)
+
+
 def check_installation(browser, app, mobile):
     """A fresh origin enforces a synthetic owner cookie on the manifest."""
     requests = []
@@ -2917,6 +2955,7 @@ def run_workspace(observers,mobile_webkit):
             assert b"private-message" not in raw and b"private-url" not in raw
             assert not errors, errors
             check_archive_lock(browser,app,mobile_webkit)
+            check_preview_startup(browser,app,mobile_webkit)
             check_installation(browser,app,mobile_webkit)
             check_cost_impact(browser,mobile_webkit)
             check_desktop_history(browser,mobile_webkit)

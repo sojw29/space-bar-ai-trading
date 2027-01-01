@@ -2,7 +2,7 @@
 import argparse
 from base64 import b64encode
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from gzip import compress
 from hashlib import sha256
@@ -17,6 +17,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
+from secrets import token_urlsafe
 from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
 
@@ -1190,6 +1191,11 @@ def _reader():
 
 
 def handler(research, accounts=None, *, three_dir=None, classifier=None):
+    # An empty handler is only for the Cloud listener during startup. It
+    # shares the request limits, privacy headers and redacted access logs.
+    starting = research is None
+    if starting and (accounts is not None or three_dir is not None):
+        raise ValueError("INVALID_STARTUP_HANDLER")
     three = three_assets(three_dir) if three_dir else {}
     private = DeskStore(accounts, history=getattr(research, "paper_history", None),
                         audit_bridge=getattr(research, "audit_bridge", None),
@@ -1197,10 +1203,13 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
                         classifier=classifier) if accounts else None
     # Freeze both representations together. Only immutable, allowlisted
     # resources belong here. Every analysis poll still builds a fresh report.
-    files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
-    reader, reader_policy = _reader()
-    files["/reader"] = reader, "text/html"
-    files.update(three)
+    startup_page = (ROOT / 'starting.html').read_bytes() if starting else None
+    files = {}
+    if not starting:
+        files = {path: ((ROOT / name).read_bytes(), mime) for path,(name,mime) in ASSETS.items()}
+        reader, reader_policy = _reader()
+        files["/reader"] = reader, "text/html"
+        files.update(three)
     study_path = None
     if getattr(research, "trial_path", None):
         files[research.trial_path] = research.trial_bytes, "application/json"
@@ -1261,7 +1270,17 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
 
         def reply(self, code, content=b"", mime="text/plain", cookie=None, *, encoding=None, ballots=None,
                   location=None):
+            policy = ("default-src 'self'; object-src 'none'; base-uri 'none'; "
+                      "frame-ancestors 'none'; form-action 'none'")
             self.send_response(code)
+            if starting and code == 503:
+                if mime == "text/html":
+                    nonce = token_urlsafe(18)
+                    policy = ("default-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+                              "form-action 'none'; connect-src 'self'; "
+                              f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'")
+                    content = content.replace(b"__NONCE__", nonce.encode())
+                self.send_header("Retry-After", "3")
             if location:
                 self.send_header("Location", location)
             if code == 200 and self.command == "HEAD" and self.path == "/":
@@ -1280,14 +1299,22 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", reader_policy if code == 200 and self.path == "/reader" else
-                             "default-src 'self'; object-src 'none'; base-uri 'none'; "
-                             "frame-ancestors 'none'; form-action 'none'")
+            if not starting and code == 200 and self.path == "/reader":
+                policy = reader_policy
+            self.send_header("Content-Security-Policy", policy)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(content)
 
+        def not_ready(self):
+            self.close_connection = True
+            if self.command in ("GET", "HEAD") and self.path in ("/", "/dashboard", "/office3d"):
+                return self.reply(503, startup_page, "text/html")
+            self.reply(503, "트레이딩룸을 준비하고 있습니다. 잠시 후 다시 연결하세요.".encode())
+
         def do_GET(self):
+            if starting:
+                return self.not_ready()
             if self.path in ("/dashboard", "/office3d"):
                 return self.reply(302, location="/#office" if self.path == "/office3d" and three else "/#home")
             if self.path not in files and self.path != "/api/analysis":
@@ -1325,6 +1352,8 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
         do_HEAD = do_GET
 
         def do_POST(self):
+            if starting:
+                return self.not_ready()
             if not accounts or self.path not in ("/api/sandbox", "/api/desk"):
                 return self.reply(405)
             if (self.headers.get_all("Origin") != [accounts.origin]
@@ -1399,6 +1428,34 @@ def handler(research, accounts=None, *, three_dir=None, classifier=None):
     return Workspace
 
 
+def _start_jobs(stack, workspace, accounts):
+    if accounts:
+        stack.enter_context(accounts.maintenance())
+        stack.enter_context(workspace.scheduler.running())
+
+
+def _serve_preview(address, initialize):
+    """Bind before replaying history. Publish the complete handler in one step."""
+    with WorkspaceServer(address, handler(None)) as httpd, ExitStack() as jobs:
+        listener = Thread(target=httpd.serve_forever, name="preview-http", daemon=True)
+        listener.start()
+        try:
+            try:
+                workspace, accounts = initialize()
+                if not listener.is_alive():
+                    return
+                _start_jobs(jobs, workspace, accounts)
+            except Exception:
+                # Input errors can contain private filenames or account details.
+                raise SystemExit("Workspace initialization failed") from None
+            httpd.RequestHandlerClass = workspace
+            listener.join()
+        finally:
+            # BaseServer.shutdown must run outside its serving thread.
+            httpd.shutdown()
+            listener.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
@@ -1456,6 +1513,16 @@ def main():
             parser.error(f"--{venue}-journal requires --{venue}-observer")
         if observer:
             observers[venue] = observer + (journal or [])
+    address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
+    if args.cloud_preview:
+        return _serve_preview(address, lambda: _load_workspace(args, observers))
+    workspace, accounts = _load_workspace(args, observers)
+    with WorkspaceServer(address, workspace) as httpd, ExitStack() as jobs:
+        _start_jobs(jobs, workspace, accounts)
+        httpd.serve_forever()
+
+
+def _load_workspace(args, observers):
     training = read_history(args.training_btc) if args.training_btc else None
     if args.desktop_history:
         history, total = read_desktop_history(args.desktop_history, now=utc_now())
@@ -1468,15 +1535,11 @@ def main():
                    evaluation=read_history(args.evaluation_btc) if args.evaluation_btc else None)
     if args.desktop_history:
         app.quality["desktop"] = dict(input_bars=total, excluded_bars=total-len(history), timestamp_unit="seconds")
-    address = ("0.0.0.0" if args.cloud_preview else "127.0.0.1", args.port)
     origin = ("https://"+os.environ["CODEX_PREVIEW_HOST"] if args.cloud_preview
               else f"http://127.0.0.1:{args.port}")
     accounts = Accounts(args.sandbox_dir,origin,offer_research=args.offer_research_profiles) if args.sandbox_dir else None
     workspace = handler(app, accounts, three_dir=args.three_dir)
-    with WorkspaceServer(address, workspace) as httpd, \
-            (accounts.maintenance() if accounts else nullcontext()), \
-            (workspace.scheduler.running() if accounts else nullcontext()):
-        httpd.serve_forever()
+    return workspace, accounts
 
 
 if __name__ == "__main__":

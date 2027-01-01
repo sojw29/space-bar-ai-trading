@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SPACE BAR · 서버 준비 중</title>
+<style nonce="__NONCE__">
+*{box-sizing:border-box}
+body{margin:0;background:#09111f;color:#edf4ff;font:16px/1.65 system-ui,sans-serif;word-break:keep-all}
+main{max-width:440px;margin:auto;padding:calc(env(safe-area-inset-top) + 12vh) 24px calc(24px + env(safe-area-inset-bottom))}
+strong{display:block;color:#75e2cf;letter-spacing:.12em;font-size:14px;padding-bottom:18px;border-bottom:1px solid #2e465e}
+h1{font-size:24px;line-height:1.4;margin:28px 0 12px}
+p{color:#bdcde1}button{border:0;border-radius:10px;font:inherit;font-weight:650;color:#081a26;background:#75e2cf;min-height:48px;width:100%;padding:10px 16px}
+button:disabled{opacity:.6}button:focus-visible{outline:3px solid #fff;outline-offset:4px}
+</style>
+</head>
+<body><main>
+<strong>SPACE BAR</strong>
+<h1>트레이딩룸을 준비하고 있습니다</h1>
+<p>시장 기록과 분석 자료를 불러오는 중입니다. 준비가 끝나면 요청하신 화면을 엽니다.</p>
+<p role="status">잠시 후 서버 상태를 다시 확인합니다.</p>
+<button type="button">지금 다시 확인</button>
+<noscript>잠시 후 페이지를 새로고침하세요.</noscript>
+</main>
+<script nonce="__NONCE__">
+const statusLine=document.querySelector('[role=status]')
+const retry=document.querySelector('button')
+let attempts=0,timer,checking=false
+async function check() {
+  clearTimeout(timer)
+  if (checking || document.hidden) return
+  const request=new AbortController()
+  const timeout=setTimeout(()=>request.abort(),5000)
+  checking=retry.disabled=true
+  try {
+    const response=await fetch('/',{method:'HEAD',mode:'same-origin',cache:'no-store',redirect:'manual',signal:request.signal})
+    if (response.status===200 && response.headers.get('X-Space-Bar-Workspace')==='1') {
+      location.reload()
+      return
+    }
+  } catch {
+    // Retain the requested route while connectivity returns.
+  } finally {
+    clearTimeout(timeout)
+    checking=retry.disabled=false
+  }
+  if (++attempts<12) {
+    statusLine.textContent='준비 여부를 확인하고 있습니다. '+attempts+' / 12'
+    timer=setTimeout(check,5000)
+  } else {
+    statusLine.textContent='자동 확인을 마쳤습니다. 프리뷰 실행 상태와 로그인을 확인한 후 다시 시도하세요.'
+  }
+}
+retry.addEventListener('click',check)
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) clearTimeout(timer)
+  else if (attempts<12) check()
+})
+timer=setTimeout(check,3000)
+</script></body></html>
