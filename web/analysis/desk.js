@@ -104,7 +104,7 @@ const inputStates={READY:'수신',PARTIAL:'일부 수신',EMPTY:'표본 없음',
 const inputRoles={
   bars:['ATLAS','CHART','QUANT','FLOW','HUNTER','STRATEGY','SHIELD','DEVIL','EXECUTOR'],
   news:['NOVA','PULSE','SECRETARY'],rss:['NOVA','PULSE','SECRETARY'],macro:['NOVA'],treasury:['NOVA'],
-  cpi:['NOVA'],empsit:['NOVA'],
+  cpi:['NOVA'],empsit:['NOVA'],fx:['NOVA'],
   trades:['WHALE','FLOW'],trade_gap:['WHALE'],depth:['FLOW'],perp:['FLOW'],oi_change:['FLOW'],flow:['FLOW'],universe:['HUNTER'],onchain:['WHALE'],
   statistics:['QUANT','STRATEGY','DEVIL'],paired:['QUANT'],risk:['ATLAS','SHIELD','DEVIL','EXECUTOR'],
   ledger:['SHIELD','EXECUTOR','AUDITOR','SECRETARY'],outcomes:['AUDITOR'],memory:['MEMORY']
@@ -1076,18 +1076,18 @@ function validStudy(team) {
 
 // A source receipt describes what was passed to a role, not what it proved.
 // Keep this optional view independent of current feeds and of risk controls.
-function evidenceFor(team,{excludeBlocks=false}={}) {
+function evidenceFor(team,feed='') {
   let doc=team.evidence
   const hash=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
   const map=v=>v && typeof v==='object' && !Array.isArray(v)
   if (!exact(doc,['round_seq','frame_id','asof_ms','inputs']) || doc.round_seq!==team.seq ||
       !hash(doc.frame_id) || !reportInstant(doc.asof_ms) || doc.asof_ms<team.close_ms ||
       !map(doc.inputs) || !Object.hasOwn(doc.inputs,'bars')) return null
-  // The full table and WHALE block card require every link. Independent
-  // cards can still verify their own receipts if just this optional one
-  // was lost in transit. Never mutate the meeting or substitute an ID.
-  if (excludeBlocks && Object.hasOwn(doc.inputs,'onchain')) {
-    const {onchain,...inputs}=doc.inputs
+  // The full table requires every link. Independent cards still check their
+  // own receipts when an unrelated optional block or FX link is lost.
+  const omit=feed?['onchain','fx'].filter(k=>k!==feed):[]
+  if (omit.some(k=>Object.hasOwn(doc.inputs,k))) {
+    const inputs=Object.fromEntries(Object.entries(doc.inputs).filter(([k])=>!omit.includes(k)))
     doc={...doc,inputs}
   }
   for (const [key,r] of Object.entries(doc.inputs)) {
@@ -1100,11 +1100,15 @@ function evidenceFor(team,{excludeBlocks=false}={}) {
   const seen=new Set()
   for (const r of team.opinions) {
     const keys=Object.keys(doc.inputs).filter(k=>inputRoles[k].includes(r.agent))
-    const blockId=excludeBlocks && r.agent==='WHALE' && hash(r.input_ids?.onchain)
+    // A missing or malformed optional ID invalidates that card and the full
+    // table, not other feeds. Only its designated role may omit that link.
+    const optional=omit.filter(k=>inputRoles[k].includes(r.agent))
+    const separate=optional.filter(k=>Object.hasOwn(r.input_ids??{},k))
+    const detached=separate.length || optional.some(k=>Object.hasOwn(team.evidence.inputs,k))
     if (r.frame_id!==doc.frame_id || r.asof_ms!==doc.asof_ms || !hash(r.opinion_id) || seen.has(r.opinion_id) ||
         r.verifiable!==['OBSERVED','PARTIAL'].includes(r.status) || r.verifiable!==!!r.evidence.length ||
         (r.status!=='OBSERVED' && (!r.missing.length || r.direction!=='WAIT')) ||
-        (r.verifiable && !keys.length && !blockId) || !exact(r.input_ids,blockId?[...keys,'onchain']:keys) ||
+        (r.verifiable && !keys.length && !detached) || !exact(r.input_ids,[...keys,...separate]) ||
         !keys.every(k=>doc.inputs[k].id===r.input_ids[k])) return null
     seen.add(r.opinion_id)
   }
@@ -1134,10 +1138,10 @@ const baseKeys={NOVA:['macro_clusters','inflation','monetary_policy'],WHALE:[],
   FLOW:['close','volume','prior_mean20','volume_ratio','body_pct']}
 
 // Use civil dates for release calendars, including across daylight saving.
-function newYorkDays(...times) {
-  const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'})
+function civilDays(timeZone,...times) {
+  const calendar=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})
   return times.map(ms=>{
-    const fields=Object.fromEntries(ny.formatToParts(ms).map(p=>[p.type,p.value]))
+    const fields=Object.fromEntries(calendar.formatToParts(ms).map(p=>[p.type,p.value]))
     return Date.UTC(+fields.year,+fields.month-1,+fields.day)
   })
 }
@@ -1156,7 +1160,7 @@ function rateDateGap({macro,close_ms:close,rate_gap:gap},asof) {
   if (![close,received,cutoff].every(flowTime) || close%300000 || received<close ||
       received>cutoff || cutoff>=close+300000) return null
   try {
-    const dates=newYorkDays(received,cutoff)
+    const dates=civilDays('America/New_York',received,cutoff)
     for (const day of [gap.effr_date,gap.sofr_date]) {
       const stamp=civilDay(day)
       if (!dates.every(date=>date-stamp>=86400000 && date-stamp<=5*86400000)) return null
@@ -1198,7 +1202,7 @@ function sourceMetrics(team,opinion) {
   // A pre-close sample must be linked to that saved round, even on reload.
   // Only ordinary post-close samples can predate the evidence projection.
   if (early || Object.hasOwn(team,'evidence')) {
-    const receipt=evidenceFor(team,{excludeBlocks:true})?.inputs.trades
+    const receipt=evidenceFor(team,'trades')?.inputs.trades
     if (receipt?.status!=='PARTIAL' || receipt.count!==p.count || receipt.id!==opinion.input_ids?.trades ||
         receipt.label.includes('마감 전 수신')!==early || opinion.market_status!=='CURRENT' ||
         opinion.status!=='PARTIAL' || opinion.family!=='VOLUME' || opinion.direction!=='WAIT') return {}
@@ -1218,7 +1222,7 @@ function chainMetrics(team,opinion) {
       opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!==(prints?'VOLUME':'ONCHAIN') ||
       ![close_ms,asof_ms,d.received_ms].every(flowTime) || close_ms%300000 || d.received_ms<close_ms ||
       d.received_ms>asof_ms || asof_ms>=close_ms+300000 || !Array.isArray(d.blocks) || d.blocks.length!==6) return {}
-  const doc=evidenceFor(team)
+  const doc=evidenceFor(team,'onchain')
   if (!readyInput(doc,opinion,'onchain',6)) return {}
   const keys=['height','id','previous','timestamp_ms','tx_count','weight','fees_sat','output_sat']
   const id=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s) && !/^0+$/.test(s)
@@ -1267,11 +1271,11 @@ function treasuryMetrics(team,opinion) {
       d.received_ms>asof_ms || asof_ms-d.received_ms>7200000) return {}
   const day=civilDay(d.date)
   if (!Number.isFinite(day)) return {}
-  const doc=evidenceFor(team,{excludeBlocks:true})
+  const doc=evidenceFor(team,'treasury')
   if (!readyInput(doc,opinion,'treasury',2) ||
       doc.inputs.treasury.label!=='미국 재무부 · 2년물·10년물 · 기준일 '+d.date) return {}
   try {
-    const [updated,...dates]=newYorkDays(d.updated_ms,d.received_ms,asof_ms)
+    const [updated,...dates]=civilDays('America/New_York',d.updated_ms,d.received_ms,asof_ms)
     if (day>updated || !dates.every(t=>t>=day && t-day<=5*86400000 &&
         new Date(t).toISOString().slice(0,7)===d.date.slice(0,7))) return {}
   } catch {return {}}
@@ -1281,6 +1285,49 @@ function treasuryMetrics(team,opinion) {
   if (![d.two_pct,d.ten_pct].every(n=>Number.isFinite(n) && n>-100 && n<=100 && units(n)/1e6===n) ||
       d.slope_bps!==(units(d.ten_pct)-units(d.two_pct))/1e4) return {}
   return {treasury:pick(d,treasuryKeys)}
+}
+// Both rates are per euro. Keep the unrounded fractions until the final
+// four-decimal display and round ties away from zero, as in the meeting.
+function fxRates(d) {
+  const units=s=>{
+    const [whole,fraction='']=s.split('.')
+    return BigInt(whole+fraction.padEnd(6,'0'))
+  }
+  const format=(n,den,signed=false)=>{
+    const digits=String(((n<0?-n:n)*BigInt(10000)+den/BigInt(2))/den).padStart(5,'0')
+    return (n<0?'-':signed?'+':'')+digits.slice(0,-4)+'.'+digits.slice(-4)
+  }
+  const [old,now]=[d.previous,d.current].map(r=>[units(r.krw),units(r.usd)])
+  const before=old[0]*now[1], after=now[0]*old[1]
+  return {previous:format(...old),current:format(...now),change:format((after-before)*BigInt(100),before,true)+'%'}
+}
+function fxMetrics(team,opinion) {
+  const d=opinion.metrics.fx, {close_ms,asof_ms}=opinion
+  if (opinion.agent!=='NOVA' || !exact(d,['provider','received_ms','previous','current']) || d.provider!=='ECB' ||
+      opinion.source!=='BYBIT' || opinion.symbol!=='BTCUSDT' || opinion.market_status!=='CURRENT' ||
+      opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' || opinion.family!=='MACRO' ||
+      ![close_ms,asof_ms,d.received_ms].every(flowTime) || close_ms%300000 ||
+      asof_ms<close_ms || asof_ms>=close_ms+300000 || d.received_ms>asof_ms ||
+      asof_ms-d.received_ms>7200000 || typeof BigInt!=='function') return {}
+  const decimal=s=>typeof s==='string' && /^(?:0|[1-9]\d{0,5})(?:\.\d{1,6})?$/.test(s) && +s>0
+  for (const r of [d.previous,d.current]) {
+    if (!exact(r,['date','usd','krw']) || !decimal(r.usd) || !decimal(r.krw) ||
+        ![1,2,3,4,5].includes(new Date(civilDay(r.date)).getUTCDay())) return {}
+  }
+  const previous=civilDay(d.previous.date), current=civilDay(d.current.date)
+  try {
+    const [received,cutoff]=civilDays('Europe/Berlin',d.received_ms,asof_ms)
+    if (current<=previous || current-previous>7*86400000 || current>received || cutoff-current>5*86400000) return {}
+  } catch {return {}}
+  const doc=evidenceFor(team,'fx')
+  if (!readyInput(doc,opinion,'fx',2) ||
+      doc.inputs.fx.label!=='유럽중앙은행 · 원달러 기준환율 · '+d.previous.date+' → '+d.current.date) return {}
+  const rates=fxRates(d)
+  const facts=['previous','current'].map(k=>'ECB '+d[k].date+' · 1 EUR = '+d[k].usd+' USD = '+d[k].krw+
+    ' KRW · 1 USD = '+rates[k]+' KRW')
+  facts.push('원달러 기준환율 · 직전 고시 대비 '+rates.change+' · 서버 수신 '+reportClock(d.received_ms+kstOffset)+' KST')
+  const start=opinion.evidence.indexOf(facts[0])
+  return start>=0 && facts.every((line,i)=>opinion.evidence[start+i]===line)?{fx:d}:{}
 }
 // Match the frozen BLS release, not the calendar or availability at viewing
 // time. The two releases can refer to different months around publication.
@@ -1305,7 +1352,7 @@ function blsMetrics(team,opinion) {
       opinion.market_status!=='CURRENT' || opinion.status!=='PARTIAL' || opinion.direction!=='WAIT' ||
       opinion.family!=='MACRO' || !flowTime(close_ms) || close_ms%300000 || !flowTime(asof_ms) ||
       asof_ms<close_ms || asof_ms>=close_ms+300000 || !Object.keys(blsSeries).some(k=>Object.hasOwn(metrics,k))) return {}
-  const doc=evidenceFor(team,{excludeBlocks:true}), result={}
+  const doc=evidenceFor(team,'bls'), result={}
   for (const [key,label] of Object.entries(blsSeries)) {
     const d=metrics[key], cpi=key==='cpi'
     const fields=cpi?['monthly_sa_pct','yearly_nsa_pct']:['nonfarm_change','unemployment_pct']
@@ -1449,7 +1496,7 @@ function peerMetrics({agent,source,close_ms,asof_ms,metrics:{universe,peer}}) {
 function correlationMetrics(team,o) {
   if (o.agent!=='QUANT' || o.source!=='BYBIT' || o.status!=='PARTIAL' || !o.verifiable ||
       o.direction!=='WAIT' || o.market_status!=='CURRENT' || !Array.isArray(o.metrics.correlations)) return {}
-  const receipt=evidenceFor(team,{excludeBlocks:true})?.inputs.paired
+  const receipt=evidenceFor(team,'paired')?.inputs.paired
   const rows=o.metrics.correlations, close=o.close_ms
   if (!receipt || receipt.id!==o.input_ids.paired || receipt.count!==rows.length ||
       ![1,2].includes(rows.length) || receipt.status!==(rows.length===2?'READY':'PARTIAL') ||
@@ -1489,7 +1536,7 @@ function minutes(team) {
         'market_status','family','status','verifiable','direction','summary','evidence','counter','scenarios',
         'invalid_if','uncertainty','missing']),
       metrics:{...baseMetrics(o),...peerMetrics(o),...correlationMetrics(team,o),
-        ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...blsMetrics(team,o),
+        ...sourceMetrics(team,o),...chainMetrics(team,o),...treasuryMetrics(team,o),...fxMetrics(team,o),...blsMetrics(team,o),
         ...depthMetrics(team,o),...perpMetrics(team,o)}
     })),
     questions:team.questions.map(q=>pick(q,['agent','question','answer','reference','created_ms'])),
@@ -1688,14 +1735,19 @@ export function createDesk({time,decision,refresh}) {
   const drafts=$('team-ask').querySelectorAll('[data-prompt-for]')
   function questionPrompts() {
     const field=$('team-question')
-    for (const group of drafts)
+    for (const group of drafts) {
       group.hidden=field.disabled || !!field.value || $('team-agent').value!==group.dataset.promptFor
+      if (group.id==='fx-prompts' && !group.hidden) {
+        const saved=study(), nova=saved?.opinions.find(o=>o.agent==='NOVA')
+        group.hidden=!nova || !fxMetrics(saved,nova).fx
+      }
+    }
   }
   $('team-agent').addEventListener('change',questionPrompts)
   $('team-question').addEventListener('input',questionPrompts)
   for (const group of drafts) for (const prompt of group.querySelectorAll('[data-question]')) prompt.onclick=()=>{
     const field=$('team-question')
-    if (field.disabled || field.value || $('team-agent').value!==group.dataset.promptFor) return
+    if (group.hidden || field.disabled || field.value || $('team-agent').value!==group.dataset.promptFor) return
     field.value=prompt.dataset.question
     questionPrompts()
     field.focus()
@@ -3478,7 +3530,8 @@ export function createDesk({time,decision,refresh}) {
   function sourceCoverage(meta) {
     const coverage=data.source_coverage
     if (!journal || !paperCurrent() || coverage?.close_ms!==data.market.close_ms) return
-    const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',trades:'Bybit 체결',
+    const names={macro:'뉴욕 연은 금리',treasury:'미국 국채 2년·10년',cpi:'미국 CPI-U',empsit:'미국 고용',fx:'ECB 원달러 기준환율',
+      trades:'Bybit 체결',
       depth:'Bybit 5단계 호가',perp:'Bybit 펀딩·미결제약정',onchain:'BTC 블록 집계'}
     const feeds=Object.keys(names).filter(k=>code(feedLabels,coverage[k]) &&
       (!['depth','perp'].includes(k) || coverage[k]!=='EMPTY'))
@@ -3510,6 +3563,11 @@ export function createDesk({time,decision,refresh}) {
         '. 두 적용일이 달라 EFFR와 SOFR 비교를 보류합니다.')
       note.id='team-rate-gap'
       add(note,'span',' 다음 5분봉 마감 15초 뒤 대시보드에서 ‘데이터 새로고침’으로 다시 확인하세요.')
+    }
+    if (['INVALID','EXPIRED','FAILED','EMPTY','RATE_LIMIT'].includes(coverage.fx)) {
+      const note=add(box,'small','ECB 고시 2건을 확인하지 못해 새 회의의 환율 비교를 보류합니다. '+
+        '다음 5분봉 마감 후 ‘데이터 새로고침’으로 다시 확인하세요.')
+      note.id='team-fx-gap'
     }
     const withheld=Object.keys(blsSeries).filter(k=>['INVALID','EXPIRED','FAILED','EMPTY'].includes(coverage[k]))
     if (withheld.length) {
@@ -3631,6 +3689,28 @@ export function createDesk({time,decision,refresh}) {
     sourceTime(panel,'재무부 자료 갱신',d.updated_ms)
     sourceTime(panel,'서버 수신',d.received_ms)
     add(panel,'small','장중 실시간 금리와 실제 발표 시각은 확인할 수 없습니다.')
+  }
+  function teamFx(parent,team,opinion) {
+    if (opinion.agent!=='NOVA' || opinion.status==='ERROR' ||
+        (!Object.hasOwn(opinion.metrics,'fx') && !Object.hasOwn(opinion.input_ids||{},'fx'))) return
+    const {fx:d}=fxMetrics(team,opinion)
+    if (!d) return add(parent,'p','ECB 기준환율과 회의에 저장된 근거를 대조할 수 없습니다.','desk-limit')
+    const rates=fxRates(d)
+    const panel=add(parent,'div',null,'source-report source-fx')
+    add(panel,'b','원달러 기준환율 · 1 USD')
+    add(panel,'small','유럽중앙은행 (ECB) · 유로 기준 고시 환율로 환산')
+    const stats=add(panel,'dl')
+    for (const key of ['current','previous']) {
+      const cell=add(stats,'div'), r=d[key]
+      add(cell,'dt',r.date+' 고시')
+      add(cell,'dd',rates[key]+'원').dataset.fx=key
+      add(cell,'small','1 EUR = '+r.usd+' USD = '+r.krw+' KRW')
+    }
+    const change=add(stats,'div')
+    add(change,'dt','직전 고시 대비')
+    add(change,'dd',rates.change).dataset.fx='change'
+    sourceTime(panel,'서버 수신',d.received_ms)
+    add(panel,'small','고시일 기준 참고값입니다. 실시간 거래 환율과 다를 수 있으며 정확한 발표 시각은 제공되지 않습니다.')
   }
   function teamBls(parent,team,opinion) {
     if (opinion.agent!=='NOVA' || opinion.status==='ERROR') return
@@ -4251,6 +4331,7 @@ export function createDesk({time,decision,refresh}) {
       teamSources(item,saved,r)
       teamChain(item,saved,r)
       teamTreasury(item,saved,r)
+      teamFx(item,saved,r)
       teamBls(item,saved,r)
       teamPeers(item,r)
       teamCorrelations(item,saved,r)

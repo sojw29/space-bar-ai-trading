@@ -61,6 +61,7 @@ jobs:
             test_paper_room_rates test_paper_room_treasury test_paper_room_yield_curve \
             test_paper_room_bls test_paper_room_bls_sources test_paper_room_bls_integration test_paper_room_bls_questions \
             test_paper_room_chain test_paper_room_chain_sources test_paper_room_chain_integration \
+            test_paper_room_fx test_paper_room_fx_sources test_paper_room_fx_integration \
             test_paper_room_prints test_paper_room_depth test_paper_room_depth_sources \
             test_paper_room_depth_integration test_paper_room_perp test_paper_room_perp_integration \
             test_paper_room_sources test_paper_room_source_frame \

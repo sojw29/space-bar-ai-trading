@@ -249,7 +249,7 @@ def source_question(text):
         ("NOVA", (
             ("국채 수익률", r"국채|재무부|treasury|(?<![a-z])ust(?![a-z])|\d+년물"),
             ("달러 지수", r"달러지수|dxy"),
-            ("환율", r"환율|원달러|달러원"),
+            ("환율", r"환율|원/?달러|달러/?원|usd/?krw"),
             ("고용 지표", r"고용|실업률|비농업"),
             ("물가 지표", r"물가지수|소비자물가|생산자물가|물가상승률|cpi|pce"),
             ("공식 발표 일정", r"fomc|경제지표발표|발표일정|발표시각|경제캘린더"),
@@ -639,13 +639,13 @@ def _opinions(data, review):
             from agents.analysis_correlations import check
             check(data.get("frame"), rows)
         if ("frame" in data or "oi_change" in flow["input_ids"]
-                or {"cpi", "empsit"}.intersection(rows["NOVA"]["input_ids"])):
+                or {"cpi", "empsit", "fx"}.intersection(rows["NOVA"]["input_ids"])):
             frame = data["frame"]
             if (frame["id"] != sample["frame_id"]
                     or frame["id"] != identity({k:v for k,v in frame.items() if k != "id"})):
                 raise ValueError()
             nova_keys = frame["inputs"].keys() | rows["NOVA"]["input_ids"].keys()
-            if nova_keys & {"macro", "treasury", "cpi", "empsit"}:
+            if nova_keys & {"macro", "treasury", "cpi", "empsit", "fx"}:
                 from agents.analysis_rates import check_saved
                 check_saved(frame, rows["NOVA"])
             if ("oi_change" in frame["inputs"]) != ("oi_change" in flow["input_ids"]):
@@ -994,11 +994,15 @@ def _ask(data, agent, row, text, review, request):
             yield from row["evidence"][:4]
             yield from row["counter"][:2]
         elif data.get("frame", {}).get("inputs", {}).get("macro", {}).get("status") == "DATE_MISMATCH":
-            if {"treasury", "cpi", "empsit"}.intersection(row["metrics"]):
+            if {"treasury", "cpi", "empsit", "fx"}.intersection(row["metrics"]):
                 yield "EFFR와 SOFR의 적용일이 달라 차이를 계산하지 않았습니다."
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
+        # In FX-enabled rounds, "금리 근거" must not append the entire
+        # set of macro observations after the specific NY Fed response.
+        if "fx" in row["input_ids"]:
+            return
     peer_only = name == "FLOW" and has("okx", "거래소간", "종가차이")
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
             or name == "FLOW" and has("수급") and not peer_only and "prints" in row["metrics"]):
@@ -1175,7 +1179,7 @@ def _failure(row, task, review):
 
 def _reply(data, row, task, text, review, parent, request, history, question):
     name = row["agent"]
-    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "onchain"}
+    extra = {"trades", "trade_gap", "depth", "perp", "rss", "paired", "treasury", "cpi", "empsit", "fx", "onchain"}
     agent = ResearchAgent(name) if row["input_ids"].keys() & extra else Agent(name)
     explanation = agent.explain(row)
     parts = [f"{name} 규칙 기반 답변 ·"]
@@ -1222,6 +1226,25 @@ def _reply(data, row, task, text, review, parent, request, history, question):
                         answer=_bounded(parts, row["opinion_id"]))
     if task in ("ASK", "VERIFY") and name == "WHALE" and row["status"] != "ERROR":
         from agents.analysis_chain_evidence import explain
+        message = explain(row, text)
+        if message:
+            parts.extend(_question_scope(agent, text))
+            parts.append(message)
+            return dict(agent=name, status=row["status"], reference=row["opinion_id"],
+                        answer=_bounded(parts, row["opinion_id"]))
+    # Dialogue.prepare independently rechecks the complete saved opinion.
+    # Restrict just the displayed explanation to the series the owner named.
+    if task == "VERIFY" and name == "NOVA" and row["status"] != "ERROR":
+        scope = re.sub("다시계산|재계산|검산", "", text)
+        requested = source_question(scope)
+        if ((requested and requested[0] == "NOVA") or _fed_question(scope)
+                or re.search(r"bls|노동통계국|인플레이션|미국물가|달러인덱스", scope)):
+            task, text, request = "ASK", scope, requested
+            parts.append("검산 대상은 저장된 NOVA 원본 의견입니다.")
+    # Older rounds can lack FX. A missing series still needs its own explanation.
+    if (task in ("ASK", "VERIFY") and name == "NOVA" and row["status"] != "ERROR"
+            and ("fx" in row["input_ids"] or task == "VERIFY" or not request)):
+        from agents.analysis_fx_evidence import explain
         message = explain(row, text)
         if message:
             parts.extend(_question_scope(agent, text))
@@ -1316,7 +1339,7 @@ def _reply(data, row, task, text, review, parent, request, history, question):
             if parent is not None:
                 parts.extend(_context(row, parent))
             # A curve or a labor report must never stand in for a missing NY Fed pair.
-            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit"}.intersection(row["metrics"])
+            if not (name == "NOVA" and _fed_question(text) and {"treasury", "cpi", "empsit", "fx"}.intersection(row["metrics"])
                     and "spread_bps" not in row["metrics"]):
                 parts.append(explanation["summary"])
         before = len(parts)

@@ -51,6 +51,11 @@ def _describe(key, frame):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "비트코인 블록 집계 검증 실패", "UNAVAILABLE")
         return _item(len(value["blocks"]), label(value))
+    if key == "fx":
+        from agents.analysis_fx_evidence import label as fx_label
+        if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
+            return _item(0, "유럽중앙은행 기준환율 검증 실패", "UNAVAILABLE")
+        return _item(2, fx_label(value))
     if key in ("cpi", "empsit"):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "미국 노동통계국 발표 검증 실패", "UNAVAILABLE")

@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from agents import analysis_bls, analysis_chain, analysis_depth, analysis_perp, analysis_prints
-from agents import analysis_rates, analysis_treasury
+from agents import analysis_fx, analysis_rates, analysis_treasury
 from agents.analysis_peers import _ms
 from agents.historical_ohlcv_quality_v244 import INTERVAL_MS as I
 from agents.paper_room_http import http_wait
@@ -22,6 +22,7 @@ from agents.paper_room_timing import slot_ms
 
 
 _FEEDS = {"macro": (analysis_rates, 65536), "treasury": (analysis_treasury, analysis_treasury.SIZE_LIMIT),
+          "fx": (analysis_fx, analysis_fx.SIZE_LIMIT),
           "trades": (analysis_prints, 1048576), "onchain": (analysis_chain, analysis_chain.SIZE_LIMIT),
           "depth": (analysis_depth, 65536), "perp": (analysis_perp, 65536)}
 _BLS = frozenset(analysis_bls.URLS)
@@ -51,26 +52,26 @@ def _number(s):
 
 
 def _fetch(key, *, at_ms=None):
-    xml = key == "treasury"
     if key in _BLS:
         url, limit, mime = analysis_bls.URLS[key], analysis_bls.SIZE_LIMIT, "text/html"
     else:
         module, limit = _FEEDS[key]
-        url = module.url(at_ms) if xml else module.URL
-        mime = "application/atom+xml,application/xml" if xml else "application/json"
+        url = module.url(at_ms) if key == "treasury" else module.URL
+        mime = {"treasury": "application/atom+xml,application/xml",
+                "fx": "application/xml,text/xml"}.get(key, "application/json")
     request = Request(url, headers={"Accept": mime})
     with build_opener(_FixedURL()).open(request, timeout=_TIMEOUT) as response:
         if response.status != 200 or response.url != url:
             raise ValueError("SOURCE_RESPONSE_INVALID")
-        if key in _BLS or key == "onchain":
+        if key in _BLS or key in ("onchain", "fx"):
             if (len(response.headers.get_all("Content-Type", [])) != 1
-                    or response.headers.get_content_type() != mime
+                    or response.headers.get_content_type() not in mime.split(",")
                     or response.headers.get_content_charset("utf-8") != "utf-8"):
                 raise ValueError("SOURCE_RESPONSE_INVALID")
         body = response.read(limit+1)
     if len(body) > limit:
         raise ValueError("SOURCE_TOO_LARGE")
-    if xml or key in _BLS:
+    if key in ("treasury", "fx") or key in _BLS:
         return body
     return json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_number, parse_float=_number)
 
@@ -108,7 +109,7 @@ def checked_peers(peers, observations):
 
 
 class Sources:
-    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False):
+    def __init__(self, clock, *, depth=False, perp=False, treasury=False, bls=False, onchain=False, fx=False):
         self._keys = ("macro", "trades")
         if treasury:
             self._keys += ("treasury",)
@@ -120,6 +121,8 @@ class Sources:
             self._keys += ("cpi", "empsit")
         if onchain:
             self._keys += ("onchain",)
+        if fx:
+            self._keys += ("fx",)
         self.clock = clock
         self._lock = Lock()
         self._busy = set()
@@ -147,7 +150,7 @@ class Sources:
             # the prior pair. A failed refresh must not resurrect old rates.
             self._latest.pop(key, None)
             self._rate_gap = None
-        elif key in ("treasury", "onchain") or key in _BLS:
+        elif key in ("treasury", "onchain", "fx") or key in _BLS:
             self._latest.pop(key, None)
         self._attempted[key] = close
         self._busy.add(key)
@@ -210,8 +213,8 @@ class Sources:
                                              provider_ms=raw["time"], received_ms=received, page_count=len(page),
                                              first_ms=int(page[-1]["time"]) if page else None,
                                              last_ms=int(page[0]["time"]) if page else None)
-                elif key == "onchain":
-                    receipt = analysis_chain.parse(raw, received_ms=received, close_ms=close, asof_ms=received)
+                elif key in ("onchain", "fx"):
+                    receipt = _FEEDS[key][0].parse(raw, received_ms=received, close_ms=close, asof_ms=received)
                 elif key in _BLS:
                     receipt = analysis_bls.parse(key, raw, received_ms=received, close_ms=close, asof_ms=received)
                 else:
@@ -229,7 +232,7 @@ class Sources:
                     # A missing monthly resource is not a valid empty Atom feed.
                     # Keep only this fixed diagnostic, never the error body or URL.
                     status = "HTTP_404"
-        except analysis_chain.ExpiredBlocks:
+        except (analysis_chain.ExpiredBlocks, analysis_fx.ExpiredRates):
             status = "EXPIRED"
         except analysis_rates.RateDateGap as exc:
             status, gap = "INVALID", exc.receipt
@@ -279,10 +282,9 @@ class Sources:
                 if key in self._busy:
                     states[key] = "COLLECTING"
                     continue
-                # Each monthly release keeps its own timestamp. Reuse a
-                # verified receipt for at most two hours, never past the
-                # announced replacement, even while the other feed retries.
-                if key in _BLS and old and analysis_bls.valid(key, old, close, cutoff):
+                # FX fixes and BLS releases each retain their own receipt
+                # timestamp. Recheck both age and calendar before reuse.
+                if (key in _BLS or key == "fx") and old and accepted(key, old, close, cutoff, bar):
                     rows[key], states[key] = deepcopy(old), "READY"
                     continue
                 venue = "bls" if key in _BLS else key
@@ -291,7 +293,7 @@ class Sources:
                         (key in _BYBIT and self._blocked) or monotonic() < deadline):
                     states[key] = "FAILED" if reason == "HTTP_UNAVAILABLE" and monotonic() < deadline else "RATE_LIMIT"
                     continue
-                due = (key in _BYBIT or key in _BLS or key == "onchain" or not old
+                due = (key in _BYBIT or key in _BLS or key in ("onchain", "fx") or not old
                        or cutoff-old["received_ms"] >= 3600000)
                 if key == "treasury" and old and not analysis_treasury.valid(old, close, cutoff):
                     due = True  # Refetch the new month's file after New York midnight.
@@ -322,7 +324,7 @@ class Sources:
                     states[key] = state
                 elif not old:
                     states[key] = "WAITING"
-                elif key == "onchain" and analysis_chain.expired(old, cutoff):
+                elif key == "fx" or key == "onchain" and analysis_chain.expired(old, cutoff):
                     states[key] = "EXPIRED"
                 elif accepted(key, old, close, cutoff, bar):
                     rows[key] = deepcopy(old)
