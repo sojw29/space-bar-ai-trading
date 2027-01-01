@@ -84,9 +84,45 @@ class ReleaseQuestions(TestCase):
         self.assertIn("2027-01-13 22:30", body)
         self.assertNotIn("USDL-26-1747", body)
 
+    def test_only_same_release_monthly_changes_are_compared(self):
+        before = canonical(self.both)
+        with patch("agents.analysis_sources._fetch", side_effect=AssertionError):
+            for text in ("미국 CPI 전월비를 직전 달과 비교해줘", "미국 CPI 전월비 차이",
+                         "NOVA에게 미국 소비자물가지수 전월 대비 차이 알려줘", "미국 CPI-U MoM 비교",
+                         "미국 CPI 전월비 차이 검산해줘"):
+                with self.subTest(text=text):
+                    task = "VERIFY" if "검산" in text else "ASK"
+                    self.assertEqual(route(text), dict(view="BRIEF", agent="NOVA", task=task))
+                    reply, = replies(self.both, "NOVA", task, text)
+                    body = reply["answer"]
+                    self.assertIn("2026-11 CPI-U · 전월 대비 -0.1% (계절조정)", body)
+                    self.assertIn("2026-10 전월비 +0.4% · 전월비 차이 -0.5%p", body)
+                    self.assertIn("USDL-26-1764", body)
+                    self.assertIn("서버 수신", body)
+                    self.assertIn("판단할 수 없습니다", body)
+                    self.assertNotRegex(body, r"실업률|SOFR|bp|2026-09")
+                    self.assertTrue(body.endswith(reply["reference"]))
+        self.assertEqual(canonical(self.both), before)
+
+    def test_old_receipt_keeps_original_claim_and_withholds_unrecorded_comparison(self):
+        old = {k: v for k, v in self.receipts["cpi"].items() if not k.startswith("previous_")}
+        with patch.dict(self.receipts, cpi=old):
+            data = self.round(*self.receipts)
+        normal = self.ask("미국 CPI", data)
+        self.assertIn("전월 대비 -0.1% (계절조정) · 전년 대비 +3.7% (계절조정 전) USDL-26-1764", normal)
+        self.assertNotIn("전월비 차이", normal)
+        for saved in (data, self.round("empsit")):
+            body = self.ask("미국 CPI 전월비를 직전 달과 비교해줘", saved)
+            self.assertIn("직전 달과의 차이를 확인할 수 없습니다", body)
+            self.assertNotRegex(body, r"[0-9]%|USDL-|[0-9]bp|6,000명")
+
     def test_no_other_country_month_series_or_forecast_substitution(self):
         for text in ("한국 CPI", "독일 실업률", "2025년 CPI", "어제 NFP", "지난달 미국 비농업 고용",
                      "CPI와 FOMC 일정", "다음 CPI 수치", "근원 CPI", "고용 예상치",
+                     "한국 CPI 전월비 차이", "근원 CPI 전월비 차이", "미국 CPI 전년비 차이",
+                     "미국 CPI 전월비와 전년비 차이", "미국 CPI 전월비와 실업률 차이",
+                     "미국 CPI 전월비를 다음 달과 비교해줘", "미국 CPI 전월비를 9월과 비교해줘",
+                     "미국 CPI 전월비 차이 예상치", "비농업 고용 전월비 차이",
                      "CPI BTC 가격 영향", "실업률 변화", "CPI와 PCE 비교", "일본 물가", "미국 CPI 매수해"):
             with self.subTest(text=text):
                 body = self.ask(text)

@@ -1252,6 +1252,9 @@ def exercise(browser, mobile, folder):
 
             # Only a new meeting may use these BLS releases and ECB observations.
             releases = bls_sources(close2)
+            assert releases["cpi"]["previous_period"] == "2024-10"
+            assert releases["cpi"]["previous_monthly_sa_pct"] == 0.4
+            comparison = "2024-10 전월비 +0.4% · 전월비 차이 -0.5%p"
             policy = policy_receipt(close2+9000)
             policy_card = nova.locator(".source-policy")
             policy_prompts = q("#policy-prompts")
@@ -1286,7 +1289,7 @@ def exercise(browser, mobile, folder):
             proof = evidence(meeting)
             row = next(o for o in meeting["team"]["opinions"] if o["agent"] == "NOVA")
             for key, release in nova_sources.items():
-                assert proof[key]["id"] == row["input_ids"][key] and proof[key]["count"] == 2
+                assert proof[key]["id"] == row["input_ids"][key] and proof[key]["count"] == (3 if key == "cpi" else 2)
                 assert proof[key]["status"] == "READY" and row["metrics"][key] == release
                 expect(q(f"#evidence-rows [data-input={key}]")).to_have_count(1)
             panel.locator("summary").tap()
@@ -1312,7 +1315,14 @@ def exercise(browser, mobile, folder):
                 expect(card).to_be_visible()
                 expect(card).to_contain_text("2024-11")
                 expect(card).to_contain_text("2025-01-01 21:10:09.000 KST")
-            measured(cpi, "bls", dict(monthly_sa_pct=-0.1, yearly_nsa_pct=3.7), monthly_sa_pct="%", yearly_nsa_pct="%")
+            measured(cpi, "bls", dict(monthly_sa_pct=-0.1, yearly_nsa_pct=3.7, previous_monthly_sa_pct=0.4,
+                                     monthly_sa_change_pp=-0.5), monthly_sa_pct="%", yearly_nsa_pct="%",
+                     previous_monthly_sa_pct="%", monthly_sa_change_pp="%p")
+            expect(cpi).to_contain_text("2024-10 전월비")
+            expect(cpi.locator("[data-bls=previous_monthly_sa_pct]")).to_have_text("+0.4%")
+            expect(cpi.locator("[data-bls=monthly_sa_change_pp]")).to_have_text("-0.5%p")
+            expect(cpi).to_contain_text("퍼센트포인트")
+            expect(jobs.locator("[data-bls=monthly_sa_change_pp]")).to_have_count(0)
             measured(jobs, "bls", dict(nonfarm_change=-6000, unemployment_pct=4), nonfarm_change="명", unemployment_pct="%")
             expect(cpi).to_contain_text("2025-01-13 22:30:00.000 KST")
             expect(jobs).to_contain_text("2025-01-08 22:30:00.000 KST")
@@ -1328,7 +1338,7 @@ def exercise(browser, mobile, folder):
             measured(chain_card, "onchain", totals, tx_count="건", fees_sat="sat", output_sat="sat")
             reviewed = command("#desk-review", "review")
             assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and t["reference"] == row["opinion_id"]
-                       and "CPI-U" in t["text"] and "-6,000명" in t["text"]
+                       and "CPI-U" in t["text"] and comparison in t["text"] and "-6,000명" in t["text"]
                        for t in reviewed["team"]["review"]["exchanges"])
             assert any(t["speaker"] == "DEVIL" and t["target"] == "NOVA" and t["reference"] == row["opinion_id"]
                        and all(s in t["text"] for s in ("1 USD = 1328.3514 KRW", "-0.3783%", "달러지수"))
@@ -1399,6 +1409,15 @@ def exercise(browser, mobile, folder):
                 assert reply["team"]["opinions"] == meeting["team"]["opinions"]
                 assert reply["team"]["review"] == reviewed["team"]["review"] and reply["paper"] == previous["paper"]
                 expect(q("#team-questions")).to_contain_text(snippet)
+            compare_question = "미국 CPI 전월비를 직전 달과 비교해줘"
+            q("#team-question").fill(compare_question)
+            reply = command("#team-ask button", "consult")
+            message = reply["team"]["questions"][-1]
+            assert message["question"] == compare_question and message["reference"] == row["opinion_id"]
+            assert comparison in message["answer"] and "전월 대비 -0.1%" in message["answer"]
+            assert reply["team"]["opinions"] == meeting["team"]["opinions"]
+            assert reply["team"]["review"] == reviewed["team"]["review"] and reply["paper"] == previous["paper"]
+            expect(q("#team-questions .desk-speech").last).to_contain_text(comparison)
             fx_answer = ("ECB 2024-12-30", "1333.3962 KRW", "ECB 2024-12-31", "1328.3514 KRW", "-0.3783%")
             policy_answer = ("ECB 적용일 2024-09-18", "예금금리 2.50%", "ECB 적용일 2024-12-18", "예금금리 2.75%",
                              "주요 재융자금리 2.90%", "한계대출금리 3.15%", "예금 +25bp", "주요 재융자 +25bp", "한계대출 +25bp")
@@ -1432,7 +1451,9 @@ def exercise(browser, mobile, folder):
             assert exported["fx"] == fx and exported["ecb_policy"] == policy
             expect(q("#team-questions")).to_contain_text("1328.3514 KRW")
             expect(q("#team-questions")).to_contain_text("예금 +25bp")
-            expect(q("#team-count")).to_have_text("9/12")
+            expect(q("#team-count")).to_have_text("10/12")
+            expect(q("#team-questions .desk-speech").nth(5)).to_contain_text(comparison)
+            expect(cpi.locator("[data-bls=monthly_sa_change_pp]")).to_have_text("-0.5%p")
             expect(q("#team-questions .desk-speech").nth(1)).to_contain_text(held_reason)
             expect(q("#team-questions .desk-speech").nth(1)).to_contain_text(block_question)
             q("#team-agent").select_option("WHALE")
@@ -1461,6 +1482,26 @@ def exercise(browser, mobile, folder):
                         item["counter"][-3 if damage == "replace_policy" else -2] = item["counter"][-1]
                         return data
                     metrics = item["metrics"]
+                    if damage == "gap":
+                        # Even a matching line cannot justify comparing non-adjacent months.
+                        metrics["cpi"]["previous_period"] = "2024-09"
+                        item["evidence"] = [s.replace("2024-10 전월비", "2024-09 전월비") for s in item["evidence"]]
+                        return data
+                    if damage == "precision":
+                        metrics["cpi"]["previous_monthly_sa_pct"] = 0.41  # same displayed tenths
+                        return data
+                    if damage == "incomplete":
+                        del metrics["cpi"]["previous_monthly_sa_pct"]
+                        return data
+                    if damage == "count":
+                        data["team"]["evidence"]["inputs"]["cpi"]["count"] = 2
+                        return data
+                    if damage == "difference":
+                        item["evidence"] = [s.replace("-0.5%p", "+0.5%p") for s in item["evidence"]]
+                        return data
+                    if damage == "jobs":
+                        metrics["empsit"].update(previous_period="2024-10", previous_monthly_sa_pct=0.4)
+                        return data
                     metrics["ecb_policy"]["current"]["deposit"] = "2.74"
                     metrics["fx"]["current"]["krw"] = "1407"
                     metrics["cpi"]["monthly_sa_pct"] = 0.1
@@ -1487,6 +1528,17 @@ def exercise(browser, mobile, folder):
                 q("#team-agent").select_option("WHALE")
                 expect(block_prompt).to_be_hidden()
                 assert export_metrics("WHALE") == {"prints": block_row["metrics"]["prints"]}
+                for damage in ("gap", "precision", "incomplete", "count", "difference", "jobs"):
+                    q("#desk-close").tap()
+                    command(opener, "view")
+                    team.tap()
+                    expect(cpi).to_have_count(int(damage == "jobs"))
+                    expect(jobs).to_have_count(int(damage != "jobs"))
+                    expect(q("#risk-stop")).to_be_visible()
+                    saved_nova = export_metrics("NOVA")
+                    missing = "empsit" if damage == "jobs" else "cpi"
+                    assert missing not in saved_nova
+                    assert all(saved_nova.get(k) == v for k, v in nova_sources.items() if k != missing)
                 for damage, rejected in (("swap", {"ecb_policy", "fx"}), ("remove_policy", {"ecb_policy"}),
                                          ("replace_policy", {"ecb_policy"}), ("replace_fx", {"fx"})):
                     q("#desk-close").tap()
@@ -1551,7 +1603,7 @@ def exercise(browser, mobile, folder):
             print("NOVA ECB policy rates, effective dates, basis points, DEVIL, two questions, reload and export OK")
             print("NOVA ECB USD/KRW fixings, DEVIL, two questions, reload, export and isolated damage OK")
             print("WHALE missing or mismatched block receipt isolated from prints and two US releases OK")
-            print("NOVA BLS CPI and jobs, schedule, saved answers, DEVIL, reload, export and tamper guards OK")
+            print("NOVA BLS CPI monthly comparison and jobs, schedule, answers, DEVIL, reload, export and tamper guards OK")
             print("WHALE adjacent BTC block draft, missing previous receipt, held answer, count and reload OK")
             print("WHALE BTC block totals, preserved prints, DEVIL, prompt, reload, export and mismatch OK")
             print("WHALE + FLOW pre-close sample, receipt and confirmation, replay, export and tamper guards OK")

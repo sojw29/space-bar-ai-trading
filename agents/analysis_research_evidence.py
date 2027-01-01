@@ -65,7 +65,8 @@ def _describe(key, frame):
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "미국 노동통계국 발표 검증 실패", "UNAVAILABLE")
         label = "CPI-U" if key == "cpi" else "고용"
-        return _item(2, f"미국 노동통계국 · {label} · 기준월 {value['period']}")
+        count = 3 if "previous_monthly_sa_pct" in value else 2
+        return _item(count, f"미국 노동통계국 · {label} · 기준월 {value['period']}")
     if key == "treasury":
         if not analysis_sources.accepted(key, value, close, asof, inputs["bars"][-1]):
             return _item(0, "미국 국채 수익률 검증 실패", "UNAVAILABLE")

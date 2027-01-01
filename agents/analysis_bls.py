@@ -18,6 +18,7 @@ _HOUR = r"8:30 a\.m\. \(ET\)"
 _PREFIX = {"cpi": "Consumer Price Index news release", "empsit": "Employment Situation"}
 _FIELDS = {"provider", "release", "issue", "period", "embargo_ms", "scheduled_ms", "received_ms"}
 _VALUES = {"cpi": {"monthly_sa_pct", "yearly_nsa_pct"}, "empsit": {"nonfarm_change", "unemployment_pct"}}
+_PRIOR = {"previous_period", "previous_monthly_sa_pct"}
 _ERROR = "INVALID_BLS_RELEASE"
 
 
@@ -89,9 +90,13 @@ def _release_time(ms):
 def valid(key, receipt, close_ms, asof_ms):
     """Recheck the typed receipt at the meeting's cutoff, never the viewer's clock."""
     try:
-        if (type(key) is not str or key not in URLS or type(receipt) is not dict
-                or receipt.keys() != _FIELDS | _VALUES[key]
-                or receipt["provider"] != "BLS" or receipt["release"] != key):
+        if type(key) is not str or key not in URLS or type(receipt) is not dict:
+            return False
+        prior = key == "cpi" and "previous_period" in receipt
+        fields = _FIELDS | _VALUES[key]
+        if prior:
+            fields.update(_PRIOR)
+        if receipt.keys() != fields or receipt["provider"] != "BLS" or receipt["release"] != key:
             return False
         received, embargo, schedule = (receipt[k] for k in ("received_ms", "embargo_ms", "scheduled_ms"))
         if (not all(type(t) is int and t > 0 for t in (close_ms, asof_ms, received, embargo, schedule))
@@ -103,6 +108,9 @@ def valid(key, receipt, close_ms, asof_ms):
                 or not re.fullmatch(r"20[0-9]{2}-[0-9]{2}", receipt["period"])):
             return False
         ref = datetime.fromisoformat(receipt["period"]+"-01").replace(tzinfo=_new_york())
+        if prior and (type(receipt["previous_period"]) is not str or
+                      receipt["previous_period"] != (ref-timedelta(days=1)).strftime("%Y-%m")):
+            return False
         release_month = _following(ref)
         if (not release_month <= pub < _following(release_month)
                 or not _following(release_month) <= next_pub < _following(_following(release_month))):
@@ -112,8 +120,9 @@ def valid(key, receipt, close_ms, asof_ms):
             if type(jobs) is not int or not 1000 <= abs(jobs) <= 999_999_999:
                 return False
         minimum = -99.9 if key == "cpi" else 0.
+        values = _VALUES[key] | {"previous_monthly_sa_pct"} if prior else _VALUES[key]
         return all(type(receipt[k]) is float and minimum <= receipt[k] < 100.
-                   and round(receipt[k], 1) == receipt[k] for k in _VALUES[key] if k != "nonfarm_change")
+                   and round(receipt[k], 1) == receipt[k] for k in values if k != "nonfarm_change")
     except (ValueError, TypeError, ArithmeticError, OSError):
         return False
 
@@ -139,10 +148,11 @@ def _metadata(key, first, text):
     _require(month == _MONTHS[period.month-1] and int(year) == period.year)
     lead = first.split(f"{heading} - {label} {ref.year} ", 1)[1]
     return dict(provider="BLS", release=key, issue=issue, period=ref.strftime("%Y-%m"),
-                embargo_ms=int(pub.timestamp()*1000), scheduled_ms=int(next_pub.timestamp()*1000)), name, lead
+                embargo_ms=int(pub.timestamp()*1000), scheduled_ms=int(next_pub.timestamp()*1000)), ref, lead
 
 
-def _metrics(key, text, month):
+def _metrics(key, text, ref):
+    month = _MONTHS[ref.month-1]
     if key == "cpi":
         # Monthly change is seasonally adjusted. The 12-month comparison is not.
         first = r"^The Consumer Price Index for All Urban Consumers \(CPI-U\) "
@@ -150,13 +160,23 @@ def _metrics(key, text, month):
         year = r"Over the last 12 months, the all items index "
         headline = first+verb+"on a seasonally adjusted basis in "+month
         end = r"the U\.S\. Bureau of Labor Statistics reported today\. "
-        prior = (r"(?: after (?:rising|falling|increasing|decreasing) [0-9]{1,2}\.[0-9] percent in [A-Za-z]{3,9}"
-                 r"(?: and [0-9]{1,2}\.[0-9] percent in [A-Za-z]{3,9})?)?, ")
-        a, b, c, d = _one(headline+prior+end+year+verb+r"before seasonal adjustment\.", text)
+        # Keep the original release grammar, even for a comparison we skip.
+        part = r"([0-9]{1,2}\.[0-9]) percent in ([A-Za-z]{3,9})"
+        prior = r"(?: after (rising|falling|increasing|decreasing) "+part+r"(?: and "+part+r")?)?, "
+        a, b, change, value, name, older, second, c, d = _one(
+            headline+prior+end+year+verb+r"before seasonal adjustment\.", text)
 
         def signed(word, value):
-            return float(value) * (-1 if word in ("fell", "decreased") else 1)
-        return dict(monthly_sa_pct=signed(a, b), yearly_nsa_pct=signed(c, d))
+            return float(value) * (-1 if word in ("fell", "decreased", "falling", "decreasing") else 1)
+        result = dict(monthly_sa_pct=signed(a, b), yearly_nsa_pct=signed(c, d))
+        # Only the immediately preceding month in this release is comparable.
+        # A repeated, skipped or out-of-order month disqualifies the whole pair.
+        previous = ref-timedelta(days=1)
+        amount = r"(?:0|[1-9][0-9]?)\.[0-9]"
+        if (change and re.fullmatch(amount, value) and name == _MONTHS[previous.month-1]
+                and (not second or (re.fullmatch(amount, older) and second == _MONTHS[previous.month-2]))):
+            result.update(previous_period=previous.strftime("%Y-%m"), previous_monthly_sa_pct=signed(change, value))
+        return result
     jobs = r"[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}"
     lead = _one(r"^Total nonfarm payroll employment ([^.]{1,120}), and the unemployment rate "
                 r"([^,]{1,70}), the U\.S\. Bureau of Labor Statistics reported today\.", text)
@@ -186,8 +206,8 @@ def parse(key, body, *, received_ms, close_ms, asof_ms):
         _require(len(text) <= 80_000 and text.count("embargoed until") == 1)
         _require(text.count("the U.S. Bureau of Labor Statistics reported today.") == 1)
         _require(text.count(_PREFIX[key]+" for ") == 1 and text.count("USDL-") == 1)
-        meta, month, lead = _metadata(key, reader.pieces[0], text)
-        receipt = dict(meta, received_ms=received_ms, **_metrics(key, lead, month))
+        meta, ref, lead = _metadata(key, reader.pieces[0], text)
+        receipt = dict(meta, received_ms=received_ms, **_metrics(key, lead, ref))
         _require(valid(key, receipt, close_ms, asof_ms))
         return receipt
     except (ValueError, TypeError, ArithmeticError, AssertionError, IndexError):

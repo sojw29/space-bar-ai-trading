@@ -9,6 +9,7 @@ from agents import analysis_bls, analysis_rates, analysis_team as team
 from agents import analysis_team_session as session, analysis_treasury
 from agents.analysis_app import _analysis_response
 from agents.analysis_audit_score import target
+from agents.analysis_bls_evidence import fact
 from agents.analysis_research_evidence import project
 from agents.analysis_team_answers import answer
 from agents.analysis_team_review import review
@@ -92,9 +93,9 @@ class ReleaseRound(TestCase):
         self.assertEqual(row["metrics"]["treasury"]["slope_bps"], 22.)
         events = [dict(seq=1, kind="RESEARCH", data=data, created_ms=CLOSE+11_000)]
         evidence = project(events, session.summary(events))["evidence"]["inputs"]
-        for k, label in (("cpi","CPI-U"),("empsit","고용")):
+        for k, label, count in (("cpi","CPI-U",3),("empsit","고용",2)):
             self.assertEqual(row["metrics"][k], self.sources[k])
-            self.assertEqual(evidence[k], dict(id=team.identity(self.sources[k]), status="READY", count=2,
+            self.assertEqual(evidence[k], dict(id=team.identity(self.sources[k]), status="READY", count=count,
                              label=f"미국 노동통계국 · {label} · 기준월 2026-11"))
         saved = team.canonical(data)
         self.sources["cpi"]["monthly_sa_pct"] = 9.9
@@ -112,6 +113,7 @@ class ReleaseRound(TestCase):
         turns = [x for x in verdict["exchanges"] if x["reference"] == row["opinion_id"]]
         self.assertEqual([t["speaker"] for t in turns], ["ATLAS","NOVA","DEVIL","NOVA","DEVIL","NOVA"])
         self.assertIn("전년 대비 +3.7%", turns[2]["text"])
+        self.assertIn("2026-10 전월비 +0.4% · 전월비 차이 -0.5%p", turns[2]["text"])
         self.assertIn("-6,000명", turns[2]["text"])
         self.assertIn("예상치", turns[3]["text"])
         self.assertIn("+22bp", turns[4]["text"])
@@ -119,6 +121,32 @@ class ReleaseRound(TestCase):
         self.assertEqual(scene(events, session.summary(events))["phase"], "REVIEWED")
         self.assertEqual(target(events[1], {1:events[0]})["status"], "ELIGIBLE")
         self.assertEqual(team.canonical(data), saved)
+
+    def test_legacy_release_replays_without_reconstructing_the_previous_month(self):
+        old = self.sources["cpi"]
+        old.pop("previous_period")
+        old.pop("previous_monthly_sa_pct")
+        first = session.first_round
+        with patch.object(session, "first_round", lambda frozen: first(frozen, session.calculate)):
+            data = session.research(self.body, self.current, [])
+        row = nova(data)
+        self.assertEqual(row["metrics"]["cpi"], old)
+        self.assertEqual(row["summary"], "미국 노동통계국 · 2026-11 CPI-U · 전월 대비 -0.1% (계절조정) · "
+                         "전년 대비 +3.7% (계절조정 전)")
+        events = [dict(seq=1, kind="RESEARCH", data=data, created_ms=CLOSE+11_000)]
+        evidence = project(events, session.summary(events))["evidence"]["inputs"]["cpi"]
+        self.assertEqual((evidence["id"], evidence["count"]), (team.identity(old), 2))
+        self.assertNotIn("전월비 차이", team.canonical(review(data["opinions"])))
+        self.assertEqual(session.verify_saved(data, ["NOVA"]), {"NOVA": "MATCH"})
+
+    def test_signed_percentage_points_use_monthly_rates_only(self):
+        for current, previous, delta in ((0.1, -0.2, "+0.3"), (-0.3, -0.2, "-0.1"),
+                                          (-0.0, 0.0, "+0.0"), (0.3, 0.3, "+0.0")):
+            with self.subTest(current=current, previous=previous):
+                self.sources["cpi"].update(monthly_sa_pct=current, previous_monthly_sa_pct=previous)
+                row, = session.first_round(session.frame(self.current), session.calculate, ["NOVA"])
+                self.assertTrue(row["summary"].endswith(f"전월비 차이 {delta}%p"))
+                self.assertEqual(row["direction"], "WAIT")
 
     def test_timed_out_nova_has_no_release_answers_or_challenge(self):
         def fail_one(observation):
@@ -144,7 +172,7 @@ class ReleaseRound(TestCase):
         with patch.object(session, "first_round", lambda frozen: first(frozen, session.calculate)):
             data = session.research(self.body, self.current, [])
         self.assertEqual(nova(data)["status"], "PARTIAL")
-        for kind in ("value","time","id","quote","counter","removed"):
+        for kind in ("value","time","id","quote","counter","removed","previous","delta","unpaired"):
             item = deepcopy(data)
             row = nova(item)
             if kind == "value":
@@ -157,6 +185,15 @@ class ReleaseRound(TestCase):
                 row["evidence"][-2] = "변경한 고용 수치"
             elif kind == "counter":
                 row["counter"][-1] = "변경한 판단"
+            elif kind == "previous":
+                # Even a rewritten claim and matching opinion ID must still
+                # reference the exact release that the server originally saw.
+                row["metrics"]["cpi"]["previous_monthly_sa_pct"] = -0.4
+                row["summary"] = row["evidence"][0] = fact(row["metrics"]["cpi"])
+            elif kind == "delta":
+                row["evidence"][0] = row["evidence"][0].replace("-0.5%p", "+0.5%p")
+            elif kind == "unpaired":
+                del row["metrics"]["cpi"]["previous_period"]
             else:
                 row["metrics"].pop("empsit")
             row["opinion_id"] = team.identity({k:v for k,v in row.items() if k!="opinion_id"})

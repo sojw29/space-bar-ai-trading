@@ -1404,6 +1404,8 @@ function blsCalendar(d) {
   try {
     const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hourCycle:'h23',hour:'2-digit',minute:'2-digit'})
     const [year,month]=d.period.split('-').map(Number)
+    if (Object.hasOwn(d,'previous_period') &&
+        d.previous_period!==new Date(Date.UTC(year,month-2,1)).toISOString().slice(0,7)) return false
     // At 08:30 in New York the UTC date is the same in both EST and EDT.
     return [d.embargo_ms,d.scheduled_ms].every((t,index)=>{
       const date=new Date(t), expected=new Date(Date.UTC(year,month+index,1))
@@ -1422,15 +1424,17 @@ function blsMetrics(team,opinion) {
   const doc=evidenceFor(team,'bls'), result={}
   for (const [key,label] of Object.entries(blsSeries)) {
     const d=metrics[key], cpi=key==='cpi'
+    const paired=cpi && Object.hasOwn(d??{},'previous_period')
     const fields=cpi?['monthly_sa_pct','yearly_nsa_pct']:['nonfarm_change','unemployment_pct']
+    if (paired) fields.push('previous_period','previous_monthly_sa_pct')
     const keys=['provider','release','issue','period',...Object.keys(blsTimes),...fields]
     if (!exact(d,keys) || d.provider!=='BLS' || d.release!==key ||
         !Object.keys(blsTimes).every(k=>flowTime(d[k])) || d.embargo_ms>d.received_ms ||
         d.received_ms>asof_ms || asof_ms-d.received_ms>7200000 || asof_ms>=d.scheduled_ms ||
-        !blsCalendar(d) || !readyInput(doc,opinion,key,2) ||
+        !blsCalendar(d) || !readyInput(doc,opinion,key,paired?3:2) ||
         doc.inputs[key].label!=='미국 노동통계국 · '+label+' · 기준월 '+d.period) continue
     const pct=n=>Number.isFinite(n) && n>=-99.9 && n<100 && Math.round(n*10)/10===n
-    if (cpi ? !pct(d.monthly_sa_pct) || !pct(d.yearly_nsa_pct) :
+    if (cpi ? !pct(d.monthly_sa_pct) || !pct(d.yearly_nsa_pct) || (paired && !pct(d.previous_monthly_sa_pct)) :
         !pct(d.unemployment_pct) || d.unemployment_pct<0 || !Number.isSafeInteger(d.nonfarm_change) ||
         Math.abs(d.nonfarm_change)<1000 || Math.abs(d.nonfarm_change)>999999999) continue
     const fact='미국 노동통계국 · '+d.period+' '+label+' · '+blsRows(d)
@@ -1442,10 +1446,20 @@ function blsMetrics(team,opinion) {
 }
 function blsRows(d) {
   const signed=n=>(n<0 || Object.is(n,-0)?'-':'+')+Math.abs(n).toFixed(1)+'%'
-  if (d.release==='cpi') return [
-    ['monthly_sa_pct','전월 대비',signed(d.monthly_sa_pct),'계절조정'],
-    ['yearly_nsa_pct','전년 대비',signed(d.yearly_nsa_pct),'계절조정 전']
-  ]
+  if (d.release==='cpi') {
+    const rows=[
+      ['monthly_sa_pct','전월 대비',signed(d.monthly_sa_pct),'계절조정'],
+      ['yearly_nsa_pct','전년 대비',signed(d.yearly_nsa_pct),'계절조정 전']
+    ]
+    if (Object.hasOwn(d,'previous_period')) {
+      // Compare the published tenths. Preserve signed observations but
+      // normalize an unchanged rate to +0.0 percentage points.
+      const change=Math.round(d.monthly_sa_pct*10)-Math.round(d.previous_monthly_sa_pct*10)
+      rows.push(['previous_monthly_sa_pct',d.previous_period+' 전월비',signed(d.previous_monthly_sa_pct)],
+        ['monthly_sa_change_pp','전월비 차이',signed(change/10 || 0)+'p'])
+    }
+    return rows
+  }
   return [
     ['nonfarm_change','비농업 고용 증감',(d.nonfarm_change>0?'+':'')+d.nonfarm_change.toLocaleString('en-US')+'명'],
     ['unemployment_pct','실업률',d.unemployment_pct.toFixed(1)+'%']
@@ -3833,6 +3847,8 @@ export function createDesk({time,decision,refresh}) {
         add(cell,'dt',name+(adjustment?' · '+adjustment:''))
         add(cell,'dd',value).dataset.bls=field
       }
+      if (Object.hasOwn(d,'previous_period'))
+        add(panel,'small','이번 달 계절조정 전월비에서 직전 달 전월비를 뺀 차이입니다. 단위는 퍼센트포인트(%p)입니다.')
       for (const [field,name] of Object.entries(blsTimes)) sourceTime(panel,name,d[field])
     }
   }

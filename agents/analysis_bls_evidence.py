@@ -15,8 +15,16 @@ _RECHECK = "정정 공지, 다음 발표 예정 시각 도달 또는 수신 후 
 def fact(item):
     prefix = f"미국 노동통계국 · {item['period']} "
     if item["release"] == "cpi":
-        return (prefix + f"CPI-U · 전월 대비 {item['monthly_sa_pct']:+.1f}% (계절조정) · "
+        current = item["monthly_sa_pct"]
+        text = (prefix + f"CPI-U · 전월 대비 {current:+.1f}% (계절조정) · "
                 f"전년 대비 {item['yearly_nsa_pct']:+.1f}% (계절조정 전)")
+        # Compare only like-for-like monthly changes in this same release.
+        # Do not backfill an older opinion from another vintage.
+        if "previous_period" in item:
+            previous = item["previous_monthly_sa_pct"]
+            change = current - previous or 0.0
+            text += f" · {item['previous_period']} 전월비 {previous:+.1f}% · 전월비 차이 {change:+.1f}%p"
+        return text
     return (prefix + f"고용 · 비농업 고용 증감 {item['nonfarm_change']:+,d}명 · "
             f"실업률 {item['unemployment_pct']:.1f}%")
 

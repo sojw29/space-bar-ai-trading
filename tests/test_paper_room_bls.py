@@ -17,6 +17,8 @@ Over the last 12 months, the all items index increased 3.7 percent before season
 <PRE>The Consumer Price Index news release for December 2026 is scheduled to be published on Wednesday, January 13, 2027, at
 8:30 a.m. (ET).</PRE>"""
 
+PRIOR = b"after rising 0.4 percent in October and 0.6 percent in September"
+
 JOBS = b"""<pre>
 Transmission of material in this news release is embargoed until                     USDL-26-1747
 8:30 a.m. (ET) Friday, December 4, 2026
@@ -52,8 +54,64 @@ class NewsRelease(unittest.TestCase):
         self.assertEqual(item["issue"], "USDL-26-1764")
         self.assertEqual(item["monthly_sa_pct"], -0.1)
         self.assertEqual(item["yearly_nsa_pct"], 3.7)
+        self.assertEqual(item["previous_period"], "2026-10")
+        self.assertEqual(item["previous_monthly_sa_pct"], 0.4)
         self.assertEqual(item["embargo_ms"], ms("2026-12-10T13:30"))
         self.assertEqual(item["scheduled_ms"], ms("2027-01-13T13:30"))
+
+    def test_one_prior_month_and_exact_direction(self):
+        for word, expected in ((b"rising", 0.7), (b"increasing", 0.7), (b"falling", -0.7), (b"decreasing", -0.7)):
+            with self.subTest(word=word):
+                item = read(CPI.replace(PRIOR, b"after "+word+b" 0.7 percent in October"))
+                self.assertEqual(item["previous_period"], "2026-10")
+                self.assertEqual(item["previous_monthly_sa_pct"], expected)
+                self.assertEqual(item["monthly_sa_pct"], -0.1)
+
+    def test_prior_month_crosses_the_year_boundary(self):
+        # Synthetic January release. Both named months belong to the previous year.
+        body = CPI.replace(b"NOVEMBER", b"JANUARY").replace(b"in November", b"in January")
+        body = body.replace(b"Thursday, December 10, 2026", b"Thursday, February 12, 2026")
+        body = body.replace(b"December 2026 is", b"February 2026 is")
+        body = body.replace(b"Wednesday, January 13, 2027", b"Wednesday, March 11, 2026")
+        body = body.replace(b"October", b"December").replace(b"September", b"November")
+        now = ms("2026-02-15T15:00")
+        item = read(body, at=now)
+        self.assertEqual(item["period"], "2026-01")
+        self.assertEqual(item["previous_period"], "2025-12")
+        self.assertEqual(item["previous_monthly_sa_pct"], 0.4)
+        self.assertFalse(bls.valid("cpi", dict(item, previous_period="2026-12"), now, now))
+
+    def test_unverified_comparison_keeps_only_the_legacy_headline(self):
+        legacy = read(CPI.replace(b"\n"+PRIOR, b""))
+        self.assertEqual(legacy, {k: v for k, v in read().items() if not k.startswith("previous_")})
+        for clause in (PRIOR.replace(b"October", b"September"), PRIOR.replace(b"October", b"November"),
+                       PRIOR.replace(b"September", b"October"), PRIOR.replace(b"September", b"August"),
+                       PRIOR.replace(b"October", b"Oct"), PRIOR.replace(b"October", b"october"),
+                       PRIOR.replace(b"0.4", b"04.1"), b"after rising 0.4 percent in July"):
+            with self.subTest(clause=clause):
+                self.assertEqual(read(CPI.replace(PRIOR, clause)), legacy)
+
+    def test_malformed_comparison_does_not_relax_headline_validation(self):
+        for clause in (PRIOR.replace(b"rising", b"changing"), PRIOR.replace(b"rising", b"Rising"),
+                       PRIOR.replace(b"0.6", b"0.66"),
+                       *(PRIOR.replace(b"0.4", t) for t in (b"+0.4", b"0.44", b"1e2", b"100.0", b"nan"))):
+            with self.subTest(clause=clause), self.assertRaises(ValueError):
+                read(CPI.replace(PRIOR, clause))
+
+    def test_optional_pair_only_on_cpi_and_only_for_the_prior_month(self):
+        now = ms("2027-01-01T10:50")
+        item = read(at=now)
+        pair = {k: v for k, v in item.items() if k.startswith("previous_")}
+        legacy = {k: v for k, v in item.items() if k not in pair}
+        self.assertTrue(bls.valid("cpi", legacy, now, now))
+        for field, value in pair.items():
+            self.assertFalse(bls.valid("cpi", dict(legacy, **{field: value}), now, now))
+        for period in ("2026-11", "2026-09", "2025-10", "2026-10\n", None, True, 202610):
+            self.assertFalse(bls.valid("cpi", dict(item, previous_period=period), now, now))
+        for value in (-99.9, 0., 99.9):
+            self.assertTrue(bls.valid("cpi", dict(item, previous_monthly_sa_pct=value), now, now))
+        jobs = read(JOBS, "empsit", at=now)
+        self.assertFalse(bls.valid("empsit", dict(jobs, **pair), now, now))
 
     def test_employment_and_rate_are_distinct(self):
         item = read(JOBS, "empsit")
@@ -82,7 +140,7 @@ class NewsRelease(unittest.TestCase):
         release = release.replace(b"Thursday, December 10, 2026", b"Tuesday, July 14, 2026")
         release = release.replace(b"December 2026 is", b"July 2026 is")
         release = release.replace(b"Wednesday, January 13, 2027", b"Wednesday, August 12, 2026")
-        release = release.replace(b" after rising 0.4 percent in October and 0.6 percent in September", b"")
+        release = release.replace(b"\n"+PRIOR, b"")
         self.assertEqual(read(release, at=ms("2026-07-14T12:30"))["embargo_ms"], ms("2026-07-14T12:30"))
 
     def test_conflicting_or_untrusted_content(self):
@@ -135,6 +193,7 @@ class NewsRelease(unittest.TestCase):
     def test_recheck_numeric_precision_and_meaning(self):
         at = ms("2027-01-01T10:50")
         for key, body, field in (("cpi", CPI, "monthly_sa_pct"), ("cpi", CPI, "yearly_nsa_pct"),
+                                 ("cpi", CPI, "previous_monthly_sa_pct"),
                                  ("empsit", JOBS, "unemployment_pct")):
             item = read(body, key, at=at)
             for bad in (True, None, "4.0", 4, 0.01, float("nan"), float("inf"), -100., 100.):

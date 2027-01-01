@@ -6,6 +6,13 @@ _CPI = re.compile(r"cpi(?:-?u)?|(?<![실선현])(?:소비자)?물가(?!격)(?:�
 _JOBS = re.compile(r"비농업(?:부문)?(?:고용)?|고용(?:동향|보고서)?|실업률|nfp")
 _AGENCY = re.compile(r"bls|노동통계국")
 _WHEN = re.compile(r"일정|언제|시각|시간|발표일|예정|몇시|날짜|다음.*발표")
+# The only prior value in this receipt is the previous month's seasonally
+# adjusted change. Keep comparison terms out of the general BLS grammar.
+_MONTHLY_COMPARISON = re.compile(
+    r"(?:nova(?:에게)?[,·:]?)?(?:미국|u\.?s\.?a?)?(?:bls|노동통계국)?"
+    r"(?:cpi(?:-?u)?|소비자물가(?:지수|상승률)?)의?(?:전월대?비|mom)[를는]?"
+    r"(?:직전(?:달|월)(?:과|와|대비))?(?:비교|차이)[를는]?"
+    r"(?:알려|보여|설명해?|해)?(?:줘|주세요)?[?!？。.]*")
 _WORDS = re.compile(
     r"nova|미국|u\.?s\.?a?|미노동부|노동부|한국시간|한국시각|kst|다음|이번|회의|회차|당시|기준월?|저장된?|"
     r"공식|발표일정|발표일시?|발표문?|공표|공개|가능|시점|예정|일정|일시|시각|시간|날짜|언제|몇시|일자|"
@@ -31,7 +38,11 @@ def explain(row, text):
     when = bool(_WHEN.search(text))
     # Only the CPI has month-over-month and year-over-year comparisons.
     # BLS reports a level for unemployment and a change for nonfarm jobs.
-    if _WORDS.sub("", scope) or ("다음" in text and not when):
+    if _MONTHLY_COMPARISON.fullmatch(text):
+        if "previous_period" not in row["metrics"].get("cpi", {}):
+            return ("이 회차에는 미국 CPI-U의 두 달 전월비가 함께 저장되지 않아 직전 달과의 차이를 확인할 수 없습니다. "
+                    "두 수치가 함께 실린 발표문을 수신한 뒤 새 회의가 필요합니다.")
+    elif _WORDS.sub("", scope) or ("다음" in text and not when):
         return _LIMIT
     if not cpi and re.search(r"전월|전년|yoy|mom", text):
         return _LIMIT
