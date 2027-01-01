@@ -1434,7 +1434,7 @@ function answerText(parent,reply) {
     }
   }
   if (reply.agent==='MEMORY' && /당시 개인 원장 기준 · 전체 7인 제출 \d+건 · /.test(body)) {
-    groupAnswer(/ (?=출처 · |주문 없음 \d+건|가격 평가 · |평가 구간 · |COMMANDER · |전량 청산 손익은 |개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
+    groupAnswer(/ (?=출처 · |주문 없음 \d+건|미주문 내역 · |상승 미주문 심사 · |가격 평가 · |평가 구간 · |COMMANDER · |전량 청산 손익은 |개인 모의 전량 청산 |비용 전 [+-]|수수료 [\d.]|비용 전부터 손실 |최대 손실은 |최근 청산은 |미체결·보유·부분)/,
       /(?:7인 제출|평가|청산 기록) #\d+|\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:(?:주문 없음|매수 대기|미체결 종료|보유|매도 중|청산 완료) )?\d+(?:\/\d+)?건|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? USDT|[+-]?\d+\.\d+(?:e[+-]?\d+)?/g)
   } else if (reply.agent==='MEMORY' && body.includes('당시 개인 원장 기준 · ') && body.includes('누적 실현 순손익 ')) {
     groupAnswer(/ (?=전량 청산 \d+건|최근 청산 · |미종결|누적 실현 순손익 |미실현 손익은 )/,
@@ -1445,8 +1445,8 @@ function answerText(parent,reply) {
   } else if (reply.agent==='MEMORY' && body.includes('개인 모의 원장 · ') && body.includes('7인 제출 #')) {
     groupAnswer(/ (?=7인 제출 #|전량 청산 기록 #|수수료 [\d.]|(?:잔여|보유량) [\d.])/,
       /(?:7인 제출|매수|전량 청산 기록) #\d+|\d\d:\d\d KST|[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)? (?:USDT|BTC)/g)
-  } else if (reply.agent==='HUNTER' && body.includes('변동성(RMS).') && body.includes('증감 ')) {
-    groupAnswer(/ (?=이전 \d{4}-|최근 \d{4}-|(?:BTC|ETH|SOL)USDT |각 종목의 최근 값)/,
+  } else if (reply.agent==='HUNTER' && (body.includes('변동성(RMS).') || body.includes('5봉 상대강도.')) && body.includes('증감 ')) {
+    groupAnswer(/ (?=이전 \d{4}-|최근 \d{4}-|(?:BTC|ETH|SOL)USDT |각 종목의 최근 값|우위는 BTC 대비)/,
       /\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|(?:증감 )?[+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?%p?/g)
   } else if (reply.agent==='FLOW' && body.includes('펀딩비율 증감 ') && body.includes('%p.')) {
     groupAnswer(/ (?=직전 분석 #|이번 관측 · |실제 관측 간격 |정산 전 공개 비율)/,

@@ -794,6 +794,7 @@ class SubmissionAnswerTests(TestCase):
         self.assertNotIn("USDT", before_fill)
         pending_overview = self.ask(self.overview)
         self.assertIn("매도 중 1건 · 청산 완료 0건", pending_overview)
+        self.assertNotIn("미주문 내역", pending_overview)
         self.assertNotIn("USDT", pending_overview)
         self.assertNotIn("USDT", old_period)
         self.assertIn("매도 진행 중", old)
@@ -1231,6 +1232,9 @@ class SubmissionAnswerTests(TestCase):
         before = canonical(t.events)
         reply = self.ask(self.overview)
         for text in ("전체 7인 제출 3건", "출처 · Bybit 3건 · CSV 0건", "주문 없음 2건",
+                     "미주문 내역 · 과거 CSV 0건 · Bybit 관망 0건 · 하락 0건 · 상승 2건.",
+                     "상승 미주문 심사 · 당시 제한 없이 통과 1건 · 같은 봉 선행 매수 0건 · 같은 봉 SHIELD 거부 0건",
+                     "심사 미통과 1건 · 자료·검산 문제 0건 · 기록 미확인 0건. 미주문 사유는 단정할 수 없습니다.",
                      "청산 완료 1건", "가격 평가 · 완료 3건", "동일 구간 중복 2건",
                      "적중 1/1건", "7인 제출 #2 · 청산 기록 #7"):
             self.assertIn(text, reply)
@@ -1246,8 +1250,65 @@ class SubmissionAnswerTests(TestCase):
             doc = brief(dict(agent=agent, task="ASK", question=self.overview, round_seq=len(t.events),
                              reply_seq=0), t.events)
             for item in doc["replies"]:
-                self.assertNotRegex(item["answer"], "USDT|전체 7인 제출|주문 없음|청산 기록")
+                self.assertNotRegex(item["answer"], "USDT|전체 7인 제출|주문 없음|청산 기록|미주문")
         self.assertEqual(canonical(t.events), before)
+
+    def test_overview_separates_spent_slot_denial_missing_data_and_unverified_screenings(self):
+        t = self.t
+        t.buy()
+        t.command("paper_cancel")
+        t.submit()  # The quote passed again, but that slot was already used.
+        t.submit()
+        del t.events[-1]["data"]["paper_check"]
+        t.submit()
+        t.events[-1]["data"]["paper_check"]["reason"] = "PRIVATE_TEXT"
+        t.market = dict(t.market, observations={})
+        t.submit()
+        t.append("RISK_STOP", {})
+        t.submit()
+        t.at(57)
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+        reply = self.ask(self.overview)
+        for text in ("전체 7인 제출 6건", "주문 없음 5건", "미체결 종료 1건", "하락 0건 · 상승 5건.",
+                     "당시 제한 없이 통과 0건 · 같은 봉 선행 매수 1건 · 같은 봉 SHIELD 거부 0건",
+                     "심사 미통과 1건 · 자료·검산 문제 1건 · 기록 미확인 2건"):
+            self.assertIn(text, reply)
+        self.assertNotRegex(reply, "PRIVATE|USDT|%|사용자 취소")
+        self.assertEqual(canonical(t.events), before)
+
+    def test_overview_only_earlier_same_slot_veto_blocks_a_passing_quote(self):
+        t = self.t
+        t.submit()
+        _append(t.events, dict(t.market, observations={}), "research", "review", "finish")
+        t.personal = Personal(t.events)
+        t.submit()
+        t.at(57)
+        _append(t.events, t.market, "research")
+        payload = dict(agent="MEMORY", task="ASK", round_seq=len(t.events), reply_seq=0, question=self.overview)
+        prior = brief(payload, t.events)
+        reply = prior["replies"][0]["answer"]
+        self.assertIn("당시 제한 없이 통과 1건 · 같은 봉 선행 매수 0건 · 같은 봉 SHIELD 거부 1건", reply)
+        self.assertIn("심사 미통과 0건 · 자료·검산 문제 0건 · 기록 미확인 0건", reply)
+        t.append("RISK_STOP", {})
+        self.assertEqual(brief(payload, t.events), prior)
+
+    def test_overview_distinguishes_short_from_a_legacy_error_sentinel(self):
+        t = self.t
+        for row in t.bars:
+            row.update(open=200-row["open"], close=200-row["close"],
+                       high=200-row["low"], low=200-row["high"])
+        t.at(55)
+        _committee(t.events, t.market)
+        data = deepcopy(t.events[-1]["data"])
+        del data["audit_bars"]
+        data["rows"]["COMMANDER"].update(status="ERROR", decision="WAIT")
+        t.append("SUBMIT", data)
+        t.at(57)
+        _append(t.events, t.market, "research")
+        reply = self.ask(self.overview)
+        self.assertIn("Bybit 관망 0건 · 하락 1건 · 상승 0건 · 판단 미확인 1건.", reply)
+        self.assertNotRegex(reply, "상승 미주문 심사|SHIELD|USDT")
 
     def test_overview_no_order_includes_archive_and_wait_without_a_hypothetical_return(self):
         t = self.t
@@ -1263,9 +1324,10 @@ class SubmissionAnswerTests(TestCase):
         _append(t.events, t.market, "research")
         reply = self.ask(self.overview)
         for text in ("출처 · Bybit 1건 · CSV 1건", "주문 없음 2건", "가격 평가 · 완료 1건",
+                     "미주문 내역 · 과거 CSV 1건 · Bybit 관망 1건 · 하락 0건 · 상승 0건.",
                      "과거 자료 1건", "관망 1건", "방향 표본 없음"):
             self.assertIn(text, reply)
-        self.assertNotRegex(reply, "USDT|적중 0/0|%")
+        self.assertNotRegex(reply, "USDT|적중 0/0|%|상승 미주문 심사")
 
     def test_overview_keeps_touching_windows_and_excludes_duplicate_and_overlap(self):
         t = self.t
@@ -1326,6 +1388,7 @@ class SubmissionAnswerTests(TestCase):
         _append(t.events, t.market, "research")
         answer = self.ask(self.overview)
         for text in ("출처 · Bybit 3건", "가격 평가 · 완료 0건", "마감 후 미평가 1건",
+                     "상승 1건 · 판단 미확인 2건.", "당시 제한 없이 통과 1건",
                      "제출 지연 1건", "기준 미확인 1건", "방향 표본 없음"):
             self.assertIn(text, answer)
         self.assertNotIn("USDT", answer)

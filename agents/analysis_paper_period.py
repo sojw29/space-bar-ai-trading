@@ -114,6 +114,51 @@ def _attribution(rows, outside):
     return text
 
 
+def _unplaced(events, signals, items):
+    """Count each orderless submission once, using only its own published check."""
+    skipped = {item["seq"]: item for item in items if item["state"] == "NO_ORDER"}
+    if not skipped:
+        return ""
+    groups, checks = Counter(), Counter()
+    for signal in signals:
+        seq = signal["seq"]
+        if seq not in skipped:
+            continue
+        if signal["source"] == "CSV":
+            groups["CSV"] += 1
+            continue
+        # WAIT can also be an error sentinel. Do not present an unverified
+        # ballot, a late submission or a missing price basis as a decision.
+        if (signal["status"] not in ("PENDING", "READY", "SCORED") or
+                events[seq-1]["data"]["rows"]["COMMANDER"]["status"] != "COMPLETE"):
+            groups["UNKNOWN"] += 1
+            continue
+        groups[signal["decision"]] += 1
+        if signal["decision"] != "LONG":
+            continue
+        screening = skipped[seq].get("screening")
+        if not screening:
+            checks["UNKNOWN"] += 1
+        elif screening["reason"] == "READY":
+            # A fresh quote can pass after an earlier veto or cancelled buy.
+            checks[screening["block"]["reason"] if "block" in screening else "READY"] += 1
+        elif screening["reason"] in ("PAPER_STALE", "STALE_MARKET", "MISSING_LEDGER",
+                                     "INVALID_BARS", "INVALID_LEDGER", "INVALID_POLICY", "CALCULATION_FAILED"):
+            checks["DATA"] += 1
+        else:
+            checks["DENIED"] += 1
+    detail = (f'미주문 내역 · 과거 CSV {groups["CSV"]}건 · Bybit 관망 {groups["WAIT"]}건 · '
+              f'하락 {groups["SHORT"]}건 · 상승 {groups["LONG"]}건')
+    if groups["UNKNOWN"]:
+        detail += f' · 판단 미확인 {groups["UNKNOWN"]}건'
+    if not checks:
+        return detail + ". "
+    return (detail + f'. 상승 미주문 심사 · 당시 제한 없이 통과 {checks["READY"]}건 · '
+            f'같은 봉 선행 매수 {checks["USED"]}건 · 같은 봉 SHIELD 거부 {checks["SHIELD_VETO"]}건 · '
+            f'심사 미통과 {checks["DENIED"]}건 · 자료·검산 문제 {checks["DATA"]}건 · '
+            f'기록 미확인 {checks["UNKNOWN"]}건. 미주문 사유는 단정할 수 없습니다. ')
+
+
 def _overview(events, cutoff):
     """Use the same order attribution as Outcomes, without inferring reasons for no order."""
     from agents.analysis_audit_stats import latest_disjoint
@@ -121,7 +166,7 @@ def _overview(events, cutoff):
 
     # One ledger replay. No re-screening, rounding of partial fills or
     # cross-joining the six-bar forecasts to orders sharing the same candle.
-    report, _ = _outcomes(events, cutoff-1)
+    report, _ = _outcomes(events, cutoff-1, include_screenings=True)
     signals = [s for s in report["audit"]["items"] if s["kind"] == "SUBMIT"]
     sources = Counter(s["source"] for s in signals)
     states = Counter(i["state"] for i in report["items"])
@@ -146,6 +191,7 @@ def _overview(events, cutoff):
         f'주문 없음 {states["NO_ORDER"]}건 · 매수 대기 {states["PENDING"]}건 · '
         f'미체결 종료 {states["UNFILLED"]}건 · 보유 {states["HELD"]}건 · '
         f'매도 중 {states["EXITING"]}건 · 청산 완료 {states["CLOSED"]}건. '
+        f'{_unplaced(events, signals, report["items"])}'
         f'가격 평가 · 완료 {grades["SCORED"]}건 · 기간 대기 {grades["PENDING"]}건 · '
         f'마감 후 미평가 {grades["READY"]}건 · 과거 자료 {grades["ARCHIVE"]}건 · '
         f'제출 지연 {grades["LATE"]}건 · 기준 미확인 {grades["UNPINNED"]}건. {pending}'

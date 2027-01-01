@@ -98,6 +98,78 @@ class CorrelationAnswers(TestCase):
 
 
 class HunterAnswers(TestCase):
+    def test_relative_strength_compares_both_five_bar_returns_against_moving_btc(self):
+        current = source()
+        bars, universe = current["market"]["bars"], current["peers"]["universe"]
+        # All three markets rose in both windows. The relative signs flip
+        # only if the BTC return for each window is subtracted separately.
+        for series, middle, end in ((bars, 104., 106.08),
+                                    (universe["ETHUSDT"]["bars"], 101., 104.03),
+                                    (universe["SOLUSDT"]["bars"], 106., 107.06)):
+            series[-6].update(high=middle, close=middle)
+            series[-1].update(high=end, close=end)
+        frozen = research.frame(dict(report(bars), peers=current["peers"]))
+        data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        original = deepcopy(data)
+        hunter = next(r for r in data["opinions"] if r["agent"] == "HUNTER")
+        question = "BTC 대비 ETH, SOL 5봉 상대강도 전환 비교해줘"
+        self.assertEqual(route(question), dict(view="BRIEF", agent="HUNTER", task="ASK"))
+        reply = answer(data, "HUNTER", question)
+        self.assertEqual(reply["reference"], hunter["opinion_id"])
+        for phrase in ("BTC 대비 5봉 상대강도", "이전 2023-11-15 11:00~2023-11-15 11:25 KST",
+                       "최근 2023-11-15 11:25~2023-11-15 11:50 KST",
+                       "ETHUSDT -3%p → +1%p · 증감 +4%p · 열위 → 우위",
+                       "SOLUSDT +2%p → -1%p · 증감 -3%p · 우위 → 열위",
+                       "후보 순위와 투표는 유지"):
+            self.assertIn(phrase, reply["answer"])
+        self.assertNotIn("1위", reply["answer"])
+        group = replies(data, "MARKET", "ASK", question)
+        self.assertEqual([r["answer"] for r in group if "증감" in r["answer"]], [reply["answer"]])
+        self.assertEqual(data, original)
+
+    def test_equal_decimal_returns_at_different_price_scales_do_not_imply_a_lead(self):
+        current = source()
+        btc = current["market"]["bars"]
+        eth = current["peers"]["universe"]["ETHUSDT"]["bars"]
+        # Both rise exactly 1% twice. The final binary float quotients differ.
+        for bars, closes in ((btc, (100., 101., 102.01)), (eth, (93., 93.93, 94.8693))):
+            for index, value in zip((-11, -6, -1), closes):
+                bars[index].update(open=value, high=value, low=value, close=value)
+        frozen = research.frame(dict(report(btc), peers=current["peers"]))
+        data = dict(frame=frozen, opinions=research.first_round(frozen, research.calculate))
+        reply = answer(data, "HUNTER", "BTC 대비 ETH 5봉 상대강도 변화")
+        self.assertIn("ETHUSDT +0%p → +0%p · 증감 +0%p · 동률 → 동률", reply["answer"])
+
+    def test_relative_strength_handles_ties_single_peer_and_legacy_inputs(self):
+        data = round_with(flat=True, legacy=True)
+        for q in ("상대강도 전환", "비트코인 대비 이더리움과 솔라나 5분봉 상대강도 변화"):
+            response = answer(data, "HUNTER", q)["answer"]
+            self.assertIn("ETHUSDT +0%p → +2%p · 증감 +2%p · 동률 → 우위", response)
+            self.assertIn("SOLUSDT +0%p → -3%p · 증감 -3%p · 동률 → 열위", response)
+        data = round_with(symbols=("ETHUSDT",), flat=True)
+        q = "Bybit BTC/USDT 대비 ETH/USDT 5봉 상대강도 전환 검산"
+        self.assertEqual(route(q), dict(view="BRIEF", agent="HUNTER", task="VERIFY"))
+        reply, = replies(data, "HUNTER", "VERIFY", q)
+        self.assertIn("ETHUSDT +0%p → +2%p", reply["answer"])
+        self.assertNotIn("SOLUSDT", reply["answer"])
+        self.assertIn("ETHUSDT 5봉 +2.0000%", answer(data, "HUNTER", "BTC와 ETH 5봉 상대강도")["answer"])
+
+    def test_relative_strength_rejects_foreign_mixed_or_incomplete_scopes(self):
+        data = round_with(symbols=("ETHUSDT",))
+        for q in ("BTC 대비 SOL 5봉 상대강도 전환", "BTC 대비 ETH, SOL 5봉 상대강도 전환 비교해줘",
+                  "ETH와 SOL 상대강도 전환", "ETH 대비 BTC 상대강도 변화", "ETH/BTC 상대강도 전환",
+                  "BTC 대비 ETH, 이더리움 상대강도 증감", "OKX BTC 대비 ETH 5봉 상대강도 전환",
+                  "BTC 대비 ETH 15분봉 상대강도 전환", "BTC 대비 XRP 상대강도 전환",
+                  "Bybit 현물 상대강도 전환", "거래량과 상대강도 전환", "10봉 상대강도 전환",
+                  "어제 5봉 상대강도 전환", "변동성과 상대강도 전환"):
+            text = answer(data, "HUNTER", q)["answer"]
+            self.assertIn("보류", text, q)
+            self.assertNotIn("%", text, q)
+            self.assertNotIn("1위", text, q)
+        self.assertIn("보류", answer(round_with(symbols=()), "HUNTER", "상대강도 전환")["answer"])
+        self.assertEqual(route("BTC 대비 ETH 상대강도 전환 회의 열어줘")["view"], "NO_MARKET")
+        self.assertEqual(route("BTC 대비 ETH 상대강도 전환 보고 매수해")["view"], "LOCKED")
+
     def test_volatility_uses_returns_not_rank_or_the_five_bar_move(self):
         data = round_with(flat=True, legacy=True)
         original = deepcopy(data)
@@ -226,7 +298,7 @@ class HunterAnswers(TestCase):
         row["metrics"]["universe"][0]["rank"] = 9
         row["opinion_id"] = research.team.identity({k: v for k, v in row.items() if k != "opinion_id"})
         for original in (bad, data):
-            for q in ("BTC와 ETH 15분봉 비교", "BTC와 ETH 변동성 변화"):
+            for q in ("BTC와 ETH 15분봉 비교", "BTC와 ETH 변동성 변화", "BTC 대비 ETH 5봉 상대강도 전환"):
                 with self.assertRaisesRegex(ValueError, "RESEARCH_REPLAY_MISMATCH"):
                     answer(original, "HUNTER", q)
 

@@ -1277,6 +1277,23 @@ def exercise(browser, mobile, folder, capture=None):
                     assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                     screenshot("ledger-realized",item)
                     print("MEMORY realized P&L from the earlier round, citations and reload OK",flush=True)
+                    # Only a subsequent research round can include the later
+                    # no-order submission. It cannot inherit the first exit.
+                    advance(8)
+                    reopen()
+                    newer = request("research",full=True)
+                    checked, answer, details = ask_memory(newer,newer,overview)
+                    assert "미주문 내역" not in frozen_overview
+                    assert checked["paper"]["history"] == updated["paper"]["history"]
+                    for phrase in ("전체 7인 제출 2건", "주문 없음 1건", "청산 완료 1건",
+                                   "미주문 내역 · 과거 CSV 0건", "실현 순손익 "+net):
+                        expect(details).to_contain_text(phrase)
+                    expect(details.locator(".answer-pattern").filter(has_text="미주문 내역")).to_have_count(1)
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
+                    reopen()
+                    q("#brief-open").tap()
+                    expect(details).to_contain_text(answer["answer"].split(" 의견 ID ")[0])
+                    print("MEMORY later no-order submission isolated from prior exit after reload OK",flush=True)
                 page.evaluate("window.dispatchEvent(new Event('offline'))")
                 expect(q("#team-paper")).to_be_hidden()
                 expect(q("#paper-history li")).to_have_count(0)

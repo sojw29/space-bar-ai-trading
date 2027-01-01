@@ -288,7 +288,7 @@ export function speechText(parent,text) {
   const chart=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|(?:RSI\(14\)|ATR\(14\)|ADX\(14\)|rsi14|atr14) \d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?: USDT)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?(?:%| USDT(?:\/봉)?)|[+-]?\d{1,18}\.\d{1,18}(?:e[+-]?\d{1,3})?)/g
   const share=/(?:\d{4}-\d\d-\d\d \d\d:\d\d KST|\d{1,18}(?:\.\d{1,18})?(?: BTC|%))/g
   const volatility=/(?:\d{4}-\d\d-\d\d \d\d:\d\d(?: KST)?|[+-]?\d{1,18}(?:\.\d{1,18})?(?:e[+-]?\d{1,3})?%p?)/g
-  const pattern=text.startsWith('HUNTER 규칙 기반 답변 ·') && text.includes('변동성(RMS)')?volatility:
+  const pattern=text.startsWith('HUNTER 규칙 기반 답변 ·') && (text.includes('변동성(RMS)') || text.includes('5봉 상대강도.'))?volatility:
     text.startsWith('WHALE 규칙 기반 답변 ·') && text.includes('거래량 비중은 약 ')?share:
     text.startsWith('CHART 규칙 기반 답변 ·') && text.includes(' KST 마감 · ')?chart:amount
   appendAmounts(body,text,pattern,'span')
