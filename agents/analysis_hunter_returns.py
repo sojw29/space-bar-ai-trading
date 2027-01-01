@@ -32,7 +32,7 @@ def compare(data, row, text, periods):
         # comparison base. Do not price a cross or quote returns as prices.
         basis = text.replace("/usdt", "usdt").replace("시가대비종가", "")
         basis = re.sub(r"(?:btc(?:usdt)?|비트코인)대비", "", basis)
-        if (re.search(r"시가|종가|가격|대비|/|(?:eth(?:usdt)?|sol(?:usdt)?|이더리움|솔라나)(?:을|를)?기준", basis)
+        if (re.search(r"시가|종가|마감가|가격|대비|/|(?:eth(?:usdt)?|sol(?:usdt)?|이더리움|솔라나)[이가은는을를의]?기준", basis)
                 or (len(wanted) > 1 and "btc" not in text and "비트코인" not in text)):
             return _GUIDE
     if not periods:

@@ -714,6 +714,38 @@ class SubmissionAnswerTests(TestCase):
             self.assertIn(label + " ·", self.ask(q))
         self.assertIn("청산 기록 #5", self.ask("오늘 청산"))
 
+    def test_memory_calendar_aliases_and_unavailable_dates_use_the_selected_round(self):
+        t = self.t
+        t.buy()
+        t.exit()
+        t.at(65)
+        _append(t.events, t.market, "research")
+        before = canonical(t.events)
+
+        def replies(question):
+            request = dict(agent="MEMORY", task="ASK", question=question, round_seq=len(t.events), reply_seq=0)
+            result, = brief(request, t.events)["replies"]
+            self.assertEqual(result["answer"], self.ask(question))
+            return result["answer"]
+
+        self.assertIn("청산 기록 #5", replies("오늘 손익"))
+        for short, name in (("금일", "오늘"), ("전일", "어제"), ("금주", "이번 주"),
+                            ("전주", "지난주"), ("금월", "이번 달"), ("전월", "지난달")):
+            for prefix in ("", "당시 개인 원장 기준 "):
+                with self.subTest(short=short, prefix=prefix):
+                    question = prefix + short + " 개인 모의 손익"
+                    self.assertEqual(replies(question), replies(prefix + name + " 개인 모의 손익"))
+                    self.assertEqual(route(question), dict(view="BRIEF", agent="MEMORY", task="ASK"))
+        for question in ("2024-01-01 개인 모의 손익", "2024.1.1 손익", "2024/01/01 수수료",
+                         "지난 5분 손익", "지난 월요일 손익", "지난 일주일 손익", "전월과 금월 비용 비교",
+                         "2023년 11월 15일 개인 손익", "2024-01 손익", "오전 10시 손익", "12:30 손익"):
+            with self.subTest(question=question):
+                reply = replies(question)
+                self.assertNotRegex(reply, "USDT|주문 #|청산 기록|최근 개인 모의")
+        self.assertEqual(route("전일 국채 10년물 수익률"), dict(view="BRIEF", agent="NOVA", task="ASK"))
+        self.assertEqual(route("전월 스프레드"), dict(view="BRIEF", agent="FLOW", task="ASK"))
+        self.assertEqual(before, canonical(t.events))
+
     def test_period_uses_kst_final_fill_not_receipt_or_submission(self):
         for stamp, yes, no, span in (
                 ("2024-02-29T23:55:00+09:00", "지난달", "이번달", "2024-02-01부터 2024-03-01"),

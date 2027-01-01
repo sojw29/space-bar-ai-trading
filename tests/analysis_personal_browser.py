@@ -808,9 +808,16 @@ def exercise(browser, mobile, folder, capture=None):
                     expect(node).to_contain_text(reply["answer"].removesuffix("의견 ID "+reply["reference"]).strip())
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY monthly KST settlement, costs, citations and reload PASS", flush=True)
+                    # The only settlement belongs to this month. An alias for
+                    # the previous month must never fall back to that sale.
+                    prior, prior_reply, prior_node = ask_memory(research, saved, "전월 개인 모의 손익")
+                    expect(prior_node).to_contain_text("지난달 ·")
+                    expect(prior_node).to_contain_text("이 기간에 확인된 개인 모의 전량 청산이 없습니다")
+                    assert not any(k in prior_reply["answer"] for k in ("USDT", "주문 #", "청산 기록"))
+                    assert q("#desk-body").evaluate("n=>n.scrollWidth<=n.clientWidth")
                     # The latest journal already has a price grade. This earlier
                     # round knows the settlement but cannot know that grade.
-                    full, receipt, node = ask_memory(research, saved, "당시 개인 원장 기준 이번 달 손실 원인을 분석해줘.")
+                    full, receipt, node = ask_memory(research, prior, "당시 개인 원장 기준 금월 손실 원인을 분석해줘.")
                     for text in ("당시 개인 원장 기준", "최근 기억 밖 0건", "평가 전 1건",
                                  f'실현 순손익 {settlement["net"]:+.9g} USDT'):
                         expect(node).to_contain_text(text)
@@ -820,6 +827,8 @@ def exercise(browser, mobile, folder, capture=None):
                     screenshot("ledger-period",node)
                     reopen()
                     q("#brief-open").tap()
+                    expect(prior_node).to_contain_text("이 기간에 확인된 개인 모의 전량 청산이 없습니다")
+                    print("MEMORY previous and current KST month aliases, no unrelated sale after reload OK", flush=True)
                     expect(node).to_contain_text(receipt["answer"].removesuffix("의견 ID "+receipt["reference"]).strip())
                     print("WebKit 320" if mobile else "Chromium 1320",
                           "MEMORY ledger period draft, verified settlement, later grade excluded and reload OK", flush=True)

@@ -11,14 +11,21 @@ _ALL_SUBMISSIONS = re.compile(
     r"(?:memory(?:에게|한테)?)?당시개인원장기준전체(?:(?:7인)?제출(?:결과|성과)|손익)"
     r"(?:은|는|을|를)?(?:알려줘|알려주세요|보여줘|보고해줘|분석해줘|정리해줘)?[?？.!。]*"
 )
+_ALIASES = {"금일": "오늘", "전일": "어제", "금주": "이번주", "전주": "지난주", "금월": "이번달", "전월": "지난달"}
+_CALENDAR = "|".join((*_ALIASES, *_ALIASES.values()))
 _REQUEST = re.compile(
-    r"(?:memory(?:에게|한테)?)?(당시개인원장기준)?(오늘|어제|이번주|지난주|이번달|지난달)(?:의)?"
+    rf"(?:memory(?:에게|한테)?)?(당시개인원장기준)?({_CALENDAR})(?:의)?"
     r"(?:개인)?(?:모의)?(?:매매|거래|원장)?(?:전량)?"
     r"(?:청산(?:원인|이유|내역)?|(?:청산|실현)?(?:순손익|손익|수익|손실(?:원인|이유|내역)?|비용|수수료|슬리피지|스프레드))"
     r"(?:은|는|이|가|을|를)?(?:분석해줘|분석해주세요|알려줘|알려주세요|얼마야?|보여줘|보고해줘|뭐야|정리해줘)?[?？.!。]*"
 )
-_PERIOD = re.compile(r"오늘|어제|그제|그저께|내일|올해|작년|내년|지난해|(?:이번|지난|다음)(?:주(?!문)|달|분기)|"
-                     r"\d+(?:년(?!물)|개월|월|주|일|시간)")
+# An unsupported date must not fall through to the latest settlement. This
+# broader detector can decline a question, never select a ledger interval.
+_PERIOD = re.compile(
+    rf"(?:{_CALENDAR})(?!문)|그제|그저께|내일|올해|작년|내년|지난해|"
+    r"(?:이번|지난|다음)(?:주(?!문)|달|분기)|[월화수목금토일]요일|일주일|"
+    r"\d+(?:년(?!물)|개월|월|주|일|시(?:간)?|분|초)|\d{1,4}[-./:]\d{1,2}"
+)
 _FINANCIAL = re.compile(r"청산|손실|손익|수익|비용|수수료|슬리피지|스프레드")
 
 
@@ -31,7 +38,7 @@ def requested_period(question):
     if "스프레드" in text and not re.search("개인|모의|매매|거래|원장|청산|실현", text):
         return None
     match = _REQUEST.fullmatch(text)
-    return (match[2], bool(match[1])) if match else None
+    return (_ALIASES.get(match[2], match[2]), bool(match[1])) if match else None
 
 
 def scoped(text):

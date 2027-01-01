@@ -177,11 +177,14 @@ class HunterAnswers(TestCase):
                      "ETH 대비 SOL 5분봉 수익률 차이", "ETH/SOL 5분봉 수익률 비교",
                      "BTC와 ETH 5분봉 종가 차이", "BTC와 ETH 5분봉 시가 비교",
                      "이더리움 기준 BTC 5분봉 변화율", "ETH 대비 SOL 수익률 비교",
-                     "ETH와 SOL 5분봉 수익률 차이"):
+                     "ETH와 SOL 5분봉 수익률 차이", "BTC와 ETH 5분봉 마감가 차이", "BTC와 ETH 마감가 차이",
+                     "ETH가 기준 BTC와 ETH 5분봉 변화율 차이", "이더리움이 기준 BTC 5분봉 등락률",
+                     "솔라나가 기준 BTC 15분봉 변화율 비교", "ETH/USDT가 기준 BTC 5분봉 수익률 비교"):
             with self.subTest(text):
                 held = answer(data, "HUNTER", text)["answer"]
                 self.assertNotIn("%", held)
                 self.assertIn("요청한 조건", held)
         for text in ("BTC/USDT 대비 ETH/USDT 5분봉 시가 대비 종가 변화율",
+                     "BTC와 ETH 5분봉 마감 기준 변화율 비교", "BTC가 기준 ETH 5분봉 수익률 비교",
                      "BTC와 ETH, SOL 5분봉 변화율 비교해줘", "비트코인 기준 이더리움 5분봉 등락률"):
             self.assertIn("ETHUSDT +2%", answer(data, "HUNTER", text)["answer"])
