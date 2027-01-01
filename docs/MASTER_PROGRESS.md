@@ -1,6 +1,6 @@
 # SPACE BAR · 개발 현황
 
-[최근 작업과 검증 결과](#long-call) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
+[최근 작업과 검증 결과](#dollar-and-ranks) · [호가 및 미평가 검증](#depth-and-grades) · [전체 20개 조건](RELEASE_CHECKLIST.md#최종-20개-조건)
 
 ## PHASE 1 · 2026-12-29 UTC
 
@@ -837,3 +837,14 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - 관련 서버 시험 221건, Chromium과 WebKit의 [긴 회의 및 비용 질문](MOBILE_QA.md#long-call-phone), Node 보관함 검사를 통과했다. 전체 회귀는 최종 PR 검사와 별도 검증 자료를 따른다. 추가 결제 0원.
 - 두 계정에서 같은 시각에 사후 평가를 실행해 보니 첫 계정이 차트를 한 번 기다린 뒤 둘째 계정이 남은 대기 기회를 쓰지 못했다. 마감별 잔여 횟수를 공유하도록 수정했다. 예약·평가·회의·비용 관련 67건을 재실행했다. 회복 시 평가가 둘 다 완료되고 계속 지연될 때는 두 계정을 합쳐 최초 조회 외 8회까지만 기다렸다. 두 계정의 원장과 위험 설정은 바뀌지 않았다.
 - 다음 검증은 회의·모의 체결의 장기 귀속, 실제 전문 원자료와 사전 등록 독립 구간, 실물 iPhone을 대상으로 한다.
+
+<a id="dollar-and-ranks"></a>
+## 2027-01-02 KST · 단계 3, 4, 5, 9, 12, 13 · 달러지수와 종목 순위, 평가 복구
+
+`work/research-organization` · 구현 `9d912cf` · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)
+
+- [NOVA](AGENT_CAPABILITIES.md#dollar-and-ranks)가 연준의 명목 광의 달러지수를 검증한다. [회의와 답변](MEETING_ENGINE.md#dollar-and-ranks)에 같은 관측값을 연결했다. 사용료와 인증 키가 없는 공개 CSV를 기존 자료 수집 옵션으로 읽는다.
+- [HUNTER](DECISION_ENGINE.md#dollar-and-ranks)가 동률을 다르게 매기던 사례와 일반 질문에서 변경된 순위를 인용하던 사례를 고쳤다. 기존 7인 판단, 보관한 회차의 계산 방식과 주문 권한은 유지한다.
+- 로컬 관측 원장을 읽다가 실패한 뒤 진행 중인 재확인을 놓치던 문제를 수정했다. [실제 과거 가격 재생 결과](PERFORMANCE_REPORT.md#dollar-and-ranks)와 [복구 한도](RISK_MANAGEMENT.md#dollar-and-ranks)를 구분한다.
+- 관련 서버 시험 191건과 [브라우저 검사](MOBILE_QA.md#dollar-and-ranks)를 수행했다. 최초 브라우저 시험의 함수명 충돌과 초기 단위 시험의 대역 함수 인수 오류를 고쳤다. 병행 실행 중 CHART 표 불일치 1건과 추가 회의에서 근거 미표시 1건이 있었다. 서버와 작업자의 코드가 다르면 같은 근거 누락이 재현됐다. 첫 실패 응답의 상세 원인은 확정하지 못했다. 최종 전체 검사는 PR 커밋별 결과를 기준으로 삼는다.
+- [전체 조건](RELEASE_CHECKLIST.md#dollar-and-ranks)은 16/20을 유지한다. 다음 검증은 원자료 연결 범위, 장기 성과 추적과 사전 등록 독립 구간, 실물 기기다. 추가 결제와 공개 배포는 없다.
