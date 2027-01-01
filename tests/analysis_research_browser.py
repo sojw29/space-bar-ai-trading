@@ -629,6 +629,14 @@ def exercise(browser, base, samples, mobile, capture):
                     }
                     if (matches.length!==1) return
                     slot=matches[0]
+                    // Also observable in table zoom, when the desk itself lies
+                    // outside the viewport. Compare actual room coordinates.
+                    const ring=scene.children.find(m=>m.visible && m.geometry?.type==='RingGeometry'
+                        && m.geometry.parameters.innerRadius===.51)
+                    const dot=new T.Matrix4()
+                    dots.getMatrixAt(0,dot)
+                    if (ring && Math.hypot(ring.position.x-dot.elements[12],
+                            ring.position.z-dot.elements[14])<.0001) state.speakerLamp=slot
                 }
                 const matrix=new T.Matrix4()
                 marker.getMatrixAt(slot,matrix)
@@ -1113,6 +1121,9 @@ def exercise(browser, base, samples, mobile, capture):
         q("#brief-question").fill(question)
         q("#research-table").tap()
         monitor=monitor_text()
+        concurrent=dict(action="consult",agent="CHART",source=recorded["team"]["source"],
+                        close_ms=recorded["team"]["close_ms"],question="이번 추세의 반대 근거를 알려줘",
+                        owner=recorded["owner"],expected=recorded["version"],request_id=os.urandom(16).hex())
 
         def during_older_verification():
             prior=f'독립 재계산 · 분석 #{old_seq}'
@@ -1127,14 +1138,44 @@ def exercise(browser, base, samples, mobile, capture):
             assert question not in str(lines) and item["question"] not in str(lines)
             assert q("#floor-turn").inner_text()==turn and q("#floor-index").input_value()==cursor
 
+            # Now let a second client ask the same analyst about the current
+            # publication. Keep both calls in flight on this journal version.
+            probe=track_indicator(desk=True)
+            try:
+                page.evaluate("""body=>{fetch('/api/desk',{method:'POST',
+                    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}""",concurrent)
+                assignment=f'CHART · 답변 담당 · 현재 분석 #{current_seq}'
+                expect(q("#research-answering")).to_contain_text(assignment)
+                canvas.scroll_into_view_if_needed()
+                slot=next(i for i,o in enumerate(recorded["team"]["opinions"]) if o["agent"]=="CHART")
+                page.wait_for_function("([p,i])=>p.speakerLamp===i",arg=[probe,slot],timeout=6000)
+                lines=monitor.evaluate("p=>p.frames.at(-1)")
+                assert assignment in lines and f'현재 분석 #{current_seq} · {receipt}' in lines
+                assert any(prior in line and "CHART 재계산 중" in line for line in lines)
+                assert all(text not in str(lines) for text in (question,item["question"],concurrent["question"]))
+                expect(q("#research-receipt")).to_have_text(caption)
+                expect(q("#research-table")).to_have_attribute("aria-pressed","true")
+                assert q("#floor-turn").inner_text()==turn and q("#floor-index").input_value()==cursor
+            finally:
+                probe.evaluate("p=>p.restore()")
+                probe.dispose()
+
         try:
-            before=command("#brief-send","brief","PUBLISHED",during_older_verification)
+            with page.expect_response(lambda r:r.url==base+"/api/desk" and
+                                      r.request.post_data_json.get("request_id")==concurrent["request_id"],
+                                      timeout=32000) as other:
+                with hold_consult():
+                    before=command("#brief-send","brief","PUBLISHED",during_older_verification)
+            assert other.value.status==409 and before["version"]==recorded["version"]+1
+            assert before["team"]==recorded["team"]
+            expect(q("#research-answering,#floor-agents [data-answering]")).to_have_count(0)
             expect(q("#research-work")).to_have_count(0)
             expect(q("#research-receipt")).to_have_text(caption)
             assert receipt in monitor.evaluate("p=>p.frames.at(-1)")
             assert before["scene"]==recorded["scene"]
             assert before["dialogue"]["items"][-1]["round_seq"]==old_seq
             print("3D current receipt and earlier CHART verification on one monitor OK",flush=True)
+            print("3D CHART receipt, older verification lamp and current reply dot, late 409 OK",flush=True)
         finally:
             monitor.evaluate("p=>p.restore()")
             monitor.dispose()
