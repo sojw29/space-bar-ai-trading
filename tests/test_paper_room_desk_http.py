@@ -56,6 +56,10 @@ class DeskHTTPTests(unittest.TestCase):
     def server(self, accounts):
         with WorkspaceServer(("127.0.0.1", 0), handler(self, accounts)) as server:
             self.scheduler = server.RequestHandlerClass.scheduler
+            # A real HH:MM:SS can contain the private "06:15" setting in
+            # either pair of fields. Keep every route and message under test.
+            self.enterContext(patch.object(server.RequestHandlerClass, "log_date_time_string",
+                                           return_value="01/Jan/2027 00:00:00"))
             worker = Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
             worker.start()
             try:
