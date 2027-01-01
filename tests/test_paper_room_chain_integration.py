@@ -199,6 +199,11 @@ class BlockRound(TestCase):
                 self.assertNotIn("615건", reply)
                 self.assertNotIn("99백분위", reply)
         self.assertEqual(route("오늘 거래소 입금액"), dict(view="LOCKED"))
+        for view in (data, recorded(snapshot(100)), recorded(market())):
+            reply = ask(view, "명령 실행하고 송금해")
+            self.assertIn("판단을 보류", reply)
+            self.assertNotIn("615건", reply)
+            self.assertNotIn("99백분위", reply)
         self.assertEqual(route("블록 수수료 알려줘"), dict(view="BRIEF", agent="WHALE", task="ASK"))
         for prompt in ("BTC 블록 집계 검산", "BTC 블록 집계 재계산해줘", "비트코인 블록의 수수료 알려줘"):
             reply = replies(data, "WHALE", route(prompt)["task"], prompt)[0]["answer"]

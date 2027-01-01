@@ -112,12 +112,13 @@ def explain(row, text):
     # "블록 거래 제외" describes the Bybit sample, not network traffic.
     # Never let an unsupported time window fall through to a mixed summary.
     topic = text.replace("블록거래제외", "") if "체결" in text else text
-    if not (re.search(r"블록|mempool|네트워크|입금|출금|송금|입출금", topic)
+    if not (re.search(r"블록|mempool|네트워크", topic)
+            or row["verifiable"] and re.search(r"입금|출금|송금|입출금", topic)
             or "onchain" in row["input_ids"] and re.search(
                 r"온체인|이체|지갑|유입|유출|보유량|순매수|출력액|이더리움|솔라나|eth|sol", topic)):
         return None
     if not _QUESTION.fullmatch(text):
-        return ("요청한 조건이나 지갑별 자료를 확인할 수 없습니다. 비트코인 블록의 합계만 다룹니다. "
+        return ("요청한 조건이나 지갑별 자료를 확인할 수 없습니다. 판단을 보류합니다. "
                 "‘BTC 블록 집계’처럼 질문하세요.")
     if "onchain" not in row["metrics"]:
         return "이 회차에 검증된 BTC 블록 집계가 없습니다. 다음 5분봉 마감 후 수집 상태를 확인하고 다시 분석하세요."
