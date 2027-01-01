@@ -1487,6 +1487,13 @@ function id() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
 }
 
+// Independently cap each clock. Replacing their shared anchor can extend
+// one deadline after a wall clock adjustment followed by sleep.
+export function sessionDeadline(previous,start,ms) {
+  return {wall:Math.min(previous?.wall??Infinity,start.wall+ms),
+    tick:Math.min(previous?.tick??Infinity,start.tick+ms)}
+}
+
 export function createDesk({time,decision,refresh}) {
   const dialog=$('research-desk'), select=$('desk-name'), content=$('desk-content')
   const stamp=value=>value?time(value,true,true)+' '+$('zone').textContent:'확인 대기'
@@ -1531,6 +1538,36 @@ export function createDesk({time,decision,refresh}) {
       max:percent(max),inputMode:'decimal',required:true})
   }
   let data, health, journal, op, expiry, tab, message='', access='', rendered
+  // Some mobile clocks pause in sleep. Count transit from request start
+  // on both clocks; a backwards wall-clock adjustment cannot add time.
+  const clock=()=>({wall:Date.now(),tick:performance.now()})
+  const elapsed=start=>Math.max(0,Date.now()-start.wall,performance.now()-start.tick)
+  const hintLifetime=2500
+  let sessionLimit=null, hintLimit=null
+  const sessionLeft=()=>Math.min(sessionLimit.wall-Date.now(),sessionLimit.tick-performance.now())
+  function sessionActive() {
+    if (!sessionLimit || sessionLeft()>0) return true
+    close()
+    return false
+  }
+  function boundSession(result,start) {
+    const ms=result.session_remaining_ms
+    if (!Number.isSafeInteger(ms) || ms<=0 || ms>8*3600000 ||
+        !Number.isSafeInteger(result.session_expires) || result.session_expires<=0 ||
+        (journal && result.session_expires!==journal.session_expires)) return false
+    // An identical session has one deadline, even across successful writes,
+    // watch polls and reconnects. A reply can only shorten it.
+    sessionLimit=sessionDeadline(sessionLimit,start,ms)
+    const left=sessionLeft()
+    if (left<=0) return false
+    clearTimeout(expiry)
+    expiry=setTimeout(close,left)
+    return true
+  }
+  function checkClock() {
+    if (dialog.open && sessionActive() && hintLimit && elapsed(hintLimit)>=hintLifetime) expireHints()
+  }
+  window.addEventListener('focus',checkClock)
   const schedule=createSchedule({inspect:openScheduled,submit:enabled=>send('schedule',null,{enabled}),refresh:()=>send('view')})
   const source=()=>data.status==='HISTORY'?'CSV':'BYBIT'
   const matches=d=>d && d.close_ms===data.market.close_ms && d.source===source()
@@ -1540,6 +1577,8 @@ export function createDesk({time,decision,refresh}) {
     study().opinions[0].asof_ms<journal.risk.effective_ms)
   const oldReport=()=>journal?.risk.effective_ms!=null && !(Date.parse(data.asof)>=journal.risk.effective_ms)
   const active=()=>matches(journal?.active)
+  const newerHeads=new WeakMap()
+  const pendingSeven=()=>tab!=='team' && newerHeads.has(journal)
   const recent=()=>journal?.events.slice().reverse()||[]
   const row=()=>data?.desk?.rows[select.value]
   const display=value=>typeof value==='number'?
@@ -1569,7 +1608,7 @@ export function createDesk({time,decision,refresh}) {
     return [labels[row().status],row().status==='INSUFFICIENT'?row().invalid_if:'']
   }
   function canWrite(status) {
-    return journal && !op && ['분석 완료','판단 유보'].includes(status)
+    return journal && !op && !pendingSeven() && ['분석 완료','판단 유보'].includes(status)
   }
   function teamAllowed(action) {
     if (tab!=='team' || !journal || op || access || health.lost || document.hidden) return false
@@ -3979,7 +4018,8 @@ export function createDesk({time,decision,refresh}) {
       return
     }
     const finished=latest.kind==='SUBMIT'
-    add(content,'b',finished?'최종 의견 제출 완료':active()?'7명 참석 중 · 추가 분석 가능':'기준 봉 변경 · 이전 회의')
+    add(content,'b',pendingSeven()?'새 기록 확인 중 · 이전 회의록':finished?'최종 의견 제출 완료':
+      active()?'7명 참석 중 · 추가 분석 가능':'기준 봉 변경 · 이전 회의')
     add(content,'p',latest.data.source+' · '+stamp(latest.data.close_ms)+' 마감')
     if (finished) {
       add(content,'p',latest.data.rows.COMMANDER.result,'desk-verdict')
@@ -4097,7 +4137,8 @@ export function createDesk({time,decision,refresh}) {
       add(meta,'span','마지막 분석 '+stamp(latest?.created_ms || data.desk?.checked))
       add(meta,'span',data.source==='CSV'?'다음 분석 · 직접 실행':
         '다음 분석 · '+(health.current?stamp(next)+' 마감 후':'다음 확정봉 수신 후')+' · 접속 중')
-      add(meta,'span',active()?'7명 회의 참석 중 · 추가 분석은 전체 근거를 다시 대조합니다.':
+      add(meta,'span',pendingSeven()?'저장 기록 변경 · 참석 상태 확인 대기':
+        active()?'7명 회의 참석 중 · 추가 분석은 전체 근거를 다시 대조합니다.':
         latest?.kind==='SUBMIT'?'회의 종료 · 최종 의견 저장됨':'규칙 검토 참여 · 소집 대기')
     }
     if (history) add(meta,'span','과거 검증용 · 현재 시장과 별개입니다.')
@@ -4147,7 +4188,7 @@ export function createDesk({time,decision,refresh}) {
     $('desk-ask').hidden=!journal || !['detail','meeting'].includes(tab)
     $('desk-ask').querySelector('button').disabled=locked
     $('desk-routing').hidden=$('desk-ask').hidden
-    $('desk-assist').disabled=!!op
+    $('desk-assist').disabled=!!op || pendingSeven()
     $('desk-question').disabled=!!op || !journal
     const answer=recent().find(e=>e.kind==='ASK' && matches(e.data) && e.data.agent===name &&
       (tab!=='meeting' || (active() && e.data.meeting_id===journal.active.meeting_id)))
@@ -4156,7 +4197,7 @@ export function createDesk({time,decision,refresh}) {
     select.disabled=!!op
     for (const b of $('desk-tabs').children) b.ariaPressed=String(b.value===tab)
     const key=JSON.stringify([data.snapshot_id,data.desk?.checked,journal?.owner,journal?.version,
-      saved?.seq,!!saved?.review,tab,name,$('zone').textContent])
+      saved?.seq,!!saved?.review,tab,name,pendingSeven(),$('zone').textContent])
     if (key!==rendered) {
       rendered=key
       drawContent()
@@ -4178,6 +4219,7 @@ export function createDesk({time,decision,refresh}) {
     resetSync()
     draft=null
     clearTimeout(expiry)
+    sessionLimit=null
     op?.controller.abort()
     op=null
     journal=null
@@ -4282,7 +4324,7 @@ export function createDesk({time,decision,refresh}) {
   }
   $('desk-assist').onclick=async event=>{
     const field=$('desk-question'), question=field.value.trim()
-    if (!event.isTrusted || op || !journal || document.hidden || !dialog.open || $('desk-ask').hidden) return
+    if (!event.isTrusted || op || !journal || pendingSeven() || document.hidden || !dialog.open || !sessionActive() || $('desk-ask').hidden) return
     if (!question) {field.focus();return}
     const controller=new AbortController(), owner=journal.owner, expected=journal.version
     const timeout=setTimeout(()=>controller.abort(),6000)
@@ -4293,6 +4335,7 @@ export function createDesk({time,decision,refresh}) {
         headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'assist',owner,expected,question})})
       const result=await res.json().catch(()=>null)
       if (op?.controller!==controller || document.hidden || !dialog.open) return
+      if (!sessionActive()) return
       if (res.status===403) return close()
       if (!res.ok) throw Error(Object.hasOwn(reasons,result?.reason)?result.reason:String(res.status))
       if (result?.owner!==owner || result.version!==expected || result.paper_only!==true ||
@@ -4421,20 +4464,25 @@ export function createDesk({time,decision,refresh}) {
     answering.hidden=false
     room.answering(plan)
   }
-  function showHints(info,names,remaining,groups) {
+  function expireHints() {
+    showHints()
+    if (following()) syncLabel('업무 상태가 만료되어 표시를 중단했습니다. 서버에서 새 상태를 자동으로 확인합니다.',true)
+  }
+  function showHints(info,names,start,groups) {
     // Both signals came from the same watch. Transit time counts against
     // their shared lifetime, even when the next poll never returns.
     clearTimeout(hintExpiry)
-    hintExpiry=info || names?setTimeout(()=>showHints(),remaining):null
+    hintLimit=info || names?start:null
+    hintExpiry=hintLimit?setTimeout(expireHints,Math.max(0,hintLifetime-elapsed(start))):null
     showWork(info)
     showAnswering(names,groups)
   }
   function watchable() {
     return !op || !!op.observing || !!op.reply
   }
-  let syncTask=null, syncTimer=null, syncJournal=null, syncOperation=null, syncDelay=5000
+  let syncTask=null, syncTimer=null, syncJournal=null, syncOperation=null, syncTeam=false, syncDelay=5000
   function following() {
-    return dialog.open && !document.hidden && tab==='team' && journal && data?.sandbox && !access
+    return dialog.open && !document.hidden && journal && data?.sandbox && !access
   }
   function cancelSync() {
     showHints()
@@ -4458,24 +4506,27 @@ export function createDesk({time,decision,refresh}) {
   function follow() {
     if (!following()) return resetSync()
     sync.hidden=false
-    if (syncJournal!==journal || syncOperation!==op) {
+    if (syncJournal!==journal || syncOperation!==op || syncTeam!==(tab==='team')) {
       cancelSync()
       syncJournal=journal
       syncOperation=op
+      syncTeam=tab==='team'
       syncDelay=op && watchable()?180:5000
       syncLabel('저장 기록 '+journal.version+'건 · 변경 사항 자동 확인')
     }
     syncCheck.disabled=!!op || !!syncTask
+    syncCheck.textContent=pendingSeven()?'새 기록 반영':'기록 확인'
     if (watchable() && !syncTask && syncTimer===null) syncTimer=setTimeout(checkChanges,syncDelay)
   }
   function editing() {
+    if (tab!=='team') return !!$('desk-question').value
     const values=requestedLimits()
     return archiveTask || recallEditing ||
       draft || replySeq || question.value || $('team-question').value ||
       !values || Object.keys(riskCaps).some(k=>values[k]!==journal.risk.limits[k])
   }
-  async function checkChanges() {
-    if (syncTask || !following() || !watchable()) return
+  async function checkChanges(keepQuestion=false) {
+    if (syncTask || !following() || !watchable() || !sessionActive()) return
     clearTimeout(syncTimer)
     syncTimer=null
     const current=journal, operation=op, task=new AbortController()
@@ -4483,51 +4534,68 @@ export function createDesk({time,decision,refresh}) {
     syncCheck.disabled=true
     const active=()=>syncTask===task && current===journal && operation===op && following()
     const timeout=setTimeout(()=>task.abort(),15000)
-    async function read(body) {
+    async function read(body,start) {
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:task.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
       if (response.status===403) throw Error('403')
       if (!response.ok) throw Error('503')
       const result=await response.json()
-      if (result.owner!==current.owner || result.session_expires!==current.session_expires ||
-          !Number.isSafeInteger(result.session_remaining_ms) || result.session_remaining_ms<=0) throw Error('403')
+      if (!active()) return
+      if (result.owner!==current.owner || !boundSession(result,start)) throw Error('403')
       if (result.paper_only!==true || result.orders_enabled!==false || !Number.isSafeInteger(result.version) ||
-          result.version<current.version) throw Error('503')
+          result.version<(newerHeads.get(current)??current.version)) throw Error('503')
       return result
     }
     function defer() {
       if (!editing()) return false
+      if (tab!=='team') {
+        if (keepQuestion) return false
+        syncLabel('새 기록이 있습니다. 새 기록을 반영해도 질문 초안은 유지됩니다.',true)
+        return true
+      }
       syncLabel(recallEditing?'새 기록이 있습니다. 당시 기록을 조회하거나 조회 창을 닫으면 다시 확인합니다.':
         '새 기록이 있습니다. 입력이나 내보내기가 끝나면 다시 확인합니다.',true)
       return true
     }
     try {
-      const started=performance.now()
-      const head=await read({action:'watch',owner:current.owner})
+      const started=clock()
+      const head=await read({action:'watch',owner:current.owner},started)
       if (!active()) return
       const requested=operation?.observing
       const matchesRequest=!requested || (head.activity?.action===requested.action &&
         (requested.action!=='verify' || head.activity.round_seq===requested.round_seq) &&
         head.activity.source===requested.source && head.activity.close_ms===requested.close_ms)
-      const remaining=2500-(performance.now()-started)
-      const fresh=head.version===current.version && remaining>0
-      const info=matchesRequest && fresh?head.activity:null
-      showHints(info,fresh?head.answering:undefined,remaining,fresh?head.answering_rounds:undefined)
+      if (syncTeam && head.version===current.version && elapsed(started)>=hintLifetime) {
+        expireHints()
+        syncDelay=500
+        return
+      }
+      const fresh=head.version===current.version
+      const info=syncTeam && matchesRequest && fresh?head.activity:null
+      if (syncTeam) showHints(info,fresh?head.answering:undefined,started,fresh?head.answering_rounds:undefined)
       syncDelay=operation || info || !answering.hidden?500:5000
       // A simultaneous watch cannot supersede, retry or complete a write.
-      if (operation) return
+      if (operation) {
+        if (fresh && sync.hasAttribute('data-pending')) syncLabel('저장 기록 '+current.version+'건 · 변경 사항 자동 확인')
+        return
+      }
       if (head.version===current.version) {
         syncLabel('저장 기록 '+head.version+'건 · '+stamp(Date.now())+' 확인')
         return
       }
+      // A second tab may already have submitted the very same meeting.
+      // Don't offer to submit it again while a draft delays the read.
+      newerHeads.set(current,head.version)
+      if (!syncTeam) draw()
       if (defer()) return
-      const result=await read({action:'view'})
+      const result=await read({action:'view'},clock())
       if (!active() || defer()) return
       if (result.version<head.version || !Array.isArray(result.events)) throw Error('503')
       validateProjection(result)
       // The original session expiry remains in force. Polls never extend it.
       journal=result
-      message='다른 화면 또는 예약 업무에서 저장한 기록을 반영했습니다.'
+      message=keepQuestion && $('desk-question').value?'새 기록을 반영했습니다. 질문을 보내기 전에 회의 내용을 확인하세요.':
+        '다른 화면 또는 예약 업무에서 저장한 기록을 반영했습니다.'
       draw()
     } catch (error) {
       if (!active()) return
@@ -4543,12 +4611,12 @@ export function createDesk({time,decision,refresh}) {
       }
     }
   }
-  syncCheck.onclick=()=>checkChanges()
+  syncCheck.onclick=()=>checkChanges(pendingSeven())
   async function send(action,agent,{enabled,prefix}={}) {
     // A manual stop can supersede a calculation. Both requests keep their
     // expected version. Only the current controller may render a response.
     const stopping=action==='risk_stop'
-    if ((op && !(stopping && watchable())) || !dialog.open || !data.sandbox || document.hidden) return
+    if ((op && !(stopping && watchable())) || !dialog.open || !data.sandbox || document.hidden || !sessionActive()) return
     const writing=action!=='view', pinned=storedActions.includes(action)
     const policy=riskActions.includes(action), personal=paperActions.includes(action), brief=action==='brief'
     const auditing=action==='audit', scheduling=action==='schedule'
@@ -4590,7 +4658,7 @@ export function createDesk({time,decision,refresh}) {
     op={controller,writing,scheduling,observing,reply:action==='consult' || (brief && !prior)}
     access=message=''
     draw()
-    const started=performance.now()
+    const started=clock()
     const timeout=setTimeout(()=>controller.abort(),team || brief || auditing?30000:10000)
     try {
       const response=await fetch('/api/desk',{method:'POST',cache:'no-store',signal:controller.signal,
@@ -4675,12 +4743,9 @@ export function createDesk({time,decision,refresh}) {
               next.questions.at(-1).agent!==agent || next.questions.at(-1).question!==payload.question)))) throw Error('503')
       if (payload.purpose && (next.agenda?.length!==1 || next.agenda[0]?.purpose!==payload.purpose))
         next.agenda_error='AGENDA_INVALID'
-      const remaining=result.session_remaining_ms-(performance.now()-started)
-      if (remaining<=0) throw Error('403')
+      if (!boundSession(result,started)) return close()
       journal=result
       if (auditing && !auditFailed) showAuditQueue(payload,priorAudit,result.audit_queue)
-      clearTimeout(expiry)
-      expiry=setTimeout(close,remaining)
       if (scheduling) message=schedule.saved(result,payload,paperCurrent())
       else if (writing) {
         message=auditing && auditFailed?reasons.AUDIT_MISMATCH:actions[action.toUpperCase()]+' · 개인 기록에 저장했습니다.'
@@ -4781,18 +4846,32 @@ export function createDesk({time,decision,refresh}) {
   window.addEventListener('offline',()=>{clear();access='offline';draw()})
   // A login on another device revokes this cookie without a local broadcast.
   async function signedIn() {
-    if (!dialog.open || !journal || document.hidden || op) return false
+    if (!dialog.open || !journal || document.hidden || op || !sessionActive()) return false
     const current=journal
     const controller=new AbortController()
+    const started=clock()
     const timer=setTimeout(()=>controller.abort(),6000)
     try {
       const response=await fetch('/api/sandbox',{method:'POST',cache:'no-store',signal:controller.signal,
         headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check_session',account:current.owner})})
+      // Revocation can be returned without JSON. It takes precedence even
+      // if the user has started a separate operation since this check.
+      if ([401,403].includes(response.status)) {
+        if (journal===current) close()
+        return false
+      }
       const check=await response.json()
-      if (!response.ok || check.signed_in!==true || check.session_expires!==current.session_expires) throw Error()
-      return journal===current && dialog.open && !op && !document.hidden
+      if (journal!==current || !dialog.open || document.hidden) return false
+      if (!response.ok || controller.signal.aborted || elapsed(started)>=6000) throw Error()
+      if (check.signed_in!==true || !boundSession(check,started)) {
+        close()
+        return false
+      }
+      return !op
     } catch {
-      if (journal===current) close()
+      // A transient failure on an earlier probe must not abort a new
+      // command. Its own response still requires a server session.
+      if (journal===current && !op) close()
     } finally {clearTimeout(timer)}
   }
   setInterval(signedIn,30000)
@@ -4993,6 +5072,7 @@ export function createDesk({time,decision,refresh}) {
   } catch { /* The server still authenticates every request. */ }
 
   return {
+    checkClock,
     update(report,state) {data=report;health=state;draw()},
     explain(list,modelMessage) {
       for (const entry of list.querySelectorAll('details')) {

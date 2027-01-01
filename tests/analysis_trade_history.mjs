@@ -1,7 +1,13 @@
 // Read and TXT share this gate. Synthetic trades mirror the five events per
 // round trip or three per cancelled buy and the two different 30-row caps.
 import assert from 'node:assert/strict'
-import {verifiedPaperHistory,validCallReport} from '../web/analysis/desk.js'
+import {verifiedPaperHistory,validCallReport,sessionDeadline} from '../web/analysis/desk.js'
+
+// An adjusted clock followed by sleep must preserve both original limits.
+const initial=sessionDeadline(null,{wall:0,tick:0},100000)
+const corrected=sessionDeadline(initial,{wall:21000,tick:1000},97000)
+assert.deepEqual(corrected,{wall:100000,tick:98000})
+assert.deepEqual(sessionDeadline(corrected,{wall:2000,tick:6000},96000),{wall:98000,tick:98000})
 
 function sample(count,cancelled=false) {
   const step=300000, base=1800000000000, asof_ms=base+count*8*step

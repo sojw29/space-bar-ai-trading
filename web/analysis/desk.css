@@ -136,6 +136,8 @@
 #team-ask label{margin-left:auto;text-align:right}
 #team-ask [data-prompt-for]:not([hidden]){display:flex;gap:6px}
 #team-ask [data-prompt-for] input{cursor:pointer;font-size:13px;font-weight:600;color:var(--signal);padding:6px 3px;border-color:#365576}
+#team-ask #chart-prompts:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr))}
+#chart-prompts input{min-height:44px;min-width:0}
 #team-ask :is(#whale-prompts,#pulse-prompts,#memory-prompts,#hunter-prompts){flex-wrap:wrap}
 :is(#pulse-prompts,#memory-prompts,#hunter-prompts) input{flex:1 1 90px;min-height:44px;min-width:0}
 #memory-prompts input{flex-basis:max(82px,calc(25% - 6px))}

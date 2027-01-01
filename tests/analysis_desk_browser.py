@@ -17,8 +17,9 @@ from test_paper_room_advisors import history
 
 
 def exercise(browser, base, mobile, *, online=False, capture=None, advance=None):
-    page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
-                            has_touch=True, is_mobile=mobile)
+    context = browser.new_context(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
+                                  has_touch=True, is_mobile=mobile)
+    page = context.new_page()
     errors = []
     stage = "dashboard"
     page.on("pageerror",lambda exc:errors.append((stage, str(exc))))
@@ -46,7 +47,7 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
 
     def request(button):
         with page.expect_response(lambda r: r.url.endswith("/api/desk") and
-                                  r.request.post_data_json["action"]!="view") as res:
+                                  r.request.post_data_json["action"] not in ("view","watch")) as res:
             q(button).tap()
         assert res.value.ok, (button,res.value.status,res.value.text()[:80])
         result = res.value.json()
@@ -99,32 +100,18 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     q("#desk-tabs [value=detail]").tap()
     assert version == assist("비트코인 긴급회의 열어줘.", "MEETING")
     expect(q("#desk-notice")).to_contain_text("회의 소집을 누르세요")
-    start = request("#desk-convene")
-    lines = start["discussion"]
-    assert {s["agent"] for s in lines}==set(NAMES)
-    assert any(s["target"] and s["agent"]!=s["target"] for s in lines)
-    expect(q(".desk-speech")).to_have_count(len(lines))
-    expect(q("#desk-content")).to_contain_text("참석 중")
-    if capture:
-        page.screenshot(path=str(capture/"committee.png"))
-    stage = "open meeting reload"
-    page.reload()
-    q("#ballots [data-tab=meeting]").tap()
-    expect(q("#desk-submit")).to_be_enabled()
-    expect(q(".desk-speech")).to_have_count(len(lines))
-    expect(q("#desk-run")).to_have_text("추가 분석")
-    update = request("#desk-run")
-    assert update["meeting_id"]==start["meeting_id"] and update["discussion"]==lines
-    q("#desk-question").fill("판단 변경 조건")
-    assert request("#desk-ask button")["meeting_id"]==start["meeting_id"]
-    final = request("#desk-submit")
-    assert final["rows"]==full["rows"] and final["meeting_id"]==start["meeting_id"]
-    expect(q("#desk-content")).to_contain_text("최종 의견 제출 완료")
-    expect(q("#desk-content")).to_contain_text(final["rows"]["COMMANDER"]["result"])
-    expect(q("#desk-submit")).to_be_hidden()
+    stage = "seven-person meeting across two tabs"
+    observer = context.new_page()
+    try:
+        final = check_committee_sync(page, observer, base, request, capture)
+    finally:
+        observer.close()
+    assert final["rows"]==full["rows"]
+    lines = final["discussion"]
     stage = "submitted meeting reload"
     page.reload()
-    with page.expect_response(lambda r: r.url.endswith("/api/desk")) as submitted:
+    with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="view") as submitted:
         q("#ballots [data-inspect=COMMANDER]").tap()
     assert submitted.value.ok and submitted.value.request.post_data_json == {"action":"view"}
     before = submitted.value.json()
@@ -185,7 +172,8 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     q("#ballots [data-inspect=COMMANDER]").tap()
     q("#desk-tabs [value=team]").tap()
     expect(q("#desk-review")).to_be_enabled()
-    with page.expect_response(lambda r:r.url.endswith("/api/desk")) as response:
+    with page.expect_response(lambda r:r.url.endswith("/api/desk") and
+                              r.request.post_data_json["action"]=="review") as response:
         q("#desk-review").tap()
     assert response.value.ok
     reviewed=response.value.json()["team"]
@@ -224,7 +212,93 @@ def exercise(browser, base, mobile, *, online=False, capture=None, advance=None)
     assert not errors,errors
     print("WebKit mobile" if mobile else "Chromium desktop",final["source"],final["close_ms"],
           len(lines),"speeches,",final["rows"]["COMMANDER"]["result"],"research",verdict["decision"],flush=True)
-    page.close()
+    context.close()
+
+
+def check_committee_sync(page, observer, base, request, capture):
+    """Keep one authenticated desk open on the same candle. Only the first tab writes."""
+    q, peer = page.locator, observer.locator
+    errors, actions = [], []
+    observer.set_default_timeout(15000)
+    observer.on("pageerror", lambda exc: errors.append(str(exc)))
+    observer.on("request", lambda r: actions.append(r.post_data_json["action"])
+                if r.url.endswith("/api/desk") else None)
+    observer.goto(base+"/dashboard")
+    peer("#agents details").first.locator("summary").tap()
+    peer("#agents .inspect").first.tap()
+    expect(peer("#desk-convene")).to_be_enabled()
+    expect(peer("#desk-tabs [value=detail]")).to_have_attribute("aria-pressed","true")
+    expect(peer("#team-sync-check")).to_be_visible()
+
+    def check_turns(record):
+        latest = peer("#desk-content details").first
+        lines = record["discussion"]
+        assert len(lines)==13
+        expect(latest.locator(".desk-speech b")).to_have_text([
+            line["agent"]+(" → "+line["target"] if line["target"] else "") for line in lines])
+        expect(latest.locator(".desk-speech p")).to_have_text([line["text"] for line in lines])
+        for selector in ("#team-work", "#team-answering", "#research-live"):
+            expect(peer(selector)).to_be_hidden()
+
+    start = request("#desk-convene")
+    lines = start["discussion"]
+    assert {s["agent"] for s in lines}==set(NAMES)
+    assert any(s["target"] and s["agent"]!=s["target"] for s in lines)
+    expect(q(".desk-speech")).to_have_count(len(lines))
+    expect(q("#desk-content")).to_contain_text("참석 중")
+    if capture:
+        page.screenshot(path=str(capture/"committee.png"))
+    # The observer is still on the analyst detail, with no manual refresh.
+    expect(peer("#desk-meta")).to_contain_text("7명 회의 참석 중",timeout=15000)
+    expect(peer("#desk-submit")).to_be_enabled()
+    peer("#desk-tabs [value=meeting]").tap()
+    check_turns(start)
+    page.reload()
+    q("#ballots [data-tab=meeting]").tap()
+    expect(q("#desk-submit")).to_be_enabled()
+    expect(q(".desk-speech")).to_have_count(len(lines))
+    expect(q("#desk-run")).to_have_text("추가 분석")
+    update = request("#desk-run")
+    assert update["meeting_id"]==start["meeting_id"] and update["discussion"]==lines
+    expect(peer("#desk-content details summary").first).to_contain_text("분석 실행",timeout=15000)
+    expect(peer("#desk-content details")).to_have_count(2)
+    check_turns(update)
+
+    # An unsent question blocks a conflicting replacement and stale writes.
+    draft = "이번 회의에서 반대 근거는?"
+    peer("#desk-question").fill(draft)
+    q("#desk-question").fill("판단 변경 조건")
+    assert request("#desk-ask button")["meeting_id"]==start["meeting_id"]
+    # Wait for the passive check. A tap racing the next poll could already
+    # mean "apply the new record" and bypass the pending state under test.
+    expect(peer("#team-sync-status")).to_contain_text("새 기록",timeout=15000)
+    expect(peer("#desk-question")).to_have_value(draft)
+    expect(peer("#desk-content details")).to_have_count(2)
+    for button in ("#desk-submit", "#desk-run"):
+        expect(peer(button)).to_be_disabled()
+    expect(peer("#team-sync-check")).to_have_text("새 기록 반영")
+    peer("#team-sync-check").tap()
+    expect(peer("#desk-content details")).to_have_count(3,timeout=15000)
+    expect(peer("#desk-question")).to_have_value(draft)
+    expect(peer("#desk-notice")).to_contain_text("질문을 보내기 전에")
+    peer("#desk-question").fill("")
+    expect(peer("#desk-content details").first).to_contain_text("판단 변경 조건")
+    expect(peer("#desk-submit")).to_be_enabled()
+    expect(peer("#desk-run")).to_be_enabled()
+
+    final = request("#desk-submit")
+    assert final["meeting_id"]==start["meeting_id"]
+    for tab in (q,peer):
+        expect(tab("#desk-content")).to_contain_text("최종 의견 제출 완료",timeout=15000)
+        expect(tab("#desk-content")).to_contain_text(final["rows"]["COMMANDER"]["result"])
+        expect(tab("#desk-submit")).to_be_hidden()
+    expect(peer("#desk-meta")).to_contain_text("회의 종료")
+    expect(peer("#desk-content details")).to_have_count(4)
+    check_turns(final)
+    assert set(actions)=={"watch","view"} and actions.count("view")>=5, actions
+    assert not errors, errors
+    print("Seven seats: second tab followed 13 speeches, reanalysis, draft lock and final submission",flush=True)
+    return final
 
 
 def check_desk_recovery(page, before):
@@ -244,7 +318,8 @@ def check_desk_recovery(page, before):
             expect(q("#desk-run")).to_be_hidden()
             assert not q(".desk-speech").count()
             expect(q("#desk-content details")).to_have_count(0)
-            with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/api/desk")) as failed:
+            with page.expect_event("requestfailed", predicate=lambda r: r.url.endswith("/api/desk") and
+                                   r.post_data_json["action"]=="view") as failed:
                 q("#desk-retry").tap()
             assert failed.value.failure and failed.value.post_data_json == {"action":"view"}
             expect(q("#desk-retry")).to_be_enabled()
@@ -252,7 +327,8 @@ def check_desk_recovery(page, before):
             expect(q("#desk-content details")).to_have_count(0)
         finally:
             page.context.set_offline(False)
-        with page.expect_response(lambda r: r.url.endswith("/api/desk")) as restored:
+        with page.expect_response(lambda r: r.url.endswith("/api/desk") and
+                                  r.request.post_data_json["action"]=="view") as restored:
             q("#desk-retry").tap()
         assert restored.value.ok and restored.value.request.post_data_json == {"action":"view"}
         after = restored.value.json()
@@ -260,7 +336,7 @@ def check_desk_recovery(page, before):
             assert after[key] == before[key], key
         expect(q("#desk-run")).to_be_enabled()
         expect(q("#desk-content")).to_contain_text("최종 의견 제출")
-        assert actions == ["view", "view"], actions
+        assert [a for a in actions if a!="watch"] == ["view", "view"], actions
         print("Desk network recovery: failed read, authenticated restore, unchanged journal",
               after["version"], "no repeated writes", flush=True)
     finally:

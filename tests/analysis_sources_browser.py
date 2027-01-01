@@ -1056,6 +1056,31 @@ def exercise(browser, mobile, folder):
             expect(q("#team-question")).to_have_value("작성 중인 질문")
             expect(prompts).to_be_hidden()
             q("#team-question").fill("")
+            # Drafting a question must not auto-submit an opinion or replace
+            # a draft, and every shortcut remains reachable on a phone.
+            for i,study in enumerate(("추세선과 돌파 실패", "MACD와 ADX", "볼린저밴드와 VWAP", "시가 대비 종가 변화율"), 2):
+                expect(prompts).to_be_visible()
+                assert prompts.locator("input").evaluate_all("""nodes=>nodes.length===6 && nodes.every(n=>
+                    n.getBoundingClientRect().height>=44 && n.scrollWidth<=n.clientWidth)""")
+                prompts.locator("input").nth(i).tap()
+                expect(q("#team-question")).to_have_value(f"BTC 5분봉 {study} 알려줘")
+                expect(prompts).to_be_hidden()
+                posted = command("#team-ask button", "consult")
+                entry = posted["team"]["questions"][-1]
+                assert entry["reference"] == chart["opinion_id"] and posted["team"]["opinions"] == answered["team"]["opinions"]
+                assert posted["team"]["review"] == reviewed["team"]["review"] and posted["paper"] == answered["paper"]
+                message = entry["answer"].removesuffix(" 의견 ID " + chart["opinion_id"])
+                label = ("선형회귀 추세선", "MACD(12,26)", "VWAP 근삿값", "시가 대비 종가 변화율은")[i-2]
+                assert label in message
+                body = q("#team-questions .desk-speech p").last
+                expect(body).to_contain_text(label)
+                assert body.text_content() == message
+                numbers = body.locator(".answer-amount")
+                assert numbers.evaluate_all("xs=>xs.length>=2 && xs.every(n=>n.scrollWidth<=n.clientWidth && "
+                                            "n.clientHeight<=parseFloat(getComputedStyle(n).lineHeight)+1)")
+                if i == 2:
+                    assert any(t.endswith(" USDT/봉") for t in numbers.all_text_contents())
+            print("CHART 5m trend, breakout, MACD, ADX, bands, VWAP and return, frozen opinions OK")
             # A rising test market advances 0.10 each 5m with a high 0.02
             # above the last close. TR includes the gap to the previous close.
             for i, (interval, atr) in enumerate((("15분봉", "0.32"), ("1시간봉", "1.22"))):

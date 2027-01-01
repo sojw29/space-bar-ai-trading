@@ -112,7 +112,7 @@ const office=readFileSync(new URL("../web/analysis/research-office.js",import.me
   .replace("./research-layout.js",layoutURL).replace("./research-avatar.js",avatarURL);
 const {pickResearchSeat,bindSeatSelection,deskLights,buildResearchRoom}=await import(
   "data:text/javascript;charset=utf-8,"+encodeURIComponent(office));
-const {assignmentSummary,answerPlan,workState}=await import(moduleURL("research-floor.js"));
+const {assignmentSummary,answerPlan,workState,workTimes}=await import(moduleURL("research-floor.js"));
 const roster=stations.map(s=>s.name);
 const dots=new THREE.InstancedMesh(new THREE.SphereGeometry(.15,10,8),new THREE.MeshBasicMaterial(),roster.length);
 const scene=new THREE.Scene(), lamps=deskLights(scene), [strip]=scene.children;
@@ -227,7 +227,7 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
     setAttribute(){},remove(){this.isConnected=false;},
     getBoundingClientRect:()=>({left:0,top:0,width:600,height:500})});
   const frames=new Map(), submitted=[], activity=[], selected=[], labels=[], motion={matches:true};
-  let blocked=false, camera, intersection, id=0, clock=0;
+  let blocked=false, camera, intersection, id=0, clock=0, rendered, chart;
   const gl={TIMEOUT_EXPIRED:1,WAIT_FAILED:2,clientWaitSync:()=>blocked?1:0,
     isContextLost:()=>false,deleteSync(){},fenceSync:()=>({}),flush(){}};
   function makeRenderer() {
@@ -236,6 +236,7 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
         camera=view;
         view.updateMatrixWorld();
         scene.updateMatrixWorld();
+        rendered=scene;
         submitted.push(labels.slice());
         const visible=scene.children.filter(m=>m.visible && m.isInstancedMesh);
         activity.push({
@@ -245,8 +246,13 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
       }};
   }
   const test={makeRenderer,devicePixelRatio:1,performance:{now:()=>clock},
+    Path2D:class {
+      points=[];
+      lineTo(x,y){this.points.push([x,y]);}
+    },
     document:{hidden:false,createElement:()=>({getContext:()=>({
-      fillRect(){labels.length=0;},fillText(t){labels.push(t);}
+      fillRect(){labels.length=0;chart=null;},fillText(t){labels.push(t);},
+      stroke(path){chart=path.points;}
     })})},
     matchMedia:()=>motion,window:{IntersectionObserver:true},
     IntersectionObserver:class {
@@ -443,7 +449,24 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
     assert.deepEqual(selected.splice(0),["CHART"]);
   }
   console.log("Delayed draw: expired replies, desk lights and joint expiry hidden; saved receipt preserved");
+  // A newly saved consultation can keep the same recorded speaker and
+  // phase. Suppress the old monitor until the replacement is submitted.
+  const consultation={...recording,phase:"REVIEWED",speaker:"CHART",saved:"최근 저장 #5 · 사용자 질문에 CHART 답변"};
+  roomView.update(consultation);
+  draw();
+  blocked=true;
+  const updated={...consultation,saved:"최근 저장 #6 · 사용자 질문에 CHART 답변"};
+  roomView.update(updated);
+  draw();
+  assert.equal(canvas.style.opacity,"0","old consultation visible while the new save is pending");
+  tap("CHART");
+  assert.deepEqual(selected,[]);
+  blocked=false;
+  draw();
+  assert.ok(submitted.at(-1).includes(updated.saved));
+  assert.notEqual(canvas.style.opacity,"0");
   // A new choice during a delayed animation must not restart its clock.
+  // A resize discards hit-test positions but the previous pixels can remain.
   motion.matches=false;
   roomView.focus(false);
   blocked=true;
@@ -451,9 +474,10 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   draw();
   clock+=2450;
   roomView.update({...recording,phase:"FINISHED",speaker:"MEMORY"});
-  assert.notEqual(canvas.style.opacity,"0");
+  assert.equal(canvas.style.opacity,"0","resizing exposed the old meeting while FINISHED was pending");
   blocked=false;
   draw();
+  assert.notEqual(canvas.style.opacity,"0");
   assert.ok(submitted.at(-1).includes("MEMORY"));
   assert.equal(frames.size,0,"selection reset the return to desks");
   tap("MEMORY",0);
@@ -483,6 +507,128 @@ for (const [width,zoom,progress] of [[240,false,1],[720,false,1],[720,true,1],[7
   live.dispose();
   assert.equal(frames.size,0);
   console.log("CPU live monitor: scheduled first round, review and manual return OK");
+
+  // Exercise the actual scene across compatible publications and watches.
+  // The schedule needs a closed room. A pause still permits questions and
+  // verification of earlier rounds. A revision needs a reviewed proposal.
+  motion.matches=true;
+  const view=createResearchOffice({append(node){node.isConnected=true;},clientWidth:600,clientHeight:500},
+    {onSelect:()=>assert.fail("unexpected selection"),onError:()=>assert.fail("combined room")});
+  intersection(true);
+  const close=Date.UTC(2027,0,1,3), source="BYBIT";
+  const rounds=[12,4,1].map(seq=>({seq,remaining:1}));
+  const phases={PUBLISHED:"의견 제출",PAUSED:"정지",REVIEWED:"검토 완료",FINISHED:"종료"};
+  const minutes={PUBLISHED:"#12 · 최초 서면 의견",PAUSED:"#14 · 회의 일시정지",
+    REVIEWED:"#14 · 상호 검토 · 발언 4건",FINISHED:"#14 · 회의 종료"};
+  const colors={WAITING:0x72859e,RUNNING:0x58ffb8,RETURNED:0x84c8ff,ERROR:0xff8277,
+    EXCLUDED:0xcf9ff3,UNASSIGNED:0x374b64,UNAVAILABLE:0xffc075};
+  const color=new THREE.Color();
+  const prices=Array.from({length:45},(_,i)=>60000+i);
+  const group=(round_seq,...roles)=>({round_seq,roles});
+  const assignments=[[],[group(4,"MEMORY")],[group(4,"CHART")],
+    [group(1,"CHART"),group(4,"CHART","MEMORY")],
+    [group(12,"CHART")],[group(4,"CHART"),group(12,"CHART","MEMORY")]];
+  let combinations=0, resets=0, seatRevision=0;
+  function paint(frame,state,plan) {
+    const answering=plan?.names || [];
+    const answerRound=plan?.labels.CHART;
+    const status=state?.workers.CHART;
+    const label=status==="UNASSIGNED" && answerRound?"재계산 대상 아님":state?.labels[status];
+    const work=state?"저장 전 · "+state.title+" · CHART "+label:"";
+    const times=workTimes(state,frame);
+    view.update({...frame,seatRevision:++seatRevision,work,times,answering,answerRound,
+      workers:state?.workers,reviewing:state?.reviewing,verifying:state?.verifying});
+    draw();
+    assert.notEqual(canvas.style.opacity,"0");
+    const desks=rendered.children.find(m=>m.isInstancedMesh && m.geometry.parameters.width===1.32);
+    const dots=rendered.children.find(m=>m.isInstancedMesh && m.geometry.type==="SphereGeometry");
+    const people=rendered.children.filter(m=>m.isGroup);
+    assert.equal(desks.visible,!!state);
+    assert.equal(dots.visible,!!answering.length);
+    assert.equal(dots.count,answering.length);
+    for (const [i,name] of roster.entries()) {
+      const {x,z}=frame.phase==="FINISHED"?stations[i].home:stations[i].meeting;
+      const position=new THREE.Vector3(x,0,z);
+      assert.ok(people[i].position.distanceTo(position)<1e-6);
+      if (state) {
+        desks.getColorAt(i,color);
+        assert.equal(color.getHex(),colors[state.workers[name]],name);
+      }
+      if (answering.includes(name))
+        assert.ok(point(dots,answering.indexOf(name)).distanceTo(position.setY(2.16))<1e-5,name);
+    }
+    // Only the selected analyst's answer belongs on the monitor. Neither
+    // its subject nor a different computation close may replace the chart.
+    const expected=["기록 · "+phases[frame.phase]+"   /   서면 의견 · "+frame.speakerState,"CHART",frame.citation];
+    if (frame.receipt) expected.push((work || answerRound?"현재 분석 #12 · ":"")+"저장된 개인 답변 #13");
+    if (work) expected.push(work+" · "+times.task+" KST");
+    if (answerRound) expected.push("CHART · 답변 담당 · "+answerRound);
+    expected.push(work?"BTC 5분 차트 12:00 KST · 60,044":"BTC  5분   60,044",
+      frame.ballot || "저장된 투표 없음",frame.saved);
+    assert.deepEqual(submitted.at(-1),expected);
+    assert.equal(chart.length,45);
+    assert.deepEqual(chart[0],[24,325]);
+    assert.equal(chart.at(-1)[0],744);
+    assert.ok(chart.at(-1)[1]<325);
+  }
+  for (const phase of Object.keys(phases)) {
+    const workCases=[null];
+    function include(action,slot,title,scheduled=false) {
+      const verifying=action==="verify", reviewing=action==="review";
+      const statuses=verifying?[...states.slice(0,4),"UNAVAILABLE","UNASSIGNED"]:reviewing?states:states.slice(0,4);
+      for (const code of statuses) {
+        // The verification gate accepts a person or a real department.
+        const members=code==="UNASSIGNED"?["ATLAS","MEMORY","SECRETARY"]:
+          ["NOVA","CHART","WHALE","PULSE","FLOW","HUNTER"];
+        const roles=Object.fromEntries(roster.map(name=>[name,name==="CHART"?code:
+          verifying && !members.includes(name)?"UNASSIGNED":"WAITING"]));
+        const state=workState({action,roles,source,close_ms:close+slot*300000,
+          ...(scheduled?{scheduled:true}:{}),...(verifying?{round_seq:slot?4:12}:{})});
+        assert.equal(state.title,title+(scheduled?" · 예약 실행":""));
+        assert.equal(workTimes(state,{seq:12,source,close_ms:close}).task,["11:55","12:00","12:05"][slot+1]);
+        workCases.push(state);
+      }
+    }
+    include("verify",-1,"독립 재계산 · 분석 #4");
+    if (phase!=="PAUSED") {
+      include("verify",0,"독립 재계산 · 분석 #12");
+      include("research",1,"새 분석");
+    }
+    if (phase==="PUBLISHED") include("review",0,"의견 검산");
+    if (phase==="REVIEWED") include("revise",1,"재분석");
+    if (phase==="FINISHED") {
+      include("research",1,"새 분석",true);
+      include("review",1,"의견 검산",true);
+    }
+    for (const groups of assignments) {
+      if (phase==="PAUSED" && groups.some(g=>g.round_seq===12)) continue;
+      const names=roster.filter(n=>groups.some(g=>g.roles.includes(n)));
+      const plan=answerPlan(names,groups,rounds);
+      assert.deepEqual(plan?.names || [],names);
+      const subjects=groups.filter(g=>g.roles.includes("CHART")).reverse()
+        .map(g=>(g.round_seq===12?"현재":"이전")+" 분석 #"+g.round_seq);
+      assert.equal(plan?.labels.CHART,subjects.join(", ") || undefined);
+      for (const state of workCases) for (const receipt of [null,13]) {
+        const failed=state?.close==="2027-01-01 12:00:00 KST" && ["EXCLUDED","UNAVAILABLE"].includes(state.workers.CHART);
+        const frame={...recording,seq:12,source,close_ms:close,closes:prices,phase,speaker:"CHART",receipt,
+          speakerState:failed?"분석 오류":"관측 완료",recordRole:"서면 의견",
+          citation:failed?"참조 CHART · 계산 실패 · 투표 제외":"참조 CHART · 관측 완료",
+          ballot:phase==="REVIEWED"?"상승 3 · 하락 1 · 관망 10 · 집계 제외 1":"",
+          saved:"최근 저장 "+minutes[phase]};
+        paint(frame,state,plan);
+        combinations++;
+        if (state || plan) {
+          paint(frame,null,null);
+          resets++;
+        }
+      }
+    }
+  }
+  view.dispose();
+  assert.equal(frames.size,0);
+  assert.equal(combinations,(22+21+26)*6*2 + 7*4*2);
+  assert.equal(resets,combinations-8); // No lamps or dots to remove in two cases per phase.
+  console.log("CPU room combinations:",{combinations,resets});
 }
 
 // At the turn into the meeting chairs a reply dot can project over a

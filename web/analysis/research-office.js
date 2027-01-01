@@ -313,7 +313,9 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
   const people=new Map()
   const markerPosition=new THREE.Matrix4()
   let fence=null, drawn=null, unbindSelection, pickRevision=0
-  let shownReceiptRevision=null
+  // Resize invalidates hit testing, but the last rendered image can remain
+  // visible until a later GPU submission. Keep that identity separately.
+  let shown=null
   let progress=0, last=0, task=0, current=null, focused=false, stopped=false, paint, lights, markers
   // The desk scrolls independently. Controls above and minutes below it
   // must not compete with an offscreen WebGL animation for the same frame.
@@ -342,6 +344,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
     cancelAnimationFrame(task)
     current=null
     drawn=null
+    shown=null
     if (fence && !gl.isContextLost()) gl.deleteSync(fence)
     fence=null
     const resources=new Set()
@@ -462,7 +465,7 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
       }
       renderer.render(scene,camera)
       drawn=current
-      shownReceiptRevision=current.receipt==null?null:current.seatRevision
+      shown=current
       if (canvas.style.opacity) canvas.style.opacity=''
       fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
       gl.flush()
@@ -516,9 +519,13 @@ export function createResearchOffice(root,{onSelect,onError,workOnly=false}) {
         // A newer journal can replace or evict a personal reply while an
         // unrelated speaker is queued. Check the submitted monitor, not
         // the pending selection. Playback alone keeps the same revision.
-        if ((shownReceiptRevision!=null && shownReceiptRevision!==frame.seatRevision) ||
-            (current?.workers && current.workers!==frame.workers) ||
-            (current?.answering?.length && current.answering!==frame.answering)) {
+        // A new commit can pause or finish the meeting without changing
+        // the selected speaker. Hide the previous phase and vote tally
+        // until the GPU accepts their replacement. Playback alone is local.
+        if ((shown && !workOnly && ['seq','frame_id','phase','saved','ballot'].some(k=>shown[k]!==frame[k])) ||
+            (shown?.receipt!=null && shown.seatRevision!==frame.seatRevision) ||
+            (shown?.workers && shown.workers!==frame.workers) ||
+            (shown?.answering?.length && shown.answering!==frame.answering)) {
           canvas.style.opacity='0'
         }
         if (workOnly) {

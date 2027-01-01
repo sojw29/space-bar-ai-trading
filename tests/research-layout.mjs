@@ -198,7 +198,12 @@ const along = (a, d, n) => ({x: a.x+n*d.x, z: a.z+n*d.z});
 const corners = rect => [-1, 1].flatMap(x => [-1, 1].map(z =>
   along(along(rect, right(rect.yaw), x * rect.width/2), forward(rect.yaw), z * rect.depth/2)));
 const separation = (a, b, axis) => Math.min(...b.map(v => dot(v, axis))) - Math.max(...a.map(v => dot(v, axis)));
+const clearance = (a, b, axes) => Math.max(...axes.map(axis =>
+  Math.max(separation(a, b, axis), separation(b, a, axis))));
 const origin = {x: 0, z: 0};
+// buildResearchRoom uses a 96-sided disk. Its top layer sits 2 cm inside
+// the base. The inscribed circle fits every facet, including at diagonals.
+const floorRadius = (room.halfSize-.02)*Math.cos(Math.PI/96);
 
 // Euclidean clearance to an oriented rectangle in its own local frame.
 function gap(point, rect) {
@@ -209,7 +214,8 @@ function gap(point, rect) {
 
 const objects = [];
 for (const s of stations) {
-  objects.push({...s.desk, name:s.name, kind:"desk"});
+  // The coloured trim extends 5 mm past each side of the desktop.
+  objects.push({...s.desk, width:s.desk.width+.01, name:s.name, kind:"desk"});
   for (const seat of ["home", "meeting"]) {
     const base = s[seat];
     const pad = {...base, name:s.name, seat, kind:"pad", width:chair.width, depth:chair.depth};
@@ -220,18 +226,18 @@ for (const s of stations) {
 assert.equal(objects.length, 75);
 for (const [i, a] of objects.entries()) {
   assert.ok(gap(origin, a) > room.tableRadius);
-  for (const p of corners(a)) assert.ok(Math.max(Math.abs(p.x), Math.abs(p.z)) < room.halfSize);
+  for (const p of corners(a)) assert.ok(distance(p, origin) < floorRadius);
   for (const b of objects.slice(i+1)) {
     const axes = [forward(a.yaw), right(a.yaw), forward(b.yaw), right(b.yaw)];
-    const ca = corners(a), cb = corners(b);
-    assert.ok(axes.some(axis => Math.max(separation(ca, cb, axis), separation(cb, ca, axis)) > 0));
+    assert.ok(clearance(corners(a), corners(b), axes) > 0);
   }
 }
 
 // Every line and arc lies inside the closed [4.15,7.8] x [0,.82] corridor.
 // Project *whole* corridors, so agents moving at different speeds, reversing
 // and pausing at arbitrary times are covered, not only simultaneous samples.
-const lanes = stations.map(s => [s.home, s.meeting].flatMap(p => [p, along(p, right(s.home.yaw), .82)]));
+const offset = room.seatExit + room.turnRadius;
+const lanes = stations.map(s => [s.home, s.meeting].flatMap(p => [p, along(p, right(s.home.yaw), offset)]));
 let minimumAgentGap = Infinity;
 let routePairs = 0;
 for (let i = 0; i < stations.length; i++) {
@@ -246,8 +252,36 @@ for (let i = 0; i < stations.length; i++) {
 assert.equal(routePairs, 105);
 assert.ok(minimumAgentGap > .25);
 
-const steps = 1024;
+// Bound the whole swept disk between animation frames. A chair exit is a
+// straight sideways segment. Both quarter turns and the radial walk stay
+// in the strip from seatExit to offset. Only the exit for a seat can touch
+// its own cushion. The strip includes both fully standing endpoints.
 let minimumFurnitureGap = Infinity, minimumWallGap = Infinity, minimumTableGap = Infinity;
+for (const [i, {name, home, meeting}] of stations.entries()) {
+  const radial = forward(home.yaw), side = right(home.yaw);
+  const exits = [home, meeting].map(p => along(p, side, room.seatExit));
+  const sections = [
+    {points:[home, exits[0]], seat:"home"},
+    {points:[meeting, exits[1]], seat:"meeting"},
+    {points:[...exits, lanes[i][1], lanes[i][3]]}
+  ];
+  for (const p of lanes[i]) {
+    minimumWallGap = Math.min(minimumWallGap, floorRadius-distance(p, origin)-room.personRadius);
+    minimumTableGap = Math.min(minimumTableGap, dot(p, radial)-room.tableRadius-room.personRadius);
+  }
+  for (const obj of objects) {
+    const axes = [radial, side, forward(obj.yaw), right(obj.yaw)];
+    for (const {points, seat} of sections) {
+      if (obj.kind === "pad" && obj.name === name && obj.seat === seat) continue;
+      const gap = clearance(points, corners(obj), axes)-room.personRadius;
+      assert.ok(gap > .02, name+" near "+obj.name+" "+obj.kind);
+      minimumFurnitureGap = Math.min(minimumFurnitureGap, gap);
+    }
+  }
+}
+assert.ok(minimumTableGap > .4 && minimumWallGap > 1.9);
+
+const steps = 1024;
 for (const station of stations) {
   const {name, home, meeting, desk, zone} = station;
   const idle = pose(name);
@@ -276,7 +310,11 @@ for (const station of stations) {
       assert.ok(dot(forward(p.yaw), forward(back.yaw)) < -.999999);
     }
     const r = dot(p, forward(home.yaw)), t = dot(p, right(home.yaw));
-    assert.ok(r >= 4.15-tiny && r <= 7.8+tiny && t >= -tiny && t <= .82+tiny);
+    assert.ok(r >= 4.15-tiny && r <= 7.8+tiny && t >= -tiny && t <= offset+tiny);
+    if (p.seated > 0) {
+      assert.ok(t <= room.seatExit+tiny);
+      assert.ok(Math.abs(r-(progress < .5 ? 7.8 : 4.15)) < tiny);
+    } else assert.ok(t >= room.seatExit-tiny);
     if (last) {
       assert.ok(distance(p, last) < .008);
       assert.ok(Math.abs(p.yaw-last.yaw) < .05 && Math.abs(back.yaw-lastReturn.yaw) < .05);
@@ -289,21 +327,19 @@ for (const station of stations) {
       }
     }
     const radius = room.personRadius;
-    minimumWallGap = Math.min(minimumWallGap, room.halfSize-Math.max(Math.abs(p.x), Math.abs(p.z))-radius);
-    minimumTableGap = Math.min(minimumTableGap, distance(p, origin)-room.tableRadius-radius);
+    assert.ok(floorRadius-distance(p, origin)-radius >= minimumWallGap-tiny);
+    assert.ok(distance(p, origin)-room.tableRadius-radius >= minimumTableGap-tiny);
     for (const obj of objects) {
       // Only intentional seat contact while rising or sitting. No exemption
       // for the backrest, other pads, desks or any walking posture.
       if (obj.kind === "pad" && obj.name === name && p.seated > 0 &&
           obj.seat === (progress < .5 ? "home" : "meeting")) continue;
-      minimumFurnitureGap = Math.min(minimumFurnitureGap, gap(p, obj)-radius);
+      assert.ok(gap(p, obj)-radius >= minimumFurnitureGap-tiny);
     }
     last = p;
     lastReturn = back;
   }
   assert.ok(curved && straight);
 }
-// The maximum displacement per sample is <8 mm, smaller than the margin.
-assert.ok(minimumFurnitureGap > .02 && minimumTableGap > .4 && minimumWallGap > 1.9);
 console.log(JSON.stringify({roles:roles.length, routePairs, furniture:objects.length,
   samples:roles.length*(steps+1), minimumAgentGap, minimumFurnitureGap, minimumTableGap, minimumWallGap}));

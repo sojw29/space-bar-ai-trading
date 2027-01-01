@@ -5,7 +5,8 @@ export const names = Object.freeze([
   "STRATEGY", "SHIELD", "DEVIL", "EXECUTOR", "AUDITOR", "MEMORY", "SECRETARY"
 ]);
 export const room = Object.freeze({
-  halfSize: 10.2, tableRadius: 3.4, personRadius: 0.33, personHeight: 1.6
+  halfSize: 10.2, tableRadius: 3.4, personRadius: 0.33, personHeight: 1.6,
+  seatExit: 0.64, turnRadius: 0.18
 });
 // The backrest centre sits at local z = -backOffset. Keep the sides open.
 export const chair = Object.freeze({
@@ -36,7 +37,7 @@ validateRoster(seats.map(s => s.name));
 
 const PI = Math.PI;
 const HOME = 7.8, MEETING = 4.15;
-const SIDE = 0.64, TURN = 0.18;
+const SIDE = room.seatExit, TURN = room.turnRadius;
 const QUARTER = PI * TURN / 2;
 const HALF = SIDE + QUARTER + (HOME - MEETING)/2 - TURN;
 

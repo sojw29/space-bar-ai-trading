@@ -2806,6 +2806,7 @@ function nextClockChange(now) {
 
 function clockTick() {
   if (!data || document.hidden) return
+  desk.checkClock()
   // Font loads and sibling panels can change the plot without a viewport event.
   if (!$('home').hidden) fitChart()
   const now=viewTime()

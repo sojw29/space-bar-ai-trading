@@ -369,6 +369,37 @@ def exercise(browser, base, samples, mobile, capture):
                 rendered=q(selector+" [data-agent]").evaluate_all(
                     "(nodes,key)=>nodes.map(n=>[n.dataset.agent,n.dataset[key]])",attr)
                 assert dict(rendered)==roles
+            if not failed:
+                # A phone can sleep after the watch has left the server.
+                # Advance only wall time for the response continuation, without
+                # changing the authenticated payload or delaying the workers.
+                expired=page.evaluate("""()=>new Promise(resolve=>{
+                    const read=Response.prototype.json, now=Date.now
+                    const finish=ok=>{
+                        clearTimeout(timer)
+                        Response.prototype.json=read
+                        Date.now=now
+                        resolve(ok)
+                    }
+                    const timer=setTimeout(()=>finish(false),6000)
+                    Response.prototype.json=async function(...args) {
+                        const data=await read.apply(this,args)
+                        if (data.activity?.action==='review') {
+                            Date.now=()=>now()+3000
+                            setTimeout(()=>finish(document.querySelector('#team-work').hidden &&
+                                document.querySelector('#floor-work').hidden &&
+                                document.querySelector('#team-sync-status').textContent.includes('상태가 만료') &&
+                                !document.querySelector('#floor-agents [data-work],#research-work')),0)
+                        }
+                        return data
+                    }
+                })""")
+                assert expired, "sleeping watch published an expired calculation"
+                expect(q("#team-work [data-state=RUNNING]")).to_have_count(4)
+                expect(q("#team-sync-status")).not_to_contain_text("상태가 만료")
+                expect(q("#floor-index")).to_have_value(selected)
+                assert q("#floor-turn").inner_text()==original
+                print(width,"watch expired across sleep and fresh review recovered OK",flush=True)
 
         result=command("#desk-review","review","REVIEWED",pending)
         assert result["version"]==saved["version"]+1
@@ -1307,6 +1338,28 @@ def exercise(browser, base, samples, mobile, capture):
         assert revoked.is_set()
         expect(q("#private-floor")).to_be_empty()
     print(width,"saved round follow / cursor reset / session clear",flush=True)
+    # A delayed authenticated desk read cannot recreate a private view after
+    # its original server session would have ended. Use a real saved round.
+    page.evaluate("""()=>{
+        const read=Response.prototype.json, now=Date.now
+        Response.prototype.json=async function(...args) {
+            const data=await read.apply(this,args)
+            if (data.scene && Array.isArray(data.events)) {
+                Response.prototype.json=read
+                Date.now=()=>now()+data.session_remaining_ms+1000
+                setTimeout(()=>{
+                    Date.now=now
+                    const cleared=!document.querySelector('#research-desk').open &&
+                        !document.querySelector('#private-floor').firstElementChild
+                    document.body.dataset.sleepChecked=cleared?'closed':'visible'
+                },0)
+            }
+            return data
+        }
+    }""")
+    q("#ballots [data-inspect=COMMANDER]").tap()
+    expect(q("body")).to_have_attribute("data-sleep-checked","closed",timeout=6000)
+    print(width,"expired response after sleep discarded before private display OK",flush=True)
     assert not errors,errors
     print(width, 'private HTTP / 15 seats /',len(turns),'exchanges / question / pause / resume / finish / reload / clear',
           'same-ms reply / held button / citation checks / 4 workers + 11 waiting',
