@@ -4757,7 +4757,11 @@ export function createDesk({time,decision,refresh}) {
     text('answer',answer?answer.data.question+' — '+answer.data.answer:'')
     select.disabled=!!op
     for (const b of $('desk-tabs').children) b.ariaPressed=String(b.value===tab)
-    const key=JSON.stringify([data.snapshot_id,data.desk?.checked,journal?.owner,journal?.version,
+    // Meeting and history entries come from the private journal. A public
+    // CURRENT/DELAYED transition must not reset the reader's open entries.
+    const journalOnly=tab==='meeting' || tab==='history'
+    const key=JSON.stringify([journalOnly?null:data.snapshot_id,journalOnly?null:data.desk?.checked,
+      journal?.owner,journal?.version,
       saved?.seq,!!saved?.review,tab,name,pendingSeven(),missingJournal(),$('zone').textContent])
     if (key!==rendered) {
       rendered=key

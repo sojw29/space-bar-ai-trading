@@ -1,6 +1,7 @@
 """Exercise the private legacy analyst desk with real HTTP, cookies and SQLite."""
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -347,7 +348,7 @@ def check_desk_recovery(page, before):
         page.remove_listener("request", track)
 
 
-def check_seven_market_recovery(browser, base, mobile):
+def check_seven_market_recovery(browser, base, mobile, current):
     """Keep an open meeting while its public candle expires or the market endpoint fails."""
     page = browser.new_page(viewport={"width":390,"height":844} if mobile else {"width":1320,"height":880},
                             has_touch=True, is_mobile=mobile, service_workers="block")
@@ -450,6 +451,35 @@ def check_seven_market_recovery(browser, base, mobile):
         for key in ("owner", "version", "events", "active"):
             assert after[key] == before[key], key
         meeting("분석 완료", True)
+
+        # Advance the server clock without rolling back. A delayed feed
+        # changes the public snapshot even when the journal is unchanged.
+        def refresh_market(expected, close):
+            with page.expect_response("**/api/analysis") as response:
+                q("#refresh").evaluate("b=>b.click()")
+            assert response.value.ok
+            view = response.value.json()
+            assert view["status"] == expected and view["market"]["close_ms"] == close
+            return view["snapshot_id"]
+
+        turns.locator("summary").tap()
+        close = record["close_ms"]
+        with patch.object(current, "clock", return_value=NOW+timedelta(minutes=5)):
+            assert refresh_market("DELAYED", close) != market_read.value.json()["snapshot_id"]
+            meeting("데이터 만료", False)
+            q("#desk-tabs [value=history]").tap()
+            turns.locator("summary").tap()
+            with patch.object(current, "latest", current.latest):
+                with patch("agents.analysis_app.fetch_public", return_value=market(1)):
+                    current.update("market")
+                refresh_market("CURRENT", close+300000)
+                expect(state).to_have_text("분석 완료")
+                expect(turns).to_have_js_property("open", True)
+                expect(turns.locator(".desk-speech p")).to_have_text([s["text"] for s in lines])
+                q("#desk-tabs [value=meeting]").tap()
+                expect(content).to_contain_text("기준 봉 변경 · 이전 회의")
+                expect(q("#desk-submit")).to_be_hidden()
+                expect(q("#desk-convene")).to_be_enabled()
         assert [a for a in actions if a not in ("view", "watch")] == ["convene"], actions
         assert not errors, errors
         print("Seven seats: stale candle, market failure, transcript state and journal recovery OK", flush=True)
@@ -738,7 +768,7 @@ def run():
                     try:
                         isolated = Accounts(Path(folder)/engine.name,base,clock=lambda: NOW.timestamp())
                         server.RequestHandlerClass=handler(current,isolated)
-                        check_seven_market_recovery(browser,base,mobile)
+                        check_seven_market_recovery(browser,base,mobile,current)
                         server.RequestHandlerClass=handler(research,accounts)
                         check_trial_outage(browser,base,mobile)
                         exercise(browser,base,mobile,advance=advance)
