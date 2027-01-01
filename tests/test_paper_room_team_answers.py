@@ -239,6 +239,38 @@ class TeamAnswerTests(TestCase):
         self.assertIn("우열을 정할 수 없습니다", answer(market, "STRATEGY", "가장 성과가 좋은 전략은?")["answer"])
         self.assertIn("비교 자료는 없습니다", answer(market, "HUNTER", "이더리움과 비트코인 비교")["answer"])
 
+    def test_saved_prints_never_substitute_another_market_or_window(self):
+        # No funding ticker or book. Scope must still apply to both print readers.
+        market = source()
+        frozen = extended.frame(dict(market, sources=sample(market)))
+        data = dict(frame=frozen, opinions=extended.first_round(frozen, extended.calculate))
+        rows, saved = by_name(data), canonical(data)
+        for text in ("바이낸스 선물 테이커 체결량은?", "OKX BTCUSDT 공개 체결 표본 규모는?",
+                     "이더리움 대형 체결 규모는?", "비트코인 현물 체결량은?", "XRPUSDT 체결 근거는?",
+                     "직전 1시간 체결 규모는?", "Bybit BTCUSDT 15분봉 체결 표본", "어제 체결 분포",
+                     "BTC 5분봉과 1시간봉 체결량", "ETH 5분봉 체결량과 호가", "리플 고래 체결량"):
+            team = replies(data, "MARKET", "ASK", text)
+            for role in ("WHALE", "FLOW"):
+                with self.subTest(role=role, text=text):
+                    response = answer(data, role, text)
+                    self.assertEqual(response["reference"], rows[role]["opinion_id"])
+                    self.assertEqual(response["answer"], next(r["answer"] for r in team if r["agent"] == role))
+                    self.assertIn("Bybit BTCUSDT 무기한", response["answer"])
+                    self.assertIn("확인할 수 없", response["answer"])
+                    self.assertNotRegex(response["answer"], r"\d+건|\d BTC|99백분위|OKX 대비")
+        for role, topic, expected in (("WHALE", "대형 체결 규모와 표본 한계는?", "99백분위"),
+                                      ("FLOW", "테이커 매수 체결 규모", "테이커 매수 50건")):
+            for prefix in ("", "Bybit BTC/USDT 직전 5분봉의 ", role + "에게 비트코인 무기한 "):
+                self.assertIn(expected, answer(data, role, prefix + topic)["answer"])
+            for other in ("바이낸스 선물 수급 근거", "ETHUSDT 근거", "XRP 분석 근거", "현물 분석 결과"):
+                self.assertNotIn(expected, answer(data, role, other)["answer"])
+        self.assertIn("개인 모의 원장", answer(data, "FLOW", "개인 모의 매수 체결량은?")["answer"])
+        for question in ("OKX와 Bybit의 종가 차이 근거는?", "OKX 수급은?"):
+            pair = answer(data, "FLOW", question)["answer"]
+            self.assertIn("OKX 대비", pair)
+            self.assertNotIn("테이커 매수", pair)
+        self.assertEqual(canonical(data), saved)
+
     def test_worker_failures_are_not_missing_market_data_or_raw_exceptions(self):
         market = source()
         market["sources"] = sample(market)

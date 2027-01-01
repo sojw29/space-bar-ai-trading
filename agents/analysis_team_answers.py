@@ -35,6 +35,14 @@ _FLOW_WORDS = re.compile(
     r"마지막|최근|저장된|관측|시각|언제|몇|얼마야?|어떻게|어때|알려|보여|확인|설명|비교|요약|해줘|주세요|"
     r"에게|에서|대한|대해|하고|있어|인가요|입니까|뭐야|[의과와랑및은는이가을를도만좀줘해돼되나요값]|[^\w]"
 )
+# Only for direct questions about the stored execution sample. Unlike a
+# ticker, this is a subset of one closed bar, not a rolling duration.
+_PRINT_WORDS = re.compile(
+    r"whale|taker|prints?|trades?|perp(?:etual)?|5분봉|직전|마감|확정된?|공개|일반|블록거래|제외|"
+    r"대형|대규모|고래|크기|분포|중앙값|99백분위|최대|최소|건수?|총량|관찰|수신|수집|실패|누락|"
+    r"왜|없어|없나요|부족|한계|이유|어디|출처|한테|대상|검증|해석|의미|보류|상태|근거|수치|위험|"
+    r"계산|확인|검산|반대|의견|반박|대안|시나리오|불확실성|조건|얼마나|했어|" + _FLOW_WORDS.pattern
+)
 # Only for paired ticker answers. Do not expand the allowed venue, contract
 # or period when accepting a natural-language comparison.
 _CHANGE = re.compile(
@@ -640,6 +648,12 @@ def _print_sample(row):
         yield "직전 5분봉의 공개 체결 표본이 부족합니다. 다음 마감 후 자료 수신 상태를 확인하세요."
 
 
+def _outside_print_scope(text):
+    if not re.search(r"체결|테이커|고래|표본|taker|prints?|trades?", text):
+        return False
+    return _CANDLE.findall(text) not in ([], ["5분봉"]) or bool(_PRINT_WORDS.sub("", text))
+
+
 def _flow_topics(request):
     if not request or request[0] != "FLOW":
         return []
@@ -757,8 +771,9 @@ def _ask(data, agent, row, text, review, request):
     # A generic request for evidence must not fall through to the BTC
     # summary when it names a different ticker. OKX is allowed only as
     # the existing peer comparison, never as a substitute BTC ticker.
-    if "perp" in available and not request:
-        other = _FLOW_WORDS.sub("", text.replace("okx", ""))
+    if ("perp" in available or "prints" in row["metrics"]) and not request:
+        words = _PRINT_WORDS if "prints" in row["metrics"] else _FLOW_WORDS
+        other = words.sub("", text.replace("okx", "") if name == "FLOW" else text)
         if re.search(r"[a-z]", other) or has("바이낸스", "업비트", "빗썸", "코인베이스", "이더리움", "솔라나", "현물"):
             yield "이 시장을 확인할 자료가 없어 BTCUSDT 수치를 인용하지 않습니다."
             return
@@ -829,17 +844,20 @@ def _ask(data, agent, row, text, review, request):
             yield "두 금리의 실제 발표 시각은 확인되지 않았습니다."
         else:
             yield "이 회차에는 같은 적용일의 뉴욕 연은 금리 두 건을 확인할 수 없습니다."
+    peer_only = name == "FLOW" and has("okx", "거래소간", "종가차이")
     if (name in ("WHALE", "FLOW") and has("체결", "테이커", "고래", "온체인", "표본")
-            or name == "FLOW" and has("수급") and "prints" in row["metrics"]):
+            or name == "FLOW" and has("수급") and not peer_only and "prints" in row["metrics"]):
         yield from _print_sample(row)
     if name == "FLOW" and has("okx", "거래소", "종가차이", "스프레드", "수급"):
         if row["verifiable"] and "peer" in row["metrics"]:
-            # Exclude both post-close snapshots from a cross-venue comparison.
-            n = sum(k in available for k in ("depth", "perp"))
+            # The ticker, book and prints are Bybit-only. None is an OKX sample.
+            n = len(available)
             yield from (row["evidence"][:-n] if n else row["evidence"])
             yield from row["counter"][n:]
         else:
             yield "같은 시각의 OKX 거래량과 종가를 검증한 기록이 없습니다."
+        if peer_only:
+            return
     if has("어제", "이번달", "지난달", "이번주", "지난주"):
         yield "요청한 기간 전체의 집계는 없습니다. 저장된 회차 기준으로 답합니다."
     if has("거부", "정지", "위험", "결론", "투표", "결정", "검토결과", "보류", "관망", "차단") and name in (
@@ -1008,6 +1026,11 @@ def _reply(data, row, task, text, review, parent, request, history, question):
         else:
             message = (describe_share(data, row, text) if whale_share_question(text)
                        else whale_comparison.compare(data, history, text))
+        # Guard the generic answer too, even without a funding ticker. Check
+        # after the dedicated two-bar and size questions, before any summary.
+        if message is None and row["status"] != "ERROR" and _outside_print_scope(text):
+            message = ("요청한 시장이나 조건의 체결 자료를 확인할 수 없어 수치를 제시하지 않습니다. "
+                       "‘Bybit BTCUSDT 무기한 직전 5분봉의 공개 체결 표본은?’처럼 질문하세요.")
         if message is not None:
             parts.extend(_question_scope(agent, text))
             parts.append(message)
