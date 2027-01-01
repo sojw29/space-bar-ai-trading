@@ -848,3 +848,14 @@ PHASE 3·5·8·11·13·14. [Draft #1082](https://github.com/sojw29/space-bar-ai-
 - 로컬 관측 원장을 읽다가 실패한 뒤 진행 중인 재확인을 놓치던 문제를 수정했다. [실제 과거 가격 재생 결과](PERFORMANCE_REPORT.md#dollar-and-ranks)와 [복구 한도](RISK_MANAGEMENT.md#dollar-and-ranks)를 구분한다.
 - 관련 서버 시험 191건과 [브라우저 검사](MOBILE_QA.md#dollar-and-ranks)를 수행했다. 최초 브라우저 시험의 함수명 충돌과 초기 단위 시험의 대역 함수 인수 오류를 고쳤다. 병행 실행 중 CHART 표 불일치 1건과 추가 회의에서 근거 미표시 1건이 있었다. 서버와 작업자의 코드가 다르면 같은 근거 누락이 재현됐다. 첫 실패 응답의 상세 원인은 확정하지 못했다. 최종 전체 검사는 PR 커밋별 결과를 기준으로 삼는다.
 - [전체 조건](RELEASE_CHECKLIST.md#dollar-and-ranks)은 16/20을 유지한다. 다음 검증은 원자료 연결 범위, 장기 성과 추적과 사전 등록 독립 구간, 실물 기기다. 추가 결제와 공개 배포는 없다.
+
+<a id="display-and-final"></a>
+## 2027-01-02 KST · 단계 2, 9, 11, 13 · 분석 화면과 마지막 평가
+
+`work/research-organization` · 구현 `81395df` · [누적 초안 #1082](https://github.com/sojw29/space-bar-ai-trading/pull/1082)
+
+- 착수 시 열린 PR은 208건이었다. 현재 초안에서 main까지 이어지는 206개 초안의 연결과 직전 기반 #1081을 유지했다. 비공개 서버의 화면 자산 14개는 직전 커밋 `0e9f076`과 같았다. 첫 조회는 Bybit BTCUSDT 확정봉 200개가 지연된 상태였고 7명 모두 기록이 있었다. QUANT는 판단을 유보했다.
+- 표시용 시각만 빠진 응답에서 [검증된 7인 결과](AGENT_CAPABILITIES.md#display-and-final)가 가려지는 별도 오류를 고쳤다. 사용자의 최초 화면에 전달된 응답은 보관돼 있지 않아 같은 원인인지 확정할 수 없다.
+- [개인 기록 한도](PAPER_TRADING.md#display-and-final)에 도달해 긴급 정지 후 24건과 1건을 따로 읽을 수만 있던 문제를 재현했다. [위험 검증](RISK_MANAGEMENT.md#display-and-final)을 거쳐 한 번에 검토하고 확정할 수 있다. [회의 기록](MEETING_ENGINE.md#display-and-final)과 [판단 근거](DECISION_ENGINE.md#display-and-final)를 유지한다.
+- 서버 회귀 234건, [과거 자료 재생](PERFORMANCE_REPORT.md#display-and-final), [모바일 모사](MOBILE_QA.md#display-and-final)와 Node 열람기 검사를 수행했다. [전체 목표](RELEASE_CHECKLIST.md#display-and-final)는 16/20이다. 직전 코드와 이번 커밋의 전체 CI는 PR에서 구분한다.
+- 다음 검증은 미지원 전문 원자료, 장기 회의와 모의 체결별 귀속, 사전 등록 독립 구간과 실물 기기다. 추가 결제 비용은 0원이다. 외부 배포나 main 병합은 없다.
